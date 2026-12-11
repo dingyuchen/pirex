@@ -1,4 +1,6 @@
-# Pirex implementation plan
+# Initial Pi Durable implementation plan
+
+This plan documents the Pi Durable release at `40ed7cc`. The current OpenTUI release drives Codex, Claude, and ACP sessions and uses version 2 run manifests. Use the original release to inspect or resume version 1 Pi Durable runs. See the [README](README.md) for the current architecture and commands.
 
 Pirex coordinates coding work through independently persisted Pi Durable agents. Rex hosts the workers and makes them inspectable. The installed coding-agent CLI handles coding requests through its machine-readable interface.
 
