@@ -1,7 +1,7 @@
 // Model catalog and validation.
 //
 // The catalog holds pi-ai's built-in providers (credentials resolve from the environment, e.g. OPENAI_API_KEY) plus
-// the deterministic `pirex-offline` provider. Model references are written `provider/modelId`; the model ID may
+// the deterministic `pirex-offline` provider (and its credentialed twin `pirex-offline-keyed`, for tests). Model references are written `provider/modelId`; the model ID may
 // itself contain `/` (OpenRouter), so the first segment names the provider only when it is a registered provider.
 import { createModels } from "@earendil-works/pi-ai";
 import { createOfflineProvider, OFFLINE_PROVIDER } from "./offline-provider.mjs";
@@ -24,6 +24,7 @@ export async function loadModels({ offlineOnly = process.env.PIREX_OFFLINE_ONLY 
 		for (const provider of builtinProviders()) models.setProvider(provider);
 	}
 	models.setProvider(createOfflineProvider().provider);
+	models.setProvider(createOfflineProvider({ keyed: true }).provider);
 	cached = models;
 	return models;
 }

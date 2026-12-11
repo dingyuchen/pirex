@@ -11,9 +11,40 @@
 //   exit       the process exited non-zero or by a signal
 //   spawn      the binary could not be started
 //   cancelled  the caller's abort signal fired; the process group got SIGTERM, then SIGKILL after `killGraceMs`
+//
+// Process group. Codex runs under `codex-reaper.mjs`, which leads a process group of its own and is tied to this
+// process by a control socket. Nothing in the group outlives the call: a call settles only once the whole group is
+// gone (Codex's descendants included, even ones that ignore SIGTERM and closed their stdio), and if the worker itself
+// dies the reaper ends the group within `killGraceMs`. Recovery uses the group record (see procgroup.mjs) to make sure
+// of it before an interrupted call is reported.
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import { defineTool } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
+import { writeJsonAtomic } from "./fsutil.mjs";
+import { groupExists } from "./procgroup.mjs";
+
+const REAPER = fileURLToPath(new URL("./codex-reaper.mjs", import.meta.url));
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Wait until no process is left in group `pgid`; SIGKILL the group if it outlasts `graceMs`. */
+async function waitGroupGone(pgid, graceMs) {
+	const start = Date.now();
+	let killed = false;
+	while (groupExists(pgid)) {
+		if (!killed && Date.now() - start > graceMs) {
+			killed = true;
+			try {
+				process.kill(-pgid, "SIGKILL");
+			} catch {}
+		}
+		if (Date.now() - start > graceMs + 5000) return false;
+		await sleep(20);
+	}
+	return true;
+}
 
 export class CodexError extends Error {
 	constructor(kind, message, result) {
@@ -28,7 +59,8 @@ const tail = (text, max = 2000) => (text.length > max ? `…${text.slice(-max)}`
 
 /**
  * Run one Codex turn. Resolves with `{ threadId, finalMessage, items, usage, warnings, exitCode, argv }`; rejects with
- * `CodexError`. `onEvent(event)` sees every parsed event as it arrives.
+ * `CodexError`. `onEvent(event)` sees every parsed event as it arrives. `onSpawn({ pgid, token })` is called
+ * synchronously once the process group exists; `token` appears in the group leader's command line.
  */
 export function runCodex({
 	prompt,
@@ -38,7 +70,9 @@ export function runCodex({
 	env = {},
 	signal,
 	onEvent,
+	onSpawn,
 	killGraceMs = 3000,
+	token = `pirex-codex-${randomUUID()}`,
 }) {
 	const argv = ["exec", "--json", "-C", workspace, ...args, "-"];
 	return new Promise((resolve, reject) => {
@@ -59,16 +93,32 @@ export function runCodex({
 		}
 		let child;
 		try {
-			child = spawn(bin, argv, {
+			child = spawn(process.execPath, [REAPER, token, String(killGraceMs), bin, ...argv], {
 				cwd: workspace,
 				env: { ...process.env, ...env },
-				stdio: ["pipe", "pipe", "pipe"],
-				detached: true, // own process group, so cancellation reaches Codex's own children too
+				stdio: ["pipe", "pipe", "pipe", "pipe"],
+				detached: true, // the reaper leads a new process group, so cancellation reaches Codex's children too
 			});
 		} catch (error) {
 			reject(new CodexError("spawn", `Cannot start ${bin}: ${error.message}`, result));
 			return;
 		}
+		if (child.pid !== undefined) onSpawn?.({ pgid: child.pid, token });
+		let reported; // what the reaper said about Codex: { exit: { code, signal } } or { spawnError }
+		let controlBuffer = "";
+		child.stdio[3].setEncoding("utf8");
+		child.stdio[3].on("error", () => {});
+		child.stdio[3].on("data", (chunk) => {
+			controlBuffer += chunk;
+			let newline = controlBuffer.indexOf("\n");
+			while (newline !== -1) {
+				try {
+					reported = { ...reported, ...JSON.parse(controlBuffer.slice(0, newline)) };
+				} catch {}
+				controlBuffer = controlBuffer.slice(newline + 1);
+				newline = controlBuffer.indexOf("\n");
+			}
+		});
 		let settled = false;
 		let failure;
 		let turnCompleted = false;
@@ -173,8 +223,15 @@ export function runCodex({
 		child.on("error", (error) => {
 			finish(new CodexError("spawn", `Cannot start ${bin}: ${error.message}`, result));
 		});
-		child.on("close", (code, sig) => {
+		child.on("close", async (reaperCode, reaperSignal) => {
 			if (buffer.trim() !== "") onLine(buffer);
+			// Settle only once nothing of the call is left running.
+			await waitGroupGone(child.pid, killGraceMs);
+			if (reported?.spawnError) {
+				return finish(new CodexError("spawn", `Cannot start ${bin}: ${reported.spawnError}`, result));
+			}
+			const code = reported?.exit ? reported.exit.code : reaperCode;
+			const sig = reported?.exit ? reported.exit.signal : reaperSignal;
 			result.exitCode = code;
 			result.signal = sig ?? undefined;
 			result.stderr = tail(stderr);
@@ -220,9 +277,11 @@ const describeEvent = (event) => {
  * The `codex` tool for a durable agent. Not replay-safe: Codex changes the workspace, so a call a crash interrupted is
  * never run again by recovery; the agent instead gets an `interrupted` error result and the operation is reported as
  * ambiguous. `config` is `{ bin, args, env }` from the run manifest; `workspace` is fixed per worker. `onProgress` gets a
- * human-readable line per Codex event (the worker shows them in its Rex pane).
+ * human-readable line per Codex event (the worker shows them in its Rex pane). `groupRecord` is the file that records
+ * the running call's process group for recovery (`{ token, pgid, workerPid, callId, startedAt }`); it is written before
+ * Codex starts and removed once the group is gone.
  */
-export function createCodexTool({ workspace, config = {}, onProgress = () => {} }) {
+export function createCodexTool({ workspace, config = {}, onProgress = () => {}, groupRecord, killGraceMs }) {
 	return defineTool({
 		name: "codex",
 		description:
@@ -232,6 +291,9 @@ export function createCodexTool({ workspace, config = {}, onProgress = () => {} 
 		executionMode: "sequential",
 		async execute(args, api, context) {
 			const events = [];
+			const token = `pirex-codex-${randomUUID()}`;
+			const record = { token, workerPid: process.pid, callId: api.callId, startedAt: new Date().toISOString() };
+			if (groupRecord) writeJsonAtomic(groupRecord, record);
 			try {
 				const result = await runCodex({
 					prompt: args.prompt,
@@ -240,6 +302,11 @@ export function createCodexTool({ workspace, config = {}, onProgress = () => {} 
 					args: config.args,
 					env: config.env,
 					signal: context.abortSignal,
+					token,
+					killGraceMs,
+					onSpawn: ({ pgid }) => {
+						if (groupRecord) writeJsonAtomic(groupRecord, { ...record, pgid });
+					},
 					onEvent: (event) => {
 						events.push(event.type);
 						const line = describeEvent(event);
@@ -247,6 +314,7 @@ export function createCodexTool({ workspace, config = {}, onProgress = () => {} 
 						onProgress(line);
 					},
 				});
+				if (groupRecord) fs.rmSync(groupRecord, { force: true }); // runCodex settles once the group is gone
 				return {
 					output: [{ type: "text", text: summarize(result) }],
 					details: {
@@ -259,6 +327,7 @@ export function createCodexTool({ workspace, config = {}, onProgress = () => {} 
 					},
 				};
 			} catch (error) {
+				if (groupRecord && error instanceof CodexError) fs.rmSync(groupRecord, { force: true });
 				if (!(error instanceof CodexError)) throw error;
 				// Cancelled by the Harness (an abort, or a close): let the Harness record it as aborted, or as
 				// interrupted when the store is reopened, instead of an ordinary tool failure.

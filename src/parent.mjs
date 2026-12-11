@@ -15,7 +15,15 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { createDelegateTool } from "./delegate.mjs";
 import { ParentDoc } from "./docs.mjs";
 import { appendJsonl, readJson, writeJsonAtomic } from "./fsutil.mjs";
-import { childPaths, defaultStateDir, newRunId, parentAgentId, parentRequestId, runPaths } from "./layout.mjs";
+import {
+	childPaths,
+	defaultStateDir,
+	newRunId,
+	parentAgentId,
+	parentContinueRequestId,
+	parentRequestId,
+	runPaths,
+} from "./layout.mjs";
 import { acquireStoreLock } from "./lock.mjs";
 import { formatModelRef, loadModels, parseModelRef, validateModel } from "./models.mjs";
 import * as rex from "./rex.mjs";
@@ -92,11 +100,15 @@ const assistantText = (entry) =>
 		.join("")
 		.trim();
 
+const isSettled = (record) => record?.status === "done" || record?.status === "unanswered";
+
 /**
- * Open the parent store under its writer lock, (re)submit the task under its stable request ID, and wait for the
- * answer. On a reopened store the same request ID finds the original submission, and the scheduler continues any
- * interrupted generation or delegation; nothing is submitted twice. `continueRun` submits a `continue` when the last
- * run ended without an answer (e.g. a model error), instead of only reporting it.
+ * Open the parent store under its writer lock and drive the run to an answer. The run's submissions are the task,
+ * under its stable request ID, then each `resume --continue`, under `pirex:<runId>:continue:<k>`; the latest of them is
+ * the run's outcome. On a reopened store the request IDs find what was already submitted: a settled outcome is
+ * reported as it is (no model request, so no credentials needed), and an unsettled one is waited for while the
+ * scheduler continues any interrupted generation or delegation. Nothing is submitted twice. `continueRun` submits the
+ * next `continue` only when the latest outcome is unanswered (e.g. a model error).
  */
 export async function driveParent(runDir, { continueRun = false, log = (line) => console.error(line), supervisorOptions } = {}) {
 	const paths = runPaths(runDir);
@@ -106,7 +118,6 @@ export async function driveParent(runDir, { continueRun = false, log = (line) =>
 	appendJsonl(paths.events, { at: new Date().toISOString(), type: "parent_opened", pid: process.pid });
 
 	const models = await loadModels();
-	await validateModel(models, run.parentModel);
 	const registry = createRegistry();
 	registry.install(
 		defineExtension({
@@ -158,22 +169,51 @@ export async function driveParent(runDir, { continueRun = false, log = (line) =>
 		if (stored && formatModelRef(stored) !== formatModelRef(run.parentModel)) {
 			throw new Error(`Parent store runs ${formatModelRef(stored)} but the run says ${formatModelRef(run.parentModel)}`);
 		}
-		harness.resume();
+		// Anything that can start work (a model request, a delegation) needs a usable model first.
+		let started = false;
+		const start = async () => {
+			if (started) return;
+			await validateModel(models, run.parentModel);
+			harness.resume();
+			started = true;
+		};
+		const byRequest = (requestId) => root.commit((tx) => tx.submissionByRequest(root.id, requestId), ctx);
+		let latest = await byRequest(run.requestId);
+		let continuations = 0;
+		while (latest) {
+			const next = await byRequest(parentContinueRequestId(run.runId, continuations + 1));
+			if (!next) break;
+			latest = next;
+			continuations++;
+		}
 
-		const submission = await root.submit({ type: "input", content: run.task, requestId: run.requestId }, ctx);
-		let settled = await submission.wait(ctx);
+		let settled;
+		if (isSettled(latest)) {
+			settled = latest;
+		} else if (latest) {
+			await start();
+			settled = await (await harness.submission(latest.id, ctx)).wait(ctx);
+		} else {
+			await start();
+			const submission = await root.submit({ type: "input", content: run.task, requestId: run.requestId }, ctx);
+			settled = await submission.wait(ctx);
+		}
 		if (settled.status !== "done" && continueRun) {
 			const live = await harness.snapshot(LiveDoc, root.id, ctx);
 			if (live?.run === undefined) {
+				await start();
+				continuations++;
 				log(`previous run ended unanswered (${settled.reason}); continuing`);
-				const resumed = await root.submit({ type: "continue" }, ctx);
+				const requestId = parentContinueRequestId(run.runId, continuations);
+				const resumed = await root.submit({ type: "continue", requestId }, ctx);
 				settled = await resumed.wait(ctx);
 			}
 		}
 		const result = {
 			runId: run.runId,
 			agentId: run.agentId,
-			requestId: run.requestId,
+			requestId: settled.requestId ?? run.requestId,
+			continuations,
 			submissionId: settled.id,
 			status: settled.status,
 			finishedAt: new Date().toISOString(),

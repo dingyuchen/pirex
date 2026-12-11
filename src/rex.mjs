@@ -54,13 +54,15 @@ export async function resolveSession(target) {
 /**
  * Run `argv` in a new tab of `sessionId` without taking focus. The pane runs through the user's login-shell
  * environment (PATH, provider keys), starts in `cwd`, and stays open after exit when `keepOpen`, so the worker's
- * human-readable output remains inspectable. Returns `{ windowId, blockId }`.
+ * human-readable output remains inspectable. `env` values are saved with the terminal, so never pass secrets.
+ * Returns `{ windowId, blockId }`.
  */
-export async function runInSession(sessionId, argv, { cwd, label, keepOpen = true } = {}) {
+export async function runInSession(sessionId, argv, { cwd, label, keepOpen = true, env = {} } = {}) {
 	const args = ["run", "-s", sessionId, "--focus=false", "--json"];
 	if (cwd) args.push("-c", cwd);
 	if (label) args.push("--label", label);
 	if (keepOpen) args.push("--keep-open");
+	for (const [name, value] of Object.entries(env)) args.push("--env", `${name}=${value}`);
 	args.push("--", ...argv);
 	const created = await json(args);
 	return { windowId: created.window_id, blockId: created.block_ids?.[0] };

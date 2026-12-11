@@ -9,9 +9,19 @@
 //                 `delegate[model=provider/id]: text` passes a per-delegation model override.
 //   coder-small   child agents. Call the `codex` tool once with the task, then report its result, naming the model.
 //   coder-large
+//
+// `[model-error-unless:PATH]` in a task makes the planner's request fail (a non-retryable model error) while PATH does
+// not exist, so a test can end a run unanswered and then let `resume --continue` succeed.
+//
+// `pirex-offline-keyed` serves the same models but, like a real provider, is configured only when its credential
+// PIREX_OFFLINE_API_KEY is set: validation fails without it, and so does every request.
+import fs from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 
 export const OFFLINE_PROVIDER = "pirex-offline";
+export const OFFLINE_KEYED_PROVIDER = "pirex-offline-keyed";
+export const OFFLINE_API_KEY_ENV = "PIREX_OFFLINE_API_KEY";
+export const isOfflineProvider = (provider) => provider === OFFLINE_PROVIDER || provider === OFFLINE_KEYED_PROVIDER;
 
 const textOf = (content) =>
 	typeof content === "string"
@@ -38,9 +48,14 @@ function lastUser(messages) {
 
 function planner(messages) {
 	const userIndex = lastUser(messages);
-	const last = messages.at(-1);
-	if (last.role === "user") {
-		const calls = parseDelegations(textOf(last.content)).map((delegation, index) =>
+	const task = textOf(messages[userIndex].content);
+	const gate = /\[model-error-unless:([^\]]+)\]/.exec(task);
+	if (gate && !fs.existsSync(gate[1].trim())) {
+		throw new Error(`pirex-offline planner: simulated model error (${gate[1].trim()} does not exist)`);
+	}
+	// Delegate unless this run already has tool results (a continue after a failed request also lands here).
+	if (!messages.slice(userIndex + 1).some((message) => message.role === "toolResult")) {
+		const calls = parseDelegations(task.replace(/\[model-error-unless:[^\]]+\]/g, "").trim()).map((delegation, index) =>
 			fauxToolCall("delegate", delegation, { id: `delegate_${userIndex}_${index + 1}` }),
 		);
 		return fauxAssistantMessage(calls, { stopReason: "toolUse" });
@@ -67,10 +82,13 @@ function coder(messages, model) {
 	return fauxAssistantMessage(fauxText(`[${model.provider}/${model.id}] ${verdict}: ${body}`));
 }
 
-/** A faux provider whose every response is a pure function of the request context. */
-export function createOfflineProvider() {
+/**
+ * A faux provider whose every response is a pure function of the request context (and, for `[model-error-unless:]`,
+ * of whether a file exists). `keyed` makes it the credentialed `pirex-offline-keyed`.
+ */
+export function createOfflineProvider({ keyed = false } = {}) {
 	const faux = fauxProvider({
-		provider: OFFLINE_PROVIDER,
+		provider: keyed ? OFFLINE_KEYED_PROVIDER : OFFLINE_PROVIDER,
 		models: [
 			{ id: "planner", name: "Pirex offline planner", contextWindow: 200_000, maxTokens: 8_192 },
 			{ id: "coder-small", name: "Pirex offline coder (small)", contextWindow: 200_000, maxTokens: 8_192 },
@@ -92,5 +110,16 @@ export function createOfflineProvider() {
 		if (faux.getPendingResponseCount() < 16) refill();
 		return originalStream(...args);
 	};
+	if (keyed) {
+		faux.provider.auth = {
+			apiKey: {
+				name: OFFLINE_API_KEY_ENV,
+				resolve: async () => {
+					const key = process.env[OFFLINE_API_KEY_ENV];
+					return key ? { auth: { apiKey: key } } : undefined;
+				},
+			},
+		};
+	}
 	return faux;
 }

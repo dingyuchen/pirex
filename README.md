@@ -27,8 +27,8 @@ pirex run ──► parent Harness (parent.sqlite)
 git clone https://github.com/dingyuchen/pirex.git
 cd pirex
 npm install            # dependencies are pinned in package.json
-npm test               # adapter tests (fixture CLI + the installed Codex against a local fake upstream)
-npm run acceptance     # offline end-to-end scenario with real Rex processes (~15 s)
+npm test               # adapter, worker and CLI tests (fixture CLI + the installed Codex against a local fake upstream)
+npm run acceptance     # offline end-to-end scenarios with real Rex processes (~35 s)
 npm link               # optional: puts `pirex` on PATH; otherwise use `node bin/pirex.mjs`
 ```
 
@@ -67,6 +67,9 @@ The `pirex-offline/planner` model reads the task line by line:
 - Each `delegate: …` line becomes one `delegate` call.
 - `delegate[model=provider/id]: …` also passes a model override for that delegation.
 - A task with no `delegate:` lines is delegated whole.
+- `[model-error-unless:PATH]` makes the planner's request fail while `PATH` doesn't exist, for testing `resume --continue`.
+
+`pirex-offline-keyed` serves the same models, but like a real provider it needs a credential, `PIREX_OFFLINE_API_KEY`. The tests use it to remove credentials after answers are recorded.
 
 #### Use the installed Codex
 
@@ -99,10 +102,12 @@ node bin/pirex.mjs resume /tmp/pirex-demo/.pirex/runs/<runId>
 node bin/pirex.mjs resume <runId> --workspace /tmp/pirex-demo --continue
 ```
 
-`resume` reopens the parent store and submits the task again under the run's request ID. The Harness finds the original submission instead of creating another, then carries on with whatever was interrupted, including model requests and `delegate` calls.
+`resume` reopens the parent store and looks up the run's submissions by their request IDs: the task under `pirex:<runId>:task`, then each `--continue` under `pirex:<runId>:continue:<k>`. The latest of them is the run's outcome. Nothing is submitted twice.
 
-- **Finished run:** `resume` prints the stored answer. It sends no model request and launches no worker.
-- **Run that ended unanswered:** `resume` reports the reason, such as a model error. With `--continue`, it starts a continue run instead.
+- **Finished run:** `resume` prints the stored answer. It sends no model request and launches no worker. It doesn't need the parent's credentials either, so a removed or expired key can't hide a recorded answer.
+- **Interrupted run:** `resume` validates the parent model, then carries on with whatever was interrupted, including model requests and `delegate` calls.
+- **Run that ended unanswered:** `resume` reports the reason, such as a model error. With `--continue`, it submits the next continue under its own request ID.
+- **After a successful `--continue`:** the continuation's answer is the run's outcome. Plain `resume` prints it, and another `--continue` does nothing.
 
 ### Cancel
 
@@ -110,7 +115,9 @@ node bin/pirex.mjs resume <runId> --workspace /tmp/pirex-demo --continue
 node bin/pirex.mjs cancel <run> [--child <childId>]
 ```
 
-`cancel` writes `cancel.json` for each child that has no result yet. When a worker sees that file, it aborts its child conversation, which kills Codex's process group. The worker then records `status: "cancelled"`, and the parent receives that as the child's result.
+`cancel` writes `cancel.json` for each child that has no result yet. When a worker sees that file, it aborts its child conversation, which ends Codex's whole process group. The worker then records `status: "cancelled"`, and the parent receives that as the child's result.
+
+A worker checks for `cancel.json` before it submits anything. If cancellation was requested before the worker started, it records `cancelled` with reason `cancelled_before_start`, and neither the model nor Codex runs.
 
 ### Exit codes
 
@@ -121,6 +128,7 @@ node bin/pirex.mjs cancel <run> [--child <childId>]
 | 2 | Usage or invalid model |
 | 3 | The store is locked by another writer |
 | 4 | The run ended unanswered |
+| 5 | (`pirex worker` only) The parent gave up on or replaced this launch, so the worker ran nothing |
 
 ## Models
 
@@ -130,7 +138,9 @@ Write a model reference as `provider/modelId`. The model ID may itself contain `
 2. `--child-model` on the run.
 3. The parent's model.
 
-Pirex validates every model before it's used: the parent's and the default child model's when the run is created, each delegation's before Pirex records a child or launches a worker, and again in the worker. Validation checks that pi-ai's catalog contains the model and that its provider has credentials configured.
+Pirex validates every model before it starts work with it: the parent's and the default child model's when the run is created, the parent's again whenever `resume` has work to continue, each delegation's before Pirex records a child or launches a worker, and the child's again in the worker before it runs anything. Validation checks that pi-ai's catalog contains the model and that its provider has credentials configured.
+
+Recorded results never need credentials. `resume` of a settled run, a replayed `delegate` call whose child already exists, and a worker that finds its child's submission already settled all deliver what was recorded without validating the model.
 
 If a delegation names an invalid model, the call ends with an error result such as `Delegation refused: Unknown model …. No worker was launched.` The parent model sees that error and can respond to it. The refusal is also logged in `events.jsonl`.
 
@@ -168,7 +178,11 @@ Behaviour that depends on credentials, and that the offline acceptance does not 
   | `turn` | Codex reported `turn.failed` |
   | `exit` | A non-zero exit or a signal |
   | `spawn` | The binary could not be started |
-- **Cancellation.** Codex runs in its own process group. An abort sends SIGTERM to the whole group, then SIGKILL after 3 s.
+- **Process group.** Each call runs under `src/codex-reaper.mjs`, a small process that leads a new process group and starts Codex inside it. The worker reads Codex's stdin, stdout and stderr directly. The reaper is tied to the worker by a control socket.
+  - A call settles only once the whole group is gone, Codex's descendants included. This holds even for a descendant that ignores SIGTERM and has closed its inherited pipes, and on success as well as on failure.
+  - If the worker dies, the reaper sees the control socket close and ends the group: SIGTERM, then SIGKILL after 3 s.
+  - Before Codex starts, the worker records the group in `codex.json` with a random token that appears on the reaper's command line. Recovery kills a recorded group only if the group's leader carries that token.
+- **Cancellation.** An abort sends SIGTERM to the whole group, then SIGKILL after 3 s.
 - **Not replay-safe.** The tool is marked `replay: "unsafe"`. See the guarantees below.
 
 ## On-disk layout
@@ -180,14 +194,17 @@ Each run gets its own directory:
   run.json                 workspace, Rex session ID, agent identity, parent task, models, codex config, limits
   parent.sqlite            parent agent store (+ -wal/-shm, .lock, .owner.json)
   result.json              the parent's settled answer
-  events.jsonl             run_created, child_created, worker_launched/relaunched/missing, delegation_refused,
-                           child_result, result_delivered, cancel_requested, parent_settled …
+  events.jsonl             run_created, child_created, worker_launched/relaunched/adopted/missing/refused,
+                           codex_group_recovered, delegation_refused, child_result, result_delivered,
+                           cancel_requested, parent_settled …
   children/<childId>/
     child.json             spawn record: agentId, requestId, model, input, parent {runId, agentId, conversationId,
-                           toolCallId, toolTaskId}, codex config, every launch {n, at, sessionId, windowId, blockId, ended}
+                           toolCallId, toolTaskId}, codex config, every launch {n, at, sessionId, label, placement,
+                           windowId, blockId, ended}
     child.sqlite           child agent store; its `pirex.child` document repeats identity, model, input and parent
     result.json            the child's result: status, submissionId, answer, ambiguousOperations
     cancel.json            present once cancellation was requested
+    codex.json             process group of the Codex call in progress; left behind only by a worker that died
     worker.log             the worker's human-readable log, as shown in its Rex tab
 ```
 
@@ -199,6 +216,7 @@ The default `<state-dir>` is `<workspace>/.pirex`.
 | --- | --- |
 | Parent agent | `pirex:<runId>:parent` |
 | Parent request ID | `pirex:<runId>:task` |
+| Parent continue request IDs | `pirex:<runId>:continue:<k>`, for the k-th `resume --continue` |
 | Child ID | `c-` plus a hash of the run ID and the parent's tool call ID, memoized in the tool task |
 | Child agent | `pirex:<runId>:<childId>` |
 | Child request ID | `pirex:<runId>:<childId>:input` |
@@ -214,6 +232,14 @@ Pi Durable's SQLite storage has no cross-process locking, so Pirex guards every 
 - A second `run`, `resume`, or `worker` on a held store exits with code 3 and names the holder.
 - The holder is recorded in `<store>.owner.json`, for information only.
 - Readers such as `inspect` don't take the lock.
+- The parent's supervisor takes a child's lock briefly whenever it changes that child's launch history. A starting worker waits up to 30 s for the supervisor, but only 5 s for another worker.
+
+### Worker launches
+
+Every launch is recorded in `child.json` before Rex is asked to place it, and every change to the launch history is made while the supervisor holds the child store's lock:
+
+- **Placement.** A launch is recorded with `placement: "pending"` and its label, `pirex <childId>` or `pirex <childId> #<n>`, before `rex run`. The block ID is saved afterwards (`placed`). If the parent dies in between, `resume` finds the block by its label in the run's session and adopts it (`adopted`), so no second block is launched. If no such block exists, the launch is ended as `unconfirmed`. Only launches Rex is known to have placed count toward `--max-worker-launches`.
+- **Fencing.** Each worker is started with `--launch <n>`. After it takes the child store's lock, it checks `child.json`: if its launch was ended or a newer launch exists, it exits with code 5 without opening the store. The supervisor ends a launch only under the same lock, so a worker that starts after the parent gave up on it, for example after the 60 s startup timeout, can't run Codex or write a result.
 
 ### Interruption
 
@@ -226,7 +252,9 @@ What happens depends on which process is stopped:
   - `delegate` is replay-safe. On a rerun it finds the same child ID, request ID, spawn record, and worker or result before it does anything, so it doesn't create or launch the child again.
 - **Worker killed or crashed:**
   - The child store keeps everything committed.
+  - The Codex call it was running doesn't outlive it: the reaper ends the call's process group within 3 s.
   - The parent's supervisor sees that the worker is missing: the child's lock is free, there is no result, and the worker's Rex block has exited, is gone, or never took the lock within 60 s.
+  - Before the supervisor ends the launch, and again before a new worker opens the store, any Codex group recorded in `codex.json` must be gone. A group whose leader still carries the record's token is killed at once. So recovery never reports a call as interrupted while it can still change the workspace.
   - The supervisor relaunches the worker, up to `--max-worker-launches` launches in total (default 2).
   - The new worker reopens the child store and submits under the same request ID, so it gets the original submission back, and the Harness continues the child's run.
   - After the last allowed launch, the parent's tool receives a `worker_missing` result that explains each failed launch. The store is kept, and nothing more is retried.
@@ -238,7 +266,7 @@ What happens depends on which process is stopped:
 
 ### Result delivery
 
-A worker writes `result.json` atomically (temp file, fsync, rename) before it releases its lock. The parent's supervisor checks for the result again after it sees the lock free, so a worker that finishes between two polls isn't mistaken for a missing one.
+A worker writes `result.json` atomically (temp file, fsync, rename) before it releases its lock. A worker that finds its child's submission already settled, because an earlier worker died before writing the file, records that outcome without running anything. The parent's supervisor checks for the result again after it sees the lock free, so a worker that finishes between two polls isn't mistaken for a missing one.
 
 The parent returns the recorded result as the `delegate` tool result, then marks the child `delivered` in its store. The delivery is at-least-once: a parent crash after reading the result but before the tool result commits replays the call, which reads the same file again. The child itself runs at most once for its request ID.
 
@@ -256,10 +284,10 @@ All children of a run share one workspace directory, which is also Codex's `-C` 
 
 | What | Command |
 | --- | --- |
-| Adapter tests | `npm test` |
+| Unit tests | `npm test` |
 | Acceptance | `npm run acceptance` (add `-- --keep` to keep its Rex session and temp dir) |
 
-### Adapter tests
+### Unit tests
 
 `test/codex-adapter.test.mjs` drives the adapter through real child processes.
 
@@ -272,12 +300,19 @@ The fixture `test/fixtures/fake-codex.mjs` speaks Codex's JSONL protocol and cov
 - a non-zero exit
 - a missing binary
 - cancellation that kills the process group
+- cancellation and success both waiting for a same-group descendant that ignores SIGTERM and has its own stdio
+- the group dying with its owner: a SIGKILLed owner's Codex never makes the write it was waiting to make
+- recovery killing a recorded group, and leaving alone a group whose leader doesn't carry the record's token
 
 A last test runs the installed `codex exec --json` fully offline against `test/fixtures/fake-responses-server.mjs`, a local stand-in for the Responses API, with a throwaway `CODEX_HOME`.
 
+`test/worker.test.mjs` runs `pirex worker` on hand-made child records, without Rex or a parent. It covers cancellation requested before the worker starts, launches that were ended or superseded (exit 5), and recording an already-settled submission after the credentials are gone.
+
+`test/cli.test.mjs` pipes a multi-megabyte `inspect --json` to a slow reader and checks that the JSON arrives whole. The entry point waits for stdout and stderr to drain before it exits.
+
 ### Acceptance
 
-`test/acceptance.mjs` creates its own Rex session, passes it explicitly to every run, and kills it at the end. It runs five scenarios with the real Pi Durable runtime, SQLite stores, and Rex worker processes:
+`test/acceptance.mjs` creates its own Rex session, passes it explicitly to every run, and kills it at the end. It runs ten scenarios with the real Pi Durable runtime, SQLite stores, and Rex worker processes:
 
 1. **Two delegations and one invalid model.** The children run the real Codex CLI against the offline fake upstream, or the fixture when `codex` isn't installed. Checks:
    - the parent and each child have their own SQLite file
@@ -288,11 +323,18 @@ A last test runs the installed `codex exec --json` fully offline against `test/f
    - the workers ran as Rex blocks in that session, and its active tab didn't change
    - `resume` of the finished run adds no inputs, answers, launches, or Codex calls
 2. **Parent SIGKILL mid-delegation.** The OS releases the lock, the worker finishes alone, and `resume` delivers the result with one launch, one child input, and one Codex call.
-3. **Worker SIGKILL mid-Codex.** A concurrent `resume` and a second `worker` both exit with code 3. The parent relaunches the worker, which finds the same submission. Codex isn't run again, and the call is reported as `interrupted` in `ambiguousOperations`.
-4. **Launch limit.** With `--max-worker-launches 1`, the parent receives an explicit `worker_missing` result.
-5. **`pirex cancel`.** The child ends `cancelled`, the Codex process is gone, and the parent receives the result.
+3. **Worker SIGKILL mid-Codex.** A concurrent `resume` and a second `worker` both exit with code 3. Only the worker is killed: its Codex process group is gone by the time the parent settles, and the write Codex was waiting to make never happens. The parent relaunches the worker, which finds the same submission. Codex isn't run again, and the call is reported as `interrupted` in `ambiguousOperations`.
+4. **Launch limit.** With `--max-worker-launches 1`, the parent receives an explicit `worker_missing` result, and no Codex is left running.
+5. **`pirex cancel`.** The child ends `cancelled`, the Codex process and its SIGTERM-ignoring descendant are gone, and the parent receives the result.
+6. **`resume --continue`.** The first model request fails. `--continue` answers the run, and later plain and `--continue` resumes return that answer with no further model calls, launches, or Codex calls.
+7. **Late worker.** A worker held back past a 2 s startup timeout, with `--max-worker-launches 1`: the parent reports `worker_missing`, and the late worker exits 5 with zero Codex calls and no child result.
+8. **Parent killed after placement.** The parent dies after Rex places the worker and before it records the block. `resume` adopts that block: one block, one launch, one Codex call.
+9. **Cancel before start.** `cancel.json` exists before the worker starts: the child ends `cancelled_before_start` with nothing submitted and zero Codex calls.
+10. **Lost credentials.** A settled parent on `pirex-offline-keyed` resumes without its key, and a finished child on `pirex-offline-keyed` is delivered by a parent resumed without the key, both without model calls. Starting new work without the key is still refused.
 
-The last run printed `17/17 checks passed`.
+Scenarios 7 to 10 use fault-injection hooks in `PIREX_TEST_HOOKS` (see `src/testhooks.mjs`), which the parent forwards to its workers. Never set it in normal use.
+
+The last run printed `25/25 checks passed`.
 
 ## Limitations
 
@@ -300,6 +342,7 @@ The last run printed `17/17 checks passed`.
 - **Worker panes accumulate.** Pirex keeps each worker's tab open for inspection and doesn't clean them up. Pass `--close-worker-panes` to close each tab when its worker exits. Remove the run's session with `rex kill <session>` when you no longer need it.
 - **Polling.** The parent waits for children by polling the file system every 300 ms. While it waits, the delegation holds the parent process. It doesn't use Pi Durable's parking, because the worker can't signal into the parent's store while the parent holds it open.
 - **Worker failures.** A worker that throws before writing a result counts as missing and is relaunched within the launch limit. For a failure that repeats every time, such as a corrupt store, the relaunch fails the same way, and the parent ends up with `worker_missing`.
+- **Process-group checks.** Group cleanup relies on POSIX process groups and `ps`. If something outside Pirex kills a call's reaper while Codex keeps running, recovery can't prove the survivors belong to that call. It waits 10 s, then logs a `codex_group_recovered` event with state `unverified`, and carries on without signalling them. The worker records the group just after spawning it, so a worker killed within that instant leaves a record without a process-group ID; recovery then finds the group by the token on the reaper's command line.
 - **Codex compatibility.** The adapter targets the `codex exec --json` event schema of Codex 0.175. It ignores unknown event types and counts them.
 - **Experimental dependency.** Pi Durable's API is marked experimental, and Pirex pins version 1.9.1.
 - **Plain JavaScript.** Pirex is written as ESM JavaScript without a build step. The installed `.d.ts` files were used as the API reference, but nothing is type-checked.

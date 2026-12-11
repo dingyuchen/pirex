@@ -105,6 +105,7 @@ export async function inspectRun(runDir, { rexStatus = true } = {}) {
 			parentToolCallId: manifest.parent.toolCallId,
 			launches: manifest.launches,
 			cancelRequested: fs.existsSync(cp.cancel),
+			codexGroup: readJson(cp.codexGroup) ?? null,
 			lock: probeStoreLock(cp.store),
 			result: readJson(cp.result) ?? null,
 			rex: last && rexStatus ? { blockId: last.blockId, ...(await rex.blockProcess(run.rex.sessionId, last.blockId)) } : null,
@@ -142,7 +143,14 @@ export function formatInspection(view) {
 				`${child.launches.length} launch(es)` +
 				(child.rex ? `; Rex block ${child.rex.blockId} ${child.rex.state}${child.rex.exitCode !== undefined ? ` (exit ${child.rex.exitCode})` : ""}` : ""),
 		);
-		for (const launch of child.launches) if (launch.ended) out.push(`      launch ${launch.n}  ended: ${launch.ended.reason}`);
+		for (const launch of child.launches) {
+			if (launch.placement === "pending") out.push(`      launch ${launch.n}  placement not yet confirmed by Rex`);
+			if (launch.placement === "adopted") out.push(`      launch ${launch.n}  placement recovered from Rex after a parent restart`);
+			if (launch.ended) out.push(`      launch ${launch.n}  ended: ${launch.ended.reason}`);
+		}
+		if (child.codexGroup) {
+			out.push(`      codex     call ${child.codexGroup.callId ?? "?"} in process group ${child.codexGroup.pgid ?? "?"} (worker pid ${child.codexGroup.workerPid ?? "?"})`);
+		}
 		if (store) out.push(`      store     model ${store.model}; ${store.userInputs} input(s); ${store.busy ? "busy" : "idle"}`);
 		out.push(`      result    ${child.result ? `${child.result.status}${child.result.answer ? `: ${clip(child.result.answer.replace(/\s+/g, " "), 140)}` : ""}` : "(none yet)"}`);
 		for (const op of child.result?.ambiguousOperations ?? []) out.push(`      AMBIGUOUS ${op.tool} ${op.callId} was ${op.reason ?? "interrupted"}; workspace effect unknown`);

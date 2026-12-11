@@ -8,7 +8,10 @@
 //   [exit:N]           exit N without turn.completed
 //   [no-complete]      exit 0 without turn.completed
 //   [hang]             never finish (for cancellation tests)
+//   [descendant]       first start a child in the same process group that ignores SIGTERM and has its own stdio
+//                      (none of Codex's pipes); its PID is logged as `descendantPid`
 // Otherwise it writes `pirex-fixture/<slug>.txt` in the workspace and reports it like Codex does.
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -27,11 +30,23 @@ let prompt = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) prompt += chunk;
 
+let descendantPid;
+if (prompt.includes("[descendant]")) {
+	const descendant = spawn(
+		process.execPath,
+		["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1 << 30);"],
+		{ stdio: "ignore" },
+	);
+	descendant.unref();
+	descendantPid = descendant.pid;
+	await sleep(200); // let it install its SIGTERM handler
+}
+
 const threadId = `fake-thread-${process.pid}`;
 if (process.env.FAKE_CODEX_LOG) {
 	fs.appendFileSync(
 		process.env.FAKE_CODEX_LOG,
-		`${JSON.stringify({ pid: process.pid, argv, workspace, prompt, threadId, at: new Date().toISOString() })}\n`,
+		`${JSON.stringify({ pid: process.pid, descendantPid, argv, workspace, prompt, threadId, at: new Date().toISOString() })}\n`,
 	);
 }
 process.stderr.write("Reading additional input from stdin...\n");

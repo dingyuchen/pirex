@@ -10,7 +10,7 @@ Usage:
   pirex resume <run> [--continue]      reopen a run's parent store and drive it again
   pirex inspect <run> [--json]         show a run, its stores, workers, and results (read-only)
   pirex cancel <run> [--child ID]      ask workers to cancel their children
-  pirex worker --run-dir DIR --child ID   (internal) run one child worker; launched through Rex
+  pirex worker --run-dir DIR --child ID [--launch N]   (internal) run one child worker; launched through Rex
 
 <run> is a run directory or a run ID under <state-dir>/runs.
 
@@ -30,7 +30,8 @@ run options:
   --close-worker-panes     close a worker's Rex pane when it exits (default: keep it for inspection)
   --json                   print the result as JSON
 
-Exit codes: 0 answered, 1 error, 2 usage, 3 store locked by another writer, 4 run ended unanswered.`;
+Exit codes: 0 answered, 1 error, 2 usage, 3 store locked by another writer, 4 run ended unanswered,
+5 (worker) its launch was given up or replaced by the parent, so it ran nothing.`;
 
 const common = {
 	"state-dir": { type: "string" },
@@ -145,11 +146,13 @@ async function main(argv) {
 		case "worker": {
 			const { values } = parseArgs({
 				args: rest,
-				options: { "run-dir": { type: "string" }, child: { type: "string" } },
+				options: { "run-dir": { type: "string" }, child: { type: "string" }, launch: { type: "string" } },
 			});
 			if (!values["run-dir"] || !values.child) return usage("worker needs --run-dir and --child");
+			const launch = values.launch === undefined ? undefined : Number(values.launch);
+			if (launch !== undefined && !(Number.isInteger(launch) && launch > 0)) return usage("--launch takes a launch number");
 			const { runWorker } = await import("./worker.mjs");
-			return runWorker({ runDir: values["run-dir"], childId: values.child });
+			return runWorker({ runDir: values["run-dir"], childId: values.child, launch });
 		}
 		default:
 			return usage(`unknown command "${command}"`);

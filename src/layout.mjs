@@ -10,6 +10,7 @@
 //     child.sqlite           the child agent's own Pi Durable store
 //     result.json            the child's recorded result, written atomically by its worker
 //     cancel.json            present when cancellation was requested
+//     codex.json             the process group of the Codex call in progress; left behind only by a worker that died
 //     worker.log             the worker's human-readable log (also shown in its Rex pane)
 import path from "node:path";
 
@@ -30,6 +31,7 @@ export const childPaths = (runDir, childId) => {
 		store: path.join(dir, "child.sqlite"),
 		result: path.join(dir, "result.json"),
 		cancel: path.join(dir, "cancel.json"),
+		codexGroup: path.join(dir, "codex.json"),
 		log: path.join(dir, "worker.log"),
 	};
 };
@@ -45,4 +47,6 @@ export function newRunId() {
 export const parentAgentId = (runId) => `pirex:${runId}:parent`;
 export const childAgentId = (runId, childId) => `pirex:${runId}:${childId}`;
 export const parentRequestId = (runId) => `pirex:${runId}:task`;
+/** Request ID of the run's `k`-th `resume --continue` (k = 1, 2, ...). */
+export const parentContinueRequestId = (runId, k) => `pirex:${runId}:continue:${k}`;
 export const childRequestId = (runId, childId) => `pirex:${runId}:${childId}:input`;
