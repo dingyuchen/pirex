@@ -1,0 +1,443 @@
+// The parent agent: the coordinator you talk to. `pirex run` creates a run and drives it to an answer; plain `pirex`
+// talks to it in this terminal; `pirex resume` and `pirex attach` reopen it.
+//
+// The parent is an agent session like any other (Codex, Claude, or an ACP agent), started with Pirex's MCP server
+// (mcp.ts), which gives it `delegate`. A delegation only records the child; the process driving the parent supervises
+// every child of the run (supervise.ts): it launches the child's worker in a Rex pane, relaunches it if it goes
+// missing, and when the child's result is recorded, sends it to the parent conversation as a message from Pirex
+// (steering the parent if it is busy). The run's answer is the parent's last message once the parent is idle and every
+// child's result has been delivered.
+import fs from "node:fs";
+import path from "node:path";
+import { defaultAgentRef, listAgents, resolveAgentRef, startAgent } from "./agents/registry.js";
+import type { Access, AgentSession, McpServerSpec, TurnOutcome } from "./agents/types.js";
+import { listChildren } from "./children.js";
+import { Conversation, endsBusy, readTranscript } from "./conversation.js";
+import { type Delivery, type ParentResult, Records, type RunManifest, type SessionRecord } from "./domain.js";
+import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
+import { childPaths, defaultStateDir, newRunId, runPaths } from "./layout.js";
+import { acquireStoreLock, type StoreLock } from "./lock.js";
+import { MCP_SERVER_NAME } from "./mcp.js";
+import { NODE_FLAGS, PIREX_BIN } from "./pane.js";
+import * as rex from "./rex.js";
+import { type SupervisorOptions, superviseChild } from "./supervise.js";
+import { ChatUI, span } from "./tui.js";
+
+export function parentInstructions(run: RunManifest): string {
+	const agents = listAgents()
+		.filter((agent) => agent.available)
+		.map((agent) => agent.name)
+		.join(", ");
+	return (
+		"You are Pirex, a coordinator of coding agents. You have Pirex's `delegate` tool (from the `pirex` MCP server): it " +
+		"starts a child coding agent on a self-contained task in its own terminal pane, in the shared workspace " +
+		`${run.workspace}, and returns at once. Each child's result arrives later as a message that starts with [Pirex]. ` +
+		"Split larger requests into independent tasks and delegate them together so they run in parallel; give each task " +
+		"everything the child needs, since it cannot see this conversation. Don't delegate conflicting edits at the same " +
+		"time. Do small things yourself when delegating would be slower. After delegating, end your turn rather than " +
+		"waiting or polling. When results arrive, check them, delegate follow-ups if needed, and finally summarize for the " +
+		`user, including failures. Children default to the ${run.childAgent ?? run.agent} agent; you may choose another per ` +
+		`task (NAME or NAME:MODEL; available: ${agents}). Tools \`children\` and \`cancel_child\` list and stop children.`
+	);
+}
+
+/** The run's MCP server for its parent agent: `pirex mcp --run-dir DIR`, run by the same Node and Pirex. */
+export const parentMcpServer = (runDir: string): McpServerSpec => ({
+	name: MCP_SERVER_NAME,
+	command: process.execPath,
+	args: [...NODE_FLAGS, PIREX_BIN, "mcp", "--run-dir", runDir],
+	env: {},
+});
+
+/** What a run is created with (`pirex run`, plain `pirex`). Unset values take their defaults. */
+export type CreateRunOptions = {
+	/** The task; null for an interactive run, whose first message becomes its task. */
+	task: string | null;
+	agent?: string | undefined;
+	childAgent?: string | undefined;
+	access?: Access | undefined;
+	workspace?: string | undefined;
+	stateDir?: string | undefined;
+	rexSession?: string | undefined;
+	/** Open children in the Rex session holding the caller's pane (`$REX_BLOCK`), when there is one. */
+	sessionOfCaller?: boolean;
+	maxWorkerLaunches?: number | undefined;
+	keepWorkerPanes?: boolean;
+};
+
+/** Create a run: check the agents, pick the explicit Rex session, write the manifest. Returns the run directory. */
+export async function createRun(options: CreateRunOptions): Promise<string> {
+	const workspace = path.resolve(options.workspace ?? process.cwd());
+	if (!fs.statSync(workspace, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Workspace ${workspace} is not a directory`);
+	const agent = options.agent ? resolveAgentRef(options.agent) : defaultAgentRef();
+	const childAgent = options.childAgent ? resolveAgentRef(options.childAgent) : null;
+
+	const runId = newRunId();
+	const stateDir = path.resolve(options.stateDir ?? defaultStateDir(workspace));
+	const runDir = path.join(stateDir, "runs", runId);
+
+	let sessionId: string;
+	let created = false;
+	const callerBlock = process.env["REX_BLOCK"];
+	if (options.rexSession) sessionId = await rex.resolveSession(options.rexSession);
+	else if (options.sessionOfCaller && callerBlock) sessionId = await rex.resolveSession(callerBlock);
+	else {
+		sessionId = await rex.createSession(`pirex ${runId}`, { cwd: workspace });
+		created = true;
+	}
+
+	const manifest: RunManifest = {
+		version: 2,
+		runId,
+		createdAt: new Date().toISOString(),
+		workspace,
+		task: options.task ?? null,
+		agent,
+		childAgent,
+		access: options.access ?? "full",
+		rex: { sessionId, created },
+		maxWorkerLaunches: options.maxWorkerLaunches ?? 2,
+		keepWorkerPanes: options.keepWorkerPanes ?? true,
+	};
+	fs.mkdirSync(path.join(runDir, "children"), { recursive: true });
+	writeJsonAtomic(runPaths(runDir).manifest, manifest);
+	appendEvent(runPaths(runDir).events, { at: manifest.createdAt, type: "run_created", runId, agent, childAgent, rexSessionId: sessionId });
+	return runDir;
+}
+
+type Log = (line: string) => void;
+
+/** The text Pirex sends the parent when a child's work ends. */
+export function deliveryText(task: string, agent: string, childId: string, result: Delivery): string {
+	const summary = task.replace(/\s+/g, " ").trim();
+	const lines = [`[Pirex] Child ${childId} (${agent}), task: ${summary.length > 200 ? `${summary.slice(0, 200)}…` : summary}`];
+	if (result.status === "worker_missing") {
+		lines.push(`Its worker went missing and was not relaunched again: ${result.reason}. Nothing more will come from it.`);
+		return lines.join("\n");
+	}
+	if (result.status === "done") lines.push("Finished.");
+	else lines.push(`Ended ${result.status}${result.reason ? ` (${result.reason})` : ""}.`);
+	if (result.interrupted) {
+		lines.push("Warning: its worker stopped mid-task and the agent continued afterwards; check the workspace for partial changes.");
+	}
+	lines.push(result.answer ? `Its final message:\n${result.answer}` : "It gave no final message.");
+	return lines.join("\n");
+}
+
+/** Supervises every child of the run and delivers each result to the parent conversation exactly once per process. */
+class ChildSupervisor {
+	#runDir: string;
+	#run: RunManifest;
+	#conversation: Conversation;
+	#log: Log;
+	#options: SupervisorOptions | undefined;
+	#active = new Set<string>();
+	#abort = new AbortController();
+	#timer: NodeJS.Timeout;
+
+	constructor(runDir: string, run: RunManifest, conversation: Conversation, log: Log, options?: SupervisorOptions) {
+		this.#runDir = runDir;
+		this.#run = run;
+		this.#conversation = conversation;
+		this.#log = log;
+		this.#options = options;
+		this.#timer = setInterval(() => this.scan(), options?.pollMs ?? 300);
+		this.scan();
+	}
+
+	/** Start supervising children that are not yet delivered. Returns how many children still await delivery. */
+	scan(): number {
+		let outstanding = 0;
+		for (const state of listChildren(this.#runDir)) {
+			if (state.delivered) continue;
+			outstanding++;
+			const id = state.child.childId;
+			if (this.#active.has(id)) continue;
+			this.#active.add(id);
+			void this.#supervise(id, state.child.task, state.child.agent);
+		}
+		return outstanding;
+	}
+
+	async #supervise(childId: string, task: string, agent: string): Promise<void> {
+		try {
+			const result = await superviseChild({
+				run: this.#run,
+				runDir: this.#runDir,
+				childId,
+				signal: this.#abort.signal,
+				log: this.#log,
+				options: this.#options,
+			});
+			if (this.#abort.signal.aborted) return;
+			this.#conversation.send(deliveryText(task, agent, childId, result), "pirex");
+			const at = new Date().toISOString();
+			writeJsonAtomic(childPaths(this.#runDir, childId).delivered, { at, status: result.status });
+			appendEvent(runPaths(this.#runDir).events, { at, type: "result_delivered", childId, status: result.status });
+			this.#log(`child ${childId}: ${result.status}; result sent to the parent`);
+		} catch (error) {
+			if (this.#abort.signal.aborted) return;
+			this.#log(`child ${childId}: supervision failed: ${errorMessage(error)}; retrying`);
+			await sleep(2000);
+		} finally {
+			this.#active.delete(childId);
+		}
+	}
+
+	stop(): void {
+		clearInterval(this.#timer);
+		this.#abort.abort();
+	}
+}
+
+/** The parent conversation, open under the run's lock, with its children supervised. */
+type OpenParent = {
+	run: RunManifest;
+	conversation: Conversation;
+	supervisor: ChildSupervisor;
+	/** The transcript as it was before this process opened the conversation. */
+	replay: ReturnType<typeof readTranscript>;
+	/** Whether this process reopened an earlier session. */
+	resumed: boolean;
+	lastOutcome: () => TurnOutcome | undefined;
+	close: () => Promise<void>;
+};
+
+async function openParent(runDir: string, { log, supervisorOptions }: { log: Log; supervisorOptions?: SupervisorOptions | undefined }): Promise<OpenParent> {
+	const paths = runPaths(runDir);
+	const run = requireRecord(Records.run, paths.manifest);
+	const lock: StoreLock = acquireStoreLock(paths.lock, { role: "parent", info: { runId: run.runId } });
+	const replay = readTranscript(paths.transcript);
+	const earlier = readRecord(Records.session, paths.session);
+	const options = {
+		cwd: run.workspace,
+		instructions: parentInstructions(run),
+		access: run.access,
+		mcpServers: [parentMcpServer(runDir)],
+		log: (line: string) => fs.appendFileSync(path.join(runDir, "parent.log"), `[${new Date().toISOString()}] ${line}\n`),
+	};
+	let session: AgentSession;
+	let resumed = false;
+	try {
+		if (earlier) {
+			try {
+				session = await startAgent(run.agent, { ...options, resume: earlier.sessionId });
+				resumed = true;
+			} catch (error) {
+				log(`could not reopen the parent's session ${earlier.sessionId}: ${errorMessage(error)}; starting a new one`);
+				session = await startAgent(run.agent, options);
+			}
+		} else session = await startAgent(run.agent, options);
+	} catch (error) {
+		lock.release();
+		throw new Error(`${run.agent} did not start: ${errorMessage(error)}`);
+	}
+	const now = new Date().toISOString();
+	const record: SessionRecord = {
+		agent: run.agent,
+		sessionId: session.sessionId,
+		model: session.model ?? null,
+		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
+		updatedAt: now,
+	};
+	writeJsonAtomic(paths.session, record);
+	appendEvent(paths.events, { at: now, type: "parent_opened", pid: process.pid, agent: run.agent, sessionId: session.sessionId, resumed });
+	let last: TurnOutcome | undefined;
+	session.on((event) => {
+		if (event.type === "idle") last = event.outcome;
+	});
+	const conversation = new Conversation(session, paths.transcript);
+	const supervisor = new ChildSupervisor(runDir, run, conversation, log, supervisorOptions);
+
+	let closed = false;
+	const close = async (): Promise<void> => {
+		if (closed) return;
+		closed = true;
+		supervisor.stop();
+		await conversation.close().catch(() => {});
+		lock.release();
+	};
+	return { run, conversation, supervisor, replay, resumed, lastOutcome: () => last, close };
+}
+
+/** Resolve once the parent is idle and every child's result has been delivered. */
+async function quiescent(parent: OpenParent): Promise<void> {
+	let calm = 0;
+	for (;;) {
+		const quiet = !parent.conversation.busy && parent.supervisor.scan() === 0;
+		// Twice in a row: a delegation made at the very end of a turn is on disk by the next look.
+		calm = quiet ? calm + 1 : 0;
+		if (calm >= 2) return;
+		await sleep(250);
+	}
+}
+
+function writeParentResult(runDir: string, run: RunManifest, outcome: TurnOutcome | undefined): ParentResult {
+	const status = !outcome || outcome.status === "completed" ? "done" : outcome.status;
+	const result: ParentResult = {
+		runId: run.runId,
+		finishedAt: new Date().toISOString(),
+		status,
+		answer: outcome?.text ?? "",
+		reason: status === "done" ? null : (outcome?.error ?? outcome?.status ?? null),
+	};
+	writeJsonAtomic(runPaths(runDir).result, result);
+	appendEvent(runPaths(runDir).events, { at: result.finishedAt, type: "parent_settled", status: result.status });
+	return result;
+}
+
+const restartPrompt = (task: string): string =>
+	"[Pirex] Pirex was restarted while you were working on this run. Children you delegated keep working and their " +
+	`results will still arrive. Check where things stand and carry on with the user's request:\n\n${task}`;
+
+/** What the parent should be sent when its conversation is (re)opened, if anything. */
+function openingMessage(parent: OpenParent): { text: string; kind: "task" | "pirex" } | undefined {
+	const task = parent.run.task;
+	if (!task) return undefined;
+	if (!parent.replay.some((entry) => entry.kind === "task")) return { text: task, kind: "task" };
+	if (endsBusy(parent.replay)) return { text: restartPrompt(task), kind: "pirex" };
+	return undefined;
+}
+
+/**
+ * Drive the run to its answer without a UI (`pirex run`, `pirex resume`): send the task (or, on a reopened run, carry
+ * on from where it was cut off), deliver children's results as they come, and record the parent's last message once
+ * the parent is idle and every child has been delivered. `continueRun` asks a run that ended failed to carry on.
+ */
+export async function driveParent(
+	runDir: string,
+	{ continueRun = false, log = (line) => console.error(`pirex: ${line}`), supervisorOptions }: { continueRun?: boolean; log?: Log; supervisorOptions?: SupervisorOptions } = {},
+): Promise<ParentResult> {
+	const paths = runPaths(runDir);
+	const run = requireRecord(Records.run, paths.manifest);
+	if (!run.task) throw new Error(`Run ${run.runId} has no task yet; open it with: pirex attach ${runDir}`);
+	const recorded = readRecord(Records.parentResult, paths.result);
+	const undelivered = listChildren(runDir).some((state) => !state.delivered);
+	if (recorded && !undelivered && !endsBusy(readTranscript(paths.transcript)) && !(continueRun && recorded.status !== "done")) {
+		return recorded;
+	}
+	const parent = await openParent(runDir, { log, supervisorOptions });
+	const shutdown = (signal: NodeJS.Signals): void => {
+		log(`${signal}: stopping; children keep working. Carry on with: pirex resume ${runDir}`);
+		void parent.close().then(() => process.exit(130));
+	};
+	const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((signal) => {
+		const handler = (): void => shutdown(signal);
+		process.once(signal, handler);
+		return [signal, handler] as const;
+	});
+	parent.conversation.on((event) => {
+		if (event.type !== "entry") return;
+		const { entry } = event;
+		if (entry.kind === "tool") log(`parent ⚙ ${entry.name ?? "tool"} ${(entry.text ?? "").slice(0, 160)}`);
+		else if (entry.kind === "notice") log(`parent ! ${entry.text ?? ""}`);
+	});
+	try {
+		const opening = openingMessage(parent);
+		if (opening) parent.conversation.send(opening.text, opening.kind);
+		else if (continueRun && recorded && recorded.status !== "done") parent.conversation.send("[Pirex] Continue the user's request.", "pirex");
+		await quiescent(parent);
+		return writeParentResult(runDir, parent.run, parent.lastOutcome() ?? lastOutcomeFromTranscript(runDir));
+	} finally {
+		for (const [signal, handler] of handlers) process.removeListener(signal, handler);
+		await parent.close();
+	}
+}
+
+/** The outcome the transcript shows for the latest work, when this process saw none itself. */
+function lastOutcomeFromTranscript(runDir: string): TurnOutcome | undefined {
+	const entries = readTranscript(runPaths(runDir).transcript);
+	let text = "";
+	let status: TurnOutcome["status"] | undefined;
+	let error: string | undefined;
+	for (const entry of entries) {
+		if (entry.kind === "message") text = entry.text ?? "";
+		if (entry.kind === "idle") {
+			status = entry.status === "failed" || entry.status === "interrupted" ? entry.status : "completed";
+			error = entry.text;
+		}
+	}
+	return status ? { status, text, ...(error ? { error } : {}) } : undefined;
+}
+
+/**
+ * The parent conversation in this terminal (plain `pirex`, `pirex attach <run>`). The first message, `task` or the
+ * first line typed, becomes the run's task; later lines are further turns, or steer the parent while it works.
+ * Children open in their own panes and their results arrive here as messages. `result.json` is rewritten each time
+ * the parent is idle with every child delivered. Leaving stops the parent; children keep working, and `pirex attach`
+ * delivers what they finished meanwhile.
+ */
+export async function interactiveParent(
+	runDir: string,
+	{ task, supervisorOptions }: { task?: string | undefined; supervisorOptions?: SupervisorOptions } = {},
+): Promise<number> {
+	const paths = runPaths(runDir);
+	let ui: ChatUI | undefined;
+	const early: string[] = [];
+	const log: Log = (line) => (ui ? ui.note(line) : early.push(line));
+	const parent = await openParent(runDir, { log, supervisorOptions });
+	const { run, conversation } = parent;
+	let watching = true;
+	try {
+		const record = (text: string): void => {
+			const manifest = requireRecord(Records.run, paths.manifest);
+			manifest.task = text;
+			writeJsonAtomic(paths.manifest, manifest);
+			run.task = text;
+			conversation.send(text, "task");
+		};
+		ui = await ChatUI.open({
+			header: [
+				[span("Pirex", "cyan", { bold: true }), span(`  run ${run.runId}`, "faint")],
+				[
+					span("agent     ", "dim"),
+					span(run.agent, "text", { bold: true }),
+					span(conversation.session.model && !run.agent.includes(":") ? `  ${conversation.session.model}` : "", "dim"),
+					span(`   children: ${run.childAgent ?? run.agent}   access: ${run.access}`, "dim"),
+				],
+				[span("workspace ", "dim"), span(run.workspace)],
+				[span("rex       ", "dim"), span(run.rex.sessionId), span("  (each delegated child opens its own tab here)", "faint")],
+			],
+			conversation,
+			replay: parent.replay,
+			intro: run.task ? undefined : "Describe the work. Pirex delegates parts of it to child agents in their own panes. /help for commands.",
+			intercept: (text) => {
+				if (run.task) return false;
+				record(text);
+				return true;
+			},
+			status: () => [`run ${run.runId}: ${runDir}`, ...listChildren(runDir).map((state) => `child ${state.child.childId}: ${state.result?.status ?? "working"}${state.delivered ? ", delivered" : ""}`)],
+		});
+		for (const line of early) ui.note(line);
+		if (task && !run.task) record(task);
+		else {
+			const opening = openingMessage(parent);
+			if (opening) conversation.send(opening.text, opening.kind);
+		}
+		void (async () => {
+			while (watching) {
+				await quiescent(parent);
+				if (!watching) return;
+				if (run.task) writeParentResult(runDir, run, parent.lastOutcome());
+				await conversation.nextIdle();
+			}
+		})();
+		await ui.run();
+		watching = false;
+		console.log(`Left the parent conversation; children keep working in their panes. Reopen: pirex attach ${runDir}`);
+		return 0;
+	} finally {
+		watching = false;
+		ui?.close();
+		await parent.close();
+	}
+}
+
+/** Resolve a `<run>` argument: a run directory, or a run ID under the state directory. */
+export function resolveRunDir(target: string, { stateDir, workspace }: { stateDir?: string | undefined; workspace?: string | undefined } = {}): string {
+	if (fs.existsSync(path.join(target, "run.json"))) return path.resolve(target);
+	const base = path.resolve(stateDir ?? defaultStateDir(path.resolve(workspace ?? process.cwd())));
+	const candidate = path.join(base, "runs", target);
+	if (fs.existsSync(path.join(candidate, "run.json"))) return candidate;
+	throw new Error(`No run "${target}" (looked for ${target}/run.json and ${candidate}/run.json)`);
+}

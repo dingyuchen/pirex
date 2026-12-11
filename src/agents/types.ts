@@ -1,0 +1,155 @@
+// What Pirex needs from a coding agent, whatever runs it: Codex's app-server, the Claude Agent SDK, or any agent that
+// speaks the Agent Client Protocol. Each runtime keeps its own conversation history and its own credentials (the CLI
+// logins you already have), so Pirex holds no model keys and runs no model loop of its own.
+//
+// A session is one conversation. `send` starts work when the agent is idle and steers the running work when it is
+// busy. A session is *busy* from the first `send` until the agent has nothing left to do, steers and queued input
+// included; the `idle` event that ends a busy period carries its outcome: how the last turn ended and the agent's last
+// message. That outcome is what a delegated task returns to its parent.
+
+/**
+ * How much an agent may do without asking.
+ * - `full` (default): everything, without asking (Codex: no approvals and a full-access sandbox; Claude:
+ *   bypassPermissions; ACP: every permission request allowed).
+ * - `supervised`: whatever the agent's own policy would ask about is put to the person in the pane (Codex:
+ *   on-request approvals in a workspace-write sandbox; Claude: default permission mode).
+ */
+export const ACCESS_MODES = ["full", "supervised"] as const;
+export type Access = (typeof ACCESS_MODES)[number];
+
+/** A stdio MCP server that Pirex hands to an agent (the parent's `delegate` tool lives in one). */
+export type McpServerSpec = {
+	readonly name: string;
+	readonly command: string;
+	readonly args: readonly string[];
+	readonly env: Readonly<Record<string, string>>;
+};
+
+/** How a busy period ended. */
+export type TurnOutcome = {
+	readonly status: "completed" | "interrupted" | "failed";
+	/** The agent's last message ("" when it gave none). */
+	readonly text: string;
+	readonly error?: string | undefined;
+};
+
+/** A question the agent puts to the person: allow this command, edit, or tool call? */
+export type ApprovalRequest = {
+	readonly title: string;
+	readonly detail?: string | undefined;
+	/** Answer once; later answers are ignored. */
+	respond(allow: boolean): void;
+};
+
+/** What a session reports while it works. Tool IDs are the runtime's own and only need to be unique per session. */
+export type AgentEvent =
+	| { readonly type: "busy" }
+	| { readonly type: "message"; readonly text: string }
+	| { readonly type: "reasoning"; readonly text: string }
+	| { readonly type: "tool"; readonly id: string; readonly name: string; readonly detail: string }
+	| { readonly type: "tool-output"; readonly id: string; readonly text: string }
+	| { readonly type: "tool-done"; readonly id: string; readonly ok: boolean; readonly detail?: string | undefined }
+	| { readonly type: "approval"; readonly request: ApprovalRequest }
+	| { readonly type: "notice"; readonly level: "info" | "warn" | "error"; readonly text: string }
+	| { readonly type: "idle"; readonly outcome: TurnOutcome };
+
+export type AgentListener = (event: AgentEvent) => void;
+
+/** One live conversation with an agent. */
+export interface AgentSession {
+	/** The agent reference as Pirex writes it (`codex`, `claude:claude-opus-5-5`, `gemini`, ...). */
+	readonly agent: string;
+	/** The runtime's own ID for this conversation: what `resume` needs to reopen it. */
+	readonly sessionId: string;
+	/** The model the runtime reports, when it reports one. */
+	readonly model: string | undefined;
+	readonly busy: boolean;
+	/**
+	 * `native`: input sent while busy joins the running turn (Codex `turn/steer`, Claude mid-turn input).
+	 * `queued`: it runs as the next turn of the same busy period (ACP has no steering).
+	 */
+	readonly steering: "native" | "queued";
+	/** Start work, or steer the work in progress. */
+	send(text: string): void;
+	/** Stop the work in progress; queued input is dropped. Resolves once the runtime has been told. */
+	interrupt(): Promise<void>;
+	/** End the session and its process. */
+	close(): Promise<void>;
+	on(listener: AgentListener): () => void;
+}
+
+/** What every runtime is started with. */
+export type StartOptions = {
+	readonly cwd: string;
+	readonly model?: string | undefined;
+	/** Extra instructions for this agent's role (Pirex's parent or worker instructions). */
+	readonly instructions?: string | undefined;
+	readonly mcpServers?: readonly McpServerSpec[];
+	readonly access: Access;
+	/** Reopen this conversation (a `sessionId` of an earlier session) instead of starting a new one. */
+	readonly resume?: string | undefined;
+	/** Diagnostics that are not part of the conversation (stderr of the runtime, protocol oddities). */
+	readonly log?: ((line: string) => void) | undefined;
+};
+
+/**
+ * Listener bookkeeping and the busy/idle state machine shared by the runtimes. A runtime calls `begin()` when work
+ * starts, `message()` for each assistant message, and `finish()` when nothing is left to do.
+ */
+export abstract class SessionBase implements AgentSession {
+	abstract readonly agent: string;
+	abstract readonly sessionId: string;
+	abstract readonly model: string | undefined;
+	abstract readonly steering: "native" | "queued";
+	#listeners = new Set<AgentListener>();
+	#busy = false;
+	#lastText = "";
+	protected closed = false;
+
+	get busy(): boolean {
+		return this.#busy;
+	}
+
+	abstract send(text: string): void;
+	abstract interrupt(): Promise<void>;
+	abstract close(): Promise<void>;
+
+	on(listener: AgentListener): () => void {
+		this.#listeners.add(listener);
+		return () => this.#listeners.delete(listener);
+	}
+
+	protected emit(event: AgentEvent): void {
+		for (const listener of [...this.#listeners]) {
+			try {
+				listener(event);
+			} catch {}
+		}
+	}
+
+	protected begin(): void {
+		if (this.#busy) return;
+		this.#busy = true;
+		this.#lastText = "";
+		this.emit({ type: "busy" });
+	}
+
+	protected message(text: string): void {
+		const trimmed = text.trim();
+		if (!trimmed) return;
+		this.#lastText = trimmed;
+		this.emit({ type: "message", text: trimmed });
+	}
+
+	protected finish(status: TurnOutcome["status"], error?: string): void {
+		if (!this.#busy) return;
+		this.#busy = false;
+		this.emit({ type: "idle", outcome: { status, text: this.#lastText, ...(error === undefined ? {} : { error }) } });
+	}
+}
+
+/** A short, single-line rendering of `value` for tool headers. */
+export function oneLine(value: unknown, max = 240): string {
+	const text = (typeof value === "string" ? value : JSON.stringify(value) ?? "").replace(/\s+/g, " ").trim();
+	return text.length > max ? `${text.slice(0, max)}…` : text;
+}

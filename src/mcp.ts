@@ -1,0 +1,116 @@
+// `pirex mcp --run-dir DIR`: the MCP server (stdio) that gives a run's parent agent its Pirex tools. Every runtime
+// starts it the same way, as one of the agent's MCP servers: Codex from thread/start's config, Claude Code from the
+// SDK's `mcpServers`, an ACP agent from session/new's `mcpServers`.
+//
+// `delegate` returns at once. The child works in its own Rex pane; when it finishes, Pirex sends its result to the
+// parent conversation as a message. So a delegation never holds a tool call open, and the agent can delegate several
+// tasks, keep talking, or end its turn while children work.
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { listAgents } from "./agents/registry.js";
+import { cancelChildren, createChild, describeChild, listChildren } from "./children.js";
+import { Records } from "./domain.js";
+import { appendEvent, errorMessage, requireRecord } from "./fsutil.js";
+import { runPaths } from "./layout.js";
+
+export const MCP_SERVER_NAME = "pirex";
+
+const text = (value: string, isError = false) => ({ content: [{ type: "text" as const, text: value }], isError });
+
+export async function serveMcp(runDir: string): Promise<number> {
+	const run = requireRecord(Records.run, runPaths(runDir).manifest);
+	const agents = listAgents()
+		.filter((agent) => agent.available)
+		.map((agent) => agent.name);
+	const server = new Server({ name: "pirex", version: "0.2.0" }, { capabilities: { tools: {} } });
+
+	server.setRequestHandler(ListToolsRequestSchema, async () => ({
+		tools: [
+			{
+				name: "delegate",
+				description:
+					"Start a coding agent on a self-contained task, in its own terminal pane in the shared workspace, where a person can " +
+					"watch and steer it. Returns at once with the child's ID; the child's result arrives later as a message from Pirex. " +
+					"Delegate independent tasks together so they run in parallel; don't delegate conflicting edits at the same time.",
+				inputSchema: {
+					type: "object",
+					properties: {
+						task: { type: "string", description: "Complete, self-contained instruction for the child agent" },
+						agent: {
+							type: "string",
+							description:
+								`Optional agent for this task, NAME or NAME:MODEL (available: ${agents.join(", ")}). ` +
+								`Default: ${run.childAgent ?? run.agent}.`,
+						},
+					},
+					required: ["task"],
+				},
+			},
+			{
+				name: "children",
+				description: "List this run's delegated children and whether each is still working.",
+				inputSchema: { type: "object", properties: {} },
+			},
+			{
+				name: "cancel_child",
+				description: "Stop a delegated child that is still working. Its result (cancelled) arrives as a message.",
+				inputSchema: {
+					type: "object",
+					properties: { child_id: { type: "string", description: "The child's ID, e.g. c-1a2b3c4d5e" } },
+					required: ["child_id"],
+				},
+			},
+		],
+	}));
+
+	server.setRequestHandler(CallToolRequestSchema, async (request) => {
+		const args = request.params.arguments ?? {};
+		switch (request.params.name) {
+			case "delegate": {
+				// Agents used to Agent-style tools sometimes say `prompt`; take it as the task.
+				const given = [args["task"], args["prompt"]].find((value) => typeof value === "string" && value.trim());
+				const task = typeof given === "string" ? given.trim() : "";
+				const agent = typeof args["agent"] === "string" ? args["agent"] : undefined;
+				if (!task) {
+					const keys = Object.keys(args).join(", ") || "none";
+					return text(`delegate needs \`task\`: the complete, self-contained instruction for the child (got: ${keys}). Nothing was started.`, true);
+				}
+				try {
+					const child = createChild(runDir, run, { task, agent });
+					return text(
+						`Delegated to ${child.childId} (${child.agent}). It opens in its own pane and works there; its result will ` +
+							"arrive as a message from Pirex when it finishes. Don't wait or poll for it: carry on, or end your turn.",
+					);
+				} catch (error) {
+					appendEvent(runPaths(runDir).events, {
+						at: new Date().toISOString(),
+						type: "delegation_refused",
+						agent: agent ?? null,
+						reason: errorMessage(error),
+					});
+					return text(`Delegation refused: ${errorMessage(error)}. Nothing was started.`, true);
+				}
+			}
+			case "children": {
+				const states = listChildren(runDir);
+				return text(states.length ? states.map(describeChild).join("\n") : "No children yet.");
+			}
+			case "cancel_child": {
+				const id = typeof args["child_id"] === "string" ? args["child_id"].trim() : "";
+				const asked = cancelChildren(runDir, id, "parent");
+				return text(asked.length ? `Asked ${id} to stop.` : `${id} is not a working child of this run.`, !asked.length);
+			}
+			default:
+				return text(`unknown tool ${request.params.name}`, true);
+		}
+	});
+
+	const transport = new StdioServerTransport();
+	await server.connect(transport);
+	await new Promise<void>((resolve) => {
+		transport.onclose = () => resolve();
+		process.stdin.once("end", () => resolve());
+	});
+	return 0;
+}

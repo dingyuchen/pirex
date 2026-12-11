@@ -2,24 +2,38 @@
   "name": "pirex",
   "version": "0.1.0",
   "private": true,
-  "description": "Coordinate coding work through independently persisted Pi Durable agents hosted in Rex.",
+  "description": "A coding agent that delegates to Codex, Claude, and ACP agents, each in its own interactive Rex pane.",
   "type": "module",
   "bin": {
-    "pirex": "bin/pirex.mjs"
+    "pirex": "dist/bin/pirex.js"
   },
   "scripts": {
-    "test": "node --test --test-concurrency=1 test/*.test.mjs",
-    "acceptance": "node test/acceptance.mjs"
+    "build": "rm -rf dist && tsc -p tsconfig.json && chmod +x dist/bin/pirex.js dist/test/fixtures/*.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "clean": "rm -rf dist",
+    "prepare": "npm run build",
+    "prestart": "npm run build",
+    "start": "node --experimental-ffi --no-warnings=ExperimentalWarning dist/bin/pirex.js",
+    "pretest": "npm run build",
+    "test": "node --experimental-ffi --no-warnings=ExperimentalWarning --test --test-concurrency=1 dist/test/*.test.js",
+    "preacceptance": "npm run build",
+    "acceptance": "node --experimental-ffi --no-warnings=ExperimentalWarning dist/test/acceptance.js"
   },
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=26.4.0"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@earendil-works/chord": "1.9.1",
-    "@earendil-works/pi-ai": "1.9.1",
-    "@earendil-works/pi-durable": "1.9.1"
+    "@agentclientprotocol/sdk": "2.14.0",
+    "@anthropic-ai/claude-agent-sdk": "0.3.341",
+    "@earendil-works/pi-schema": "1.9.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@opentui/core": "0.9.17"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "7.0.2"
   }
 }

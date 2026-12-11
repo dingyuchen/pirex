@@ -5,12 +5,14 @@
 //   crashAfterPlacement   parent: SIGKILL itself right after Rex accepts a worker placement, before recording it
 //   holdWorkerUntil       worker: wait, before taking the store lock, until this file exists
 //   workerEnv             worker: extra environment variables, set before models load
+import { parseRecord, Records, type TestHooks } from "./domain.js";
+
 export const HOOKS_ENV = "PIREX_TEST_HOOKS";
 
-export function testHooks() {
+export function testHooks(): TestHooks {
 	const raw = process.env[HOOKS_ENV];
 	if (!raw) return {};
-	const hooks = JSON.parse(raw);
+	const hooks: unknown = JSON.parse(raw);
 	if (hooks === null || typeof hooks !== "object") throw new Error(`${HOOKS_ENV} must be a JSON object`);
-	return hooks;
+	return parseRecord(Records.testHooks, hooks, HOOKS_ENV);
 }

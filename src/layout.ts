@@ -1,0 +1,88 @@
+// On-disk layout of a run. Everything machine-readable lives here, never in terminal scrollback.
+//
+// <state>/runs/<runId>/
+//   run.json                 run manifest: workspace, Rex session, parent and child agents, access, task
+//   session.json             the parent agent's own conversation (runtime session ID), for resume and attach
+//   transcript.jsonl         the parent conversation as Pirex saw it
+//   parent.lock              held by the process driving the parent (plus parent.owner.json)
+//   result.json              the parent's answer once its work, every delegation included, has ended
+//   events.jsonl             append-only log of delegations, launches, deliveries, and recoveries
+//   children/<childId>/
+//     child.json             spawn record: agent, task, launches
+//     session.json           the child agent's own conversation, reopened by a relaunched worker or `attach`
+//     transcript.jsonl       the child conversation as Pirex saw it
+//     started.json           present once a worker sent the delegated task to the agent
+//     worker.lock            held by the child's worker (plus worker.owner.json)
+//     result.json            the child's recorded result, written atomically by its worker
+//     delivered.json         present once the parent was told the result
+//     cancel.json            present when cancellation was requested
+//     worker.log             the worker's diagnostic log (its Rex pane shows the live conversation)
+//     launch-<n>.exit.json   how launch n's worker process ended, written by its pane wrapper; the pane itself goes on
+//                            as a shell, so the pane's process state says nothing about the worker
+// The records' types are in domain.ts.
+import { randomBytes } from "node:crypto";
+import path from "node:path";
+
+export type RunPaths = {
+	readonly runDir: string;
+	readonly manifest: string;
+	readonly session: string;
+	readonly transcript: string;
+	/** Lock base: the lock is `<lock>.lock`. */
+	readonly lock: string;
+	readonly result: string;
+	readonly events: string;
+	readonly children: string;
+};
+
+export type ChildPaths = {
+	readonly dir: string;
+	readonly manifest: string;
+	readonly session: string;
+	readonly transcript: string;
+	readonly started: string;
+	/** Lock base: the lock is `<lock>.lock`. */
+	readonly lock: string;
+	readonly result: string;
+	readonly delivered: string;
+	readonly cancel: string;
+	readonly log: string;
+	readonly launchExit: (n: number) => string;
+};
+
+export const runPaths = (runDir: string): RunPaths => ({
+	runDir,
+	manifest: path.join(runDir, "run.json"),
+	session: path.join(runDir, "session.json"),
+	transcript: path.join(runDir, "transcript.jsonl"),
+	lock: path.join(runDir, "parent"),
+	result: path.join(runDir, "result.json"),
+	events: path.join(runDir, "events.jsonl"),
+	children: path.join(runDir, "children"),
+});
+
+export const childPaths = (runDir: string, childId: string): ChildPaths => {
+	const dir = path.join(runDir, "children", childId);
+	return {
+		dir,
+		manifest: path.join(dir, "child.json"),
+		session: path.join(dir, "session.json"),
+		transcript: path.join(dir, "transcript.jsonl"),
+		started: path.join(dir, "started.json"),
+		lock: path.join(dir, "worker"),
+		result: path.join(dir, "result.json"),
+		delivered: path.join(dir, "delivered.json"),
+		cancel: path.join(dir, "cancel.json"),
+		log: path.join(dir, "worker.log"),
+		launchExit: (n) => path.join(dir, `launch-${n}.exit.json`),
+	};
+};
+
+export const defaultStateDir = (workspace: string): string => path.join(workspace, ".pirex");
+
+export function newRunId(): string {
+	const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+	return `r${stamp}-${randomBytes(2).toString("hex")}`;
+}
+
+export const newChildId = (): string => `c-${randomBytes(5).toString("hex")}`;

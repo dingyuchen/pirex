@@ -1,0 +1,83 @@
+// A run's delegated children, as files: creating one, listing them, and asking one to stop. The `delegate` tool
+// (mcp.ts) creates a child; the parent's supervisor (parent.ts) notices it, launches its worker, and delivers its
+// result. Nothing here needs the parent process, so the tool can run in the MCP server the agent starts.
+import fs from "node:fs";
+import { resolveAgentRef } from "./agents/registry.js";
+import { type CancelRequest, type ChildManifest, type ChildResult, Records, type RunManifest } from "./domain.js";
+import { appendEvent, createJsonExclusive, readRecord, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
+import { childPaths, newChildId, runPaths } from "./layout.js";
+
+/** Record a new child of `run` for `task`, on `agent` (default: the run's child agent, else the parent's). */
+export function createChild(runDir: string, run: RunManifest, { task, agent }: { task: string; agent?: string | undefined }): ChildManifest {
+	const ref = resolveAgentRef(agent?.trim() || run.childAgent || run.agent);
+	for (;;) {
+		const childId = newChildId();
+		const child: ChildManifest = {
+			childId,
+			runId: run.runId,
+			workspace: run.workspace,
+			agent: ref,
+			task,
+			createdAt: new Date().toISOString(),
+			launches: [],
+		};
+		if (createJsonExclusive(childPaths(runDir, childId).manifest, child)) {
+			appendEvent(runPaths(runDir).events, { at: child.createdAt, type: "child_created", childId, agent: ref });
+			return child;
+		}
+	}
+}
+
+export type ChildState = {
+	readonly child: ChildManifest;
+	readonly result: ChildResult | undefined;
+	readonly delivered: boolean;
+	readonly cancelRequested: boolean;
+};
+
+/** Every child of the run, oldest first. */
+export function listChildren(runDir: string): ChildState[] {
+	const dir = runPaths(runDir).children;
+	const ids = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+	const states: ChildState[] = [];
+	for (const id of ids) {
+		const paths = childPaths(runDir, id);
+		const child = readRecordLenient(Records.child, paths.manifest);
+		if (!child) continue;
+		states.push({
+			child,
+			result: readRecordLenient(Records.childResult, paths.result),
+			delivered: fs.existsSync(paths.delivered),
+			cancelRequested: fs.existsSync(paths.cancel),
+		});
+	}
+	return states.sort((a, b) => a.child.createdAt.localeCompare(b.child.createdAt));
+}
+
+/** Ask one child, or every child that has no result yet, to stop. Returns the children asked. */
+export function cancelChildren(runDir: string, childId?: string, by: CancelRequest["by"] = process.pid): string[] {
+	const ids = childId ? [childId] : listChildren(runDir).map((state) => state.child.childId);
+	const requested: string[] = [];
+	for (const id of ids) {
+		const paths = childPaths(runDir, id);
+		if (!fs.existsSync(paths.manifest) || readRecord(Records.childResult, paths.result)) continue;
+		const request: CancelRequest = { requestedAt: new Date().toISOString(), by, pid: process.pid };
+		writeJsonAtomic(paths.cancel, request);
+		appendEvent(runPaths(runDir).events, {
+			at: request.requestedAt,
+			type: "cancel_requested",
+			childId: id,
+			...(by === "operator" || by === "parent" ? { by } : {}),
+		});
+		requested.push(id);
+	}
+	return requested;
+}
+
+/** One line about a child, for the agent and for people. */
+export function describeChild({ child, result, delivered, cancelRequested }: ChildState): string {
+	const task = child.task.replace(/\s+/g, " ").trim();
+	const head = `${child.childId} [${child.agent}] ${task.length > 120 ? `${task.slice(0, 120)}…` : task}`;
+	if (result) return `${head} — ${result.status}${delivered ? "" : " (result not yet delivered)"}`;
+	return `${head} — ${cancelRequested ? "cancelling" : "working"}`;
+}

@@ -1,10 +1,21 @@
-#!/usr/bin/env node
-import { cli } from "../src/cli.mjs";
+#!/usr/bin/env -S node --experimental-ffi --no-warnings=ExperimentalWarning
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { cli } from "../src/cli.js";
+import { NODE_FLAGS } from "../src/pane.js";
+
+// OpenTUI's native renderer needs Node's FFI. Started without the flag (`node dist/bin/pirex.js`), run again with it.
+if (!process.execArgv.includes("--experimental-ffi")) {
+	const child = spawnSync(process.execPath, [...NODE_FLAGS, ...process.execArgv, fileURLToPath(import.meta.url), ...process.argv.slice(2)], {
+		stdio: "inherit",
+	});
+	process.exit(child.status ?? (child.signal ? 128 : 1));
+}
 
 /** Resolve once everything written to `stream` has reached the OS (or the stream can take no more). */
-function drained(stream) {
+function drained(stream: NodeJS.WriteStream): Promise<void> {
 	return new Promise((resolve) => {
-		const check = () => {
+		const check = (): void => {
 			if (stream.writableLength === 0 || stream.destroyed || stream.writableEnded) {
 				stream.off("drain", check);
 				stream.off("error", check);

@@ -1,0 +1,163 @@
+// Rex adapter. Every call names its session explicitly (`-s`), and new panes never take focus (`--focus=false`), so
+// Pirex never acts on whatever session or pane the user happens to be looking at. Rex's JSON output is checked against
+// the fields Pirex reads before it is used.
+import { execFile } from "node:child_process";
+import { arr, compile, int, nullable, obj, opt, type Schema, type Static, str } from "@earendil-works/pi-schema";
+import { type JsonObject, JsonObjectSchema, parseRecord, recordKind } from "./domain.js";
+
+const REX_BIN = (): string => process.env["PIREX_REX_BIN"] || "rex";
+
+export class RexError extends Error {
+	readonly args: readonly string[] | undefined;
+	readonly stderr: string | undefined;
+	readonly code: string | number | null | undefined;
+
+	constructor(
+		message: string,
+		{ args, stderr, code }: { args?: readonly string[]; stderr?: string; code?: string | number | null } = {},
+	) {
+		super(message);
+		this.name = "RexError";
+		this.args = args;
+		this.stderr = stderr;
+		this.code = code;
+	}
+}
+
+function rex(args: readonly string[], { timeoutMs = 20_000 }: { timeoutMs?: number } = {}): Promise<string> {
+	return new Promise((resolve, reject) => {
+		execFile(REX_BIN(), args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+			if (error) {
+				reject(
+					new RexError(`rex ${args[0] ?? ""} failed: ${(stderr || error.message).trim()}`, {
+						args,
+						stderr,
+						code: error.code ?? null,
+					}),
+				);
+			} else resolve(stdout);
+		});
+	});
+}
+
+const open = { open: true } as const;
+const json = async <T>(schema: Schema<T>, args: readonly string[]): Promise<T> => {
+	const value: unknown = JSON.parse(await rex(args));
+	return parseRecord(recordKind(`\`rex ${args[0] ?? ""}\` output`, schema), value, `rex ${args.join(" ")}`);
+};
+
+/** Who and where the calling process is in Rex (`rex whoami --json`). */
+export const whoami = (): Promise<JsonObject> => json(JsonObjectSchema, ["whoami", "--json"]);
+
+/** Create a session (does not ask any app to display it) and return its full ID. */
+export async function createSession(label: string, { cwd }: { cwd?: string } = {}): Promise<string> {
+	const args = ["new", label, "--window", "pirex", "--json"];
+	if (cwd) args.push("-c", cwd);
+	const created = await json(obj({ session_id: str() }, open), args);
+	return created.session_id;
+}
+
+const InspectedSession = obj(
+	{ session_id: opt(str()), session: opt(obj({ session_id: opt(str()) }, open)), id: opt(str()) },
+	open,
+);
+
+/** Resolve a user-supplied session target (full ID, label, or a block ID inside it) to a full session ID. */
+export async function resolveSession(target: string): Promise<string> {
+	const inspected = await json(InspectedSession, ["session", "inspect", target, "--json"]);
+	const id = inspected.session_id ?? inspected.session?.session_id ?? inspected.id;
+	if (typeof id !== "string") throw new RexError(`Cannot resolve Rex session "${target}"`);
+	return id;
+}
+
+/** Where `rex run` placed a command. */
+export type Placement = { readonly windowId: string; readonly blockId?: string };
+
+/**
+ * Run `argv` in a new tab of `sessionId` without taking focus. The pane is a real terminal: it runs through the user's
+ * login-shell environment (PATH, provider keys), starts in `cwd`, and takes keyboard input. `keepOpen` passes Rex's
+ * `--keep-open`, which leaves a dead, input-less pane behind; Pirex's worker panes don't use it, because their wrapper
+ * hands the pane to a live shell instead (see pane.ts). `env` values are saved with the terminal, so never pass
+ * secrets.
+ */
+export async function runInSession(
+	sessionId: string,
+	argv: readonly string[],
+	{
+		cwd,
+		label,
+		keepOpen = false,
+		env = {},
+	}: { cwd?: string; label?: string; keepOpen?: boolean; env?: Readonly<Record<string, string>> } = {},
+): Promise<Placement> {
+	const args = ["run", "-s", sessionId, "--focus=false", "--json"];
+	if (cwd) args.push("-c", cwd);
+	if (label) args.push("--label", label);
+	if (keepOpen) args.push("--keep-open");
+	for (const [name, value] of Object.entries(env)) args.push("--env", `${name}=${value}`);
+	args.push("--", ...argv);
+	const created = await json(obj({ window_id: str(), block_ids: opt(arr(str())) }, open), args);
+	const blockId = created.block_ids?.[0];
+	return blockId === undefined ? { windowId: created.window_id } : { windowId: created.window_id, blockId };
+}
+
+const ProcessSchema = obj({ last_exit: opt(nullable(obj({ exit_code: opt(nullable(int())) }, open))) }, open);
+const processInfo = compile(ProcessSchema);
+const processDetail = compile(JsonObjectSchema);
+
+/** What `rex block call … process` says about a block's process, as Rex reports it. */
+export type ProcessDetail = Static<typeof ProcessSchema> & JsonObject;
+
+/** Process state of a block. */
+export type BlockProcess =
+	| { readonly state: "running"; readonly detail: ProcessDetail }
+	| { readonly state: "exited"; readonly exitCode: number | null; readonly detail: JsonObject }
+	| { readonly state: "gone" }
+	| { readonly state: "unknown"; readonly error: string };
+
+/**
+ * Process state of a block: `running`, `exited` with its exit code, or `gone` when the block no longer exists.
+ * `unknown` when Rex itself cannot be reached (or answers with something else).
+ */
+export async function blockProcess(sessionId: string, blockId: string): Promise<BlockProcess> {
+	let out: unknown;
+	try {
+		out = JSON.parse(await rex(["block", "call", "-s", sessionId, "-b", blockId, "process"]));
+	} catch (error) {
+		const text = error instanceof RexError ? (error.stderr ?? error.message) : String(error);
+		if (/not found/i.test(text)) return { state: "gone" };
+		return { state: "unknown", error: error instanceof Error ? error.message : String(error) };
+	}
+	if (!processInfo.check(out) || !processDetail.check(out)) {
+		return { state: "unknown", error: `unexpected \`rex block call process\` output: ${JSON.stringify(out)}` };
+	}
+	const lastExit = out.last_exit;
+	if (lastExit) return { state: "exited", exitCode: lastExit.exit_code ?? null, detail: lastExit };
+	return { state: "running", detail: out };
+}
+
+const BlockSchema = obj({ block_id: str(), window_id: opt(str()), label: opt(str()) }, open);
+/** One block of a session, as `rex block ls` lists it. */
+export type Block = Static<typeof BlockSchema>;
+
+export const listBlocks = async (sessionId: string): Promise<Block[]> =>
+	(await json(obj({ blocks: opt(arr(BlockSchema)) }, open), ["block", "ls", "-s", sessionId, "--json"])).blocks ?? [];
+
+export const capture = (sessionId: string, blockId: string): Promise<string> =>
+	rex(["capture", "-s", sessionId, "-b", blockId, "--trim"]);
+
+/** Type `text` into a block exactly as given (no Enter). */
+export const send = (sessionId: string, blockId: string, text: string): Promise<string> =>
+	rex(["send", "-s", sessionId, "-b", blockId, text]);
+
+/** Press keys in a block, in Rex's key syntax (`enter`, `ctrl+c`, ...). */
+export const sendKey = (sessionId: string, blockId: string, ...keys: string[]): Promise<string> =>
+	rex(["send-key", "-s", sessionId, "-b", blockId, ...keys]);
+
+export const killSession = (sessionId: string): Promise<string> => rex(["kill", sessionId]);
+
+/** `blockProcess` of a launch's block; `unknown` while the launch has no block recorded. */
+export const launchProcess = (sessionId: string, blockId: string | undefined): Promise<BlockProcess> =>
+	blockId === undefined
+		? Promise.resolve({ state: "unknown", error: "the launch has no Rex block recorded" })
+		: blockProcess(sessionId, blockId);

@@ -1,0 +1,110 @@
+// Small filesystem helpers: atomic JSON writes and tolerant reads.
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { type LoggedEvent, parseRecord, type RecordKind, Records, type RunEvent } from "./domain.js";
+
+/** The `code` of a Node system error (`ENOENT`, `EEXIST`, ...), if `error` is one. */
+export function errorCode(error: unknown): string | undefined {
+	if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
+	return typeof error.code === "string" ? error.code : undefined;
+}
+
+/** The message of an error, or the value itself as text. */
+export const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** Write `value` as JSON to `file` atomically: a temp file in the same directory, fsync, then rename. */
+export function writeJsonAtomic(file: string, value: unknown): void {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+	const fd = fs.openSync(tmp, "w");
+	try {
+		fs.writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`);
+		fs.fsyncSync(fd);
+	} finally {
+		fs.closeSync(fd);
+	}
+	fs.renameSync(tmp, file);
+}
+
+/** Create `file` with `value` only if it does not exist. Returns true when this call created it. */
+export function createJsonExclusive(file: string, value: unknown): boolean {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+	fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
+	try {
+		fs.linkSync(tmp, file); // atomic create-if-absent
+		return true;
+	} catch (error) {
+		if (errorCode(error) === "EEXIST") return false;
+		throw error;
+	} finally {
+		fs.rmSync(tmp, { force: true });
+	}
+}
+
+/** Parsed JSON, or undefined when the file does not exist. Throws on malformed JSON. */
+export function readJson(file: string): unknown {
+	let text: string;
+	try {
+		text = fs.readFileSync(file, "utf8");
+	} catch (error) {
+		if (errorCode(error) === "ENOENT") return undefined;
+		throw error;
+	}
+	const value: unknown = JSON.parse(text);
+	return value;
+}
+
+/** The record of `kind` in `file`, or undefined when the file does not exist. Throws when it is not such a record. */
+export function readRecord<T>(kind: RecordKind<T>, file: string): T | undefined {
+	const value = readJson(file);
+	return value === undefined ? undefined : parseRecord(kind, value, file);
+}
+
+/** Like `readRecord`, for informational files: undefined also when the file holds something else. */
+export function readRecordLenient<T>(kind: RecordKind<T>, file: string): T | undefined {
+	try {
+		const value = readJson(file);
+		return kind.check(value) ? value : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The record of `kind` in `file`; throws when the file is missing or holds something else. */
+export function requireRecord<T>(kind: RecordKind<T>, file: string): T {
+	const value = readRecord(kind, file);
+	if (value === undefined) throw new Error(`No ${kind.name} at ${file}`);
+	return value;
+}
+
+/** Append one JSON line (machine-readable event log). */
+export function appendJsonl(file: string, value: unknown): void {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.appendFileSync(file, `${JSON.stringify(value)}\n`);
+}
+
+/** Append one event to a run's `events.jsonl`. */
+export const appendEvent = (file: string, event: RunEvent): void => appendJsonl(file, event);
+
+/** Every JSON line of `file` (none when it does not exist), each checked as `kind`. */
+export function readJsonl<T>(file: string, kind: RecordKind<T>): T[] {
+	let text: string;
+	try {
+		text = fs.readFileSync(file, "utf8");
+	} catch (error) {
+		if (errorCode(error) === "ENOENT") return [];
+		throw error;
+	}
+	return text.split("\n").flatMap((line, index) => {
+		if (line.trim() === "") return [];
+		const value: unknown = JSON.parse(line);
+		return [parseRecord(kind, value, `${file} line ${index + 1}`)];
+	});
+}
+
+/** A run's event log. */
+export const readEvents = (file: string): LoggedEvent[] => readJsonl(file, Records.event);
+
+export const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));

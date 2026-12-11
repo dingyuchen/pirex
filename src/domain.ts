@@ -1,0 +1,324 @@
+// Pirex's domain model: the records it writes to disk and hands between processes.
+//
+// Each record read back from disk is a pi-schema schema, the static type it validates to, and a compiled check, so
+// one definition gives both the type and the narrowing of the parsed JSON. Records are checked where they are read
+// (`readRecord` in fsutil.ts); a record that does not match is an error naming the file and the offending fields.
+// Schemas are open: unknown extra fields are kept, as a newer Pirex may add some.
+import {
+	arr,
+	bool,
+	compile,
+	int,
+	lit,
+	map,
+	nul,
+	nullable,
+	num,
+	obj,
+	oneOf,
+	opt,
+	recursive,
+	type Schema,
+	type Static,
+	str,
+	union,
+	type Validator,
+} from "@earendil-works/pi-schema";
+import { ACCESS_MODES } from "./agents/types.js";
+
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+export type JsonObject = { [key: string]: JsonValue };
+
+const open = { open: true } as const;
+
+/** Any JSON value (an opaque payload). */
+export const JsonValueSchema: Schema<JsonValue> = recursive<JsonValue>("pirex:json", (self) =>
+	union([nul(), bool(), num(), str(), arr(self), map(self)]),
+);
+
+// ── run.json ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export const RunManifestSchema = obj(
+	{
+		version: lit(2),
+		runId: str(),
+		createdAt: str(),
+		workspace: str(),
+		/** Null until an interactive run's first message. */
+		task: nullable(str()),
+		/** The parent's agent reference (`codex`, `claude:claude-opus-5-5`, a registered ACP agent, ...). */
+		agent: str(),
+		/** The default agent for children; null means the parent's. */
+		childAgent: nullable(str()),
+		access: oneOf(ACCESS_MODES),
+		rex: obj({ sessionId: str(), created: bool() }, open),
+		/** Null when the command line gave a value JSON cannot hold (NaN); the default then applies. */
+		maxWorkerLaunches: nullable(num()),
+		keepWorkerPanes: bool(),
+	},
+	open,
+);
+export type RunManifest = Static<typeof RunManifestSchema>;
+
+// ── session.json (run dir and each child dir) ──────────────────────────────────────────────────────────────────────
+
+/** The agent runtime's own conversation: what `resume`, `attach`, and a relaunched worker reopen. */
+export const SessionRecordSchema = obj(
+	{ agent: str(), sessionId: str(), model: nullable(str()), startedAt: str(), updatedAt: str() },
+	open,
+);
+export type SessionRecord = Static<typeof SessionRecordSchema>;
+
+// ── children/<id>/child.json ───────────────────────────────────────────────────────────────────────────────────────
+
+export const LAUNCH_PLACEMENTS = ["pending", "placed", "adopted", "unconfirmed", "failed"] as const;
+export type LaunchPlacement = (typeof LAUNCH_PLACEMENTS)[number];
+
+/** One launch of a child's worker in a Rex pane. */
+export const LaunchSchema = obj(
+	{
+		n: int(),
+		at: str(),
+		sessionId: str(),
+		label: str(),
+		placement: oneOf(LAUNCH_PLACEMENTS),
+		windowId: opt(str()),
+		blockId: opt(str()),
+		ended: opt(obj({ at: str(), reason: str() }, open)),
+	},
+	open,
+);
+export type Launch = Static<typeof LaunchSchema>;
+
+export const ChildManifestSchema = obj(
+	{
+		childId: str(),
+		runId: str(),
+		workspace: str(),
+		/** The child's agent reference. */
+		agent: str(),
+		task: str(),
+		createdAt: str(),
+		launches: arr(LaunchSchema),
+	},
+	open,
+);
+export type ChildManifest = Static<typeof ChildManifestSchema>;
+
+// ── children/<id>/result.json ──────────────────────────────────────────────────────────────────────────────────────
+
+export const CHILD_STATUSES = ["done", "failed", "cancelled"] as const;
+
+/** What a child's worker records once the delegated task's work ends; the parent delivers it as a message. */
+export const ChildResultSchema = obj(
+	{
+		childId: str(),
+		agent: str(),
+		model: nullable(str()),
+		finishedAt: str(),
+		launch: int(),
+		status: oneOf(CHILD_STATUSES),
+		/** The agent's last message ("" when it gave none). */
+		answer: str(),
+		reason: nullable(str()),
+		/**
+		 * An earlier worker was cut off while the agent worked on the task, so the agent was told to check the
+		 * workspace and finish it: changes from the cut-off attempt may be partial.
+		 */
+		interrupted: bool(),
+	},
+	open,
+);
+export type ChildResult = Static<typeof ChildResultSchema>;
+export type ChildStatus = ChildResult["status"];
+
+/** What the supervisor reports instead of a result once the launch limit is spent. Never written to disk. */
+export type WorkerMissing = {
+	readonly status: "worker_missing";
+	readonly childId: string;
+	readonly reason: string;
+};
+
+/** What a delegation delivers to the parent: the child's recorded result, or that it has no worker. */
+export type Delivery = ChildResult | WorkerMissing;
+
+/** `children/<id>/delivered.json`: the parent has been told the child's outcome. */
+export const DeliveredSchema = obj({ at: str(), status: str() }, open);
+export type Delivered = Static<typeof DeliveredSchema>;
+
+/** `children/<id>/started.json`: a worker sent the delegated task to the agent (a relaunch then continues it). */
+export const StartedSchema = obj({ at: str(), launch: int(), sessionId: str() }, open);
+export type Started = Static<typeof StartedSchema>;
+
+// ── result.json (the run's) ────────────────────────────────────────────────────────────────────────────────────────
+
+export const ParentResultSchema = obj(
+	{
+		runId: str(),
+		finishedAt: str(),
+		status: oneOf(["done", "failed", "interrupted"]),
+		answer: str(),
+		reason: nullable(str()),
+	},
+	open,
+);
+export type ParentResult = Static<typeof ParentResultSchema>;
+
+// ── transcript.jsonl (run dir and each child dir) ──────────────────────────────────────────────────────────────────
+
+export const TRANSCRIPT_KINDS = [
+	"task",
+	"user",
+	"steer",
+	"pirex",
+	"message",
+	"reasoning",
+	"tool",
+	"tool-done",
+	"notice",
+	"busy",
+	"idle",
+] as const;
+export type TranscriptKind = (typeof TRANSCRIPT_KINDS)[number];
+
+/** One line of a conversation as Pirex saw it; panes replay it when they reopen the conversation. */
+export const TranscriptEntrySchema = obj(
+	{
+		at: str(),
+		kind: oneOf(TRANSCRIPT_KINDS),
+		text: opt(str()),
+		id: opt(str()),
+		name: opt(str()),
+		ok: opt(bool()),
+		status: opt(str()),
+		level: opt(str()),
+	},
+	open,
+);
+export type TranscriptEntry = Static<typeof TranscriptEntrySchema>;
+
+// ── small records ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** `launch-<n>.exit.json`: how the worker of launch n ended, written by its pane wrapper (pane.ts). */
+export const LaunchExitSchema = obj({ code: int(), at: str(), pid: int() }, open);
+export type LaunchExit = Static<typeof LaunchExitSchema>;
+
+export const LOCK_ROLES = ["parent", "worker", "supervisor"] as const;
+export type LockRole = (typeof LOCK_ROLES)[number];
+
+/** `<base>.owner.json`: who holds a writer lock. Informational; never decides ownership. */
+export const StoreOwnerSchema = obj(
+	{
+		role: oneOf(LOCK_ROLES),
+		pid: int(),
+		host: str(),
+		acquiredAt: str(),
+		runId: opt(str()),
+		childId: opt(str()),
+		launch: opt(int()),
+		interactive: opt(bool()),
+	},
+	open,
+);
+export type StoreOwner = Static<typeof StoreOwnerSchema>;
+/** What a lock taker adds to its owner record. */
+export type StoreOwnerInfo = Pick<StoreOwner, "runId" | "childId" | "launch" | "interactive">;
+
+/** `cancel.json`: cancellation was requested. Only its presence matters. */
+export type CancelRequest = {
+	readonly requestedAt: string;
+	readonly by?: number | "operator" | "parent";
+	readonly pid?: number;
+};
+
+/** `PIREX_TEST_HOOKS`: fault injection for Pirex's own acceptance tests (see testhooks.ts). */
+export const TestHooksSchema = obj(
+	{
+		startupTimeoutMs: opt(num()),
+		crashAfterPlacement: opt(bool()),
+		holdWorkerUntil: opt(str()),
+		workerEnv: opt(map(str())),
+	},
+	open,
+);
+export type TestHooks = Static<typeof TestHooksSchema>;
+
+// ── events.jsonl ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+type Event<T extends string, Fields> = { readonly at: string; readonly type: T } & Fields;
+
+/** Every event Pirex appends to a run's `events.jsonl`. */
+export type RunEvent =
+	| Event<"run_created", { runId: string; agent: string; childAgent: string | null; rexSessionId: string }>
+	| Event<"parent_opened", { pid: number; agent: string; sessionId: string; resumed: boolean }>
+	| Event<"parent_settled", { status: ParentResult["status"] }>
+	| Event<"cancel_requested", { childId: string; by?: "operator" | "parent" }>
+	| Event<"delegation_refused", { agent: string | null; reason: string }>
+	| Event<"child_created", { childId: string; agent: string }>
+	| Event<"worker_launched" | "worker_relaunched", { childId: string; launch: number; windowId?: string; blockId?: string }>
+	| Event<"worker_adopted", { childId: string; launch: number; blockId: string }>
+	| Event<"worker_missing", { childId: string; launch: number; reason: string }>
+	| Event<"result_delivered", { childId: string; status: Delivery["status"] }>
+	| Event<"worker_started", { childId: string; pid: number; launch: number; interactive: boolean; sessionId: string; resumed: boolean }>
+	| Event<"worker_refused", { childId: string; launch: number; reason: string }>
+	| Event<"child_result", { childId: string; status: ChildStatus }>;
+export type RunEventType = RunEvent["type"];
+
+/** An event line as read back: any JSON object with a `type` (older or foreign lines are kept as they are). */
+export const LoggedEventSchema = obj({ type: str(), at: opt(str()) }, open);
+export const JsonObjectSchema: Schema<JsonObject> = map(JsonValueSchema);
+export type LoggedEvent = Static<typeof LoggedEventSchema> & JsonObject;
+
+// ── validators ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A runtime check for one kind of record, with its name and a description of what is wrong, for error messages. */
+export type RecordKind<T> = {
+	readonly name: string;
+	readonly check: (value: unknown) => value is T;
+	readonly problems: (value: unknown) => string;
+};
+
+const describe = (validator: Validator<unknown>, value: unknown): string =>
+	validator
+		.errors(value)
+		.map((error) => `${error.path || "/"} ${error.message}`)
+		.join("; ");
+
+/** The record kind of a schema. */
+export function recordKind<T>(name: string, schema: Schema<T>): RecordKind<T> {
+	const validator = compile(schema);
+	return { name, check: validator.check, problems: (value) => describe(validator, value) };
+}
+
+const jsonObject = compile(JsonObjectSchema);
+
+/** The record kind of JSON objects that match `schema`: its typed fields, and every other field as JSON. */
+export function jsonObjectKind<T>(name: string, schema: Schema<T>): RecordKind<T & JsonObject> {
+	const validator = compile(schema);
+	return {
+		name,
+		check: (value: unknown): value is T & JsonObject => jsonObject.check(value) && validator.check(value),
+		problems: (value) => (jsonObject.check(value) ? describe(validator, value) : describe(jsonObject, value)),
+	};
+}
+
+export const Records = {
+	run: recordKind("run manifest", RunManifestSchema),
+	session: recordKind("session record", SessionRecordSchema),
+	child: recordKind("child record", ChildManifestSchema),
+	childResult: recordKind("child result", ChildResultSchema),
+	delivered: recordKind("delivery record", DeliveredSchema),
+	started: recordKind("task start record", StartedSchema),
+	parentResult: recordKind("run result", ParentResultSchema),
+	transcript: recordKind("transcript entry", TranscriptEntrySchema),
+	launchExit: recordKind("worker exit record", LaunchExitSchema),
+	owner: recordKind("lock owner record", StoreOwnerSchema),
+	testHooks: recordKind("PIREX_TEST_HOOKS value", TestHooksSchema),
+	event: jsonObjectKind("event", LoggedEventSchema),
+} as const;
+
+/** Validate `value` as `kind`, or throw an error that names `where` and every offending field. */
+export function parseRecord<T>(kind: RecordKind<T>, value: unknown, where: string): T {
+	if (kind.check(value)) return value;
+	throw new Error(`${where} is not a valid ${kind.name}: ${kind.problems(value)}`);
+}

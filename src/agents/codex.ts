@@ -1,0 +1,320 @@
+// Codex through its app-server (`codex app-server`): JSON-RPC over stdio, the same interface Codex's own rich clients
+// use. Codex keeps the thread (under ~/.codex), signs in with your `codex login`, and reads your config.toml; Pirex
+// only starts threads and turns, steers them (`turn/steer`), interrupts them, and answers approval requests.
+import { JsonRpcProcess } from "./jsonrpc.js";
+import { type McpServerSpec, oneLine, SessionBase, type StartOptions } from "./types.js";
+
+const CLIENT = { name: "pirex", title: "Pirex", version: "0.2.0" };
+
+type Obj = Record<string, unknown>;
+const isObj = (value: unknown): value is Obj => typeof value === "object" && value !== null && !Array.isArray(value);
+const obj = (value: unknown): Obj => (isObj(value) ? value : {});
+const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+
+/** The binary Pirex runs as Codex: `$PIREX_CODEX_BIN`, else `codex` on PATH. */
+export const codexBin = (): string => process.env["PIREX_CODEX_BIN"] || "codex";
+
+/** thread/start's `config`: Pirex's MCP servers, as config.toml's `mcp_servers` table would hold them. */
+function mcpConfig(servers: readonly McpServerSpec[]): Obj {
+	const table: Obj = {};
+	for (const server of servers) {
+		table[server.name] = {
+			command: server.command,
+			args: [...server.args],
+			...(Object.keys(server.env).length ? { env: { ...server.env } } : {}),
+			// Delegation returns at once, but give it room on a slow machine.
+			tool_timeout_sec: 120,
+		};
+	}
+	return Object.keys(table).length ? { mcp_servers: table } : {};
+}
+
+function describeItem(item: Obj): { name: string; detail: string } | undefined {
+	switch (item["type"]) {
+		case "commandExecution":
+			return { name: "shell", detail: oneLine(item["command"]) };
+		case "fileChange": {
+			const changes = Array.isArray(item["changes"]) ? item["changes"] : [];
+			const paths = changes.map((change) => `${str(obj(change)["kind"]) ?? "edit"} ${str(obj(change)["path"]) ?? "?"}`);
+			return { name: "edit", detail: oneLine(paths.join(", ")) };
+		}
+		case "mcpToolCall":
+			return { name: `${str(item["server"]) ?? "mcp"}.${str(item["tool"]) ?? "tool"}`, detail: oneLine(item["arguments"]) };
+		case "dynamicToolCall":
+			return { name: str(item["tool"]) ?? "tool", detail: oneLine(item["arguments"]) };
+		case "webSearch":
+			return { name: "web search", detail: oneLine(item["query"]) };
+		case "collabAgentToolCall":
+			return { name: `agent ${str(item["tool"]) ?? ""}`.trim(), detail: oneLine(item["prompt"] ?? "") };
+		default:
+			return undefined;
+	}
+}
+
+function itemResult(item: Obj): { ok: boolean; detail?: string | undefined } {
+	switch (item["type"]) {
+		case "commandExecution": {
+			const code = item["exitCode"];
+			const ok = str(item["status"]) === "completed" && (code === 0 || code === null || code === undefined);
+			return { ok, detail: typeof code === "number" ? `exit ${code}` : str(item["status"]) };
+		}
+		case "fileChange":
+			return { ok: str(item["status"]) === "completed", ...(str(item["status"]) ? { detail: str(item["status"]) } : {}) };
+		case "mcpToolCall": {
+			const error = obj(item["error"]);
+			const result = obj(item["result"]);
+			const content = Array.isArray(result["content"]) ? result["content"] : [];
+			const text = content.map((block) => str(obj(block)["text"]) ?? "").join("").trim();
+			const failed = str(item["status"]) === "failed" || result["isError"] === true;
+			return { ok: !failed, detail: oneLine(str(error["message"]) ?? text, 400) };
+		}
+		default:
+			return { ok: str(item["status"]) !== "failed" };
+	}
+}
+
+export class CodexSession extends SessionBase {
+	readonly agent: string;
+	readonly steering = "native" as const;
+	#rpc: JsonRpcProcess;
+	#threadId = "";
+	#model: string | undefined;
+	#turnId: string | undefined;
+	#starting: Promise<void> | undefined;
+	#queue: string[] = [];
+	#interrupted = false;
+	#lastStatus: "completed" | "interrupted" | "failed" = "completed";
+	#lastError: string | undefined;
+	#lastNotice: string | undefined;
+	#options: StartOptions;
+
+	private constructor(agent: string, options: StartOptions) {
+		super();
+		this.agent = agent;
+		this.#options = options;
+		this.#rpc = new JsonRpcProcess(codexBin(), ["app-server"], {
+			cwd: options.cwd,
+			handlers: {
+				notification: (method, params) => this.#notification(method, obj(params)),
+				request: (method, params) => this.#request(method, obj(params)),
+				exit: (reason) => {
+					if (this.closed) return;
+					this.emit({ type: "notice", level: "error", text: `Codex app-server stopped: ${reason}` });
+					this.#turnId = undefined;
+					this.finish("failed", reason);
+				},
+				log: (line) => options.log?.(`codex: ${line}`),
+			},
+		});
+	}
+
+	get sessionId(): string {
+		return this.#threadId;
+	}
+
+	get model(): string | undefined {
+		return this.#model;
+	}
+
+	static async start(agent: string, options: StartOptions): Promise<CodexSession> {
+		const session = new CodexSession(agent, options);
+		try {
+			await session.#init();
+		} catch (error) {
+			await session.close();
+			throw error;
+		}
+		return session;
+	}
+
+	async #init(): Promise<void> {
+		const o = this.#options;
+		await this.#rpc.request("initialize", { clientInfo: CLIENT, capabilities: null });
+		this.#rpc.notify("initialized");
+		const policy =
+			o.access === "full"
+				? { approvalPolicy: "never", sandbox: "danger-full-access" }
+				: { approvalPolicy: "on-request", sandbox: "workspace-write" };
+		const common = {
+			cwd: o.cwd,
+			...policy,
+			config: mcpConfig(o.mcpServers ?? []),
+			...(o.model ? { model: o.model } : {}),
+			...(o.instructions ? { developerInstructions: o.instructions } : {}),
+		};
+		const response = obj(
+			o.resume
+				? await this.#rpc.request("thread/resume", { threadId: o.resume, excludeTurns: true, ...common })
+				: await this.#rpc.request("thread/start", common),
+		);
+		const thread = obj(response["thread"]);
+		this.#threadId = str(thread["id"]) ?? o.resume ?? "";
+		this.#model = str(response["model"]) ?? o.model;
+		if (!this.#threadId) throw new Error("Codex app-server returned no thread ID");
+	}
+
+	send(text: string): void {
+		if (this.closed) throw new Error("the Codex session is closed");
+		if (this.#turnId === undefined && this.#starting === undefined) {
+			this.#interrupted = false;
+			this.begin();
+			this.#startTurn([text]);
+		} else if (this.#turnId !== undefined) {
+			const turnId = this.#turnId;
+			this.#rpc
+				.request("turn/steer", { threadId: this.#threadId, input: [input(text)], expectedTurnId: turnId })
+				.catch(() => {
+					// The turn ended before the steer arrived: run it as the next turn of this busy period.
+					this.#queue.push(text);
+					this.#drain();
+				});
+		} else {
+			this.#queue.push(text); // a turn is starting; it goes next
+		}
+	}
+
+	#startTurn(texts: string[]): void {
+		this.#starting = this.#rpc
+			.request("turn/start", { threadId: this.#threadId, input: texts.map(input) })
+			.then((response) => {
+				const turn = obj(obj(response)["turn"]);
+				this.#turnId = str(turn["id"]) ?? this.#turnId;
+			})
+			.catch((error: unknown) => {
+				this.emit({ type: "notice", level: "error", text: `Codex refused the turn: ${error instanceof Error ? error.message : String(error)}` });
+				this.#lastStatus = "failed";
+				this.#lastError = error instanceof Error ? error.message : String(error);
+				this.#turnId = undefined;
+				this.#queue = [];
+				this.finish("failed", this.#lastError);
+			})
+			.finally(() => {
+				this.#starting = undefined;
+			});
+	}
+
+	/** After a turn ends: run queued input as the next turn, or end the busy period. */
+	#drain(): void {
+		if (this.#turnId !== undefined || this.#starting !== undefined) return;
+		if (this.#queue.length && !this.#interrupted) {
+			const texts = this.#queue.splice(0);
+			this.#startTurn(texts);
+			return;
+		}
+		this.#queue = [];
+		this.finish(this.#interrupted ? "interrupted" : this.#lastStatus, this.#lastError);
+	}
+
+	#notification(method: string, params: Obj): void {
+		if (str(params["threadId"]) !== undefined && params["threadId"] !== this.#threadId) return;
+		switch (method) {
+			case "turn/started": {
+				const id = str(obj(params["turn"])["id"]);
+				if (id) this.#turnId = id;
+				this.begin();
+				break;
+			}
+			case "turn/completed": {
+				const turn = obj(params["turn"]);
+				const status = str(turn["status"]);
+				this.#lastStatus = status === "failed" ? "failed" : status === "interrupted" ? "interrupted" : "completed";
+				const error = str(obj(turn["error"])["message"]);
+				// The same failure usually arrived as an `error` notification already.
+				if (this.#lastStatus === "failed" && error && error !== this.#lastNotice) this.emit({ type: "notice", level: "error", text: error });
+				this.#lastError = error;
+				this.#turnId = undefined;
+				this.#drain();
+				break;
+			}
+			case "item/started": {
+				const item = obj(params["item"]);
+				const shown = describeItem(item);
+				if (shown) this.emit({ type: "tool", id: str(item["id"]) ?? "", ...shown });
+				break;
+			}
+			case "item/completed": {
+				const item = obj(params["item"]);
+				const id = str(item["id"]) ?? "";
+				if (item["type"] === "agentMessage") this.message(str(item["text"]) ?? "");
+				else if (item["type"] === "reasoning") {
+					const summary = Array.isArray(item["summary"]) ? item["summary"].filter((s) => typeof s === "string").join(" ") : "";
+					if (summary.trim()) this.emit({ type: "reasoning", text: oneLine(summary, 400) });
+				} else if (describeItem(item)) {
+					const { ok, detail } = itemResult(item);
+					this.emit({ type: "tool-done", id, ok, detail });
+				}
+				break;
+			}
+			case "item/commandExecution/outputDelta":
+			case "item/fileChange/outputDelta": {
+				const delta = str(params["delta"]);
+				if (delta) this.emit({ type: "tool-output", id: str(params["itemId"]) ?? "", text: delta });
+				break;
+			}
+			case "error": {
+				const error = obj(params["error"]);
+				const retry = params["willRetry"] === true;
+				this.#lastNotice = str(error["message"]);
+				this.emit({ type: "notice", level: retry ? "warn" : "error", text: `${retry ? "retrying: " : ""}${str(error["message"]) ?? "error"}` });
+				break;
+			}
+			default:
+				break;
+		}
+	}
+
+	async #request(method: string, params: Obj): Promise<unknown> {
+		switch (method) {
+			case "item/commandExecution/requestApproval": {
+				const command = oneLine(params["command"] ?? params["reason"] ?? "a command");
+				const allow = await this.#approve(`run ${command}`, str(params["reason"]));
+				return { decision: allow ? "accept" : "decline" };
+			}
+			case "item/fileChange/requestApproval": {
+				const allow = await this.#approve("apply a file change", str(params["reason"]));
+				return { decision: allow ? "accept" : "decline" };
+			}
+			case "execCommandApproval":
+			case "applyPatchApproval": {
+				const allow = await this.#approve(method === "execCommandApproval" ? `run ${oneLine(params["command"])}` : "apply a patch", str(params["reason"]));
+				return { decision: allow ? "approved" : "denied" };
+			}
+			default:
+				throw new Error(`Pirex does not handle ${method}`);
+		}
+	}
+
+	#approve(title: string, detail: string | undefined): Promise<boolean> {
+		if (this.#options.access === "full") return Promise.resolve(true);
+		return new Promise((resolve) => {
+			let answered = false;
+			this.emit({
+				type: "approval",
+				request: {
+					title,
+					detail,
+					respond: (allow) => {
+						if (answered) return;
+						answered = true;
+						resolve(allow);
+					},
+				},
+			});
+		});
+	}
+
+	async interrupt(): Promise<void> {
+		this.#interrupted = true;
+		this.#queue = [];
+		await this.#starting?.catch(() => {});
+		const turnId = this.#turnId;
+		if (turnId !== undefined) await this.#rpc.request("turn/interrupt", { threadId: this.#threadId, turnId }).catch(() => {});
+	}
+
+	async close(): Promise<void> {
+		this.closed = true;
+		await this.#rpc.close();
+	}
+}
+
+const input = (text: string): Obj => ({ type: "text", text, text_elements: [] });

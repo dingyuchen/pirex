@@ -1,0 +1,314 @@
+// A child worker: one process, launched by the parent's supervisor in a Rex pane, driving one child's conversation.
+//
+// It takes the child's worker lock, checks that its launch is still the one the parent is waiting for (fencing),
+// starts the child's agent (or reopens its earlier session after a relaunch), sends the delegated task, and writes
+// the outcome to `result.json` atomically as soon as the agent's work on it ends.
+//
+// On a terminal (its Rex pane), the worker is also the child's interactive UI (tui.ts): the pane shows the task, the
+// agent, and the conversation live, tool activity included; whatever the operator types steers the running work or,
+// once idle, starts the next turn. The parent gets the delegated task's result when its work ends, not when the
+// operator leaves. Without a terminal the worker runs the task to its outcome and exits.
+import fs from "node:fs";
+import { startAgent } from "./agents/registry.js";
+import type { AgentSession, TurnOutcome } from "./agents/types.js";
+import { Conversation, endsBusy, readTranscript } from "./conversation.js";
+import { type ChildManifest, type ChildResult, Records, type SessionRecord, type TranscriptEntry } from "./domain.js";
+import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
+import { childPaths, runPaths } from "./layout.js";
+import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
+import { testHooks } from "./testhooks.js";
+import { ChatUI, span } from "./tui.js";
+
+export const WORKER_INSTRUCTIONS =
+	"You are a coding agent working on a task that Pirex, a coordinating agent, delegated to you. Do the task in the " +
+	"workspace. A person may watch this conversation and send you messages while you work; follow them. Finish with a " +
+	"short report: what you changed, how you checked it, and anything left undone or failed.";
+
+/** What the agent is told when a relaunched worker continues a task an earlier worker was cut off from. */
+export const continuationPrompt = (task: string): string =>
+	"Pirex restarted the worker for this task after it stopped while you were working on it. Check the workspace for " +
+	`what was already done, then finish the task:\n\n${task}`;
+
+/** Exit code of a worker whose launch the parent gave up on or replaced: it ran nothing. */
+export const EXIT_SUPERSEDED = 5;
+
+/**
+ * Why launch `n` may not run, judged under the child's lock: the supervisor marks a launch ended, or records a newer
+ * one, only while holding that lock, so a worker that gets the lock afterwards always sees it.
+ */
+function fenced(manifest: ChildManifest, n: number): string | undefined {
+	const latest = manifest.launches.at(-1);
+	if (!latest) return undefined;
+	const mine = manifest.launches.find((launch) => launch.n === n);
+	if (!mine) return `launch ${n} is not recorded for this child`;
+	if (mine.ended) return `the parent gave up on launch ${n}: ${mine.ended.reason}`;
+	if (latest.n !== n) return `launch ${n} was superseded by launch ${latest.n}`;
+	return undefined;
+}
+
+/**
+ * The outcome an earlier worker saw but did not record: the transcript has the task's work ending (an `idle` after the
+ * last task or continuation was sent). Undefined when the work was cut off.
+ */
+function recordedOutcome(entries: readonly TranscriptEntry[]): TurnOutcome | undefined {
+	if (endsBusy(entries)) return undefined;
+	let sentAt = -1;
+	for (let i = 0; i < entries.length; i++) if (entries[i]?.kind === "task" || entries[i]?.kind === "pirex") sentAt = i;
+	if (sentAt < 0) return undefined;
+	let text = "";
+	for (let i = sentAt + 1; i < entries.length; i++) {
+		const entry = entries[i];
+		if (entry?.kind === "message") text = entry.text ?? "";
+		if (entry?.kind === "idle") {
+			const status = entry.status === "failed" || entry.status === "interrupted" ? entry.status : "completed";
+			return { status, text, ...(entry.text ? { error: entry.text } : {}) };
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Run the worker for `childId`. `launch` is the supervisor's launch number (fencing); `interactive` (default: stdin and
+ * stdout are a terminal) attaches the operator to the child's conversation until they leave. An interactive worker
+ * started for a child that already has a result (`pirex attach`) just reopens the conversation.
+ */
+export async function runWorker({
+	runDir,
+	childId,
+	launch: launchArg,
+	interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY),
+}: {
+	runDir: string;
+	childId: string;
+	launch?: number | undefined;
+	interactive?: boolean;
+}): Promise<number> {
+	const paths = childPaths(runDir, childId);
+	const events = runPaths(runDir).events;
+	let ui: ChatUI | undefined;
+	const log = (line: string, { show = !interactive }: { show?: boolean } = {}): void => {
+		const stamped = `[${new Date().toISOString()}] ${line}`;
+		fs.appendFileSync(paths.log, `${stamped}\n`);
+		if (ui && show) ui.note(line);
+		else if (show) console.log(stamped);
+	};
+	let child = readRecord(Records.child, paths.manifest);
+	if (!child) throw new Error(`No child record at ${paths.manifest}`);
+	const run = requireRecord(Records.run, runPaths(runDir).manifest);
+	const launch = launchArg ?? child.launches.at(-1)?.n ?? 0;
+
+	if (readRecord(Records.childResult, paths.result) && !interactive) {
+		log(`child ${childId} already has a recorded result; nothing to do`);
+		return 0;
+	}
+
+	const hooks = testHooks();
+	if (hooks.workerEnv) Object.assign(process.env, hooks.workerEnv);
+	if (hooks.holdWorkerUntil) {
+		log(`test hook: holding before the lock until ${hooks.holdWorkerUntil} exists`);
+		while (!fs.existsSync(hooks.holdWorkerUntil)) await sleep(100);
+	}
+
+	// Another worker holding the lock is refused after 5 s; the supervisor holds it only briefly, so it is waited for.
+	let lock: StoreLock;
+	const waitStarted = Date.now();
+	for (;;) {
+		try {
+			lock = acquireStoreLock(paths.lock, { role: "worker", waitMs: 250, info: { runId: run.runId, childId, launch, interactive } });
+			break;
+		} catch (error) {
+			if (!(error instanceof StoreLockedError)) throw error;
+			const limit = error.owner?.role === "supervisor" ? 30_000 : 5_000;
+			if (Date.now() - waitStarted >= limit) {
+				console.error(`pirex: refusing to start: ${error.message}`);
+				log(`refusing to start: ${error.message}`, { show: false });
+				return 3;
+			}
+		}
+	}
+
+	// Under the lock: is this launch still wanted? A child with a result is no longer supervised, so any interactive
+	// worker may reopen its conversation.
+	child = requireRecord(Records.child, paths.manifest);
+	const recorded = readRecord(Records.childResult, paths.result);
+	const refusal = recorded ? undefined : fenced(child, launch);
+	if (refusal) {
+		log(`refusing to start: ${refusal}`, { show: true });
+		appendEvent(events, { at: new Date().toISOString(), type: "worker_refused", childId, launch, reason: refusal });
+		lock.release();
+		return EXIT_SUPERSEDED;
+	}
+	if (recorded && !interactive) {
+		lock.release();
+		return 0;
+	}
+	const task = child.task;
+	const agentRef = child.agent;
+
+	const writeResult = (fields: Pick<ChildResult, "status" | "answer" | "reason" | "interrupted">, model: string | null): void => {
+		const result: ChildResult = { childId, agent: agentRef, model, finishedAt: new Date().toISOString(), launch, ...fields };
+		writeJsonAtomic(paths.result, result);
+		appendEvent(events, { at: result.finishedAt, type: "child_result", childId, status: result.status });
+	};
+	const cancelRequested = (): boolean => fs.existsSync(paths.cancel);
+	const started = readRecord(Records.started, paths.started);
+
+	if (!recorded && !started && cancelRequested()) {
+		log("cancellation was requested before the child started; nothing was sent", { show: true });
+		writeResult({ status: "cancelled", answer: "", reason: "cancelled_before_start", interrupted: false }, null);
+		lock.release();
+		return 0;
+	}
+
+	// The agent: the earlier session when there is one (a relaunch, or `attach`), else a new one.
+	const earlier = readRecord(Records.session, paths.session);
+	const replay = readTranscript(paths.transcript);
+	let session: AgentSession;
+	let resumed = false;
+	const startOptions = {
+		cwd: child.workspace,
+		instructions: WORKER_INSTRUCTIONS,
+		access: run.access,
+		log: (line: string) => log(line, { show: false }),
+	};
+	try {
+		if (earlier) {
+			try {
+				session = await startAgent(agentRef, { ...startOptions, resume: earlier.sessionId });
+				resumed = true;
+			} catch (error) {
+				log(`could not reopen session ${earlier.sessionId}: ${errorMessage(error)}; starting a new one`, { show: true });
+				session = await startAgent(agentRef, startOptions);
+			}
+		} else session = await startAgent(agentRef, startOptions);
+	} catch (error) {
+		const reason = `agent_start_failed: ${errorMessage(error)}`;
+		console.error(`pirex: ${agentRef} did not start: ${errorMessage(error)}`);
+		log(reason, { show: false });
+		if (!recorded) writeResult({ status: "failed", answer: "", reason, interrupted: Boolean(started) }, null);
+		lock.release();
+		return 1;
+	}
+	const now = new Date().toISOString();
+	const sessionRecord: SessionRecord = {
+		agent: agentRef,
+		sessionId: session.sessionId,
+		model: session.model ?? null,
+		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
+		updatedAt: now,
+	};
+	writeJsonAtomic(paths.session, sessionRecord);
+	appendEvent(events, { at: now, type: "worker_started", childId, pid: process.pid, launch, interactive, sessionId: session.sessionId, resumed });
+	log(`worker for ${childId} (launch ${launch}) pid ${process.pid}: ${agentRef}, session ${session.sessionId}${resumed ? " (reopened)" : ""}`, { show: false });
+	const conversation = new Conversation(session, paths.transcript);
+
+	let closing = false;
+	const finish = async (code: number): Promise<number> => {
+		if (closing) return code;
+		closing = true;
+		clearInterval(cancelTimer);
+		ui?.close();
+		await conversation.close().catch(() => {});
+		lock.release();
+		return code;
+	};
+	let cancelTimer: NodeJS.Timeout | undefined;
+	if (!interactive) {
+		for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+			process.once(signal, () => {
+				log(`${signal}: stopping; a relaunched worker continues this task`);
+				void finish(130).then((code) => process.exit(code));
+			});
+		}
+	}
+
+	// The delegated task: send it (or continue it after a cut-off worker), and record its outcome when the work ends.
+	let pending = false;
+	let initial: Promise<void> = Promise.resolve();
+	if (!recorded) {
+		const seen = started ? recordedOutcome(replay) : undefined;
+		const record = (outcome: TurnOutcome, interrupted: boolean): void => {
+			pending = false;
+			clearInterval(cancelTimer);
+			const status = cancelRequested() && outcome.status !== "completed" ? "cancelled" : outcome.status === "completed" ? "done" : "failed";
+			writeResult(
+				{ status, answer: outcome.text, reason: status === "done" ? null : (outcome.error ?? outcome.status), interrupted },
+				session.model ?? null,
+			);
+			log(`delegated task ${status}${outcome.text ? `: ${outcome.text}` : ""}`, { show: false });
+			ui?.line([
+				span(status === "done" ? "✔ " : "! ", status === "done" ? "green" : "yellow", { bold: true }),
+				span(`delegated task ${status}; result sent to the parent. `, status === "done" ? "green" : "yellow"),
+				span("Keep talking to this agent, or /exit for a shell.", "dim"),
+			]);
+		};
+		if (seen) {
+			log("the task's work ended before the last worker stopped; recording that outcome", { show: true });
+			record(seen, false);
+		} else {
+			pending = true;
+			const outcome = conversation.nextIdle();
+			if (started) conversation.send(continuationPrompt(task), "pirex");
+			else {
+				writeJsonAtomic(paths.started, { at: new Date().toISOString(), launch, sessionId: session.sessionId });
+				conversation.send(task, "task");
+			}
+			initial = outcome.then((result) => record(result, Boolean(started)));
+			cancelTimer = setInterval(() => {
+				if (!cancelRequested()) return;
+				clearInterval(cancelTimer);
+				log("cancellation requested; stopping the agent", { show: true });
+				void conversation.interrupt();
+			}, 300);
+			cancelTimer.unref();
+		}
+	}
+
+	if (!interactive) {
+		await initial;
+		return finish(0);
+	}
+
+	try {
+		ui = await ChatUI.open({
+			header: [
+				[span("Pirex child ", "text", { bold: true }), span(childId, "cyan", { bold: true }), span(`  launch ${launch}`, "faint")],
+				[span("agent     ", "dim"), span(agentRef, "text", { bold: true }), span(session.model && !agentRef.includes(":") ? `  ${session.model}` : "", "dim")],
+				[span("parent    ", "dim"), span(`run ${child.runId}`)],
+				[span("workspace ", "dim"), span(child.workspace)],
+				[span("task      ", "dim"), span((task.split("\n")[0] ?? "").slice(0, 200))],
+			],
+			conversation,
+			replay,
+			taskLabel: "task (from parent)",
+			intro: recorded
+				? `The delegated task already has its result (${recorded.status}). Type to keep talking to this agent; /exit for a shell.`
+				: "Working on the delegated task. Type to steer it (Enter sends); /help for commands.",
+			canExit: () =>
+				pending ? "The parent is still waiting for this task. Steer it, wait for it, or /cancel it before you /exit." : undefined,
+			onCancel: () => {
+				if (pending && !cancelRequested()) {
+					writeJsonAtomic(paths.cancel, { requestedAt: new Date().toISOString(), by: "operator", pid: process.pid });
+					appendEvent(events, { at: new Date().toISOString(), type: "cancel_requested", childId, by: "operator" });
+				}
+			},
+			status: () => {
+				const result = readRecord(Records.childResult, paths.result);
+				return [
+					`child ${childId} on ${agentRef}, launch ${launch}`,
+					`session ${session.sessionId}`,
+					`delegated task: ${result ? `${result.status}, delivered via ${paths.result}` : "working; the parent is waiting"}`,
+				];
+			},
+		});
+		await ui.run();
+	} catch (error) {
+		log(`worker UI error: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`, { show: false });
+		console.error(`pirex: ${errorMessage(error)}`);
+		return finish(1);
+	}
+	if (pending) log("the pane closed while the task was still running; a relaunched worker continues it", { show: false });
+	else await initial.catch(() => {});
+	log("operator left the conversation", { show: false });
+	return finish(0);
+}
