@@ -156,7 +156,7 @@ export class ChatUI {
 
 	private constructor(renderer: CliRenderer, options: ChatOptions) {
 		this.#renderer = renderer;
-		this.#ctx = renderer as unknown as RenderContext;
+		this.#ctx = renderer.root.ctx;
 		this.#options = options;
 		const r = this.#ctx;
 		const root = new BoxRenderable(r, { width: "100%", height: "100%", flexDirection: "column" });
