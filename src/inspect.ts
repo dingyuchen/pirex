@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { listChildren } from "./children.js";
 import { endsBusy, readTranscript } from "./conversation.js";
 import { type ChildResult, type LaunchExit, type LoggedEvent, type ParentResult, Records, type RunManifest, type SessionRecord, type StoreOwner, type TranscriptEntry } from "./domain.js";
-import { readEvents, readRecordLenient } from "./fsutil.js";
+import { readEvents, readRecordLenient, requireRecord } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
 import { probeStoreLock } from "./lock.js";
 import * as rex from "./rex.js";
@@ -59,8 +59,7 @@ function summary(entries: readonly TranscriptEntry[]): { entries: number; workin
 
 export async function inspectRun(runDir: string, { rexStatus = true }: { rexStatus?: boolean } = {}): Promise<RunView> {
 	const paths = runPaths(runDir);
-	const run = readRecordLenient(Records.run, paths.manifest);
-	if (!run) throw new Error(`No run manifest at ${paths.manifest}`);
+	const run = requireRecord(Records.run, paths.manifest);
 	const parentTranscript = summary(readTranscript(paths.transcript));
 	const children: ChildView[] = [];
 	for (const state of listChildren(runDir)) {
