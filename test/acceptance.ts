@@ -92,9 +92,7 @@ async function main(): Promise<void> {
 		console.log("1. two delegations run in parallel, each in its own pane, and the parent answers");
 		{
 			const ws = workspace();
-			const started = Date.now();
 			const exit = await run(ws, "delegate: create alpha [slow:2000]\ndelegate: create beta [slow:2000]");
-			const elapsed = Date.now() - started;
 			const runDir = runDirOf(ws);
 			const ids = children(runDir);
 			check("exit 0 with the parent's answer", () => {
@@ -110,7 +108,17 @@ async function main(): Promise<void> {
 				assert.equal(fixture(ws, "create-alpha"), "create alpha [slow:2000]\n");
 				assert.equal(fixture(ws, "create-beta"), "create beta [slow:2000]\n");
 			});
-			check("the children ran at the same time", () => assert.ok(elapsed < 3900, `took ${elapsed} ms`));
+			check("the children ran at the same time", () => {
+				const intervals = ids.map((id) => {
+					const entries = readTranscript(childPaths(runDir, id).transcript);
+					const start = entries.find((entry) => entry.kind === "tool" && entry.id === "write");
+					const end = entries.find((entry) => entry.kind === "tool-done" && entry.id === "write");
+					assert.ok(start && end, `missing write tool events for ${id}`);
+					return { start: Date.parse(start.at), end: Date.parse(end.at) };
+				});
+				assert.equal(intervals.length, 2);
+				assert.ok(Math.max(...intervals.map((i) => i.start)) < Math.min(...intervals.map((i) => i.end)), "child tool execution intervals did not overlap");
+			});
 			const [first] = ids;
 			const block = first ? blockOf(runDir, first) : undefined;
 			const screen = block ? await rex.capture(session, block) : "";
