@@ -1,0 +1,25 @@
+{
+  "name": "pirex",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Coordinate coding work through independently persisted Pi Durable agents hosted in Rex.",
+  "type": "module",
+  "bin": {
+    "pirex": "bin/pirex.mjs"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "acceptance": "node test/acceptance.mjs"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@earendil-works/chord": "1.9.1",
+    "@earendil-works/pi-ai": "1.9.1",
+    "@earendil-works/pi-durable": "1.9.1"
+  }
+}
