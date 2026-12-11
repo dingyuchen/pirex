@@ -77,6 +77,42 @@ export async function validateModel(models, ref) {
 	return model;
 }
 
+/** Tried in order when no model is given: the first one whose provider has credentials is used. */
+export const DEFAULT_MODEL_CANDIDATES = ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5", "google/gemini-pro-latest"];
+
+/**
+ * The parent model when none is given on the command line: `PIREX_MODEL`, else the first of
+ * `DEFAULT_MODEL_CANDIDATES` with credentials, else the first model of any provider with credentials.
+ */
+export async function defaultModelSpec(models) {
+	if (process.env.PIREX_MODEL?.trim()) return process.env.PIREX_MODEL.trim();
+	for (const spec of DEFAULT_MODEL_CANDIDATES) {
+		const ref = parseModelRef(spec, models);
+		if (models.getModel(ref.provider, ref.modelId) && (await models.checkAuth(ref.provider).catch(() => undefined))) return spec;
+	}
+	let available = [];
+	try {
+		available = (await models.getAvailable()).filter((model) => !model.provider.startsWith("pirex-offline"));
+	} catch {}
+	if (available.length > 0) return `${available[0].provider}/${available[0].id}`;
+	throw new ModelSelectionError(
+		"No model given and no provider has credentials. Pass --model provider/modelId, set PIREX_MODEL, or set a " +
+			"provider's API key (e.g. ANTHROPIC_API_KEY). `pirex models` lists what is available.",
+	);
+}
+
+/** `provider/modelId` lines for every model whose provider has credentials (all providers with `all`). */
+export async function listModels(models, { all = false } = {}) {
+	const lines = [];
+	for (const provider of models.getProviders()) {
+		const id = provider.id ?? provider.name;
+		const authed = provider.id === OFFLINE_PROVIDER || Boolean(await models.checkAuth(id).catch(() => undefined));
+		if (!authed && !all) continue;
+		for (const model of models.getModels(id)) lines.push(`${id}/${model.id}${authed ? "" : "  (no credentials)"}`);
+	}
+	return lines;
+}
+
 /** Resolve the child model of one delegation: per-delegation override, else the run's child default, else the parent's. */
 export function selectChildModel(models, { override, childDefault, parent }) {
 	if (override) return parseModelRef(override, models, (childDefault ?? parent).provider);

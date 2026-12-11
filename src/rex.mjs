@@ -52,12 +52,13 @@ export async function resolveSession(target) {
 }
 
 /**
- * Run `argv` in a new tab of `sessionId` without taking focus. The pane runs through the user's login-shell
- * environment (PATH, provider keys), starts in `cwd`, and stays open after exit when `keepOpen`, so the worker's
- * human-readable output remains inspectable. `env` values are saved with the terminal, so never pass secrets.
- * Returns `{ windowId, blockId }`.
+ * Run `argv` in a new tab of `sessionId` without taking focus. The pane is a real terminal: it runs through the user's
+ * login-shell environment (PATH, provider keys), starts in `cwd`, and takes keyboard input. `keepOpen` passes Rex's
+ * `--keep-open`, which leaves a dead, input-less pane behind; Pirex's worker panes don't use it, because their wrapper
+ * hands the pane to a live shell instead (see pane.mjs). `env` values are saved with the terminal, so never pass
+ * secrets. Returns `{ windowId, blockId }`.
  */
-export async function runInSession(sessionId, argv, { cwd, label, keepOpen = true, env = {} } = {}) {
+export async function runInSession(sessionId, argv, { cwd, label, keepOpen = false, env = {} } = {}) {
 	const args = ["run", "-s", sessionId, "--focus=false", "--json"];
 	if (cwd) args.push("-c", cwd);
 	if (label) args.push("--label", label);
@@ -86,5 +87,11 @@ export async function blockProcess(sessionId, blockId) {
 export const listBlocks = async (sessionId) => (await json(["block", "ls", "-s", sessionId, "--json"])).blocks ?? [];
 
 export const capture = (sessionId, blockId) => rex(["capture", "-s", sessionId, "-b", blockId, "--trim"]);
+
+/** Type `text` into a block exactly as given (no Enter). */
+export const send = (sessionId, blockId, text) => rex(["send", "-s", sessionId, "-b", blockId, text]);
+
+/** Press keys in a block, in Rex's key syntax (`enter`, `ctrl+c`, ...). */
+export const sendKey = (sessionId, blockId, ...keys) => rex(["send-key", "-s", sessionId, "-b", blockId, ...keys]);
 
 export const killSession = (sessionId) => rex(["kill", sessionId]);

@@ -69,6 +69,7 @@ export async function readStore(file, models, docToken) {
 			busy: live?.run !== undefined,
 			runFailure: live?.runFailure ?? null,
 			userInputs,
+			steers: entries.filter((entry) => entry.kind === "pirex.steer").length,
 			assistantAnswers: entries.filter((entry) => entry.kind === "pi.assistant").length,
 			liveTasks: inspection.tasks.map((task) => ({ id: task.record.id, kind: task.record.kind, state: task.state.kind })),
 			pendingSubmissions: inspection.submissions.length,
@@ -103,7 +104,7 @@ export async function inspectRun(runDir, { rexStatus = true } = {}) {
 			model: formatModelRef(manifest.model),
 			input: manifest.input,
 			parentToolCallId: manifest.parent.toolCallId,
-			launches: manifest.launches,
+			launches: manifest.launches.map((launch) => ({ ...launch, workerExit: readJson(cp.launchExit(launch.n)) ?? null })),
 			cancelRequested: fs.existsSync(cp.cancel),
 			codexGroup: readJson(cp.codexGroup) ?? null,
 			lock: probeStoreLock(cp.store),
@@ -124,7 +125,7 @@ export function formatInspection(view) {
 	out.push(`  rex session   ${run.rex.sessionId}${run.rex.created ? " (created for this run)" : ""}`);
 	out.push(`  parent agent  ${run.agentId} on ${formatModelRef(run.parentModel)}`);
 	out.push(`  child default ${run.childModel ? formatModelRef(run.childModel) : "(parent model)"}`);
-	out.push(`  task          ${clip(run.task.replace(/\s+/g, " "), 200)}`);
+	out.push(`  task          ${run.task ? clip(run.task.replace(/\s+/g, " "), 200) : "(none yet: interactive run)"}`);
 	const ps = parent.store;
 	out.push(
 		`  parent store  ${parent.lock.held ? `LOCKED by ${parent.lock.owner?.role ?? "?"} pid ${parent.lock.owner?.pid ?? "?"}` : "not open"}; ` +
@@ -139,19 +140,20 @@ export function formatInspection(view) {
 		out.push(`  ${child.childId}  ${child.model}  request ${child.requestId}`);
 		out.push(`      input     ${clip(child.input.replace(/\s+/g, " "), 120)}`);
 		out.push(
-			`      worker    ${child.lock.held ? `running (pid ${child.lock.owner?.pid ?? "?"})` : "not running"}; ` +
+			`      worker    ${child.lock.held ? `running (pid ${child.lock.owner?.pid ?? "?"}${child.lock.owner?.interactive ? ", interactive" : ""})` : "not running"}; ` +
 				`${child.launches.length} launch(es)` +
-				(child.rex ? `; Rex block ${child.rex.blockId} ${child.rex.state}${child.rex.exitCode !== undefined ? ` (exit ${child.rex.exitCode})` : ""}` : ""),
+				(child.rex ? `; Rex pane ${child.rex.blockId} ${child.rex.state}${child.rex.exitCode !== undefined ? ` (exit ${child.rex.exitCode})` : ""}` : ""),
 		);
 		for (const launch of child.launches) {
 			if (launch.placement === "pending") out.push(`      launch ${launch.n}  placement not yet confirmed by Rex`);
 			if (launch.placement === "adopted") out.push(`      launch ${launch.n}  placement recovered from Rex after a parent restart`);
+			if (launch.workerExit) out.push(`      launch ${launch.n}  worker exited with code ${launch.workerExit.code} at ${launch.workerExit.at}`);
 			if (launch.ended) out.push(`      launch ${launch.n}  ended: ${launch.ended.reason}`);
 		}
 		if (child.codexGroup) {
 			out.push(`      codex     call ${child.codexGroup.callId ?? "?"} in process group ${child.codexGroup.pgid ?? "?"} (worker pid ${child.codexGroup.workerPid ?? "?"})`);
 		}
-		if (store) out.push(`      store     model ${store.model}; ${store.userInputs} input(s); ${store.busy ? "busy" : "idle"}`);
+		if (store) out.push(`      store     model ${store.model}; ${store.userInputs} input(s), ${store.steers} steer(s); ${store.busy ? "busy" : "idle"}`);
 		out.push(`      result    ${child.result ? `${child.result.status}${child.result.answer ? `: ${clip(child.result.answer.replace(/\s+/g, " "), 140)}` : ""}` : "(none yet)"}`);
 		for (const op of child.result?.ambiguousOperations ?? []) out.push(`      AMBIGUOUS ${op.tool} ${op.callId} was ${op.reason ?? "interrupted"}; workspace effect unknown`);
 	}

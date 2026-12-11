@@ -3,9 +3,15 @@
 // It takes the child store's writer lock, checks that its launch is still the one the parent is waiting for, makes
 // sure no Codex process group of an earlier worker is still running, opens its own Harness on `child.sqlite`, records
 // its identity and parent relationship in the store (`pirex.child`), submits the delegated input under the child's
-// stable request ID, and writes the settled outcome to `result.json` atomically before releasing the lock.
-// Human-readable progress goes to the Rex pane and `worker.log`; machine-readable state stays in the store and the
-// JSON files.
+// stable request ID, and writes the settled outcome to `result.json` atomically as soon as it settles.
+//
+// On a terminal (its Rex pane), the worker is also the child's interactive UI (tui.mjs): the pane shows the task, the
+// model, and the conversation live, tool activity included; whatever the operator types steers the running work or,
+// once idle, starts the next turn of the same conversation. The parent gets the delegated task's result when it
+// settles, not when the operator leaves; the worker keeps its store open until the operator types /exit. Without a
+// terminal it runs the delegated input to its outcome and exits.
+//
+// Human-readable notes go to `worker.log` (and the pane); machine-readable state stays in the store and JSON files.
 import fs from "node:fs";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import {
@@ -26,6 +32,7 @@ import { formatModelRef, loadModels, ModelSelectionError, validateModel } from "
 import { isOfflineProvider } from "./offline-provider.mjs";
 import { ensureCodexGroupGone } from "./procgroup.mjs";
 import { testHooks } from "./testhooks.mjs";
+import { chat, Terminal } from "./tui.mjs";
 
 export const WORKER_INSTRUCTIONS =
 	"You are a Pirex coding worker. Carry out the delegated task in the workspace by calling the codex tool with a " +
@@ -93,13 +100,27 @@ function fenced(manifest, n) {
 
 const settledStatus = (record) => record?.status === "done" || record?.status === "unanswered";
 
-export async function runWorker({ runDir, childId, launch: launchArg }) {
+
+/**
+ * Run the worker for `childId`. `launch` is the parent's launch number (fencing); `interactive` (default: stdin and
+ * stdout are a terminal) attaches the operator to the child's conversation until they leave. An interactive worker
+ * started for a child that already has a result (`pirex attach`) just opens the conversation.
+ */
+export async function runWorker({
+	runDir,
+	childId,
+	launch: launchArg,
+	interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY),
+}) {
 	const paths = childPaths(runDir, childId);
 	const events = runPaths(runDir).events;
-	const log = (line) => {
+	let term;
+	const log = (line, { quiet = false } = {}) => {
 		const stamped = `[${new Date().toISOString()}] ${line}`;
-		console.log(stamped);
 		fs.appendFileSync(paths.log, `${stamped}\n`);
+		if (term) {
+			if (!quiet) term.print(term.paint("dim", `· ${line}`));
+		} else if (!quiet || !interactive) console.log(stamped);
 	};
 	let manifest = readJson(paths.manifest);
 	if (!manifest) throw new Error(`No child record at ${paths.manifest}`);
@@ -107,7 +128,7 @@ export async function runWorker({ runDir, childId, launch: launchArg }) {
 	const launch = launchArg ?? manifest.launches.at(-1)?.n ?? 0;
 
 	const existing = readJson(paths.result);
-	if (existing) {
+	if (existing && !interactive) {
 		log(`child ${childId} already has a recorded result (${existing.status}); nothing to do`);
 		return 0;
 	}
@@ -125,7 +146,11 @@ export async function runWorker({ runDir, childId, launch: launchArg }) {
 	const started = Date.now();
 	for (;;) {
 		try {
-			lock = acquireStoreLock(paths.store, { role: "worker", waitMs: 250, info: { runId: run.runId, childId, launch } });
+			lock = acquireStoreLock(paths.store, {
+				role: "worker",
+				waitMs: 250,
+				info: { runId: run.runId, childId, launch, interactive },
+			});
 			break;
 		} catch (error) {
 			if (!(error instanceof StoreLockedError)) throw error;
@@ -137,16 +162,18 @@ export async function runWorker({ runDir, childId, launch: launchArg }) {
 		}
 	}
 
-	// Under the lock: is this launch still wanted, and is the child still without a result?
+	// Under the lock: is this launch still wanted, and is the child still without a result? A child with a result is
+	// no longer supervised, so any interactive worker may open its conversation.
 	manifest = readJson(paths.manifest);
-	const refusal = fenced(manifest, launch);
+	const delivered = readJson(paths.result);
+	const refusal = delivered ? undefined : fenced(manifest, launch);
 	if (refusal) {
 		log(`refusing to start: ${refusal}`);
 		appendJsonl(events, { at: new Date().toISOString(), type: "worker_refused", childId, launch, reason: refusal });
 		lock.release();
 		return EXIT_SUPERSEDED;
 	}
-	if (readJson(paths.result)) {
+	if (delivered && !interactive) {
 		log(`child ${childId} already has a recorded result; nothing to do`);
 		lock.release();
 		return 0;
@@ -159,8 +186,9 @@ export async function runWorker({ runDir, childId, launch: launchArg }) {
 		appendJsonl(events, { at: new Date().toISOString(), type: "codex_group_recovered", childId, launch, ...group });
 	}
 
-	log(`worker for ${childId} (launch ${launch}) pid ${process.pid}, model ${formatModelRef(manifest.model)}`);
-	appendJsonl(events, { at: new Date().toISOString(), type: "worker_started", childId, pid: process.pid, launch });
+	const model = formatModelRef(manifest.model);
+	log(`worker for ${childId} (launch ${launch}) pid ${process.pid}, model ${model}${interactive ? ", interactive" : ""}`, { quiet: true });
+	appendJsonl(events, { at: new Date().toISOString(), type: "worker_started", childId, pid: process.pid, launch, interactive });
 
 	const writeResult = (result) => {
 		writeJsonAtomic(paths.result, {
@@ -183,7 +211,8 @@ export async function runWorker({ runDir, childId, launch: launchArg }) {
 			createCodexTool({
 				workspace: manifest.workspace,
 				config: manifest.codex ?? {},
-				onProgress: (line) => log(`  codex | ${line}`),
+				// The pane shows the tool's live output from the conversation; the log keeps a copy.
+				onProgress: (line) => log(`  codex | ${line}`, { quiet: true }),
 				groupRecord: paths.codexGroup,
 			}),
 		],
@@ -205,6 +234,8 @@ export async function runWorker({ runDir, childId, launch: launchArg }) {
 	const shutdown = async (signal) => {
 		if (stopping) return;
 		stopping = true;
+		term?.stop();
+		term = undefined;
 		log(`${signal}: closing the store; the run can be resumed`);
 		await harness.close(ctx).catch(() => {});
 		lock.release();
@@ -214,6 +245,7 @@ export async function runWorker({ runDir, childId, launch: launchArg }) {
 	process.once("SIGTERM", () => void shutdown("SIGTERM"));
 	process.once("SIGHUP", () => void shutdown("SIGHUP"));
 	const end = async (code) => {
+		term?.stop();
 		await harness.close(ctx);
 		lock.release();
 		return code;
@@ -237,25 +269,69 @@ export async function runWorker({ runDir, childId, launch: launchArg }) {
 			},
 		});
 		const stored = (await harness.snapshot(AgentDoc, root.id, ctx))?.model;
-		if (stored && formatModelRef(stored) !== formatModelRef(manifest.model)) {
-			throw new Error(`Child store runs ${formatModelRef(stored)} but its record says ${formatModelRef(manifest.model)}`);
+		if (stored && formatModelRef(stored) !== model) {
+			throw new Error(`Child store runs ${formatModelRef(stored)} but its record says ${model}`);
 		}
 
-		// Explicit cancellation (`pirex cancel`) is a file the worker watches. Look before anything can run.
+		if (interactive) {
+			term = new Terminal();
+			const p = (name, text) => term.paint(name, text);
+			term.print(`${p("bold", `Pirex child agent ${childId}`)}${p("dim", `  (launch ${launch})`)}`);
+			term.print(`  ${p("dim", "model    ")} ${p("bold", model)}`);
+			term.print(`  ${p("dim", "parent   ")} ${manifest.parent?.agentId ?? "?"}  ${p("dim", `run ${manifest.runId}`)}`);
+			term.print(`  ${p("dim", "workspace")} ${manifest.workspace}`);
+			term.print(`  ${p("dim", "task     ")} ${manifest.input.split("\n")[0]}`);
+			term.print(
+				p("dim", delivered
+					? `The delegated task already has its result (${delivered.status}). Type to continue this conversation; /exit for a shell.`
+					: "Starting the delegated task. Type to steer it while it works (Enter sends); /help for commands."),
+			);
+		}
+
+		// Explicit cancellation (`pirex cancel`, or /cancel in the pane) is a file the worker watches.
 		const cancelRequested = () => fs.existsSync(paths.cancel);
-		const earlier = await root.commit((tx) => tx.submissionByRequest(root.id, manifest.requestId), ctx);
-		if (!earlier && cancelRequested()) {
+		let cancelTimer;
+		const record = async (settled) => {
+			clearInterval(cancelTimer);
+			const ambiguousOperations = await findAmbiguousOperations(root, ctx);
+			let result;
+			if (settled.status === "done") {
+				const answer = assistantText(await root.commit((tx) => tx.entry(AssistantEntry, settled.answer), ctx));
+				log(`done: ${answer}`, { quiet: interactive });
+				result = { status: "done", submissionId: settled.id, answer, ambiguousOperations };
+			} else {
+				log(`unanswered: ${settled.reason ?? "unknown"}`, { quiet: interactive });
+				result = {
+					status: cancelRequested() ? "cancelled" : "failed",
+					submissionId: settled.id,
+					reason: settled.reason ?? null,
+					detail: settled.detail ?? null,
+					ambiguousOperations,
+				};
+			}
+			writeResult(result);
+			if (term) {
+				const ok = result.status === "done" && ambiguousOperations.length === 0;
+				term.print(
+					term.paint(ok ? "green" : "yellow", `${ok ? "✔" : "!"} delegated task ${result.status}${result.reason ? ` (${result.reason})` : ""}; result delivered to the parent.`) +
+						term.paint("dim", " Keep talking to this agent, or /exit for a shell."),
+				);
+			}
+		};
+
+		let initial = Promise.resolve(); // settles once the delegated input's outcome is in result.json
+		let initialPending = false;
+		const earlier = delivered ? undefined : await root.commit((tx) => tx.submissionByRequest(root.id, manifest.requestId), ctx);
+		if (delivered) {
+			// `pirex attach` after delivery: nothing to record.
+		} else if (!earlier && cancelRequested()) {
 			log("cancellation was requested before the child started; nothing was submitted");
 			writeResult({ status: "cancelled", submissionId: null, reason: "cancelled_before_start", detail: null, ambiguousOperations: [] });
-			return await end(0);
-		}
-
-		let settled;
-		if (settledStatus(earlier)) {
+		} else if (settledStatus(earlier)) {
 			// Settled by an earlier worker that died before writing result.json: record it; nothing runs, so the model
 			// and its credentials are not needed.
 			log(`submission ${earlier.id} already settled (${earlier.status}); recording it`);
-			settled = earlier;
+			await record(earlier);
 		} else {
 			try {
 				await validateModel(models, manifest.model);
@@ -270,44 +346,65 @@ export async function runWorker({ runDir, childId, launch: launchArg }) {
 				await root.abort(ctx);
 			}
 			harness.resume();
-			let cancelTimer;
-			const watchCancel = () => {
+			cancelTimer = setInterval(() => {
 				if (!cancelRequested()) return;
 				clearInterval(cancelTimer);
 				log("cancellation requested; aborting the child conversation");
 				void root.abort(ctx).catch(() => {});
-			};
-			cancelTimer = setInterval(watchCancel, 300);
+			}, 300);
 			cancelTimer.unref();
 
-			const submission = await root.submit(
-				{ type: "input", content: manifest.input, requestId: manifest.requestId },
-				ctx,
-			);
-			log(`submission ${submission.id} for request ${manifest.requestId}`);
-			settled = await submission.wait(ctx);
-			clearInterval(cancelTimer);
-		}
-
-		const ambiguousOperations = await findAmbiguousOperations(root, ctx);
-		if (settled.status === "done") {
-			const answer = assistantText(await root.commit((tx) => tx.entry(AssistantEntry, settled.answer), ctx));
-			log(`done: ${answer}`);
-			writeResult({ status: "done", submissionId: settled.id, answer, ambiguousOperations });
-		} else {
-			const cancelled = cancelRequested();
-			log(`unanswered: ${settled.reason ?? "unknown"}`);
-			writeResult({
-				status: cancelled ? "cancelled" : "failed",
-				submissionId: settled.id,
-				reason: settled.reason ?? null,
-				detail: settled.detail ?? null,
-				ambiguousOperations,
+			const submission = await root.submit({ type: "input", content: manifest.input, requestId: manifest.requestId }, ctx);
+			log(`submission ${submission.id} for request ${manifest.requestId}`, { quiet: interactive });
+			initialPending = true;
+			initial = submission.wait(ctx).then(async (settled) => {
+				initialPending = false;
+				await record(settled);
 			});
 		}
+
+		if (!interactive) {
+			await initial;
+			return await end(0);
+		}
+
+		// Interactive: the operator talks to this same conversation until they leave. Later turns run on the child's
+		// model; a turn interrupted by a crash continues when the conversation is reopened.
+		harness.resume();
+		initial.catch((error) => {
+			if (!stopping) term?.print(term.paint("red", `could not record the delegated task's result: ${error.message}`));
+		});
+		await chat({
+			term,
+			root,
+			ctx,
+			describeUser: (text) => (text === manifest.input.trim() ? "task (from parent)" : undefined),
+			canExit: () =>
+				initialPending
+					? "The parent is still waiting for this delegated task. Steer it, wait for it, or /cancel it before you /exit."
+					: undefined,
+			onCancel: async () => {
+				if (initialPending && !cancelRequested()) {
+					writeJsonAtomic(paths.cancel, { requestedAt: new Date().toISOString(), by: "operator", pid: process.pid });
+					appendJsonl(events, { at: new Date().toISOString(), type: "cancel_requested", childId, by: "operator" });
+				}
+			},
+			status: () => {
+				const result = readJson(paths.result);
+				return [
+					`child ${childId} (${manifest.agentId}) on ${model}, launch ${launch}`,
+					`store ${paths.store}`,
+					`delegated task: ${result ? `${result.status}, delivered via ${paths.result}` : "running; the parent is waiting"}`,
+				];
+			},
+		});
+		await initial.catch(() => {});
+		log("operator left the conversation; closing the store", { quiet: true });
 		return await end(0);
 	} catch (error) {
 		if (stopping) return 130;
+		term?.stop();
+		term = undefined;
 		log(`worker error: ${error.stack ?? error}`);
 		await harness.close(ctx).catch(() => {});
 		lock.release();

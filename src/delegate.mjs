@@ -17,7 +17,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { defineTool } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { ParentDoc } from "./docs.mjs";
@@ -25,11 +24,10 @@ import { appendJsonl, createJsonExclusive, readJson, sleep, writeJsonAtomic } fr
 import { childAgentId, childPaths, childRequestId, parentAgentId, runPaths } from "./layout.mjs";
 import { acquireStoreLock, probeStoreLock, StoreLockedError } from "./lock.mjs";
 import { formatModelRef, ModelSelectionError, selectChildModel, validateModel } from "./models.mjs";
+import { workerPaneArgv } from "./pane.mjs";
 import { ensureCodexGroupGone } from "./procgroup.mjs";
 import * as rex from "./rex.mjs";
 import { HOOKS_ENV, testHooks } from "./testhooks.mjs";
-
-const PIREX_BIN = fileURLToPath(new URL("../bin/pirex.mjs", import.meta.url));
 
 const text = (value) => [{ type: "text", text: value }];
 
@@ -144,17 +142,25 @@ export async function superviseChild({ run, runDir, childId, signal, log = () =>
 		}
 
 		if (last && last.ended === undefined) {
-			const proc = await rex.blockProcess(run.rex.sessionId, last.blockId);
+			// The pane goes on as a shell after its worker exits, so "running" says nothing about the worker. How the
+			// worker process ended comes from the exit record its pane wrapper writes; the pane's own state only tells
+			// a closed pane (or one whose wrapper died) apart from one still starting.
+			const exited = readJson(paths.launchExit(last.n));
+			const proc = exited ? undefined : await rex.blockProcess(run.rex.sessionId, last.blockId);
 			const age = Date.now() - Date.parse(last.at);
 			const starting =
-				lockSeenForLaunch !== last.n && (proc.state === "running" || proc.state === "unknown") && age < startupTimeoutMs;
+				!exited &&
+				lockSeenForLaunch !== last.n &&
+				(proc.state === "running" || proc.state === "unknown") &&
+				age < startupTimeoutMs;
 			if (starting) {
 				await sleep(pollMs);
 				continue;
 			}
-			const reason =
-				proc.state === "exited"
-					? `worker exited (code ${proc.exitCode}) without a result`
+			const reason = exited
+				? `worker exited (code ${exited.code}) without a result`
+				: proc.state === "exited"
+					? `worker pane exited (code ${proc.exitCode}) without a result`
 					: proc.state === "gone"
 						? "worker pane is gone"
 						: lockSeenForLaunch === last.n
@@ -204,13 +210,19 @@ export async function superviseChild({ run, runDir, childId, signal, log = () =>
 		if (next.missing) return next.missing;
 
 		const { n, label } = next.launch;
-		const argv = [process.execPath, PIREX_BIN, "worker", "--run-dir", runDir, "--child", childId, "--launch", String(n)];
+		const argv = workerPaneArgv({
+			runDir,
+			childId,
+			n,
+			exitRecord: paths.launchExit(n),
+			workspace: run.workspace,
+			closeOnExit: run.keepWorkerPanes === false,
+		});
 		let placed;
 		try {
 			placed = await rex.runInSession(run.rex.sessionId, argv, {
 				cwd: run.workspace,
 				label,
-				keepOpen: run.keepWorkerPanes !== false,
 				env: process.env[HOOKS_ENV] ? { [HOOKS_ENV]: process.env[HOOKS_ENV] } : {},
 			});
 		} catch (error) {
@@ -255,7 +267,7 @@ export function createDelegateTool({ run, runDir, models, log = () => {}, superv
 	return defineTool({
 		name: "delegate",
 		description:
-			"Delegate a self-contained coding task to a separate durable worker agent that runs the Codex CLI in the shared workspace, and get its result.",
+			"Delegate a self-contained coding task to a separate durable Pirex agent in its own interactive terminal pane, where it works in the shared workspace (through the Codex CLI) and a person may steer it, and get its result.",
 		parameters: obj({
 			task: str({ description: "Complete, self-contained instruction for the worker" }),
 			model: opt(str({ description: "Optional provider/modelId for this worker; defaults to the run's child model" })),
@@ -349,7 +361,13 @@ export function createDelegateTool({ run, runDir, models, log = () => {}, superv
 				runDir,
 				childId,
 				signal: context.abortSignal,
-				log,
+				// Also the call's live output, so an interactive parent shows where its child's pane is.
+				log: (line) => {
+					log(line);
+					try {
+						api.output(`${line}\n`);
+					} catch {}
+				},
 				options: supervisorOptions,
 			});
 

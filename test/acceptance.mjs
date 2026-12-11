@@ -6,7 +6,8 @@
 //   node test/acceptance.mjs [--keep]
 //
 // It creates its own Rex session ("pirex-acceptance-<time>"), passes it explicitly to every run, and kills it at the
-// end unless --keep is given. Nothing else in Rex is touched.
+// end unless --keep is given. Nothing else in Rex is touched. Child panes are real interactive terminals; scenarios
+// 11-13 type into them (`rex send`, `rex send-key`) and read them back (`rex capture`).
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -221,15 +222,18 @@ try {
 		check("fixture Codex ran once per child", () => assert.equal(codexCalls(log1).length, 2));
 	}
 	const blocks = await rex.listBlocks(sessionId);
-	check("workers ran as Rex blocks in the explicit session, without taking focus", () => {
+	check("workers run as interactive Rex panes in the explicit session, without taking focus, and outlive delivery", () => {
 		for (const child of [small, large]) {
 			const blockId = child.launches[0].blockId;
 			const block = blocks.find((b) => b.block_id === blockId);
 			assert.ok(block, `block ${blockId} in ${sessionId}`);
 			assert.equal(block.label, `pirex ${child.childId}`);
 			assert.equal(child.launches[0].sessionId, sessionId);
-			assert.equal(child.rex.state, "exited");
-			assert.equal(child.rex.exitCode, 0);
+			// The parent answered while each child's conversation stays open at its prompt in a live pane.
+			assert.equal(child.rex.state, "running");
+			assert.equal(child.lock.held, true, "the interactive worker still holds its store");
+			assert.equal(child.lock.owner.interactive, true);
+			assert.equal(child.launches[0].workerExit, null, "the worker has not exited");
 		}
 		const after = JSON.parse(execFileSync("rex", ["session", "inspect", sessionId, "--json"])).active_window_id;
 		assert.equal(after, activeWindowBefore, "the session's active tab is unchanged");
@@ -421,14 +425,14 @@ try {
 	const childDir7 = onlyChildDir(run7);
 	const block7 = readJson(path.join(childDir7, "child.json")).launches[0].blockId;
 	fs.writeFileSync(hold7, ""); // now let the late worker go
-	const late7 = await waitFor("the late worker to exit", async () => {
-		const proc = await rex.blockProcess(sessionId, block7);
-		return proc.state === "exited" ? proc : undefined;
-	});
+	// The pane goes on as a shell, so the worker's exit comes from the exit record its pane wrapper writes.
+	const late7 = await waitFor("the late worker to exit", () => readJson(path.join(childDir7, "launch-1.exit.json")));
+	const pane7 = await rex.blockProcess(sessionId, block7);
 	check("the parent reports worker_missing and the late worker refuses to run", () => {
 		assert.equal(r7.code, 0, r7.stderr);
 		assert.match(JSON.parse(r7.stdout).answer, /has no worker: no result after 1 worker launch\(es\): worker did not start within 2000 ms/);
-		assert.equal(late7.exitCode, 5, "the late worker exits with 5");
+		assert.equal(late7.code, 5, "the late worker exits with 5");
+		assert.equal(pane7.state, "running", "its pane is left as a live shell");
 		assert.equal(codexCalls(log7).length, 0, "zero Codex invocations");
 		assert.equal(readJson(path.join(childDir7, "result.json")), undefined, "no conflicting child result");
 		assert.ok(readJsonl(path.join(run7, "events.jsonl")).some((event) => event.type === "worker_refused"));
@@ -543,6 +547,165 @@ try {
 		assert.equal(view11.children[0].store.userInputs, 1);
 		assert.equal(codexCalls(log11).length, 1);
 		assert.equal(view11.parent.store.doc.children[view11.children[0].childId].status, "delivered");
+	});
+
+	// ── Scenario 11: the delegated child is an interactive Pirex conversation in its pane, driven by real keystrokes ──
+	console.log("\nScenario 11: interactive child pane: task shown and started, keyboard steering, follow-up, /exit to a shell");
+	const s12 = path.join(tmp, "s12");
+	const log12 = path.join(tmp, "s12-codex.jsonl");
+	const p12 = pirexBackground(["run", ...baseArgs(s12), ...fixtureArgs(log12), "delegate: build the parser [slow:5000]", "--json"], {
+		env: NO_HOOKS,
+	});
+	const childDir12 = await waitFor("the child's pane to be placed", () => {
+		const runs = fs.existsSync(path.join(s12, "runs")) ? fs.readdirSync(path.join(s12, "runs")) : [];
+		if (runs.length !== 1) return undefined;
+		const children = path.join(s12, "runs", runs[0], "children");
+		const id = fs.existsSync(children) ? fs.readdirSync(children)[0] : undefined;
+		const manifest = id && readJson(path.join(children, id, "child.json"));
+		return manifest?.launches[0]?.blockId ? path.join(children, id) : undefined;
+	});
+	const run12 = onlyRun(s12);
+	const childId12 = path.basename(childDir12);
+	const pane12 = readJson(path.join(childDir12, "child.json")).launches[0].blockId;
+	// Rex wraps long lines at the pane width; join rows so a wrapped line still matches.
+	const screen = async () => (await rex.capture(sessionId, pane12)).replace(/\n/g, "");
+	const type = async (text) => {
+		await rex.send(sessionId, pane12, text);
+		await rex.sendKey(sessionId, pane12, "enter");
+	};
+	const shown = (what, text, timeoutMs) => waitFor(`the pane to show ${what}`, async () => ((await screen()).includes(text) ? true : undefined), timeoutMs);
+
+	// Nobody presses anything: the pane shows the actual task and model, and the task is already running.
+	await shown("the running codex tool call", "⚙ codex build the parser");
+	await shown("Codex's live progress", "│ turn.started");
+	const startScreen = await screen();
+	const callsBeforeTyping = codexCalls(log12).length;
+	const resultBeforeSteer = readJson(path.join(childDir12, "result.json"));
+	// While it works: /exit is refused (the parent is waiting), and a typed line steers the same conversation.
+	await type("/exit");
+	await shown("the refused /exit", "The parent is still waiting for this delegated task");
+	await type("also write the lexer");
+	await shown("the steer joining the run", "steer ▸ also write the lexer");
+	await shown("the agent acting on the steer", "⚙ codex also write the lexer", 20_000);
+	const e12 = await p12.done;
+	const result12 = JSON.parse(e12.stdout || "{}");
+	const childResult12 = readJson(path.join(childDir12, "result.json"));
+	const lockAtDelivery = (await inspectRun(run12)).children[0].lock;
+	check("the pane shows the delegated task, its model, and live tool activity, and starts it without a key press", () => {
+		assert.match(startScreen, /Pirex child agent c-[0-9a-f]{10}/);
+		assert.ok(startScreen.includes("pirex-offline/coder-small"), "the child model is shown");
+		assert.ok(startScreen.includes("task (from parent) ▸ build the parser [slow:5000]"), "the actual task is shown");
+		assert.ok(startScreen.includes("│ turn.started"), "Codex's live progress is shown");
+		assert.equal(callsBeforeTyping, 1, "Codex was already running before any key was sent");
+		assert.equal(resultBeforeSteer, undefined, "the child was still working when the operator typed");
+	});
+	check("keyboard steering reaches the same active conversation and the parent receives the steered outcome", () => {
+		assert.equal(e12.code, 0, e12.stderr);
+		const calls = codexCalls(log12);
+		assert.equal(calls.length, 2, "the task's Codex call, then the steer's");
+		assert.equal(calls[1].prompt.trim(), "also write the lexer");
+		assert.equal(childResult12.status, "done");
+		assert.match(childResult12.answer, /after steering \("also write the lexer"\): codex completed: Wrote pirex-fixture\/also-write-the-lexer\.txt/);
+		assert.match(result12.answer, /after steering \("also write the lexer"\): codex completed: Wrote pirex-fixture\/also-write-the-lexer\.txt/);
+		assert.ok(fs.existsSync(path.join(workspace, "pirex-fixture", "also-write-the-lexer.txt")));
+		assert.equal(lockAtDelivery.held, true, "the parent got the result while the child's conversation stayed open");
+	});
+
+	// After delivery the child stays at its prompt: a further turn of the same conversation.
+	await shown("the result delivery note", "result delivered to the parent");
+	await type("add a readme");
+	await shown("the follow-up turn's answer", "codex completed: Wrote pirex-fixture/add-a-readme.txt");
+	const view12 = await inspectRun(run12);
+	check("after delivery the operator keeps talking to the same child conversation", () => {
+		assert.equal(codexCalls(log12).length, 3);
+		assert.equal(view12.children[0].store.userInputs, 2, "the delegated task and the follow-up");
+		assert.equal(view12.children[0].store.steers, 1);
+		assert.deepEqual(readJson(path.join(childDir12, "result.json")), childResult12, "the delivered result is unchanged");
+		assert.equal(view12.children[0].launches.length, 1);
+	});
+
+	// /exit leaves for a real shell in the workspace; the pane stays usable.
+	await type("/exit");
+	const exit12 = await waitFor("the worker's exit record", () => readJson(path.join(childDir12, "launch-1.exit.json")));
+	await shown("the shell handover", "[pirex] worker exited (code 0)");
+	await sleep(1500); // let the login shell draw its prompt
+	await type("pwd > shell-pwd.txt");
+	const shellPwd = await waitFor("the shell command's output file", () => {
+		const file = path.join(workspace, "shell-pwd.txt");
+		return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : undefined;
+	});
+	const proc12 = await rex.blockProcess(sessionId, pane12);
+	check("/exit ends the worker (exit record 0) and leaves a usable shell in the child's workspace", () => {
+		assert.equal(exit12.code, 0);
+		assert.equal(fs.realpathSync(shellPwd), fs.realpathSync(workspace));
+		assert.equal(proc12.state, "running");
+		assert.notEqual(proc12.detail?.foreground?.name, "node", "the pane's foreground program is the shell");
+	});
+	fs.rmSync(path.join(workspace, "shell-pwd.txt"), { force: true });
+
+	// From that shell, re-enter the same conversation.
+	await type(`${PIREX} attach ${run12} --child ${childId12}`);
+	await shown("the re-attached conversation", "already has its result (done)");
+	await type("/exit");
+	await waitFor("the re-attached worker to leave", async () => ((await inspectRun(run12, { rexStatus: false })).children[0].lock.held ? undefined : true));
+	check("pirex attach reopens the child's conversation from its shell", () => {
+		assert.equal(codexCalls(log12).length, 3, "attaching ran nothing");
+	});
+
+	// ── Scenario 12: --close-worker-panes closes the pane when the operator leaves ───────────────────────────────────
+	console.log("\nScenario 12: --close-worker-panes");
+	const s13 = path.join(tmp, "s13");
+	const log13 = path.join(tmp, "s13-codex.jsonl");
+	const r13 = await pirex(["run", ...baseArgs(s13), ...fixtureArgs(log13), "--close-worker-panes", "delegate: sort the imports", "--json"]);
+	const childDir13 = onlyChildDir(onlyRun(s13));
+	const pane13 = readJson(path.join(childDir13, "child.json")).launches[0].blockId;
+	const before13 = await rex.blockProcess(sessionId, pane13);
+	await rex.send(sessionId, pane13, "/exit");
+	await rex.sendKey(sessionId, pane13, "enter");
+	const closed13 = await waitFor("the pane to close", async () => {
+		const proc = await rex.blockProcess(sessionId, pane13);
+		return proc.state === "gone" || proc.state === "exited" ? proc : undefined;
+	});
+	check("with --close-worker-panes the result is delivered first, and /exit closes the pane instead of opening a shell", () => {
+		assert.equal(r13.code, 0, r13.stderr);
+		assert.match(JSON.parse(r13.stdout).answer, /codex completed: Wrote pirex-fixture\/sort-the-imports\.txt/);
+		assert.equal(before13.state, "running", "the child stayed interactive after delivery");
+		assert.ok(["gone", "exited"].includes(closed13.state));
+		assert.equal(readJson(path.join(childDir13, "launch-1.exit.json")).code, 0);
+	});
+
+	// ── Scenario 13: plain `pirex` on a terminal is the interactive parent; its children open beside it ─────────────
+	console.log("\nScenario 13: plain `pirex` in a Rex pane");
+	const s14 = path.join(tmp, "s14");
+	const log14 = path.join(tmp, "s14-codex.jsonl");
+	const { blockId: pane14 } = await rex.runInSession(
+		sessionId,
+		[process.execPath, PIREX, "--workspace", workspace, "--state-dir", s14, "--model", "pirex-offline/planner", "--child-model", "coder-small", ...fixtureArgs(log14)],
+		{ cwd: workspace, label: "pirex interactive parent", env: { PIREX_TEST_HOOKS: "" } },
+	);
+	const screen14 = async () => (await rex.capture(sessionId, pane14)).replace(/\n/g, "");
+	const shown14 = (what, text) => waitFor(`the parent pane to show ${what}`, async () => ((await screen14()).includes(text) ? true : undefined));
+	await shown14("its prompt", "Describe the work");
+	await rex.send(sessionId, pane14, "delegate: write the changelog entry");
+	await rex.sendKey(sessionId, pane14, "enter");
+	await shown14("the delegated child's answer", "Delegation summary (1 delegated)");
+	const run14 = onlyRun(s14);
+	const view14 = await inspectRun(run14);
+	await rex.send(sessionId, pane14, "/exit");
+	await rex.sendKey(sessionId, pane14, "enter");
+	const closed14 = await waitFor("the parent pane to close", async () => {
+		const proc = await rex.blockProcess(sessionId, pane14);
+		return proc.state === "gone" || proc.state === "exited" ? proc : undefined;
+	});
+	check("plain `pirex` takes the first typed line as the run's task, delegates into the caller's Rex session, and records the answer", () => {
+		assert.equal(view14.run.task, "delegate: write the changelog entry");
+		assert.equal(view14.run.rex.sessionId, sessionId, "children open in the session holding the caller's pane");
+		assert.equal(view14.run.rex.created, false);
+		assert.equal(readJson(path.join(run14, "result.json")).status, "done");
+		assert.equal(view14.children.length, 1);
+		assert.equal(view14.children[0].launches[0].sessionId, sessionId);
+		assert.equal(codexCalls(log14).length, 1);
+		assert.ok(["gone", "exited"].includes(closed14.state), "/exit leaves the parent");
 	});
 
 	// ── inspect CLI ────────────────────────────────────────────────────────────────────────────────────────────────

@@ -11,7 +11,9 @@
 //     result.json            the child's recorded result, written atomically by its worker
 //     cancel.json            present when cancellation was requested
 //     codex.json             the process group of the Codex call in progress; left behind only by a worker that died
-//     worker.log             the worker's human-readable log (also shown in its Rex pane)
+//     worker.log             the worker's human-readable log (its Rex pane shows the live conversation)
+//     launch-<n>.exit.json   how launch n's worker process ended, written by its pane wrapper; the pane itself goes on
+//                            as a shell, so the pane's process state says nothing about the worker
 import path from "node:path";
 
 export const runPaths = (runDir) => ({
@@ -33,6 +35,7 @@ export const childPaths = (runDir, childId) => {
 		cancel: path.join(dir, "cancel.json"),
 		codexGroup: path.join(dir, "codex.json"),
 		log: path.join(dir, "worker.log"),
+		launchExit: (n) => path.join(dir, `launch-${n}.exit.json`),
 	};
 };
 

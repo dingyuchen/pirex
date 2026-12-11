@@ -7,8 +7,9 @@
 //   planner       parent agent. Delegates every `delegate:` line of the user's task (or the whole task when there is
 //                 none) with the `delegate` tool, then summarizes the delegated results.
 //                 `delegate[model=provider/id]: text` passes a per-delegation model override.
-//   coder-small   child agents. Call the `codex` tool once with the task, then report its result, naming the model.
-//   coder-large
+//   coder-small   child agents. Call the `codex` tool with the newest user message (the task, a steer that joined
+//   coder-large   the run, or a later turn), then report every Codex result of the run, naming the model; results
+//                 that followed a steer are reported as `after steering ("<steer>"): …`.
 //
 // `[model-error-unless:PATH]` in a task makes the planner's request fail (a non-retryable model error) while PATH does
 // not exist, so a test can end a run unanswered and then let `resume --continue` succeed.
@@ -76,10 +77,30 @@ function coder(messages, model) {
 			stopReason: "toolUse",
 		});
 	}
-	const result = messages.slice(userIndex + 1).find((message) => message.role === "toolResult");
-	const body = textOf(result?.content ?? "").trim();
-	const verdict = result?.isError ? "codex failed" : "codex completed";
-	return fauxAssistantMessage(fauxText(`[${model.provider}/${model.id}] ${verdict}: ${body}`));
+	// Answer for this run: every Codex result since the previous answer, in order. A user message that joined the run
+	// after its first one is a steer; its results are reported as such.
+	let start = 0;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i];
+		if (message.role === "assistant" && !(message.content ?? []).some((block) => block.type === "toolCall")) {
+			start = i + 1;
+			break;
+		}
+	}
+	const parts = [];
+	let users = 0;
+	let steer;
+	for (const message of messages.slice(start)) {
+		if (message.role === "user") {
+			users++;
+			steer = users > 1 ? textOf(message.content).trim() : undefined;
+		} else if (message.role === "toolResult") {
+			const verdict = message.isError ? "codex failed" : "codex completed";
+			const body = textOf(message.content ?? "").trim();
+			parts.push(steer === undefined ? `${verdict}: ${body}` : `after steering ("${steer}"): ${verdict}: ${body}`);
+		}
+	}
+	return fauxAssistantMessage(fauxText(`[${model.provider}/${model.id}] ${parts.join("\n") || "no codex result"}`));
 }
 
 /**
