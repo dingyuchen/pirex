@@ -48,6 +48,9 @@ run options:
   --attach FILE            attach a file or image to the task (repeatable; up to 10, each up to 20 MB). Interactive:
                            it waits in the composer until you send the first message
   --max-worker-launches N  launches per child before it is reported missing (default 2)
+  --max-children N         children the parent may delegate in this run, in all (default 8)
+  --max-concurrent-children N
+                           children that may work at once (default 4); a child stops counting once its result is in
   --close-worker-panes     close a child's pane when its worker exits, instead of leaving a shell in it
   --json                   (run) print the result as JSON
 
@@ -88,11 +91,20 @@ const runOptions = {
 	"task-file": { type: "string" },
 	attach: { type: "string", multiple: true, default: noStrings },
 	"max-worker-launches": { type: "string" },
+	"max-children": { type: "string" },
+	"max-concurrent-children": { type: "string" },
 	"close-worker-panes": { type: "boolean", default: false },
 } as const;
 
 const isTerminal = (): boolean => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 const isAccess = (value: string): value is Access => (ACCESS_MODES as readonly string[]).includes(value);
+
+/** A count option's value: undefined when absent, NaN when it is not a whole number of at least `min`. */
+function countOption(value: string | undefined, min: number): number | undefined {
+	if (value === undefined) return undefined;
+	const n = /^\d+$/.test(value.trim()) ? Number(value) : NaN;
+	return Number.isSafeInteger(n) && n >= min ? n : NaN;
+}
 
 /** `pirex run` (batch), or plain `pirex` (interactive: the parent conversation in this terminal). */
 async function runCommand(args: string[], { interactive }: { interactive: boolean }): Promise<number> {
@@ -105,6 +117,12 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 	if (interactive && !isTerminal()) return usage("plain `pirex` is interactive and needs a terminal; use `pirex run <task>`");
 	const access = values.access;
 	if (access !== undefined && !isAccess(access)) return usage(`--access is full or supervised, not "${access}"`);
+	const maxChildren = countOption(values["max-children"], 0);
+	if (Number.isNaN(maxChildren)) return usage(`--max-children takes a whole number, not "${values["max-children"]}"`);
+	const maxConcurrentChildren = countOption(values["max-concurrent-children"], 1);
+	if (Number.isNaN(maxConcurrentChildren)) {
+		return usage(`--max-concurrent-children takes a whole number of at least 1, not "${values["max-concurrent-children"]}"`);
+	}
 	const { createRun, driveParent, interactiveParent } = await import("./parent.js");
 	const maxWorkerLaunches = values["max-worker-launches"];
 	const runDir = await createRun({
@@ -117,6 +135,8 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 		rexSession: values["rex-session"],
 		sessionOfCaller: interactive,
 		maxWorkerLaunches: maxWorkerLaunches ? Number(maxWorkerLaunches) : undefined,
+		maxChildren,
+		maxConcurrentChildren,
 		keepWorkerPanes: !values["close-worker-panes"],
 		// Interactive: the files go in the composer instead, with the first message.
 		attachments: interactive ? [] : values.attach,

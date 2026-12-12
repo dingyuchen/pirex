@@ -12,9 +12,9 @@ import path from "node:path";
 import { defaultAgentRef, listAgents, resolveAgentRef, startAgent } from "./agents/registry.js";
 import type { Access, AgentSession, TurnOutcome } from "./agents/types.js";
 import { importFile } from "./attachments.js";
-import { listChildren } from "./children.js";
+import { childUsage, describeChildUsage, listChildren } from "./children.js";
 import { attachmentsDir, Conversation, endsBusy, readTranscript } from "./conversation.js";
-import { type Attachment, type Delivery, type ParentResult, Records, type RunManifest, type SessionRecord } from "./domain.js";
+import { type Attachment, DEFAULT_CHILD_LIMITS, type Delivery, type ParentResult, Records, type RunManifest, type SessionRecord } from "./domain.js";
 import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, defaultStateDir, newRunId, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock } from "./lock.js";
@@ -58,6 +58,9 @@ export type CreateRunOptions = {
 	/** Open children in the Rex session holding the caller's pane (`$REX_BLOCK`), when there is one. */
 	sessionOfCaller?: boolean;
 	maxWorkerLaunches?: number | undefined;
+	/** Children `delegate` may start in all, and may have working at once (defaults: DEFAULT_CHILD_LIMITS). */
+	maxChildren?: number | undefined;
+	maxConcurrentChildren?: number | undefined;
 	keepWorkerPanes?: boolean;
 	/** Files to attach to the task (paths relative to the current directory), copied into the run. */
 	attachments?: readonly string[] | undefined;
@@ -106,6 +109,8 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 		rex: { sessionId, created },
 		maxWorkerLaunches: options.maxWorkerLaunches ?? 2,
 		keepWorkerPanes: options.keepWorkerPanes ?? true,
+		maxChildren: options.maxChildren ?? DEFAULT_CHILD_LIMITS.maxChildren,
+		maxConcurrentChildren: options.maxConcurrentChildren ?? DEFAULT_CHILD_LIMITS.maxConcurrentChildren,
 	};
 	fs.mkdirSync(path.join(runDir, "children"), { recursive: true });
 	writeJsonAtomic(runPaths(runDir).manifest, manifest);
@@ -451,7 +456,14 @@ export async function interactiveParent(
 				record(text, attachments);
 				return true;
 			},
-			status: () => [`run ${run.runId}: ${runDir}`, ...listChildren(runDir).map((state) => `child ${state.child.childId}: ${state.result?.status ?? "working"}${state.delivered ? ", delivered" : ""}`)],
+			status: () => {
+				const children = listChildren(runDir);
+				return [
+					`run ${run.runId}: ${runDir}`,
+					`children: ${describeChildUsage(childUsage(run, children))}`,
+					...children.map((state) => `child ${state.child.childId}: ${state.result?.status ?? "working"}${state.delivered ? ", delivered" : ""}`),
+				];
+			},
 		});
 		for (const line of early) ui.note(line);
 		// `pirex --attach FILE`: the files wait in the composer's tray, and go with the task when it is given.

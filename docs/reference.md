@@ -45,6 +45,8 @@ Pirex is written in strict TypeScript and compiled ahead of time to `dist/`. Aft
 | `--rex-session S` | Open child panes in this Rex session (ID, label, or a block ID in it) |
 | `--state-dir DIR` | Where runs live (default: `<workspace>/.pirex`) |
 | `--max-worker-launches N` | Launches per child before it is reported missing (default 2) |
+| `--max-children N` | Children the parent may delegate in this run, in all (default 8; `0` disables delegation). See [Limits on children](#limits-on-children) |
+| `--max-concurrent-children N` | Children that may work at once (default 4, at least 1) |
 | `--close-worker-panes` | Close a child's pane when its worker exits, instead of leaving a shell |
 | `--task-file FILE` | Read a task from a file. Batch runs accept `-` for standard input |
 | `--json` | Print machine-readable output with `run`, `list`, `inspect` or `resume` |
@@ -59,6 +61,16 @@ What `--access` maps to:
 | ACP | Every `session/request_permission` is allowed | Each request is put to you |
 
 Pirex's own MCP tools never need approval.
+
+### Limits on children
+
+Each run caps how many children `delegate` may start, so a looping parent cannot open pane after pane, each using your quota and editing the same workspace.
+
+- `--max-children` counts every child the run has started, finished or not, including across `resume` and `attach`.
+- `--max-concurrent-children` counts the children still working. A child stops counting once its worker records a result (`done`, `failed` or `cancelled`), or once the parent is told its worker is missing.
+- Both are stored in `run.json` as `maxChildren` and `maxConcurrentChildren`. A run created by an older Pirex has neither and gets the defaults.
+- Past either limit, `delegate` starts nothing. It returns an error the model can act on, such as `Delegation refused: 4 children are already working, the most this run allows at once (--max-concurrent-children 4). Wait for a child's result to arrive before delegating again, or do this task yourself. Nothing was started.` Pirex appends a `delegation_refused` event with `limit: "max_children"` or `"max_concurrent_children"`.
+- `delegate`'s description gives the model both limits. The `children` tool, `/status` in the parent pane, and `pirex inspect` show usage, for example `3/8 started, 1/4 working`. `inspect --json` reports it under `childLimits`.
 
 ## Inline display
 
@@ -172,7 +184,7 @@ How each runtime is driven:
 
 ```text
 pirex list [query] [--json]     # search saved runs by ID, task or agent
-pirex inspect <run> [--json]     # the run, the parent, each child: agent session, launches, panes, results, deliveries
+pirex inspect <run> [--json]     # the run, its child limits, the parent, each child: session, launches, panes, results
 pirex resume <run>               # drive the run again, without a UI
 pirex attach <run> [--child ID]  # reopen the parent (or a child) in this terminal
 pirex cancel <run> [--child ID]  # ask unfinished children to stop

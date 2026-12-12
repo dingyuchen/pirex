@@ -99,7 +99,7 @@ The header shows child progress and the percentage used in each account window w
 | `/find TEXT` | The latest 20 matches across messages, tool names and attachment names |
 | ↑ / ↓ | Recall your previous prompts, including after reopening a run |
 | PageUp / PageDown or mouse wheel | Scroll back through the transcript |
-| `/status` | Run, workspace, session and child details |
+| `/status` | Run, workspace, session and child details, with children started and working against the run’s limits |
 | `/cancel` | Interrupt work in this pane |
 | Ctrl-C | Clear the input |
 | `/exit` or Ctrl-D on empty input | Leave the conversation. Finish or cancel a pending delegated task first |
