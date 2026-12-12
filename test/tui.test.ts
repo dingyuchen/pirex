@@ -379,7 +379,7 @@ test("recorded and legacy child deliveries share their layout and preserve image
 	});
 	const file = path.join(dir, "transcript.jsonl");
 	fs.writeFileSync(file, JSON.stringify({ kind: "pirex", at: new Date().toISOString(), text: body }) + "\n");
-	const { conversation, frame, text, session } = await open(dir, { replay: true });
+	const { conversation, frame, text, type, session } = await open(dir, { replay: true });
 	const a = conversation.attachBytes(redOverBlue(8, 4), "image.png", "agent");
 	conversation.send(body, "pirex", [a], { from: "c-1", agent: "codex" });
 	await frame(() => text().includes("from c-1"), "child image");
@@ -387,6 +387,8 @@ test("recorded and legacy child deliveries share their layout and preserve image
 	assert.equal(text().match(/finished · task: check UI/g)?.length, 2);
 	assert.equal(text().match(/looks good/g)?.length, 2);
 	assert.equal(readTranscript(file)[1]?.from, "c-1");
+	await type("/find good");
+	await frame(() => /pirex +.*looks good/.test(text()), "local search");
 	assert.equal(session.sent.length, 1);
 });
 

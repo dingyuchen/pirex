@@ -1,0 +1,36 @@
+// Local review commands. Their output stays in the UI, outside the agent conversation.
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { displaySafe } from "./attachments.js";
+import type { TranscriptEntry } from "./domain.js";
+import { clock } from "./tui-layout.js";
+
+const exec = promisify(execFile);
+
+export async function gitReview(cwd: string, action: "changes" | "diff", staged = false): Promise<string[]> {
+	const args = action === "changes"
+		? ["status", "--short", "--branch"]
+		: ["diff", "--no-ext-diff", "--no-textconv", "--no-color", ...(staged ? ["--cached"] : []), "--"];
+	const { stdout } = await exec("git", ["--no-pager", "--no-optional-locks", ...args], {
+		cwd, timeout: 10000, maxBuffer: 4 * 1024 * 1024,
+	});
+	if (!stdout) return [staged ? "No staged changes" : "No unstaged changes to tracked files"];
+	const lines = stdout.trimEnd().split("\n");
+	const shown = lines.slice(0, 200).map(line => displaySafe(line.replaceAll("\t", "    "), 400));
+	if (lines.length > shown.length) shown.push(`… ${lines.length - shown.length} more lines (open Git for the full output)`);
+	return shown;
+}
+
+export function findEntries(entries: readonly TranscriptEntry[], query: string): string[] {
+	const needle = query.toLowerCase();
+	const matches: string[] = [];
+	for (let i = entries.length - 1; i >= 0 && matches.length < 20; i--) {
+		const entry = entries[i]!;
+		const text = [entry.name, entry.text, ...(entry.attachments ?? []).map(a => a.name)].filter(Boolean).join(" ");
+		const index = text.toLowerCase().indexOf(needle);
+		if (index < 0) continue;
+		const snippet = text.slice(Math.max(0, index - 48)).replace(/\s+/g, " ");
+		matches.push(`${clock(entry.at)} ${entry.kind}  ${index > 48 ? "…" : ""}${displaySafe(snippet, 160)}`);
+	}
+	return matches.reverse();
+}

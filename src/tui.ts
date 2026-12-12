@@ -27,6 +27,7 @@ import type { Attachment, TranscriptEntry } from "./domain.js";
 import { errorMessage } from "./fsutil.js";
 import { effectiveProtocol, type ClipboardImage, readClipboardImage, Thumbnails } from "./images.js";
 import { registerResume, type ResumeTarget } from "./resume.js";
+import { findEntries, gitReview } from "./review.js";
 import { homedir } from "node:os";
 import { agentLabel, attachmentKey } from "./tui-layout.js";
 import { trayItem, type TranscriptAttachment } from "./tui-attachments.js";
@@ -86,6 +87,9 @@ const HELP = [
 	"/unfold [N|all]  expand one picture or all pictures",
 	"Alt-↑        select an image (↑↓ move, z fold, a attach, Esc back)",
 	"↑↓           recall sent messages, including after reopening",
+	"/changes     show Git branch and changed files",
+	"/diff [--staged]  review unstaged or staged edits",
+	"/find TEXT   search the last 20 matching entries in this conversation",
 	"/cancel      stop the work in progress",
 	"/usage       show the latest account limits reported by the agent",
 	"/status      show what this pane is attached to",
@@ -579,6 +583,29 @@ export class ChatUI {
 					this.note(`cancel failed: ${errorMessage(error)}`, "red");
 				}
 				break;
+			case "find": {
+				if (!rest) return this.note("usage: /find TEXT", "yellow");
+				const matches = findEntries([...(o.replay ?? []), ...o.conversation.recorded], rest);
+				if (!matches.length) this.note("No matches");
+				for (const match of matches) this.note(match);
+				break;
+			}
+			case "changes":
+			case "diff": {
+				if (rest && !(name === "diff" && rest === "--staged")) return this.note("usage: /changes or /diff [--staged]", "yellow");
+				try {
+					const lines = await gitReview(o.cwd ?? process.cwd(), name, rest === "--staged");
+					if (this.#renderer.isDestroyed) return;
+					this.note(line);
+					for (const output of lines) {
+						const color = name === "changes" ? "text" : output.startsWith("+") ? "green" : output.startsWith("-") ? "red" : output.startsWith("@@") ? "cyan" : "dim";
+						this.line([span(output, color)]);
+					}
+				} catch (error) {
+					if (!this.#renderer.isDestroyed) this.note(displaySafe(errorMessage(error), 300), "red");
+				}
+				break;
+			}
 			case "usage": {
 				const limits = o.conversation.session.limits;
 				if (!limits?.length) this.note("The agent has not reported account usage");
