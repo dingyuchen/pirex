@@ -7,7 +7,7 @@
     "pirex": "bin/pirex.ts"
   },
   "scripts": {
-    "start": "bun bin/pirex.ts",
+    "start": "bun --no-env-file bin/pirex.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "bun test",
     "acceptance": "bun test/acceptance.ts",
