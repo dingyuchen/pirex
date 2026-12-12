@@ -1,0 +1,80 @@
+# Type-check and unit-test Pirex on Bun, and check that the single binary builds. On a `v*` tag, build the binaries for
+# every release target and attach them to a GitHub release. The acceptance tests need a Rex server and run separately
+# (acceptance.yml).
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  BUN_VERSION: "1.4.5"
+  # The agent CLIs the Codex and Claude tests drive against local fake APIs (the versions docs/reference.md lists).
+  CODEX_VERSION: "0.175.0"
+  CLAUDE_CODE_VERSION: "2.1.341"
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      # Without these the Codex and Claude tests skip. They talk only to the fake Responses and Messages servers in
+      # test/fixtures, with throwaway config directories and dummy keys: no login or network model access is needed.
+      - name: Install the Codex and Claude Code CLIs
+        run: npm install --global "@openai/codex@${CODEX_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+      - run: bun test
+      - name: Build the binary and run it from an empty directory
+        run: |
+          bun run build
+          mkdir -p "$RUNNER_TEMP/alone"
+          cp dist/pirex "$RUNNER_TEMP/alone/"
+          cd "$RUNNER_TEMP/alone"
+          ./pirex agents
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    # Bun cross-compiles every target from one machine; macOS also signs the darwin binaries (ad hoc).
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run build:all
+      - name: Check the native binary runs
+        run: dist/pirex-darwin-arm64 agents
+      - name: Package
+        run: |
+          mkdir -p release
+          for target in darwin-arm64 darwin-x64 linux-x64 linux-arm64; do
+            stage="$RUNNER_TEMP/pirex-$target"
+            mkdir -p "$stage"
+            cp "dist/pirex-$target" "$stage/pirex"
+            cp LICENSE README.md "$stage/"
+            tar -czf "release/pirex-$target.tar.gz" -C "$RUNNER_TEMP" "pirex-$target"
+          done
+          (cd release && shasum -a 256 *.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pirex-${{ github.ref_name }}
+          path: release/
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

@@ -1,0 +1,39 @@
+# End-to-end acceptance in real Rex panes (test/acceptance.ts), from source and with the compiled binary. It needs a
+# running Rex server with `rex` on PATH (or PIREX_REX_BIN), so it runs only when started by hand, on a runner that has
+# Rex: by default a self-hosted one.
+name: Acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label with a running Rex server
+        default: self-hosted
+        type: string
+
+env:
+  BUN_VERSION: "1.4.5"
+
+jobs:
+  acceptance:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - name: Check Rex
+        run: |
+          rex_bin="${PIREX_REX_BIN:-rex}"
+          command -v "$rex_bin" >/dev/null || { echo "::error::$rex_bin is not on PATH; this job needs a runner with Rex"; exit 1; }
+          "$rex_bin" whoami --json >/dev/null || "$rex_bin" list >/dev/null
+      - name: Acceptance from source
+        run: bun run acceptance
+      - name: Acceptance with the compiled binary, alone in a directory
+        run: |
+          bun run build
+          mkdir -p "$RUNNER_TEMP/alone"
+          cp dist/pirex "$RUNNER_TEMP/alone/"
+          PIREX_ACCEPTANCE_BIN="$RUNNER_TEMP/alone/pirex" bun run acceptance
