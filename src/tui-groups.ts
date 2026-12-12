@@ -1,7 +1,6 @@
 /**
  * The transcript as message groups with edge bars: your groups on the right (magenta `▕` bar on the right edge),
- * everyone else on the left (coloured `▏` bar on the left edge), system lines full width. Right alignment uses
- * OpenTUI's `textAlign: "right"` on text and `alignItems: "flex-end"` on the group.
+ * everyone else on the left (coloured `▏` bar on the left edge), system lines full width.
  */
 import { BoxRenderable, type BorderCharacters, type RenderContext, type Renderable, type ScrollBoxRenderable, TextRenderable } from "@opentui/core";
 import type { Attachment, TranscriptEntry } from "./domain.js";
@@ -54,13 +53,13 @@ export class MessageGroup extends BoxRenderable {
 		this.text(opts.header);
 	}
 
-	/** Add a line of spans, word-wrapped, right-aligned on your side. */
-	text(spans: readonly Span[]): TextRenderable {
+	/** Add word-wrapped text. Full-width text starts at the group's content edge. */
+	text(spans: readonly Span[], { fullWidth = false } = {}): TextRenderable {
 		const line = new TextRenderable(this.#ctx, {
 			content: styled(spans),
 			wrapMode: "word",
 			flexShrink: 0,
-			...(this.rightAligned ? { textAlign: "right" as const } : {}),
+			...(fullWidth ? { alignSelf: "stretch", textAlign: "left" } : this.rightAligned ? { textAlign: "right" } : {}),
 		});
 		this.add(line);
 		return line;
@@ -171,7 +170,7 @@ export class TranscriptView {
 					span("you", "magenta", { bold: true }),
 					...(steer ? [span(" · steer", "yellow")] : []),
 				]);
-				if (text) group.text([span(text)]);
+				if (text) group.text([span(text)], { fullWidth: true });
 				break;
 			}
 			case "parent":
