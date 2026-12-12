@@ -3,6 +3,8 @@
 // Every request is answered with one assistant message that quotes the start of the last user input, so a test can
 // see that the prompt travelled through the real CLI. Requests are recorded in `requests`, with the content parts of
 // every user message (so a test can see the images Codex sent). `[slow:MS]` in the last user input delays the answer.
+// `[fail:STATUS]` fails the request instead: `[fail:429:SECONDS]` is a usage limit that resets in SECONDS (with Codex's
+// rate-limit headers showing the window used up), 401 a refused key, any other status a server error.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -75,6 +77,25 @@ function parseBody(raw: string): unknown {
 	}
 }
 
+/** Answer with an error, as the Responses API (and ChatGPT's usage limits) would. */
+function failWith(res: http.ServerResponse, status: number, resetIn: number): void {
+	const json = { "content-type": "application/json" };
+	if (status === 429) {
+		const reset = Math.floor(Date.now() / 1000) + resetIn;
+		res.writeHead(429, {
+			...json,
+			"x-codex-primary-used-percent": "100",
+			"x-codex-primary-window-minutes": "300",
+			"x-codex-primary-reset-at": String(reset),
+		});
+		res.end(JSON.stringify({ error: { type: "usage_limit_reached", message: "You've hit your usage limit", plan_type: "plus", resets_at: reset, resets_in_seconds: resetIn } }));
+	} else if (status === 401) {
+		res.writeHead(401, json).end(JSON.stringify({ error: { type: "invalid_api_key", message: "Incorrect API key provided" } }));
+	} else {
+		res.writeHead(status, json).end(JSON.stringify({ error: { type: "server_error", message: "The server is overloaded" } }));
+	}
+}
+
 export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
 	const requests: FakeRequest[] = [];
 	const server = http.createServer((req, res) => {
@@ -92,6 +113,11 @@ export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
 			const quoted = last.slice(0, 80);
 			const id = `resp_${requests.length}`;
 			const delay = Number(/\[slow:(\d+)\]/.exec(last)?.[1] ?? 0);
+			const fail = /\[fail:(\d{3})(?::(\d+))?\]/.exec(last);
+			if (fail) {
+				failWith(res, Number(fail[1]), Number(fail[2] ?? 60));
+				return;
+			}
 			const answer = (): void => {
 				res.writeHead(200, { "content-type": "text/event-stream" });
 				const send = (event: { type: string; [field: string]: unknown }) =>

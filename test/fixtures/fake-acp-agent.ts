@@ -17,6 +17,9 @@
 //   - `[reply-image]` in a task: the tool call's content and the answer each include a picture (an image block).
 //   - `[ask]` in a task: before writing, ask the client for permission (`session/request_permission`, kind `edit`);
 //     declined or cancelled, it writes nothing and answers `declined: <first line>`.
+//   - `[fail:usage_limit:SECONDS]`, `[fail:auth]`, `[fail:overloaded]` in a task: fail `session/prompt` with a usage
+//     limit that resets in SECONDS (HTTP status 429 and `resetsAt` in the error data), ACP's "authentication
+//     required", or an overloaded provider (status 529).
 //   - Models: sessions offer a `model` config option with `fake-fast` (current at start) and `fake-smart`, set with
 //     `session/set_config_option`; answers end ` [model: ID]` once a model was changed. FAKE_ACP_NO_MODELS=1 offers none.
 // Sessions can be loaded (any ID): the agent keeps no history of its own.
@@ -25,7 +28,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { agent, type ContentBlock, methods, ndJsonStream } from "@agentclientprotocol/sdk";
+import { agent, type ContentBlock, methods, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { encodePng } from "./png.js";
@@ -201,6 +204,12 @@ const app = agent({ name: "fake-acp-agent" })
 			return { stopReason: "end_turn" };
 		}
 
+		const fail = /\[fail:(usage_limit|auth|overloaded)(?::(\d+))?\]/.exec(text);
+		if (fail?.[1] === "auth") throw RequestError.authRequired();
+		if (fail?.[1] === "usage_limit") {
+			throw new RequestError(-32603, "Usage limit reached for this account", { status: 429, resetsAt: Math.floor(Date.now() / 1000) + Number(fail[2] ?? 60) });
+		}
+		if (fail) throw new RequestError(-32603, "The model is overloaded", { status: 529 });
 		const firstLine = text.split("\n").find((line) => line.trim() && !line.startsWith("Pirex restarted")) ?? text;
 		const slow = Number(/\[slow:(\d+)\]/.exec(text)?.[1] ?? 0);
 		const file = path.join(session.cwd, "pirex-fixture", `${slug(firstLine)}.txt`);

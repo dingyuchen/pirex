@@ -13,8 +13,9 @@ import { pathToFileURL } from "node:url";
 import type { ContentBlock } from "@agentclientprotocol/sdk";
 import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
-import { JsonRpcProcess } from "./jsonrpc.js";
-import { type ModelChoice, oneLine, SessionBase, type StartOptions } from "./types.js";
+import { classifyFailure } from "./failures.js";
+import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.js";
+import { type Failure, type ModelChoice, oneLine, SessionBase, type StartOptions } from "./types.js";
 
 /** What an ACP agent said it accepts in prompts, beyond text and resource links. */
 export type AcpPromptCapabilities = { readonly image: boolean; readonly embeddedContext: boolean };
@@ -111,6 +112,29 @@ export function acpModelCatalog(response: unknown): { configId?: string; models:
 	return { models, ...(current ? { current } : {}) };
 }
 
+/** ACP's "authentication required" error code. */
+const AUTH_REQUIRED = -32000;
+
+/**
+ * The failure an ACP agent reported by failing `session/prompt`. ACP standardizes only "authentication required";
+ * otherwise the error's data may say more (`status`/`httpStatus`/`statusCode`, `code`/`type`/`kind`,
+ * `resetsAt`/`resets_at`), and its message says the rest.
+ */
+export function acpFailure(error: unknown): Failure {
+	const message = error instanceof Error ? error.message : String(error);
+	if (!(error instanceof JsonRpcError)) return classifyFailure({ message });
+	const data = obj(error.data);
+	const status = [data["status"], data["httpStatus"], data["statusCode"]].find((value) => typeof value === "number");
+	const code = error.code === AUTH_REQUIRED ? "auth_required" : [data["code"], data["type"], data["kind"]].map(str).find(Boolean);
+	const reset = [data["resetsAt"], data["resets_at"]].find((value) => typeof value === "number" || typeof value === "string");
+	return classifyFailure({
+		message,
+		...(typeof status === "number" ? { status } : {}),
+		...(code ? { code } : {}),
+		...(typeof reset === "number" || typeof reset === "string" ? { resetsAt: reset } : {}),
+	});
+}
+
 export class AcpSession extends SessionBase {
 	/** The agent ref; becomes `provider:model` after `setModel`. */
 	agent: string;
@@ -127,6 +151,7 @@ export class AcpSession extends SessionBase {
 	#prompting = false;
 	#interrupted = false;
 	#failure: string | undefined;
+	#failureKind: Failure | undefined;
 	#text = "";
 	#instructionsPending: boolean;
 	#loading = false;
@@ -268,6 +293,7 @@ export class AcpSession extends SessionBase {
 		}
 		this.#interrupted = false;
 		this.#failure = undefined;
+		this.#failureKind = undefined;
 		this.begin();
 		void this.#prompt(prompt);
 	}
@@ -286,8 +312,10 @@ export class AcpSession extends SessionBase {
 			if (stop === "cancelled") this.#interrupted = true;
 			else if (stop === "refusal") this.#failure = "the agent refused";
 			else if (stop === "max_tokens" || stop === "max_turn_requests") this.#failure = `stopped: ${stop}`;
+			if (this.#failure) this.#failureKind = { kind: "other", message: this.#failure };
 		} catch (error) {
 			this.#failure = error instanceof Error ? error.message : String(error);
+			this.#failureKind = acpFailure(error);
 			if (!this.closed) this.emit({ type: "notice", level: "error", text: this.#failure });
 		}
 		this.#flushText();
@@ -299,7 +327,7 @@ export class AcpSession extends SessionBase {
 		}
 		this.#queue = [];
 		if (this.#interrupted) this.finish("interrupted");
-		else if (this.#failure) this.finish("failed", this.#failure);
+		else if (this.#failure) this.finish("failed", this.#failure, this.#failureKind);
 		else this.finish("completed");
 	}
 

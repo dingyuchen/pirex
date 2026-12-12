@@ -6,6 +6,7 @@
 // Attachments go as Messages API content blocks: an image as an `image` block (base64; PNG, JPEG, GIF or WebP up to
 // 5 MB, the API's limit), a PDF or small text file as a `document` block, anything else by the path in the attachment
 // note. Image blocks in Claude's replies and in tool results (the Read tool on an image) come back as media.
+import { classifyFailure } from "./failures.js";
 import { accountLimits } from "./limits.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -23,7 +24,7 @@ import {
 import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
 import { errorMessage } from "../fsutil.js";
-import { oneLine, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
+import { type Failure, oneLine, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
 
 /** A user message's content, as the SDK takes it. */
 export type ClaudeContent = SDKUserMessage["message"]["content"];
@@ -128,6 +129,11 @@ export class ClaudeSession extends SessionBase {
 	#query: Query;
 	#interrupted = false;
 	#failure: string | undefined;
+	#failureKind: Failure | undefined;
+	/** The `error` code of the last assistant message that carried one (`rate_limit`, `authentication_failed`, ...). */
+	#errorCode: string | undefined;
+	/** When the usage limit that rejected requests resets (Unix seconds), from the last rejecting rate-limit event. */
+	#rejectedUntil: number | undefined;
 	/** Inputs sent, and inputs Claude Code has taken up (it replays each one as it consumes it). */
 	#sent = 0;
 	#consumed = 0;
@@ -218,6 +224,8 @@ export class ClaudeSession extends SessionBase {
 		if (!steer) {
 			this.#interrupted = false;
 			this.#failure = undefined;
+			this.#failureKind = undefined;
+			this.#errorCode = undefined;
 			this.begin();
 		}
 		this.#sent++;
@@ -241,15 +249,19 @@ export class ClaudeSession extends SessionBase {
 			if (this.closed) return;
 			const text = errorMessage(error);
 			this.emit({ type: "notice", level: "error", text: `Claude Code stopped: ${text}` });
-			this.finish("failed", text);
+			this.finish("failed", text, classifyFailure({ message: text, code: this.#errorCode, resetsAt: this.#rejectedUntil, limits: this.limits }));
 		}
 	}
 
 	#handle(message: SDKMessage): void {
 		switch (message.type) {
 			case "rate_limit_event": {
-				const limits = accountLimits("claude", message.rate_limit_info);
+				const info = message.rate_limit_info;
+				const limits = accountLimits("claude", info);
 				if (limits.length) this.limits = limits;
+				const rejected = info.status === "rejected" || (info.overageStatus === "rejected" && info.isUsingOverage === true);
+				const until = info.status === "rejected" ? info.resetsAt : info.overageResetsAt;
+				this.#rejectedUntil = rejected ? until : undefined;
 				break;
 			}
 			case "system":
@@ -257,7 +269,10 @@ export class ClaudeSession extends SessionBase {
 				break;
 			case "assistant": {
 				if (message.parent_tool_use_id !== null) break; // a subagent's own work
-				if (message.error) this.emit({ type: "notice", level: "error", text: `Claude: ${message.error}` });
+				if (message.error) {
+					this.#errorCode = message.error;
+					this.emit({ type: "notice", level: "error", text: `Claude: ${message.error}` });
+				}
 				for (const block of blocks(message.message.content)) {
 					if (block.type === "text" && typeof block["text"] === "string") this.message(block["text"]);
 					else if (block.type === "thinking" && typeof block["thinking"] === "string" && block["thinking"].trim()) {
@@ -296,6 +311,17 @@ export class ClaudeSession extends SessionBase {
 				} else if (message.is_error) {
 					this.#failure = message.result || "Claude ended the turn with an error";
 				}
+				if (this.#failure) {
+					const status = message.subtype === "success" ? (message.api_error_status ?? undefined) : undefined;
+					const apiType = "api_error_type" in message && typeof message.api_error_type === "string" ? message.api_error_type : undefined;
+					this.#failureKind = classifyFailure({
+						message: this.#failure,
+						status,
+						code: this.#errorCode ?? apiType,
+						resetsAt: this.#rejectedUntil,
+						limits: this.limits,
+					});
+				}
 				if (this.#failure && !this.#interrupted) this.emit({ type: "notice", level: "error", text: this.#failure });
 				// The work is over once every input sent has been taken up; otherwise a late one starts the next turn.
 				if (this.#consumed >= this.#sent || this.#interrupted) this.#end();
@@ -316,7 +342,7 @@ export class ClaudeSession extends SessionBase {
 
 	#end(): void {
 		if (this.#interrupted) this.finish("interrupted");
-		else if (this.#failure) this.finish("failed", this.#failure);
+		else if (this.#failure) this.finish("failed", this.#failure, this.#failureKind);
 		else this.finish("completed");
 	}
 
