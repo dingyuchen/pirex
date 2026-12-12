@@ -3,7 +3,9 @@
 // The runtime (Codex, Claude Code, an ACP agent) keeps the conversation itself. Pirex records what it saw in
 // `transcript.jsonl`: what was sent (the task, typed lines, steers, Pirex's own deliveries) and what came back
 // (messages, tool calls and their results, notices, busy/idle). A pane that reopens the conversation replays it.
-// Live-only detail (tool output as it streams, approval questions) goes to listeners and is not recorded.
+// Live-only detail (tool output as it streams, approval questions) goes to listeners and is not recorded. Each
+// approval question ends with an `approval-settled` event: answered, or withdrawn when the work it belongs to ends
+// (interrupted, failed, or the session closed) before anyone answered.
 //
 // Attachments live in `attachments/` beside the transcript: what is sent with a message is imported there first (so
 // the transcript refers to Pirex's own copy), and images an agent sends back are stored there as they arrive.
@@ -12,13 +14,14 @@ import { drainDisplays, isDisplay } from "./display.js";
 export { attachmentsDir } from "./attachments.js";
 import { attachmentsDir, displaySafe, importBytes, importFile, LIMITS } from "./attachments.js";
 import type { AgentSession, ApprovalRequest, IncomingMedia, TurnOutcome } from "./agents/types.js";
-import { type Attachment, Records, type TranscriptEntry, type TranscriptKind } from "./domain.js";
+import { type ApprovalOutcome, type Attachment, Records, type TranscriptEntry, type TranscriptKind } from "./domain.js";
 import { appendJsonl, errorMessage } from "./fsutil.js";
 
 export type ConversationEvent =
 	| { readonly type: "entry"; readonly entry: TranscriptEntry }
 	| { readonly type: "tool-output"; readonly id: string; readonly text: string }
-	| { readonly type: "approval"; readonly request: ApprovalRequest };
+	| { readonly type: "approval"; readonly request: ApprovalRequest }
+	| { readonly type: "approval-settled"; readonly request: ApprovalRequest; readonly outcome: ApprovalOutcome };
 
 export type ConversationListener = (event: ConversationEvent) => void;
 
@@ -67,6 +70,8 @@ export class Conversation {
 	#listeners = new Set<ConversationListener>();
 	#recorded: TranscriptEntry[] = [];
 	#idleWaiters: ((outcome: TurnOutcome) => void)[] = [];
+	/** Approval questions not yet answered: what listeners were given, and the runtime's own request. */
+	#approvals = new Map<ApprovalRequest, ApprovalRequest>();
 	#off: () => void;
 
 	constructor(session: AgentSession, transcript: string) {
@@ -81,6 +86,7 @@ export class Conversation {
 	replaceSession(session: AgentSession): void {
 		const old = this.#session;
 		this.#off();
+		this.#withdrawApprovals();
 		this.#session = session;
 		this.#off = this.#listen(session);
 		void old.close().catch(() => {});
@@ -139,7 +145,7 @@ export class Conversation {
 					this.#emit({ type: "tool-output", id: event.id, text: event.text });
 					break;
 				case "approval":
-					this.#emit({ type: "approval", request: event.request });
+					this.#ask(event.request);
 					break;
 				case "media":
 					if (event.toolId !== undefined && displays.has(event.toolId)) break;
@@ -147,6 +153,8 @@ export class Conversation {
 					break;
 				case "idle": {
 					displays.clear();
+					// Nothing is left to do, so nothing still waits for an answer.
+					this.#withdrawApprovals();
 					const { outcome } = event;
 					this.lastOutcome = outcome;
 					this.record({ kind: "idle", status: outcome.status, ...(outcome.error ? { text: outcome.error } : {}) });
@@ -155,6 +163,31 @@ export class Conversation {
 				}
 			}
 		});
+	}
+
+	/** Pass an approval question on; its answer goes back to the runtime once and ends it (`approval-settled`). */
+	#ask(original: ApprovalRequest): void {
+		const request: ApprovalRequest = { ...original, respond: (allow) => this.#settle(request, allow ? "allowed" : "declined") };
+		this.#approvals.set(request, original);
+		this.#emit({ type: "approval", request });
+	}
+
+	#settle(request: ApprovalRequest, outcome: ApprovalOutcome): void {
+		const original = this.#approvals.get(request);
+		if (!original) return;
+		this.#approvals.delete(request);
+		original.respond(outcome === "allowed");
+		this.#emit({ type: "approval-settled", request, outcome });
+	}
+
+	/** Decline every unanswered question: the work that asked has ended or is being stopped. */
+	#withdrawApprovals(): void {
+		for (const request of [...this.#approvals.keys()]) this.#settle(request, "cancelled");
+	}
+
+	/** The approval questions waiting for an answer, oldest first. */
+	get approvals(): readonly ApprovalRequest[] {
+		return [...this.#approvals.keys()];
 	}
 
 	get busy(): boolean {
@@ -231,10 +264,12 @@ export class Conversation {
 	}
 
 	interrupt(): Promise<void> {
+		this.#withdrawApprovals();
 		return this.session.interrupt();
 	}
 
 	async close(): Promise<void> {
+		this.#withdrawApprovals();
 		this.#off();
 		await this.session.close();
 	}

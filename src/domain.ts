@@ -192,6 +192,12 @@ export type Delivered = Static<typeof DeliveredSchema>;
 export const StartedSchema = obj({ at: str(), launch: int(), sessionId: str() }, open);
 export type Started = Static<typeof StartedSchema>;
 
+// ── approvals ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** How an approval request ended: the person allowed or declined it, or it was withdrawn unanswered. */
+export const APPROVAL_OUTCOMES = ["allowed", "declined", "cancelled"] as const;
+export type ApprovalOutcome = (typeof APPROVAL_OUTCOMES)[number];
+
 // ── result.json (the run's) ────────────────────────────────────────────────────────────────────────────────────────
 
 export const ParentResultSchema = obj(
