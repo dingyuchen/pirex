@@ -34,6 +34,10 @@ class FakeSession extends SessionBase {
 		if (media) this.emit({ type: "media", media, toolId });
 		this.finish("completed");
 	}
+	/** The agent asks to be allowed something; resolves with the answer. */
+	ask(title: string): Promise<boolean> {
+		return new Promise(respond => this.emit({ type: "approval", request: { title, respond } }));
+	}
 	async interrupt(): Promise<void> {}
 	async close(): Promise<void> {}
 }
@@ -535,4 +539,119 @@ test("tool images stay in their group while displays and Markdown replies split 
 	await type("/unfold 1");
 	await frame(f => !!picture(f) && text().includes("plot.png"), "unfold reveals the containing group and call");
 	assert.match(text(), /▾ ✓ Read/);
+});
+
+test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, Enter and Esc", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "suggest-"));
+	fs.writeFileSync(path.join(dir, "notes.md"), "# notes\n");
+	const { t, conversation, frame, type, text } = await open(dir, { width: 100 });
+	const open_ = () => text().includes("Tab complete");
+	const composer = () => text().split("\n").find(line => line.startsWith("│ ")) ?? "";
+
+	// Typing / lists every command; a fuzzy query ranks and highlights.
+	await t.mockInput.typeText("/");
+	await frame(open_, "the suggestion list");
+	assert.match(text(), /› \/model \[PROVIDER\[:MODEL\]\] +choose a provider and model/);
+	await t.mockInput.typeText("chg");
+	let screen = await frame(() => /› \/changes +show the Git branch/.test(text()), "/chg → /changes");
+	const row = screen.lines.find(line => line.spans.map(s => s.text).join("").includes("/changes"));
+	assert.ok(row);
+	const color = (piece: string) => row.spans.find(s => s.text === piece)?.fg.toInts().join();
+	assert.ok(color("ch") && color("g"), "matched runs are drawn on their own: " + row.spans.map(s => s.text).join("|"));
+	assert.equal(color("ch"), color("g"), "matched characters share the highlight");
+	assert.notEqual(color("ch"), color("an"), "and differ from the unmatched ones");
+	assert.ok(text().indexOf("/changes") < text().indexOf("│ /chg"), "the list sits above the composer");
+
+	// ↑/↓ and Ctrl-P/Ctrl-N move; Enter runs the highlighted command.
+	for (let i = 0; i < "/chg".length; i++) t.mockInput.pressBackspace();
+	await t.mockInput.typeText("/f");
+	await frame(() => /› \/fold/.test(text()) && /  \/find/.test(text()), "/f → /fold, then /find");
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => /› \/find/.test(text()), "↓ moves");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => !/› \/find/.test(text()) && !/› \/fold/.test(text()), "Ctrl-N moves");
+	t.mockInput.pressKey("p", { ctrl: true });
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => /› \/fold/.test(text()), "Ctrl-P and ↑ move back");
+	t.mockInput.pressKey("ARROW_DOWN");
+	// /find needs an argument: Enter completes it instead of running it.
+	t.mockInput.pressEnter();
+	await frame(() => composer().startsWith("│ /find "), "Enter completes /find");
+	assert.ok(!text().includes("usage: /find"));
+	assert.ok(!open_(), "free text has no suggestions");
+	await type("nothing-here");
+	await frame(() => text().includes("No matches"), "/find ran");
+
+	await t.mockInput.typeText("/usa");
+	t.mockInput.pressEnter();
+	await frame(() => text().includes("has not reported account usage"), "Enter runs /usage");
+	assert.match(composer(), /│ type a message/, "and clears the composer");
+
+	// Tab completes a command, then its argument from the known set.
+	await t.mockInput.typeText("/to");
+	t.mockInput.pressTab();
+	await frame(() => composer().startsWith("│ /tools ") && /› collapse/.test(text()) && text().includes("expand"), "/tools arguments");
+	await t.mockInput.typeText("li");
+	t.mockInput.pressTab();
+	await frame(() => composer().startsWith("│ /tools list ") && !open_(), "argument completed");
+	for (let i = 0; i < "/tools list ".length; i++) t.mockInput.pressBackspace();
+
+	// File paths complete for /attach; Enter takes the highlighted one and sends the line.
+	await t.mockInput.typeText("/attach no");
+	await frame(() => /› notes\.md/.test(text()), "path suggestion");
+	t.mockInput.pressEnter();
+	await frame(() => text().includes("#1 notes.md"), "attached from the suggestion");
+
+	// Esc closes the list and keeps the line; ↑/↓ then recall history; typing reopens it.
+	conversation.record({ kind: "user", text: "earlier prompt" });
+	await t.mockInput.typeText("/st");
+	await frame(open_, "the list for /st");
+	t.mockInput.pressEscape();
+	await frame(() => !open_() && composer().startsWith("│ /st"), "Esc closes");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => composer().startsWith("│ earlier prompt"), "↑ recalls history with the list closed");
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => composer().startsWith("│ /st") && !open_(), "↓ restores the draft without reopening the list");
+	await t.mockInput.typeText("a");
+	await frame(() => /› \/status/.test(text()), "typing reopens it");
+	t.mockInput.pressEnter();
+	await frame(() => text().includes("test details"), "/sta runs /status");
+
+	// Unknown commands still say so; aliases resolve through the table.
+	await type("/nope");
+	await frame(() => text().includes("unknown command /nope"), "unknown command");
+	await type("/help");
+	await frame(() => text().includes("Esc close)") && text().includes("/diff [--staged]"), "help from the table");
+});
+
+test("slash suggestions leave the model picker and approvals alone", async () => {
+	const models: ModelSource = {
+		providers: () => [{ id: "fake", label: "Fake", current: true }, { id: "claude", label: "Claude Code" }],
+		open: async (provider) => ({ provider, context: "active", models: [{ id: "quick", label: "Quick" }], select: async () => {} }),
+	};
+	const { t, session, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "suggest-model-")), { models, width: 100 });
+	const open_ = () => text().includes("Tab complete");
+	await t.mockInput.typeText("/model cl");
+	await frame(() => /› claude +Claude Code/.test(text()), "providers from the registry");
+	t.mockInput.pressEscape();
+	await frame(() => !open_(), "closed");
+	for (let i = 0; i < "/model cl".length; i++) t.mockInput.pressBackspace();
+	await t.mockInput.typeText("/mo");
+	t.mockInput.pressEnter();
+	await frame(() => /Provider .*1\/2/.test(text()) && !open_(), "Enter runs /model; the picker replaces the list");
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => /› +Claude Code/.test(text()), "↓ moves in the picker");
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("Provider"), "picker closed");
+
+	const answer = session.ask("run tests");
+	await frame(() => text().includes("allow run tests"), "approval");
+	await t.mockInput.typeText("/st");
+	await new Promise(resolve => setTimeout(resolve, 30));
+	await t.renderOnce();
+	assert.ok(!open_(), "no suggestions while an approval waits");
+	for (let i = 0; i < 3; i++) t.mockInput.pressBackspace();
+	await t.mockInput.typeText("y");
+	t.mockInput.pressEnter();
+	assert.equal(await answer, true);
 });

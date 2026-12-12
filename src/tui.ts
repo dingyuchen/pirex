@@ -2,6 +2,7 @@
 //
 // The header and child counts sit above a sticky transcript. Your groups align right, agents and children left.
 // Enter sends or steers. Ctrl-C clears, Ctrl-D leaves, y/n answers an approval. Up/Down recall sent messages.
+// Typing / opens fuzzy command suggestions above the composer (see tui-commands.ts for the table).
 // /attach, path drops and Ctrl-V add previews to the tray. Click × or use Backspace to remove one.
 // Alt-Up selects an inline attachment. Move with arrows, fold with z, reattach with a, return with Esc.
 // Pictures and captions also accept clicks. Replaying a transcript restores numbers and default folds.
@@ -34,6 +35,7 @@ import { homedir } from "node:os";
 import { agentLabel, attachmentKey } from "./tui-layout.js";
 import { trayItem, type TranscriptAttachment } from "./tui-attachments.js";
 import { TranscriptView } from "./tui-groups.js";
+import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./tui-commands.js";
 import { COLORS, type ColorName, span, type Span, styled } from "./tui-style.js";
 export { COLORS, type ColorName, span, type Span, styled };
 
@@ -78,30 +80,6 @@ export type ChatOptions = {
 	clipboard?: () => Promise<ClipboardImage | string>;
 };
 
-const HELP = [
-	"Enter        send: steers the running work, or starts the next turn when idle",
-	"/model       choose a provider and model, or /model PROVIDER:MODEL",
-	"/tools       toggle all details, or /tools list|expand|collapse. Click a group, then a call.",
-	"/attach PATH attach files or images (quote paths with spaces); pasting or dragging in paths works too",
-	"/paste       attach the screenshot on the clipboard (also Ctrl-V)",
-	"/detach [N|#N|all]  remove by tray position or displayed number, or clear the tray",
-	"Backspace    remove the last attachment on an empty line, or click ×",
-	"/attach #N   reuse a transcript attachment",
-	"/fold [N|all]  fold one picture or all pictures",
-	"/unfold [N|all]  expand one picture or all pictures",
-	"Alt-↑        select an image (↑↓ move, z fold, a attach, Esc back)",
-	"↑↓           recall sent messages, including after reopening",
-	"/changes     show Git branch and changed files",
-	"/diff [--staged]  review unstaged or staged edits",
-	"/find TEXT   search the last 20 matching entries in this conversation",
-	"/cancel      stop the work in progress",
-	"/usage       show the latest account limits reported by the agent",
-	"/status      show what this pane is attached to",
-	"/exit        leave (Ctrl-D on an empty line)",
-	"Ctrl-C       clear the line",
-	"scroll       mouse wheel, or PageUp/PageDown",
-];
-
 /** A conversation in this terminal, until the person leaves. */
 export class ChatUI {
 	#renderer: CliRenderer;
@@ -121,6 +99,9 @@ export class ChatUI {
 	#transcript: TranscriptView;
 	#selected = -1;
 	#picker?: ModelPicker;
+	#suggestions: SuggestionList;
+	/** The line the suggestion list was closed for (Esc, history recall): it stays closed until the line changes. */
+	#dismissed: string | undefined;
 	#left: TextRenderable;
 	#right: TextRenderable;
 	#rule: TextRenderable;
@@ -195,6 +176,8 @@ export class ChatUI {
 		root.add(this.#log);
 		root.add(status);
 		root.add(this.#tray);
+		this.#suggestions = new SuggestionList(r, index => this.#acceptSuggestion(index, "click"));
+		root.add(this.#suggestions.panel);
 		if (options.models) {
 			this.#picker = new ModelPicker(r, options.models, error => {
 				if (renderer.isDestroyed) return;
@@ -234,6 +217,7 @@ export class ChatUI {
 			else if (event.type === "tool-output") this.#toolOutput(event.id, event.text);
 			else this.#ask(event.request);
 		});
+		this.#input.on(InputRenderableEvents.INPUT, () => this.#suggest());
 		this.#input.on(InputRenderableEvents.ENTER, (value: string) => {
 			this.#input.value = "";
 			this.#historyIndex = this.#history.length;
@@ -243,6 +227,8 @@ export class ChatUI {
 			if (this.#picker?.active) {
 				key.preventDefault();
 				this.#picker.key(key);
+			} else if (this.#selected < 0 && this.#suggestionKey(key)) {
+				key.preventDefault();
 			} else if (this.#navigation(key)) {
 				key.preventDefault();
 			} else if (key.ctrl && key.name === "c") {
@@ -270,6 +256,7 @@ export class ChatUI {
 		this.#renderer.on("resize", () => {
 			this.#transcript.relayout(this.#renderer.width - 2);
 			this.#picker?.draw();
+			this.#suggestions.draw();
 			this.refresh();
 			this.#drawRule();
 		});
@@ -323,8 +310,65 @@ export class ChatUI {
 		if (key.ctrl || key.meta || key.shift || this.#approvals.length || !this.#history.length || (name !== "up" && name !== "down")) return false;
 		if (this.#historyIndex === this.#history.length) this.#draft = this.#input.value;
 		this.#historyIndex = Math.max(0, Math.min(this.#history.length, this.#historyIndex + (name === "up" ? -1 : 1)));
-		this.#input.value = this.#history[this.#historyIndex] ?? this.#draft;
+		// A recalled line is not being typed: it opens no suggestions.
+		this.#dismissed = this.#history[this.#historyIndex] ?? this.#draft;
+		this.#input.value = this.#dismissed;
 		this.#input.cursorOffset = this.#input.value.length;
+		return true;
+	}
+
+	/** Open, update or close the suggestion list for what the composer holds. */
+	#suggest(): void {
+		const value = this.#input.value;
+		if (this.#dismissed !== undefined && value !== this.#dismissed) this.#dismissed = undefined;
+		const closed = this.#dismissed !== undefined || this.#approvals.length > 0 || this.#picker?.active || this.#renderer.isDestroyed;
+		const was = this.#suggestions.open;
+		this.#suggestions.show(closed ? undefined : suggest(value, {
+			cwd: this.#options.cwd ?? process.cwd(),
+			...(this.#options.models ? { providers: this.#options.models.providers } : {}),
+			transcript: () => this.views.map(v => ({ number: v.number, name: v.attachment.name })),
+			tray: () => this.#pending.map((a, i) => ({ number: this.#trayNumbers[i] ?? i + 1, name: a.name })),
+		}));
+		if (was !== this.#suggestions.open) this.refresh();
+	}
+
+	/** Keys for the open suggestion list. Returns whether `key` was one. */
+	#suggestionKey(key: KeyEvent): boolean {
+		if (!this.#suggestions.open || key.meta || key.shift) return false;
+		const { name } = key;
+		if ((name === "up" || name === "down") && !key.ctrl) this.#suggestions.move(name === "up" ? -1 : 1);
+		else if (key.ctrl && (name === "p" || name === "n")) this.#suggestions.move(name === "p" ? -1 : 1);
+		else if (name === "tab" && !key.ctrl) this.#acceptSuggestion(this.#suggestions.index, "tab");
+		else if ((name === "return" || name === "enter") && !key.ctrl) return this.#acceptSuggestion(this.#suggestions.index, "enter");
+		else if (name === "escape") {
+			this.#dismissed = this.#input.value;
+			this.#suggest();
+		} else return false;
+		return true;
+	}
+
+	/**
+	 * Use suggestion `index`. Tab (and a click) completes it in the line. Enter runs a highlighted command, or completes
+	 * one that needs an argument; on an argument it takes the highlighted value and sends the line, unless nothing was
+	 * typed or chosen for it (then the line goes as typed). Returns false when Enter should send the line as typed.
+	 */
+	#acceptSuggestion(index: number, how: "tab" | "enter" | "click"): boolean {
+		const found = this.#suggestions.found;
+		const item = found?.items[index];
+		if (!found || !item) return false;
+		const line = this.#input.value;
+		if (how === "enter" && found.kind === "argument" && !found.word && !this.#suggestions.moved) return false;
+		const next = complete(line, found, item);
+		const run = how === "enter" && (found.kind === "command" ? !item.command?.required : !item.partial);
+		if (run) {
+			this.#input.value = "";
+			this.#historyIndex = this.#history.length;
+			void this.#submit(next.trim());
+		} else {
+			this.#input.value = next;
+			this.#input.cursorOffset = next.length;
+			this.#input.focus();
+		}
 		return true;
 	}
 
@@ -484,6 +528,7 @@ export class ChatUI {
 	#ask(request: ApprovalRequest): void {
 		this.#picker?.close();
 		this.#approvals.push(request);
+		this.#suggest();
 		this.#transcript.approval([span("? ", "yellow", { bold: true }), span(`allow ${request.title}`, "yellow"), span(request.detail ? `  (${request.detail})` : "", "dim")]);
 		this.refresh();
 	}
@@ -543,9 +588,12 @@ export class ChatUI {
 	}
 
 	async #command(line: string): Promise<void> {
-		const [name = ""] = line.slice(1).split(" ");
+		const [typed = ""] = line.slice(1).split(" ");
 		const o = this.#options;
-		const rest = line.slice(1 + name.length).trim();
+		const rest = line.slice(1 + typed.length).trim();
+		const command = findCommand(typed);
+		if (!command) return this.note(`unknown command /${typed} (try /help)`, "yellow");
+		const name: CommandName = command.name;
 		switch (name) {
 			case "model":
 				if (o.conversation.busy) this.note("Wait for this turn to finish before switching models", "yellow");
@@ -555,14 +603,14 @@ export class ChatUI {
 			case "tools":
 				if (!rest) this.#transcript.tools();
 				else if (rest === "expand" || rest === "list" || rest === "collapse") this.#transcript.tools(rest);
-				else this.note("usage: /tools [list|expand|collapse]", "yellow");
+				else this.note(usage("tools"), "yellow");
 				break;
 			case "help":
-				for (const help of HELP) this.note(help);
+				for (const help of helpLines()) this.note(help);
 				break;
 			case "attach": {
 				const specs = shellWords(rest);
-				if (!specs?.length) this.note("usage: /attach PATH [PATH…] (quote paths with spaces)", "yellow");
+				if (!specs?.length) this.note(usage("attach") + " (quote paths with spaces)", "yellow");
 				for (const spec of specs ?? []) {
 					if (!/^#\d+$/.test(spec)) this.attachFile(spec);
 					else {
@@ -594,7 +642,6 @@ export class ChatUI {
 				break;
 			}
 			case "exit":
-			case "quit":
 				this.#exit();
 				break;
 			case "cancel":
@@ -611,7 +658,7 @@ export class ChatUI {
 				}
 				break;
 			case "find": {
-				if (!rest) return this.note("usage: /find TEXT", "yellow");
+				if (!rest) return this.note(usage("find"), "yellow");
 				const matches = findEntries([...(o.replay ?? []), ...o.conversation.recorded], rest);
 				if (!matches.length) this.note("No matches");
 				for (const match of matches) this.note(match);
@@ -619,7 +666,7 @@ export class ChatUI {
 			}
 			case "changes":
 			case "diff": {
-				if (rest && !(name === "diff" && rest === "--staged")) return this.note("usage: /changes or /diff [--staged]", "yellow");
+				if (rest && !(name === "diff" && rest === "--staged")) return this.note(`${usage("changes")} or ${usage("diff")}`, "yellow");
 				try {
 					const lines = await gitReview(o.cwd ?? process.cwd(), name, rest === "--staged");
 					if (this.#renderer.isDestroyed) return;
@@ -648,7 +695,7 @@ export class ChatUI {
 				this.note(`conversation: ${o.conversation.busy ? "working" : "idle"} (${o.conversation.session.agent}, session ${o.conversation.session.sessionId})`);
 				break;
 			default:
-				this.note(`unknown command /${name} (try /help)`, "yellow");
+				name satisfies never;
 		}
 	}
 
