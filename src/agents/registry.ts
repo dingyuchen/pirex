@@ -98,6 +98,15 @@ export function findExecutable(command: string): string | undefined {
 	return undefined;
 }
 
+/** Prefer an explicit ACP registration, including an alias for Antigravity. */
+export function acpAgents(): Map<string, AcpCommand> {
+	const agents = registeredAgents();
+	if (!agents.has("agy") && ![...agents.values()].some(a => path.basename(a.command) === "agy") && findExecutable("agy")) {
+		agents.set("agy", { command: "agy", args: ["acp"], env: {} });
+	}
+	return agents;
+}
+
 export type AgentInfo = { name: string; kind: "codex app-server" | "Claude Agent SDK" | "ACP"; command: string; available: boolean };
 
 export function listAgents(): AgentInfo[] {
@@ -114,7 +123,7 @@ export function listAgents(): AgentInfo[] {
 			available: claude ? Boolean(findExecutable(claude)) : !unbundled,
 		},
 	];
-	for (const [name, command] of registeredAgents()) {
+	for (const [name, command] of acpAgents()) {
 		list.push({ name, kind: "ACP", command: [command.command, ...command.args].join(" "), available: Boolean(findExecutable(command.command)) });
 	}
 	return list;
@@ -123,8 +132,8 @@ export function listAgents(): AgentInfo[] {
 /** Check that `ref` names an agent Pirex can start, and return it normalized. */
 export function resolveAgentRef(ref: string): string {
 	const parsed = parseAgentRef(ref);
-	if (!(BUILTIN_AGENTS as readonly string[]).includes(parsed.name) && !registeredAgents().has(parsed.name)) {
-		const known = [...BUILTIN_AGENTS, ...registeredAgents().keys()].join(", ");
+	if (!(BUILTIN_AGENTS as readonly string[]).includes(parsed.name) && !acpAgents().has(parsed.name)) {
+		const known = [...BUILTIN_AGENTS, ...acpAgents().keys()].join(", ");
 		throw new AgentRefError(`unknown agent "${parsed.name}" (known: ${known}; register ACP agents with \`pirex agents add\`)`);
 	}
 	return formatAgentRef(parsed);
@@ -159,7 +168,7 @@ export async function startAgent(ref: string, options: StartOptions): Promise<Ag
 	const withModel: StartOptions = { ...options, model: model ?? options.model };
 	if (name === "codex") return CodexSession.start(ref, withModel);
 	if (name === "claude") return ClaudeSession.start(ref, withModel);
-	const command = registeredAgents().get(name);
+	const command = acpAgents().get(name);
 	if (!command) throw new AgentRefError(`unknown agent "${name}"`);
 	return AcpSession.start(ref, command, withModel);
 }

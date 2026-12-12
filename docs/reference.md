@@ -177,9 +177,9 @@ pirex agents remove gemini
 
 Registered agents are kept in `$PIREX_AGENTS_FILE`, else `$XDG_CONFIG_HOME/pirex/agents.json`, else `~/.config/pirex/agents.json`. `--env` values are stored in that file, so never put secrets there.
 
-An agent reference is `NAME` or `NAME:MODEL`. For Codex and Claude the model goes to the runtime: `codex:gpt-5.5`, `claude:claude-haiku-5-5`. The interactive `/model` menu starts with the providers available to `pirex agents`. An executable being present does not guarantee a login or access to every model. Opening a provider starts its harness to discover models without sending a prompt. Cancelling closes the preview.
+An agent reference is `NAME` or `NAME:MODEL`. For Codex and Claude the model goes to the runtime: `codex:gpt-5.5`, `claude:claude-haiku-5-5`. The interactive `/model` menu lists models from all available providers. Headings separate providers and navigation skips them. Search by provider, model or both. Pirex detects Antigravity through `agy acp` on PATH unless already registered. An executable being present does not guarantee a login or access to every model. The picker starts provider harnesses concurrently to discover models without sending prompts. Selecting a model or cancelling closes unused previews. Use `/model PROVIDER` to query only that provider.
 
-Use ↑/↓ or Ctrl+P/N to move through suggestions, providers, models and prompt history. For models that offer effort, use ←/→ or Ctrl+B/F to cycle levels. Enter applies the selection, Tab returns to providers, and Esc cancels.
+Use ↑/↓ or Ctrl+P/N to move through suggestions, models and prompt history. For models that offer effort, use ←/→ or Ctrl+B/F to cycle levels. Enter applies the selection and Esc cancels.
 
 Pirex saves the last applied parent choice in `model.json` beside the agents file. New runs use that provider, model and effort unless you specify `--agent` or `PIREX_AGENT`. Resumed sessions keep their own choices.
 
@@ -190,6 +190,12 @@ Pirex saves the last applied parent choice in `model.json` beside the agents fil
 | ACP | Session model config or legacy `availableModels` | `session/set_config_option` or legacy `session/set_model` |
 
 An ACP agent without a catalog offers its own default. Selecting a different provider opens a separate native session or resumes that provider’s previous one when supported. The workspace, visible transcript and pending attachments stay in the pane. A switch changes the parent’s default for future children unless you set `--child-agent`. Switching in a finished child only affects follow-up work.
+
+### Account usage
+
+Each `/usage` starts parallel account queries and shows a spinner while they run. The meters show percent **left**, local reset times and countdowns. The pane header continues to show percent **used** from the active runtime. Pirex never substitutes a previous reading for a failed query.
+
+Pirex uses the Codex app-server account API, Claude Code’s SDK usage request and `agy usage --json`. These checks send no chat prompts. Generic ACP has no standard account quota request, so other ACP providers are marked unavailable.
 
 ### Provider handoff
 

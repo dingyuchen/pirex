@@ -432,3 +432,18 @@ export function codexInput(text: string, attachments: readonly Attachment[] = []
 	}
 	return items;
 }
+
+/** A separate account query doesn't open a thread or interrupt an active turn. */
+export async function codexUsage(cwd: string, signal: AbortSignal): Promise<unknown> {
+	const rpc = new JsonRpcProcess(codexBin(), ["app-server"], { cwd, handlers: {} });
+	const stop = () => { void rpc.close(); };
+	signal.addEventListener("abort", stop, { once: true });
+	try {
+		await rpc.request("initialize", { clientInfo: CLIENT, capabilities: null });
+		rpc.notify("initialized");
+		return await rpc.request("account/rateLimits/read", {});
+	} finally {
+		signal.removeEventListener("abort", stop);
+		if (!signal.aborted) stop();
+	}
+}

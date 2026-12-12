@@ -12,6 +12,7 @@ import { type Conversation, readTranscript } from "./conversation.js";
 import type { HandoffStrategy, PendingHandoff, SessionRecord } from "./domain.js";
 import { errorMessage, writeJsonAtomic } from "./fsutil.js";
 import { buildHandoff, type Handoff, transitionPolicy } from "./handoff.js";
+import { queryUsage, type UsageReport } from "./usage.js";
 import { currentVersion, VERSIONED } from "./migrate.js";
 
 export type Catalog = {
@@ -27,6 +28,7 @@ export type Catalog = {
 export type HandoffPreview = { readonly note: string; readonly handoff?: Handoff | undefined };
 
 export type ModelSource = {
+	usage?: (signal: AbortSignal) => Promise<UsageReport[]>;
 	providers: () => ModelChoice[];
 	open: (provider: string, signal: AbortSignal, options?: { fresh?: boolean }) => Promise<Catalog>;
 	/** What the next message would carry, or (with `provider`) what switching to that provider would hand off. */
@@ -117,7 +119,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 	const providers = () => {
 		const current = providerOf(conversation.session.agent);
 		return listAgents().filter(a => a.available || a.name === current).map(a => ({
-			id: a.name, label: a.name === "claude" ? "Claude Code" : a.name === "codex" ? "Codex" : a.name + " (ACP)",
+			id: a.name, label: a.name === "claude" ? "Claude Code" : a.name === "codex" ? "Codex" : a.name === "agy" ? "Antigravity (agy)" : a.name + " (ACP)",
 			current: a.name === current,
 		})).sort((a, b) => Number(b.current) - Number(a.current));
 	};
@@ -145,7 +147,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			if (!models.length) models.push({ id: "", label: candidate.model || "Provider default", current: true });
 			const priorEffort = option.current ? record.effort : saved?.effort;
 			const current = models.find(m => m.current);
-			if (current && priorEffort) current.effort = priorEffort;
+			if (current && priorEffort && !current.explicitEffort) current.effort = priorEffort;
 			const context = option.current ? "active" : saved && saved.sessionId === candidate.sessionId ? "resumed" : "new";
 			const transition = transitionPolicy({ sameProvider: option.current === true, sameModel: false, resumable: context === "resumed", fresh });
 			const strategy = "handoff" in transition ? transition.handoff : undefined;
@@ -291,5 +293,5 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		return handoff ? { note: `Switching to ${target} ${how} (/model ${target} --fresh skips it)`, handoff } : { note: `Switching to ${target} would hand off nothing: it has seen everything` };
 	}
 
-	return { providers, open, preview };
+	return { providers, open, preview, usage: signal => queryUsage(providers(), pane.options.cwd, signal) };
 }

@@ -400,3 +400,22 @@ export class ClaudeSession extends SessionBase {
 		this.#query.close();
 	}
 }
+
+/** Read the SDK's plan windows without sending a message or scanning local transcripts. */
+export async function claudeUsage(cwd: string, signal: AbortSignal) {
+	const input = new InputQueue();
+	const executable = claudeBin();
+	const client = query({ prompt: input, options: {
+		cwd, persistSession: false, settingSources: [], strictMcpConfig: true,
+		...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
+	} });
+	const stop = () => { input.end(); client.close(); };
+	signal.addEventListener("abort", stop, { once: true });
+	try {
+		const result = await client.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
+		return result.rate_limits;
+	} finally {
+		signal.removeEventListener("abort", stop);
+		if (!signal.aborted) stop();
+	}
+}

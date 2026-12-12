@@ -29,7 +29,7 @@ export type CommandSpec = {
 };
 
 export const COMMANDS = [
-	{ name: "model", args: "[PROVIDER[:MODEL]] [--fresh]", source: "providers", description: "choose a provider and model; a new provider is handed the conversation unless --fresh" },
+	{ name: "model", args: "[PROVIDER[:MODEL]] [--fresh]", source: "providers", description: "search models across providers (use --fresh to skip handoff)" },
 	{ name: "handoff", args: "[PROVIDER]", source: "providers", description: "preview the handoff the next message carries, or what switching to PROVIDER would send" },
 	{ name: "tools", args: "[list|expand|collapse]", values: ["collapse", "list", "expand"], description: "toggle all tool details, or pick a level" },
 	{ name: "attach", args: "PATH…|#N", required: true, source: "paths", multiple: true, description: "attach files or images (quote paths with spaces), or #N to reuse one" },
@@ -42,7 +42,7 @@ export const COMMANDS = [
 	{ name: "find", args: "TEXT", required: true, description: "search the last 20 matching entries in this conversation" },
 	{ name: "cancel", description: "stop the work in progress or cancel a usage wait" },
 	{ name: "resume", description: "continue now during a usage wait or retry delay" },
-	{ name: "usage", description: "show the latest account limits reported by the agent" },
+	{ name: "usage", description: "check remaining quota and resets across providers" },
 	{ name: "status", description: "show what this pane is attached to" },
 	{ name: "help", description: "list the commands and shortcuts" },
 	{ name: "exit", aliases: ["quit"], description: "leave (Ctrl-D on an empty line)" },

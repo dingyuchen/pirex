@@ -79,23 +79,25 @@ The parent gets an MCP `delegate` tool. Each child opens in an unfocused Rex tab
 
 ### Switch models from the conversation
 
-Type **`/model`** in any pane. Choose Codex, Claude Code or a registered ACP provider, then select a model from its live list. Type to filter either list, move with ↑ / ↓ or Ctrl-P / Ctrl-N, and adjust effort with ← / → or Ctrl-B / Ctrl-F when available. Press Enter or click a row to select it. Tab returns to providers and Esc cancels.
+Type **`/model`** in any pane. Models appear under provider headings. Search by model or provider (for example, `agy opus`), move with ↑ / ↓ or Ctrl-P / Ctrl-N, and adjust effort with ← / → or Ctrl-B / Ctrl-F when available. Press Enter or click a row to select it. Esc cancels.
 
 New runs remember the last model and effort you selected in a parent pane. `--agent` and `PIREX_AGENT` take precedence.
 
 ```text
-Switch Model · claude  2/4
+Switch Model  2/4
   Search: ▏
           ────────────────────
+Claude Code
   Default (recommended)    (current)
 > Opus 5.5
   Sonnet 5.5
-  Haiku 5.5
+Antigravity (agy)
+  Claude Opus 5.5
 
   Effort  ◀     ●───────────●──────────●──────────○    ▶
              default      low      medium      high
 
-Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  tab Back  esc Close
+Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Close
 ```
 
 Use `/model codex` to go straight to a provider or `/model claude:opus` to pick a specific model. The selection persists when you reopen the pane. Models from the same provider share a session.
@@ -114,12 +116,12 @@ Pirex uses your **terminal theme**, including the default foreground, background
 
 Replies and child reports render **Markdown** in your terminal colours. Headings, lists, quotes, tables, links and code blocks keep their structure. Your prompts and command output stay literal.
 
-The header shows child progress and the percentage used in each account window when the harness reports it. Use `/usage` for reset times. These are the latest provider reports, so they can include work outside Pirex. When an account hits its usage limit, the agent waits for the reset (`◷ waiting for usage reset · resumes 14:05`) and then carries on by itself, even across restarts; temporary provider errors are retried. See [failures and usage limits](docs/reference.md#failures-and-usage-limits).
+The header shows child progress and the percentage used in each account window when the harness reports it. Run `/usage` for a fresh check of remaining quota and reset times across Codex, Claude Code and Antigravity. These are the latest provider reports, so they can include work outside Pirex. When an account hits its usage limit, the agent waits for the reset (`◷ waiting for usage reset · resumes 14:05`) and then carries on by itself, even across restarts; temporary provider errors are retried. See [failures and usage limits](docs/reference.md#failures-and-usage-limits).
 
 | In any pane | What you get |
 | --- | --- |
 | `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-P / Ctrl-N move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, `/model` providers, attachment numbers and `/attach` file paths |
-| `/model` | Browse available providers and their models. Add `--fresh` to switch provider without a handoff |
+| `/model` | Search models across providers. Add `--fresh` to switch provider without a handoff |
 | `/handoff [PROVIDER]` | Preview the conversation handoff the next message carries, or what switching to `PROVIDER` would send |
 | `/tools` | Toggle all details. Use `/tools collapse` for summaries, `/tools list` for individual calls or `/tools expand` for full details |
 | `/changes` | Current Git branch, changed paths and untracked files |
@@ -127,6 +129,7 @@ The header shows child progress and the percentage used in each account window w
 | `/find TEXT` | The latest 20 matches across messages, tool names and attachment names |
 | ↑ / ↓ | Recall your previous prompts, including after reopening a run |
 | PageUp / PageDown or mouse wheel | Scroll back through the transcript |
+| `/usage` | Query remaining account quotas and reset times across providers |
 | `/status` | Run, workspace, session and child details: children started and working against the run’s limits, and approvals children wait on |
 | `/cancel` | Interrupt work in this pane, or stop waiting for a usage reset |
 | `/resume` | Carry on now instead of waiting for a usage reset |

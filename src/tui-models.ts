@@ -50,14 +50,15 @@ function effortBar(row: ModelChoice, value: string | undefined, width: number): 
 	return [track, names];
 }
 
-/** A keyboard and mouse menu above the composer. Only the selected provider is started. */
+type Lookup = { provider: string; label: string; controller: AbortController; catalog?: Catalog; error?: string };
+
+/** A searchable list of live catalogs. Each preview is cancelled independently. */
 export class ModelPicker {
 	readonly panel: BoxRenderable;
 	#source: ModelSource;
 	#done: (error?: string) => void;
-	#rows: ModelChoice[] = [];
-	#catalog: Catalog | undefined;
-	#abort: AbortController | undefined;
+	#lookups: Lookup[] = [];
+	#moved = false;
 	#loading = "";
 	#applying = false;
 	#filter = "";
@@ -77,69 +78,82 @@ export class ModelPicker {
 
 	get active(): boolean { return this.panel.visible; }
 
-	show(arg = "", { keepFresh = false }: { keepFresh?: boolean } = {}): void {
+	show(arg = ""): void {
 		try {
 			this.panel.visible = true;
-			this.#abort?.abort();
-			this.#catalog = undefined;
-			this.#loading = "";
+			this.#cancelLookups();
+			this.#efforts.clear();
+			this.#loading = this.#filter = "";
+			this.#index = 0;
+			this.#moved = false;
 			const words = arg.split(/\s+/).filter(Boolean);
-			this.#fresh = words.includes("--fresh") || (keepFresh && this.#fresh);
+			this.#fresh = words.includes("--fresh");
 			const unknown = words.find(w => w.startsWith("-") && w !== "--fresh");
 			if (unknown) throw new Error(`Unknown option ${unknown}. Usage: /model [PROVIDER[:MODEL]] [--fresh]`);
 			const [name, ...model] = (words.find(w => !w.startsWith("-")) ?? "").split(":");
 			const providers = this.#source.providers();
 			if (!providers.length) throw new Error("No providers available. See pirex agents");
-			if (!name) this.#list(providers);
-			else {
-				const provider = providers.find(p => p.id === name) ??
-					(name === "claudecode" ? providers.find(p => p.id === "claude") : undefined);
-				if (!provider) throw new Error(`Unknown or unavailable provider "${name}". See pirex agents`);
-				void this.#load(provider.id, model.join(":"));
-			}
+			const target = name === "claudecode" ? "claude" : name;
+			this.#lookups = providers.filter(p => !target || p.id === target)
+				.map(p => ({ provider: p.id, label: p.label, controller: new AbortController() }));
+			if (!this.#lookups.length) throw new Error(`Unknown or unavailable provider "${name}". See pirex agents`);
+			for (const lookup of this.#lookups) void this.#load(lookup, name ? model.join(":") : "");
+			this.draw();
 		} catch (error) {
 			this.close(errorMessage(error));
 		}
 	}
 
-	#list(rows: ModelChoice[]): void {
-		this.#rows = rows;
-		this.#efforts.clear();
-		this.#filter = "";
-		this.#index = Math.max(0, rows.findIndex(r => r.current));
-		this.draw();
+	#cancelLookups(): void {
+		for (const lookup of this.#lookups) lookup.controller.abort();
+		this.#lookups = [];
 	}
 
-	async #load(provider: string, direct?: string): Promise<void> {
-		const controller = this.#abort = new AbortController();
-		this.#loading = "Loading " + provider + " models…";
-		this.draw();
-		const timeout = setTimeout(() => this.close(provider + " model lookup timed out"), 15000);
+	async #load(lookup: Lookup, direct: string): Promise<void> {
+		const { controller, provider } = lookup;
+		const timeout = setTimeout(() => {
+			controller.abort();
+			this.#failed(lookup, provider + " model lookup timed out");
+		}, 15000);
 		controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
 		try {
 			const catalog = await this.#source.open(provider, controller.signal, { fresh: this.#fresh });
 			if (controller.signal.aborted) return;
 			clearTimeout(timeout);
-			this.#loading = "";
-			this.#catalog = catalog;
 			if (direct) {
 				const choice = catalog.models.find(m => m.id === direct) ?? catalog.models.find(m => m.resolved === direct && m.id !== "default");
 				if (!choice) throw new Error(`${provider} does not offer "${direct}". Try /model ${provider}`);
-				await this.#pick(choice);
-			} else this.#list(catalog.models);
+				await this.#pick(catalog, choice);
+				return;
+			}
+			// Preserve the highlighted model when a slower provider inserts rows above it.
+			const selected = this.#matches()[this.#index];
+			lookup.catalog = catalog;
+			const rows = this.#matches();
+			this.#index = Math.max(0, rows.findIndex(({ choice, catalog }) =>
+				this.#moved && selected ? choice === selected.choice && catalog === selected.catalog
+					: choice.current && (catalog.context === "active" || this.#lookups.length === 1)));
+			this.draw();
 		} catch (error) {
-			if (!controller.signal.aborted) this.close(errorMessage(error));
+			if (controller.signal.aborted) return;
+			controller.abort();
+			this.#failed(lookup, errorMessage(error));
 		}
 	}
 
-	async #pick(row: ModelChoice): Promise<void> {
-		if (this.#loading) return;
-		if (!this.#catalog) return this.#load(row.id);
+	#failed(lookup: Lookup, message: string): void {
+		lookup.error = message;
+		if (this.#lookups.every(l => l.error)) this.close(this.#lookups.map(l => l.error).join(" · "));
+		else this.draw();
+	}
+
+	async #pick(catalog: Catalog, row: ModelChoice): Promise<void> {
+		if (this.#applying) return;
 		this.#applying = true;
 		this.#loading = "Selecting " + row.label + "…";
 		this.draw();
 		try {
-			await this.#catalog.select(row, this.#effort(row));
+			await catalog.select(row, this.#effort(row));
 			this.close();
 		} catch (error) {
 			this.close(errorMessage(error));
@@ -147,18 +161,22 @@ export class ModelPicker {
 	}
 
 	close(error?: string): void {
-		this.#abort?.abort();
-		this.#abort = undefined;
+		this.#cancelLookups();
 		this.#applying = false;
-		this.#catalog = undefined;
 		if (this.panel.isDestroyed || !this.active) return;
 		this.panel.visible = false;
 		this.#done(error);
 	}
 
-	#matches(): ModelChoice[] {
-		const q = this.#filter.toLowerCase();
-		return this.#rows.filter(row => [row.id, row.label, row.resolved].some(s => s?.toLowerCase().includes(q)));
+	#matches(): { catalog: Catalog; label: string; choice: ModelChoice }[] {
+		const terms = this.#filter.toLowerCase().split(/\s+/);
+		return this.#lookups.flatMap(({ catalog, label }) => {
+			if (!catalog) return [];
+			return catalog.models.filter(row => {
+				const text = `${catalog.provider}:${row.id} ${row.label} ${row.resolved ?? ""} ${label}`.toLowerCase();
+				return terms.every(term => text.includes(term));
+			}).map(choice => ({ catalog, label, choice }));
+		});
 	}
 
 	#effort(row: ModelChoice): string | undefined {
@@ -169,23 +187,19 @@ export class ModelPicker {
 		const { name } = key;
 		if (this.#applying) return;
 		if (name === "escape" || (key.ctrl && name === "c")) return this.close();
-		if ((name === "tab" && this.#catalog) || (name === "left" && this.#loading)) return this.show("", { keepFresh: true });
-		if (this.#loading) return;
 		const rows = this.#matches();
+		this.#moved = true;
 		if (name === "up" || name === "down") {
 			if (rows.length) this.#index = (this.#index + rows.length + (name === "up" ? -1 : 1)) % rows.length;
-		} else if (this.#catalog && (name === "left" || name === "right")) {
-			const row = rows[this.#index];
-			if (!row?.efforts?.length) {
-				if (name === "left") this.show("", { keepFresh: true });
-				return;
-			}
+		} else if (name === "left" || name === "right") {
+			const row = rows[this.#index]?.choice;
+			if (!row?.efforts?.length) return;
 			const levels = effortLevels(row);
 			const index = levels.indexOf(this.#effort(row));
 			this.#efforts.set(row, levels[(index + levels.length + (name === "left" ? -1 : 1)) % levels.length]);
-		} else if (name === "return" || name === "enter" || name === "right") {
-			const row = rows[this.#index];
-			if (row) void this.#pick(row);
+		} else if (name === "return" || name === "enter") {
+			const entry = rows[this.#index];
+			if (entry) void this.#pick(entry.catalog, entry.choice);
 			return;
 		} else if (name === "backspace") {
 			this.#filter = this.#filter.slice(0, -1);
@@ -208,14 +222,30 @@ export class ModelPicker {
 			line([span(displaySafe(this.#loading), "yellow"), span(this.#applying ? "" : "  Esc cancel", "dim")]);
 			return;
 		}
-		const catalog = this.#catalog;
 		const rows = this.#matches();
+		const catalog = rows[this.#index]?.catalog;
+		const pending = this.#lookups.filter(l => !l.catalog && !l.error);
+		const failed = this.#lookups.filter(l => l.error);
+		const combined = this.#lookups.length > 1;
 		const width = (panel.ctx.terminalWidth ?? 80) - 1;
 		const height = panel.ctx.terminalHeight ?? 24;
 		const roomy = height >= 28;
-		const count = Math.min(8, Math.max(2, height - (catalog ? 16 : 14) - (roomy ? 3 : 0)));
-		const first = Math.max(0, Math.min(rows.length - count, this.#index - Math.floor(count / 2)));
-		const title = catalog ? "Switch Model · " + catalog.provider : "Switch Provider";
+		// Headers use screen space but never take a selection index. Repeat the
+		// header when scrolling into the middle of a provider's models.
+		const budget = Math.max(3, height - 14 - (roomy ? 3 : 0) - Number(!!pending.length) - Number(!!failed.length));
+		let first = this.#index;
+		let end = first + 1;
+		let used = combined ? 2 : 1;
+		while (used < budget && end - first < 10 && (first > 0 || end < rows.length)) {
+			const above = first > 0 && (end === rows.length || this.#index - first < end - this.#index);
+			const boundary = above ? first : end;
+			const cost = combined && rows[boundary - 1]?.catalog !== rows[boundary]?.catalog ? 2 : 1;
+			if (used + cost > budget) break;
+			used += cost;
+			if (above) first--;
+			else end++;
+		}
+		const title = combined ? "Switch Model" : "Switch Model · " + this.#lookups[0]?.provider;
 		line([span(title, "text", { bold: true }), span(`  ${rows.length ? this.#index + 1 : 0}/${rows.length}`, "dim")]);
 		line([span("  Search: "), span(this.#filter), span("▏", "blue")]);
 		if (roomy) line([span("          ────────────────────", "dim")]);
@@ -226,16 +256,21 @@ export class ModelPicker {
 				: "what it missed is handed off with your next message";
 			line([span(`${how} · ${handoff}`, "yellow")]);
 		}
-		if (!rows.length) line([span("No matches · Backspace to edit", "dim")]);
-		for (const [offset, row] of rows.slice(first, first + count).entries()) {
+		if (pending.length) line([span("Loading " + pending.map(l => l.provider).join(", ") + "…", "dim")]);
+		if (failed.length) line([span("Unavailable: " + failed.map(l => l.provider).join(", "), "yellow")]);
+		if (!rows.length && !pending.length) line([span("No matches · Backspace to edit", "dim")]);
+		for (const [offset, { catalog, label, choice: row }] of rows.slice(first, end).entries()) {
+			if (combined && (!offset || rows[first + offset - 1]?.catalog !== catalog)) {
+				line([span(displaySafe(label), "cyan", { bold: true })]);
+			}
 			const selected = first + offset === this.#index;
 			line([
 				span(selected ? "> " : "  ", "blue"),
 				span(displaySafe(row.label), selected ? "blue" : "text", { bold: selected }),
-				span(row.current ? "    (current)" : "", "dim"),
-			], () => { void this.#pick(row); });
+				span(row.current && catalog.context === "active" ? "    (current)" : "", "dim"),
+			], () => { void this.#pick(catalog, row); });
 		}
-		const row = rows[this.#index];
+		const row = rows[this.#index]?.choice;
 		if (catalog && row) {
 			if (row.efforts?.length) {
 				if (roomy) line([span(" ")]);
@@ -250,7 +285,6 @@ export class ModelPicker {
 		key("↑/↓", width >= 65 ? "Navigate" : "Move");
 		if (catalog && row?.efforts?.length) key("←/→", "Effort");
 		key("enter", "Select");
-		if (catalog && width >= 65) key("tab", "Back");
 		key("esc", "Close");
 		line(hints);
 	}

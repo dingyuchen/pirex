@@ -417,7 +417,18 @@ test("recorded and legacy child deliveries share their layout and preserve image
 test("live images renumber the tray, and usage reports stay local", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "tray-number-"));
 	fs.writeFileSync(path.join(dir, "file.md"), "review");
-	const { session, conversation, ui, type, frame, text } = await open(dir);
+	const first = Promise.withResolvers<void>();
+	let reads = 0;
+	const models: ModelSource = {
+		providers: () => [],
+		open: async () => { throw new Error("no model lookup expected"); },
+		usage: async () => {
+			if (++reads === 1) await first.promise;
+			return [{ label: "Codex", limits: [{ window: "5h", used: reads * 20, reset: 1800000000 }] },
+				{ label: "Claude Code", limits: [], note: "Usage query timed out" }];
+		},
+	};
+	const { session, conversation, ui, type, frame, text } = await open(dir, { models });
 	await type("/attach file.md");
 	await frame(() => text().includes("#1 file.md"), "first pending");
 	const a = conversation.attachBytes(redOverBlue(16, 8), "from-agent.png", "agent");
@@ -428,7 +439,13 @@ test("live images renumber the tray, and usage reports stay local", async () => 
 	session.limits = [{ window: "5h", used: 91, reset: 1800000000 }];
 	ui.refresh();
 	await type("/usage");
-	await frame(() => text().includes("5h 91%") && text().includes("5h: 91% used, resets"), "account usage");
+	await frame(() => text().includes("Checking usage…") && !text().includes("% left"), "query spinner");
+	first.resolve();
+	await frame(() => text().includes("5h 91%") && text().includes("80% left") && text().includes("Resets") && !text().includes("Checking usage"), "fresh account usage");
+	assert.match(text(), /Usage query timed out/);
+	await type("/usage");
+	await frame(() => text().includes("60% left"), "second fresh query");
+	assert.equal(reads, 2);
 	assert.deepEqual(session.sent, []);
 });
 
@@ -498,6 +515,36 @@ test("the effort track scrolls with the selected level in a narrow pane", async 
 	t.mockInput.pressEscape();
 });
 
+test("late and unavailable providers leave the highlighted model selectable and previews close", async () => {
+	const slow = Promise.withResolvers<void>();
+	const signals: AbortSignal[] = [];
+	const chosen: string[] = [];
+	const models: ModelSource = {
+		providers: () => ["slow", "broken", "fast"].map(id => ({ id, label: id })),
+		open: async (provider, signal) => {
+			signals.push(signal);
+			if (provider === "broken") throw new Error("offline");
+			if (provider === "slow") await slow.promise;
+			return {
+				provider, context: "new", handoff: "full_thread_summary",
+				models: [{ id: "a", label: "First" }, { id: "b", label: "Second" }],
+				select: async choice => { chosen.push(provider + ":" + choice.id); return "applied"; },
+			};
+		},
+	};
+	const { t, frame, type, text } = await open(fs.mkdtempSync(path.join(tmp, "combined-")), { models });
+	await type("/model");
+	await frame(() => text().includes("Unavailable: broken") && text().includes("Loading slow") && text().includes("First"), "partial results");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => /> +Second/.test(text()), "highlight fast model");
+	slow.resolve();
+	await frame(() => /Switch Model +4\/4/.test(text()) && /> +Second/.test(text()), "preserve highlight");
+	t.mockInput.pressEnter();
+	await frame(() => !text().includes("Switch Model"), "applied");
+	assert.deepEqual(chosen, ["fast:b"]);
+	assert.ok(signals.every(signal => signal.aborted));
+});
+
 test("model picker filters providers and models, cancels, handles direct picks, --fresh, and opens during busy turns", async () => {
 	const chosen: string[] = [];
 	const opened: { provider: string; fresh: boolean }[] = [];
@@ -513,10 +560,9 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 	};
 	const { t, frame, type, text, session } = await open(fs.mkdtempSync(path.join(tmp, "model-")), { models, width: 50 });
 	await type("/model");
-	await frame(() => /Provider .*1\/2/.test(text()), "available providers");
-	t.mockInput.pressKey("ARROW_DOWN");
-	t.mockInput.pressEnter();
-	await frame(() => text().includes("Model · claude"), "model list");
+	await frame(() => /Switch Model +1\/4/.test(text()) && text().includes("Fake") && text().includes("Claude Code"), "all models");
+	await t.mockInput.typeText("claude ");
+	await frame(() => /Switch Model +1\/2/.test(text()) && !text().includes("Fake"), "filter by provider");
 	assert.match(text(), /New session · the conversation is handed off/);
 	t.mockInput.pressKey("n", { ctrl: true });
 	await frame(() => /Effort +◀ +●─+○─+○ +▶/.test(text()) && /default +low +high/.test(text()), "Ctrl-N shows effort below a long model label");
@@ -531,7 +577,7 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 	await t.mockInput.typeText("larg");
 	await frame(() => text().includes("Large") && !text().includes("Quick"), "filtered models");
 	t.mockInput.pressEnter();
-	await frame(() => !text().includes("Model ·"), "picked");
+	await frame(() => !text().includes("Switch Model"), "picked");
 	await type("/model fake");
 	await frame(() => text().includes("Quick"), "direct provider");
 	t.mockInput.pressEscape();
@@ -547,12 +593,12 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 	await frame(() => !text().includes("no handoff"), "fresh cancelled");
 	await type("/model --bogus");
 	await frame(() => text().includes("Unknown option --bogus"), "unknown option");
-	assert.deepEqual(opened.map(o => o.fresh), [false, false, false, false, true]);
+	assert.deepEqual(opened.map(o => o.fresh), [false, false, false, false, false, true]);
 	assert.deepEqual(session.sent, []);
 	// While the pane works the picker still opens: the provider queues the choice until the work ends.
 	await type("work");
 	await type("/model");
-	await frame(() => /Provider .*1\/2/.test(text()), "picker while busy");
+	await frame(() => /Switch Model +1\/4/.test(text()), "picker while busy");
 	t.mockInput.pressEscape();
 	assert.equal(session.sent.length, 1);
 });
@@ -611,7 +657,7 @@ test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, E
 	// Typing / lists every command; a fuzzy query ranks and highlights.
 	await t.mockInput.typeText("/");
 	await frame(open_, "the suggestion list");
-	assert.match(text(), /› \/model \[PROVIDER\[:MODEL\]\] \[--fresh\] +choose a provider and model/);
+	assert.match(text(), /› \/model \[PROVIDER\[:MODEL\]\] \[--fresh\] +search models across providers/);
 	await t.mockInput.typeText("chg");
 	let screen = await frame(() => /› \/changes +show the Git branch/.test(text()), "/chg → /changes");
 	const row = screen.lines.find(line => line.spans.map(s => s.text).join("").includes("/changes"));
@@ -644,7 +690,7 @@ test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, E
 
 	await t.mockInput.typeText("/usa");
 	t.mockInput.pressEnter();
-	await frame(() => text().includes("has not reported account usage"), "Enter runs /usage");
+	await frame(() => text().includes("Account usage unavailable"), "Enter runs /usage");
 	assert.match(composer(), /│ type a message/, "and clears the composer");
 
 	// Tab completes a command, then its argument from the known set.
@@ -698,11 +744,11 @@ test("slash suggestions leave the model picker and approvals alone", async () =>
 	for (let i = 0; i < "/model cl".length; i++) t.mockInput.pressBackspace();
 	await t.mockInput.typeText("/mo");
 	t.mockInput.pressEnter();
-	await frame(() => /Provider .*1\/2/.test(text()) && !open_(), "Enter runs /model; the picker replaces the list");
+	await frame(() => /Switch Model +1\/2/.test(text()) && !open_(), "Enter runs /model; the picker replaces the list");
 	t.mockInput.pressKey("ARROW_DOWN");
-	await frame(() => /> +Claude Code/.test(text()), "↓ moves in the picker");
+	await frame(() => /Claude Code *\n +> +Quick/.test(text()), "↓ moves in the picker");
 	t.mockInput.pressEscape();
-	await frame(() => !text().includes("Provider"), "picker closed");
+	await frame(() => !text().includes("Switch Model"), "picker closed");
 
 	const answer = session.ask("run tests");
 	await frame(() => text().includes("allow run tests"), "approval");

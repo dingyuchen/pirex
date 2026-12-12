@@ -143,6 +143,7 @@ export class AcpSession extends SessionBase {
 	#sessionId = "";
 	#model: string | undefined;
 	/** The model catalog from the last session response or config update. */
+	#variants: Set<string> | undefined;
 	#thought: { id: string; levels: string[]; current: string } | undefined;
 	#catalog: ReturnType<typeof acpModelCatalog> = { models: [] };
 	#options: StartOptions;
@@ -245,6 +246,12 @@ export class AcpSession extends SessionBase {
 			this.#sessionId = str(response["sessionId"]) ?? "";
 		}
 		if (!this.#sessionId) throw new Error(`${this.agent} returned no session ID`);
+		// Antigravity's thought_level lists only the current model's options.
+		// Its legacy catalog includes the full set of model-effort pairs.
+		const variants = obj(response["models"])["availableModels"];
+		if (obj(response["_meta"])["antigravity"] && Array.isArray(variants)) {
+			this.#variants = new Set(variants.flatMap(m => str(obj(m)["modelId"]) || []));
+		}
 		this.#setCatalog(response);
 		if (o.model && o.model !== this.#model) await this.#selectModel(o.model);
 		if (o.effort) await this.#setEffort(o.effort);
@@ -289,10 +296,16 @@ export class AcpSession extends SessionBase {
 		const models = this.#catalog.models;
 		const thought = this.#thought;
 		const rows = !models.length && thought ? [{ id: "", label: this.#model || "Provider default" }] : models;
-		return rows.map(({ id, label }) => ({
-			id, label, ...(!id || id === this.#model ? { current: true } : {}),
-			...(thought ? { efforts: thought.levels, effort: thought.current, explicitEffort: true } : {}),
-		}));
+		return rows.map(({ id, label }) => {
+			const current = !id || id === this.#model;
+			const row: ModelChoice = { id, label, ...(current ? { current: true } : {}) };
+			const levels = this.#variants && !current
+				? ["minimal", "low", "medium", "high", "xhigh", "max"].filter(level => this.#variants?.has(id + "-" + level))
+				: thought?.levels;
+			if (!levels?.length) return row;
+			const effort = thought && levels.includes(thought.current) ? thought.current : levels[0]!;
+			return { ...row, efforts: levels, effort, explicitEffort: true };
+		});
 	}
 
 	/** Switch the session to model `id`; refused while the agent works. On success the agent ref becomes `provider:id`. */

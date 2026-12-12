@@ -30,6 +30,7 @@ import { effectiveProtocol, type ClipboardImage, readClipboardImage, Thumbnails 
 import { registerResume, type ResumeTarget } from "./resume.js";
 import type { ModelSource } from "./models.js";
 import { shortcut, type Shortcut } from "./tui-keys.js";
+import { usageLines } from "./tui-usage.js";
 import { ModelPicker } from "./tui-models.js";
 import { findEntries, gitReview } from "./review.js";
 import { homedir } from "node:os";
@@ -107,6 +108,7 @@ export class ChatUI {
 	#right: TextRenderable;
 	#rule: TextRenderable;
 	#timer?: NodeJS.Timeout;
+	#usage: AbortController | undefined;
 	#history: string[] = [];
 	#historyIndex = 0;
 	#draft = "";
@@ -192,6 +194,7 @@ export class ChatUI {
 		}
 		root.add(this.#inputBox);
 		renderer.root.add(root);
+		renderer.once("destroy", () => this.#usage?.abort());
 		this.#closed = new Promise<void>((resolve) => renderer.once("destroy", () => resolve()));
 	}
 
@@ -607,7 +610,31 @@ export class ChatUI {
 			: conversation.retrying
 				? span("◷ retrying after a temporary error", "yellow")
 				: span(busy ? "● working" : "◇ idle", busy ? "yellow" : "faint");
-		this.#status.content = styled([state, span("  " + (wait || conversation.retrying ? "/resume now · /cancel" : hint), "dim")]);
+		const checking = this.#usage ? span(`${"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[Math.floor(Date.now() / 100) % 10]} Checking usage…  `, "cyan") : undefined;
+		this.#status.content = styled([...(checking ? [checking] : []), state, span("  " + (wait || conversation.retrying ? "/resume now · /cancel" : hint), "dim")]);
+	}
+
+	async #showUsage(): Promise<void> {
+		const read = this.#options.models?.usage;
+		if (!read) return this.note("Account usage unavailable in this pane");
+		this.#usage?.abort();
+		const request = this.#usage = new AbortController();
+		const timer = setInterval(() => this.refresh(), 100);
+		request.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+		this.refresh();
+		try {
+			const reports = await read(request.signal);
+			if (request.signal.aborted) return;
+			for (const parts of usageLines(reports, this.#renderer.width)) this.line(parts);
+		} catch (error) {
+			if (!request.signal.aborted) this.note(displaySafe(errorMessage(error)), "yellow");
+		} finally {
+			clearInterval(timer);
+			if (this.#usage === request) {
+				this.#usage = undefined;
+				if (!this.#renderer.isDestroyed) this.refresh();
+			}
+		}
 	}
 
 	async #submit(text: string): Promise<void> {
@@ -752,15 +779,8 @@ export class ChatUI {
 				}
 				break;
 			}
-			case "usage": {
-				const limits = o.conversation.session.limits;
-				if (!limits?.length) this.note("The agent has not reported account usage");
-				for (const limit of limits ?? []) {
-					const reset = limit.reset ? ", resets " + new Date(limit.reset * 1000).toLocaleString() : "";
-					this.note(`${limit.window}: ${limit.used}% used${reset}`, limit.used >= 90 ? "yellow" : "dim");
-				}
-				break;
-			}
+			case "usage":
+				return this.#showUsage();
 			case "status":
 				for (const detail of (typeof o.details === "function" ? o.details() : o.details) ?? []) this.line(detail);
 				for (const statusLine of o.status?.() ?? []) this.note(statusLine);
