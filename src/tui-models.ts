@@ -166,7 +166,7 @@ export class ModelPicker {
 		}
 		const catalog = this.#catalog;
 		const rows = this.#matches();
-		const count = Math.min(8, Math.max(2, (panel.ctx.terminalHeight ?? 24) - 13));
+		const count = Math.min(8, Math.max(2, (panel.ctx.terminalHeight ?? 24) - (catalog ? 14 : 13)));
 		const first = Math.max(0, Math.min(rows.length - count, this.#index - Math.floor(count / 2)));
 		const title = catalog ? "Model · " + catalog.provider : "Provider";
 		line([span(title, "blue", { bold: true }), span(`  ${rows.length ? this.#index + 1 : 0}/${rows.length}`, "dim"),
@@ -185,9 +185,17 @@ export class ModelPicker {
 			line([
 				span(selected ? "› " : "  ", "blue"), span(row.current ? "✓ " : "  ", "green"),
 				span(displaySafe(row.label), selected ? "blue" : "text", { bold: selected }),
-				span(selected && row.efforts?.length ? "  ← " + displaySafe(this.#effort(row) ?? (row.defaultEffort ? `default (${row.defaultEffort})` : "default")) + " →" : "", "yellow"),
 				span(detail && row.label !== detail ? "  " + displaySafe(detail) : "", "dim"),
 			], () => { void this.#pick(row); });
+		}
+		const row = rows[this.#index];
+		if (catalog && row) {
+			if (row.efforts?.length) {
+				const level = this.#effort(row) ?? (row.defaultEffort ? `default (${row.defaultEffort})` : "default");
+				line([span("Effort  ", "blue", { bold: true }), span(`← ${displaySafe(level)} →`, "yellow", { bold: true })]);
+			} else {
+				line([span("Effort  ", "dim"), span("Unavailable for this model", "dim")]);
+			}
 		}
 		line([span("↑↓ move · Enter select · " + (catalog ? "Tab back · " : "") + "Esc close", "dim")]);
 	}
