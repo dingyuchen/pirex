@@ -25,7 +25,7 @@ import { HOOKS_ENV, testHooks } from "./testhooks.js";
  * Pirex's own settings, passed on to worker panes (which otherwise start from the login shell's environment): which
  * agents file and binaries to use, and test hooks. None of them are secrets; Rex saves them with the pane.
  */
-const FORWARDED_ENV = ["PIREX_AGENTS_FILE", "PIREX_CODEX_BIN", "PIREX_CLAUDE_BIN", "PIREX_REX_BIN", HOOKS_ENV];
+const FORWARDED_ENV = ["PIREX_IMAGE_PROTOCOL", "PIREX_AGENTS_FILE", "PIREX_CODEX_BIN", "PIREX_CLAUDE_BIN", "PIREX_REX_BIN", HOOKS_ENV];
 const forwardedEnv = (): Record<string, string> =>
 	Object.fromEntries(FORWARDED_ENV.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])));
 

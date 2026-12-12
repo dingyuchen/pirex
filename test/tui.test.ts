@@ -89,6 +89,7 @@ let tmp = "";
 let setup: TestRendererSetup | undefined;
 let ui: ChatUI | undefined;
 before(() => {
+	process.env["PIREX_IMAGE_PROTOCOL"] = "blocks";
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-tui-"));
 });
 afterEach(async () => {

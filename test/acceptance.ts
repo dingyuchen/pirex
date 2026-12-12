@@ -43,7 +43,7 @@ function check(name: string, fn: () => void): void {
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-acceptance-"));
-const env: Record<string, string> = { PIREX_AGENTS_FILE: path.join(tmp, "agents.json"), PIREX_TEST_HOOKS: "" };
+const env: Record<string, string> = { PIREX_IMAGE_PROTOCOL: "blocks", PIREX_AGENTS_FILE: path.join(tmp, "agents.json"), PIREX_TEST_HOOKS: "" };
 type Exit = { code: number | null; stdout: string; stderr: string };
 
 function pirex(args: string[]): Promise<Exit> & { pid: number | undefined } {

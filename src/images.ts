@@ -1,10 +1,8 @@
 // Image previews in the terminal, through OpenTUI: decoding (OpenTUI's native PNG, JPEG, GIF and WebP decoder),
 // bounded thumbnails, the renderable that shows one attachment, and reading a screenshot from the clipboard.
 //
-// By default images are drawn as truecolor half-block cells (`▄`: the cell's background is the upper pixel and its
-// foreground the lower one), which every truecolor terminal shows, Rex included, and which scroll and clip like text.
-// PIREX_IMAGE_PROTOCOL=auto lets OpenTUI use the kitty graphics protocol or sixel where the terminal offers them
-// (`kitty`, `sixel` and `blocks` force one).
+// Use Kitty graphics in Rex, including during the first frame before terminal discovery completes.
+// Elsewhere OpenTUI detects Kitty or sixel and falls back to truecolor half-blocks.
 //
 // Sizes are aspect-correct: a picture of W×H pixels takes `cols` × `rows` cells with cols / rows = W / H × the cell's
 // height-to-width ratio (from the terminal's pixel size when it reports one, else 2).
@@ -19,6 +17,7 @@ import {
 	createHostClipboard,
 	ImageRenderable,
 	type ImageRenderProtocol,
+	resolveImageRenderProtocol,
 	imageInfo,
 	NativeImage,
 	type RenderContext,
@@ -33,10 +32,15 @@ import { testHooks } from "./testhooks.js";
 
 const PROTOCOLS: readonly ImageRenderProtocol[] = ["auto", "kitty", "sixel", "blocks"];
 
-/** How images are drawn: PIREX_IMAGE_PROTOCOL when it names one, else half-blocks. */
+/** Explicit overrides win. A nested multiplexer may not forward graphics to Rex. */
 export function imageProtocol(): ImageRenderProtocol {
 	const wanted = process.env["PIREX_IMAGE_PROTOCOL"];
-	return PROTOCOLS.find((protocol) => protocol === wanted) ?? "blocks";
+	const rex = process.env["TERM_PROGRAM"]?.toLowerCase() === "rex" && !process.env["TMUX"] && !process.env["STY"];
+	return PROTOCOLS.find((protocol) => protocol === wanted) ?? (rex ? "kitty" : "auto");
+}
+
+export function effectiveProtocol(ctx: RenderContext): Exclude<ImageRenderProtocol, "auto"> {
+	return resolveImageRenderProtocol(imageProtocol(), ctx.capabilities, Boolean(ctx.resolution?.width && ctx.resolution.height));
 }
 
 /** What cellAspect reads of a renderer. */
