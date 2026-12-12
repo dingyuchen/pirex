@@ -10,7 +10,7 @@
 // Input may carry attachments (attachments.ts): each runtime sends them in its own typed form (Codex `localImage`
 // items, Claude image and document blocks, ACP image and resource blocks) and says where Pirex keeps each one in the
 // text. Images the agent sends back arrive as `media` events; the conversation stores them.
-import type { Attachment } from "../domain.js";
+import type { AsyncQuestion, Attachment } from "../domain.js";
 import { classifyFailure } from "./failures.js";
 import type { Limit } from "./limits.js";
 
@@ -78,7 +78,7 @@ export type AgentEvent =
 	| { readonly type: "busy" }
 	/** The harness acknowledged or began processing the input. */
 	| { readonly type: "prompt-accepted" }
-	| { readonly type: "message"; readonly text: string }
+	| { readonly type: "message"; readonly text: string; readonly questions?: readonly AsyncQuestion[] }
 	| { readonly type: "reasoning"; readonly text: string }
 	| { readonly type: "tool"; readonly id: string; readonly name: string; readonly detail: string; readonly changedPaths?: readonly string[] }
 	| { readonly type: "tool-output"; readonly id: string; readonly text: string }
@@ -190,11 +190,11 @@ export abstract class SessionBase implements AgentSession {
 		this.emit({ type: "busy" });
 	}
 
-	protected message(text: string): void {
-		const trimmed = text.trim();
-		if (!trimmed) return;
-		this.#lastText = trimmed;
-		this.emit({ type: "message", text: trimmed });
+	protected message(text: string, questions?: readonly AsyncQuestion[]): void {
+		if (!questions) text = text.trim();
+		if (!text && !questions) return;
+		this.#lastText = text;
+		this.emit({ type: "message", text, ...(questions ? { questions } : {}) });
 	}
 
 	/** End the busy period. A failure the runtime did not classify is classified from its message. */

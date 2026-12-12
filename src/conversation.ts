@@ -220,7 +220,7 @@ export class Conversation {
 					break;
 				}
 				case "message":
-					this.record({ kind: "message", text: event.text });
+					this.record({ kind: "message", text: event.text, ...(event.questions ? { questions: event.questions } : {}) });
 					break;
 				case "reasoning":
 					this.record({ kind: "reasoning", text: event.text });

@@ -31,6 +31,7 @@ import { registerResume, type ResumeTarget } from "./resume.js";
 import type { ModelSource } from "./models.js";
 import { shortcut, type Shortcut } from "./tui-keys.js";
 import { usageLines } from "./tui-usage.js";
+import { QuestionList } from "./tui-questions.js";
 import { ModelPicker } from "./tui-models.js";
 import { findEntries, gitReview } from "./review.js";
 import { homedir } from "node:os";
@@ -48,6 +49,7 @@ export function chatTitle(ref: string, model: string | undefined | null, workspa
 	return [span("pirex", "blue", { bold: true }), span("  " + agentLabel(ref) + (name ? " · " + name : "")), span("  " + displaySafe(dir, 500), "dim")];
 }
 
+const messagePlaceholder = "type a message, /help for commands";
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
 
 /** The line under an attachment in the transcript: `▣ shot.png · 1280×800 · 412 KB`. */
@@ -102,6 +104,8 @@ export class ChatUI {
 	#selected = -1;
 	#picker?: ModelPicker;
 	#suggestions: SuggestionList;
+	#questions: QuestionList;
+	#approvalDraft: string | undefined;
 	/** The line the suggestion list was closed for (Esc, history recall): it stays closed until the line changes. */
 	#dismissed: string | undefined;
 	#left: TextRenderable;
@@ -170,7 +174,7 @@ export class ChatUI {
 		});
 		this.#input = new InputRenderable(r, {
 			width: "100%",
-			placeholder: "type a message, /help for commands",
+			placeholder: messagePlaceholder,
 			textColor: COLORS.text,
 			cursorColor: COLORS.text,
 			maxLength: 100_000,
@@ -181,6 +185,8 @@ export class ChatUI {
 		root.add(this.#log);
 		root.add(status);
 		root.add(this.#tray);
+		this.#questions = new QuestionList(r);
+		root.add(this.#questions.panel);
 		this.#suggestions = new SuggestionList(r, index => this.#acceptSuggestion(index, "click"));
 		root.add(this.#suggestions.panel);
 		if (options.models) {
@@ -211,7 +217,7 @@ export class ChatUI {
 
 	#start(): void {
 		const o = this.#options;
-		for (const entry of o.replay ?? []) this.#show(entry);
+		for (const entry of o.replay ?? []) this.#show(entry, true);
 		if (o.replay?.length) this.line([span("── reopened ──", "faint")]);
 		if (o.intro) this.line([span(o.intro, "dim")]);
 		for (const entry of o.conversation.recorded) this.#show(entry);
@@ -225,11 +231,20 @@ export class ChatUI {
 			else if (event.type === "approval-settled") this.#settled(event.request, event.outcome);
 			else this.refresh();
 		});
-		this.#input.on(InputRenderableEvents.INPUT, () => this.#suggest());
+		this.#input.on(InputRenderableEvents.INPUT, () => {
+			this.#suggest();
+			if (this.#questions.pending) {
+				if (!this.#input.value && !this.#pending.length && !this.#approvals.length) this.#questions.deferred = false;
+				this.refresh();
+			}
+		});
 		this.#input.on(InputRenderableEvents.ENTER, (value: string) => {
+			const answering = this.#answering && !value.trimStart().startsWith("/");
+			const text = answering ? this.#questions.answer(value) : value.trim();
 			this.#input.value = "";
 			this.#historyIndex = this.#history.length;
-			void this.#submit(value.trim());
+			if (text !== undefined) void this.#submit(text, answering);
+			else this.refresh();
 		});
 		this.#renderer.keyInput.on("keypress", (key: KeyEvent) => {
 			const binding = shortcut(key);
@@ -237,6 +252,8 @@ export class ChatUI {
 				key.preventDefault();
 				this.#picker.key(binding);
 			} else if (this.#selected < 0 && this.#suggestionKey(binding)) {
+				key.preventDefault();
+			} else if (this.#selected < 0 && this.#questionKey(binding)) {
 				key.preventDefault();
 			} else if (this.#navigation(binding)) {
 				key.preventDefault();
@@ -305,6 +322,20 @@ export class ChatUI {
 		} catch {
 			this.#right.content = styled([span("status unavailable", "yellow")]);
 		}
+	}
+
+	get #answering(): boolean {
+		return this.#questions.pending && !this.#questions.deferred && !this.#approvals.length && !this.#picker?.active;
+	}
+
+	#questionKey(key: Shortcut): boolean {
+		if (!this.#questions.pending || this.#approvals.length || key.ctrl || key.meta || key.shift) return false;
+		if (key.name === "escape") this.#questions.dismiss(!!this.#input.value || !!this.#pending.length);
+		else if (this.#answering && (key.name === "up" || key.name === "down")) {
+			if (this.#input.value || !this.#questions.move(key.name === "up" ? -1 : 1)) return true;
+		} else return false;
+		this.refresh();
+		return true;
 	}
 
 	#navigation(key: Shortcut): boolean {
@@ -494,6 +525,7 @@ export class ChatUI {
 	#renderTray(): void {
 		for (const item of this.#tray.getChildren()) item.destroyRecursively();
 		this.#tray.visible = this.#pending.length > 0;
+		if (!this.#pending.length && !this.#input.value) this.#questions.deferred = false;
 		this.#chips = [];
 		this.#trayNumbers = [];
 		if (this.#pending.length) {
@@ -513,7 +545,11 @@ export class ChatUI {
 		this.refresh();
 	}
 
-	#show(entry: TranscriptEntry): void {
+	#show(entry: TranscriptEntry, replay = false): void {
+		if (!replay && entry.kind === "message" && entry.questions?.length) {
+			this.#questions.add(entry.questions, !!this.#pending.length || (!!this.#input.value && !this.#approvals.length));
+			this.refresh();
+		}
 		if (entry.text && (entry.kind === "user" || entry.kind === "steer" || (entry.kind === "task" && !this.#options.taskLabel))) {
 			this.#history.push(entry.text);
 			this.#historyIndex = this.#history.length;
@@ -545,7 +581,12 @@ export class ChatUI {
 
 	#ask(request: ApprovalRequest): void {
 		this.#picker?.close();
+		const first = !this.#approvals.length;
 		this.#approvals.push(request);
+		if (first && this.#questions.pending && this.#input.value) {
+			this.#approvalDraft = this.#input.value;
+			this.#input.value = "";
+		}
 		this.#suggest();
 		this.#transcript.approval([span("? ", "yellow", { bold: true }), span(`allow ${request.title}`, "yellow"), span(request.detail ? `  (${request.detail})` : "", "dim")]);
 		this.#reportApprovals();
@@ -568,6 +609,11 @@ export class ChatUI {
 	 */
 	#reportApprovals(): void {
 		const first = this.#approvals[0];
+		if (!first && this.#approvalDraft !== undefined) {
+			this.#input.value = this.#approvalDraft;
+			this.#input.cursorOffset = this.#approvalDraft.length;
+			this.#approvalDraft = undefined;
+		}
 		if (!first && !this.#blockedReported) return;
 		try {
 			if (first) {
@@ -587,9 +633,14 @@ export class ChatUI {
 		const busy = conversation.busy;
 		const wait = conversation.usageWait;
 		this.#updateHeader();
+		this.#input.placeholder = this.#answering ? "type your own answer" : messagePlaceholder;
+		this.#questions.draw(!!this.#approvals.length || !!this.#picker?.active || this.#suggestions.open, !!this.#input.value);
 		if (this.#approvals.length) {
 			this.#inputBox.title = " approve? y / n ";
 			this.#inputBox.borderColor = COLORS.yellow;
+		} else if (this.#answering && !this.#suggestions.open) {
+			this.#inputBox.title = " answer ";
+			this.#inputBox.borderColor = COLORS.cyan;
 		} else if (wait || conversation.retrying) {
 			this.#inputBox.title = " paused: a message goes now · /resume · /cancel ";
 			this.#inputBox.borderColor = COLORS.yellow;
@@ -601,7 +652,7 @@ export class ChatUI {
 			this.#inputBox.borderColor = COLORS.green;
 		}
 		const selected = this.views[this.#selected];
-		const action = busy && session.steering === "native" ? "Enter steers" : "Enter send";
+		const action = this.#answering ? "Answer pending" : busy && session.steering === "native" ? "Enter steers" : "Enter send";
 		const compact = this.#renderer.width < 65;
 		const hint = compact
 			? selected ? `#${selected.number} selected · z/a · Esc` : "Alt-↑ images · /help"
@@ -638,7 +689,7 @@ export class ChatUI {
 		}
 	}
 
-	async #submit(text: string): Promise<void> {
+	async #submit(text: string, answering = false): Promise<void> {
 		if (!text && !this.#pending.length) return;
 		const approval = this.#approvals[0];
 		if (approval) {
@@ -655,11 +706,12 @@ export class ChatUI {
 			this.refresh();
 			return;
 		}
-		if (text.startsWith("/")) return this.#command(text);
+		if (!answering && text.startsWith("/")) return this.#command(text);
 		const o = this.#options;
 		const attachments = [...this.#pending];
 		try {
 			if (!(o.intercept && (await o.intercept(text, attachments)))) o.conversation.send(text, "user", attachments);
+			if (answering) this.#questions.dismiss(!!this.#input.value);
 			// Sent: the tray empties (it keeps the attachments when sending failed).
 			this.#pending = [];
 			this.#renderTray();

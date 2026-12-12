@@ -8,7 +8,7 @@
 import { classifyFailure } from "./failures.js";
 import { accountLimits } from "./limits.js";
 import { decodeBase64, inlineText, textWithNotes } from "../attachments.js";
-import type { Attachment } from "../domain.js";
+import { asyncQuestions, type Attachment } from "../domain.js";
 import { JsonRpcProcess } from "./jsonrpc.js";
 import { type Failure, type McpServerSpec, oneLine, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
 
@@ -317,8 +317,11 @@ export class CodexSession extends SessionBase {
 			case "item/completed": {
 				const item = obj(params["item"]);
 				const id = str(item["id"]) ?? "";
-				if (item["type"] === "agentMessage") this.message(str(item["text"]) ?? "");
-				else if (item["type"] === "reasoning") {
+				if (item["type"] === "agentMessage") {
+					const questions = item["delivery"] === "async" ? item["questions"] : undefined;
+					// Codex already includes the options in the message text.
+					this.message(str(item["text"]) ?? "", asyncQuestions.check(questions) ? questions : undefined);
+				} else if (item["type"] === "reasoning") {
 					const summary = Array.isArray(item["summary"]) ? item["summary"].filter((s) => typeof s === "string").join(" ") : "";
 					if (summary.trim()) this.emit({ type: "reasoning", text: oneLine(summary, 400) });
 				} else if (describeItem(item)) {

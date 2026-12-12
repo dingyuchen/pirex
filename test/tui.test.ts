@@ -851,3 +851,81 @@ test("a handoff shows as one line that expands to the exact text sent; /handoff 
 	assert.deepEqual(previews, [undefined, "claude"]);
 	assert.equal(readTranscript(path.join(dir, "transcript.jsonl")).filter(e => e.kind === "handoff").length, 1, "previews are not recorded");
 });
+
+test("async questions stay by the composer after output and idle, then send one explicit reply", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "questions-"));
+	const { t, conversation, session, frame, text, type } = await open(dir, { height: 18 });
+	await type("start");
+	conversation.record({ kind: "message", text: "Which? Red or Blue. Why?", questions: [
+		{ title: "Which?", options: ["Red", "Blue"] }, { title: "Why?", options: null },
+	] });
+	for (let i = 0; i < 24; i++) conversation.record({ kind: "message", text: "progress " + i });
+	session.end();
+	await frame(() => text().includes("› Red") && text().includes("idle"), "persistent options");
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => text().includes("› Blue"), "moved selection");
+	t.mockInput.pressEnter();
+	await frame(() => text().includes("2/2  Why?"), "next question");
+	t.mockInput.pressEnter();
+	assert.equal(session.sent.length, 1);
+	await type("matches the sky");
+	assert.equal(session.sent[1]?.text, "Which? — Blue\nWhy? — matches the sky");
+	assert.equal(conversation.recorded.filter(e => e.kind === "user").length, 2);
+	await frame(() => !text().includes("Esc dismiss"), "questions cleared");
+});
+
+test("async questions preserve drafts, yield to approvals, and steer with a custom answer", async () => {
+	const { t, conversation, session, frame, text, type } = await open(fs.mkdtempSync(path.join(tmp, "draft-")));
+	await t.mockInput.typeText("my draft");
+	conversation.record({ kind: "message", text: "Where? Here", questions: [{ title: "Where?", options: ["Here"] }] });
+	await frame(() => text().includes("Finish your message first"), "draft preserved");
+	t.mockInput.pressEnter();
+	assert.equal(session.sent[0]?.text, "my draft");
+	await frame(() => text().includes("› Here"), "question ready");
+	await t.mockInput.typeText("elsewhere");
+	const approval = session.ask("run tests");
+	await frame(() => text().includes("approve?") && !text().includes("Esc dismiss"), "approval takes precedence");
+	await type("n");
+	assert.equal(await approval, false);
+	await frame(() => text().includes("│ elsewhere"), "answer restored");
+	t.mockInput.pressEnter();
+	assert.equal(session.sent[1]?.text, "Where? — elsewhere");
+	assert.ok(conversation.recorded.some(e => e.kind === "steer" && e.text === session.sent[1]?.text));
+});
+
+test("Esc dismisses only the current async request and replay leaves old questions in the transcript", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "dismiss-"));
+	const { t, conversation, session, frame, text, ui } = await open(dir);
+	for (const title of ["First?", "Second?"]) conversation.record({ kind: "message", text: title, questions: [{ title, options: null }] });
+	await frame(() => text().includes("1/1  First?"), "first request");
+	t.mockInput.pressEscape();
+	await frame(() => text().includes("1/1  Second?"), "second request");
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("Esc dismiss"), "all dismissed");
+	assert.equal(session.sent.length, 0);
+	ui.close();
+	await t.dispose();
+	const reopened = await open(dir, { replay: true });
+	await reopened.frame(() => reopened.text().includes("Second?"), "question transcript");
+	assert.ok(!reopened.text().includes("Esc dismiss"));
+});
+
+test("async option navigation leaves slash commands available and submits only on Enter", async () => {
+	const { t, conversation, session, frame, text, type } = await open(fs.mkdtempSync(path.join(tmp, "options-")), { height: 16 });
+	const options = ["one", "two", "three", "four", "five", "six", "/exit"];
+	conversation.record({ kind: "message", text: "Pick a label", questions: [{ title: "Label?", options }] });
+	await type("/usage");
+	await frame(() => text().includes("Account usage unavailable") && text().includes("› one"), "command and options");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => text().includes("› /exit"), "last option visible");
+	assert.equal(session.sent.length, 0);
+	t.mockInput.pressEnter();
+	assert.equal(session.sent[0]?.text, "Label? — /exit");
+});
+
+test("the question panel wraps the full prompt in narrow panes", async () => {
+	const { conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "wrap-question-")), { width: 50 });
+	const title = "Local main is 42 commits ahead of origin/main, including the slider itself. Where should I push?";
+	conversation.record({ kind: "message", text: "Push decision", questions: [{ title, options: ["Main", "Branch"] }] });
+	await frame(() => text().replace(/\s+/g, "").includes(title.replace(/\s+/g, "")) && text().includes("› Main"), "wrapped title and choices");
+});

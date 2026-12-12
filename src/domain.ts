@@ -317,6 +317,17 @@ export type UsageWait = Static<typeof UsageWaitSchema>;
 
 // ── transcript.jsonl (run dir and each child dir) ──────────────────────────────────────────────────────────────────
 
+export type AsyncQuestion = {
+	readonly title: string;
+	readonly options: readonly string[] | null;
+};
+
+const AsyncQuestionsSchema: Schema<readonly AsyncQuestion[]> = arr(
+	obj({ title: str({ pattern: "\\S" }), options: nullable(arr(str())) }, open),
+	{ minItems: 1 },
+);
+export const asyncQuestions = compile(AsyncQuestionsSchema);
+
 export const TRANSCRIPT_KINDS = [
 	"task",
 	"user",
@@ -344,6 +355,7 @@ export const TranscriptEntrySchema = obj(
 	{
 		at: str(),
 		kind: oneOf(TRANSCRIPT_KINDS),
+		questions: opt(AsyncQuestionsSchema),
 		from: opt(str()),
 		agent: opt(str()),
 		text: opt(str()),

@@ -23,7 +23,7 @@ import { defaultModel, parseAgentRef, registerAgent, registeredAgents, resolveAg
 import type { AgentEvent, AgentSession, TurnOutcome } from "../src/agents/types.js";
 import { importFile } from "../src/attachments.js";
 import { Conversation, endsBusy, readTranscript, RECOVERY, type RecoveryEvent, USAGE_RESUME_PROMPT } from "../src/conversation.js";
-import type { Attachment, SessionRecord } from "../src/domain.js";
+import type { Attachment, SessionRecord, TranscriptEntry } from "../src/domain.js";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { parseRecord, recordKind, Records } from "../src/domain.js";
 import { writeJsonAtomic } from "../src/fsutil.js";
@@ -183,6 +183,58 @@ const hasCodex = (() => {
 		return false;
 	}
 })();
+
+test("Codex async questions reach live and persisted messages without duplicating options", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "codex-questions-"));
+	const text = "Which scope?\n1. All\n2. Selected\n\nAny notes?\n";
+	const questions = [{ title: "Which scope?", options: ["All", "Selected"] }, { title: "Any notes?", options: null }];
+	const items = [
+		{ text, delivery: "async", questions },
+		{ text: "Malformed", delivery: "async", questions: [{ title: "Invalid", options: ["A", 1] }] },
+		{ text: "Empty", delivery: "async", questions: [] },
+		{ text: "Ordinary", questions },
+	];
+	const bin = path.join(cwd, "codex");
+	fs.writeFileSync(bin, `#!${process.execPath}
+import { createInterface } from "node:readline";
+for await (const line of createInterface({ input: process.stdin })) {
+	const { id, method } = JSON.parse(line);
+	if (id === undefined) continue;
+	console.log(JSON.stringify({ id, result: { thread: { id: "thread" } } }));
+	if (method === "turn/start") {
+		for (const item of ${JSON.stringify(items)}) {
+			console.log(JSON.stringify({ method: "item/completed", params: { item: { type: "agentMessage", ...item } } }));
+		}
+	}
+}
+`, { mode: 0o755 });
+	const saved = process.env["PIREX_CODEX_BIN"];
+	process.env["PIREX_CODEX_BIN"] = bin;
+	let session: CodexSession;
+	try {
+		session = await CodexSession.start("codex", { cwd, access: "full" });
+	} finally {
+		if (saved === undefined) delete process.env["PIREX_CODEX_BIN"];
+		else process.env["PIREX_CODEX_BIN"] = saved;
+	}
+	const { events } = collect(session);
+	const transcript = path.join(cwd, "transcript.jsonl");
+	const conversation = new Conversation(session, transcript);
+	try {
+		const live: TranscriptEntry[] = [];
+		conversation.on((event) => {
+			if (event.type === "entry" && event.entry.kind === "message") live.push(event.entry);
+		});
+		conversation.send("Ask me");
+		await waitUntil(() => live.length === items.length);
+		const expected = [{ text, questions }, { text: "Malformed" }, { text: "Empty" }, { text: "Ordinary" }];
+		assert.deepEqual(events.filter(e => e.type === "message"), expected.map(message => ({ type: "message", ...message })));
+		assert.deepEqual(live.map(({ at, agent, kind, ...message }) => message), expected);
+		assert.deepEqual(readTranscript(transcript).filter(entry => entry.kind === "message"), live);
+	} finally {
+		await conversation.close();
+	}
+});
 
 test.skipIf(!hasCodex)("Codex app-server (the installed CLI, offline upstream): turns, and reopening the thread", async () => {
 	const upstream = await startFakeResponsesServer();
