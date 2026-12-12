@@ -365,7 +365,7 @@ export class ChatUI {
 	}
 
 	/**
-	 * Use suggestion `index`. Tab (and a click) completes it in the line. Enter runs a highlighted command, or completes
+	 * Use suggestion `index`. Tab and clicks open /model directly or complete other suggestions in the line. Enter runs a highlighted command, or completes
 	 * one that needs an argument; on an argument it takes the highlighted value and sends the line, unless nothing was
 	 * typed or chosen for it (then the line goes as typed). Returns false when Enter should send the line as typed.
 	 */
@@ -376,7 +376,8 @@ export class ChatUI {
 		const line = this.#input.value;
 		if (how === "enter" && found.kind === "argument" && !found.word && !this.#suggestions.moved) return false;
 		const next = complete(line, found, item);
-		const run = how === "enter" && (found.kind === "command" ? !item.command?.required : !item.partial);
+		const openModels = found.kind === "command" && item.command?.name === "model" && !!this.#picker;
+		const run = openModels || (how === "enter" && (found.kind === "command" ? !item.command?.required : !item.partial));
 		if (run) {
 			this.#input.value = "";
 			this.#historyIndex = this.#history.length;

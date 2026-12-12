@@ -79,7 +79,7 @@ The parent gets an MCP `delegate` tool. Each child opens in an unfocused Rex tab
 
 ### Switch models from the conversation
 
-Type **`/model`** in any pane. Models appear under provider headings. Search by model or provider (for example, `agy opus`), move with ↑ / ↓ or Ctrl-P / Ctrl-N, and adjust effort with ← / → or Ctrl-B / Ctrl-F when available. Press Enter or click a row to select it. Esc cancels.
+Type **`/model`** and press Enter, or type `/mo` and press Tab to open the model list directly. Models appear under provider headings. Search by model or provider (for example, `agy opus`), move with ↑ / ↓ or Ctrl-P / Ctrl-N, and adjust effort with ← / → or Ctrl-B / Ctrl-F when available. Press Enter or click a row to select it. Esc cancels.
 
 New runs remember the last model and effort you selected in a parent pane. `--agent` and `PIREX_AGENT` take precedence.
 
@@ -120,7 +120,7 @@ The header shows child progress and the percentage used in each account window w
 
 | In any pane | What you get |
 | --- | --- |
-| `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-P / Ctrl-N move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, `/model` providers, attachment numbers and `/attach` file paths |
+| `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-P / Ctrl-N move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, `/handoff` providers, attachment numbers and `/attach` file paths |
 | `/model` | Search models across providers. Add `--fresh` to switch provider without a handoff |
 | `/handoff [PROVIDER]` | Preview the conversation handoff the next message carries, or what switching to `PROVIDER` would send |
 | `/tools` | Toggle all details. Use `/tools collapse` for summaries, `/tools list` for individual calls or `/tools expand` for full details |

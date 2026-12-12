@@ -737,18 +737,23 @@ test("slash suggestions leave the model picker and approvals alone", async () =>
 	};
 	const { t, session, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "suggest-model-")), { models, width: 100 });
 	const open_ = () => text().includes("Tab complete");
-	await t.mockInput.typeText("/model cl");
-	await frame(() => /› claude +Claude Code/.test(text()), "providers from the registry");
-	t.mockInput.pressEscape();
-	await frame(() => !open_(), "closed");
-	for (let i = 0; i < "/model cl".length; i++) t.mockInput.pressBackspace();
-	await t.mockInput.typeText("/mo");
-	t.mockInput.pressEnter();
-	await frame(() => /Switch Model +1\/2/.test(text()) && !open_(), "Enter runs /model; the picker replaces the list");
-	t.mockInput.pressKey("ARROW_DOWN");
-	await frame(() => /Claude Code *\n +> +Quick/.test(text()), "↓ moves in the picker");
-	t.mockInput.pressEscape();
-	await frame(() => !text().includes("Switch Model"), "picker closed");
+	for (const key of ["TAB", "RETURN", "SPACE"]) {
+		await t.mockInput.typeText("/mo");
+		await frame(() => open_() && text().includes("› /model"), "model command highlighted");
+		if (key === "SPACE") {
+			await t.mockInput.typeText("del ");
+			await frame(() => text().includes("│ /model ") && !open_(), "trailing space leaves the composer free of provider suggestions");
+			t.mockInput.pressEnter();
+		} else if (key === "TAB") t.mockInput.pressTab();
+		else t.mockInput.pressEnter();
+		await frame(() => /Switch Model +1\/2/.test(text()) && !open_(), key + " opens models directly");
+		assert.doesNotMatch(text(), /› +fake +Fake|› +claude +Claude Code/);
+		t.mockInput.pressKey("ARROW_DOWN");
+		await frame(() => /Claude Code *\n +> +Quick/.test(text()), "↓ skips provider headings");
+		t.mockInput.pressEscape();
+		await frame(() => !text().includes("Switch Model") && !open_(), "picker closed");
+	}
+	assert.deepEqual(session.sent, []);
 
 	const answer = session.ask("run tests");
 	await frame(() => text().includes("allow run tests"), "approval");

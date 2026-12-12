@@ -74,8 +74,10 @@ test("arguments complete from fixed words, providers, attachment numbers and pat
 		assert.deepEqual(labels("/fold "), ["all", "1", "2"]);
 		assert.deepEqual(labels("/diff --"), ["--staged"]);
 		assert.deepEqual(labels("/detach "), ["all", "1", "#3"]);
-		assert.deepEqual(labels("/model cl"), ["claude"], "providers come from the source, no harness started");
-		assert.equal(suggest("/model ", sources)?.items[0]?.description, "Codex (current)");
+		assert.equal(labels("/model cl"), undefined);
+		assert.equal(labels("/model "), undefined);
+		assert.deepEqual(labels("/handoff cl"), ["claude"]);
+		assert.equal(suggest("/handoff ", sources)?.items[0]?.description, "Codex (current)");
 		assert.equal(labels("/find foo"), undefined, "free text has no suggestions");
 		assert.equal(labels("/nope x"), undefined);
 		assert.equal(labels("hello /tools"), undefined, "only at the start of the composer");

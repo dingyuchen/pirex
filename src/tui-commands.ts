@@ -29,7 +29,7 @@ export type CommandSpec = {
 };
 
 export const COMMANDS = [
-	{ name: "model", args: "[PROVIDER[:MODEL]] [--fresh]", source: "providers", description: "search models across providers (use --fresh to skip handoff)" },
+	{ name: "model", args: "[PROVIDER[:MODEL]] [--fresh]", description: "search models across providers (use --fresh to skip handoff)" },
 	{ name: "handoff", args: "[PROVIDER]", source: "providers", description: "preview the handoff the next message carries, or what switching to PROVIDER would send" },
 	{ name: "tools", args: "[list|expand|collapse]", values: ["collapse", "list", "expand"], description: "toggle all tool details, or pick a level" },
 	{ name: "attach", args: "PATH…|#N", required: true, source: "paths", multiple: true, description: "attach files or images (quote paths with spaces), or #N to reuse one" },
