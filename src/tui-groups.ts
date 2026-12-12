@@ -3,6 +3,7 @@
  * everyone else on the left (coloured `▏` bar on the left edge), system lines full width.
  */
 import { BoxRenderable, type BorderCharacters, type RenderContext, type Renderable, type ScrollBoxRenderable, TextRenderable } from "@opentui/core";
+import stringWidth from "string-width";
 import type { Attachment, TranscriptEntry } from "./domain.js";
 import type { Thumbnails } from "./images.js";
 import { markdown } from "./tui-markdown.js";
@@ -54,7 +55,7 @@ export class MessageGroup extends BoxRenderable {
 		this.text(opts.header);
 	}
 
-	/** Add word-wrapped text. Full-width text starts at the group's content edge. */
+	/** Add word-wrapped text. */
 	text(spans: readonly Span[], { fullWidth = false } = {}): TextRenderable {
 		const line = new TextRenderable(this.#ctx, {
 			content: styled(spans),
@@ -115,6 +116,7 @@ export class TranscriptView {
 	readonly #log: ScrollBoxRenderable;
 	readonly #opts: TranscriptOptions;
 	readonly #groups: MessageGroup[] = [];
+	readonly #singleLines = new Map<TextRenderable, number>();
 	readonly #tools: ToolGroup[] = [];
 	#batch: ToolGroup | undefined;
 	readonly #running = new Map<string, ToolCall>();
@@ -199,7 +201,14 @@ export class TranscriptView {
 					span("you", "magenta", { bold: true }),
 					...(steer ? [span(" · steer", "yellow")] : []),
 				]);
-				if (text) group.text([span(text)], { fullWidth: true });
+				if (text) {
+					const line = group.text([span(text)], { fullWidth: true });
+					if (!text.includes("\n")) {
+						const cells = stringWidth(text);
+						this.#singleLines.set(line, cells);
+						line.textAlign = cells <= this.#inner ? "right" : "left";
+					}
+				}
 				break;
 			}
 			case "parent":
@@ -328,6 +337,7 @@ export class TranscriptView {
 		this.#width = width;
 		const g = gutter(width);
 		for (const group of this.#groups) group.setGutter(g);
+		for (const [line, cells] of this.#singleLines) line.textAlign = cells <= this.#inner ? "right" : "left";
 		for (const view of this.views) view.refit(this.#inner);
 	}
 

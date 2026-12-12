@@ -195,7 +195,7 @@ test("composer: /attach shows a chip with a real preview; Enter sends it; the tr
 	assert.ok(shown);
 	assert.deepEqual({ cols: shown.cols, rows: shown.rows }, { cols: 32, rows: 8 });
 	assertRedOverBlue(shown);
-	assert.match(text(), /^ {7}what is wrong here\? +▕/m);
+	assert.match(text(), /^ +what is wrong here\? ▕/m);
 	assert.match(text(), /▣ #1 shot\.png/);
 	assert.match(text(), /64×32 · \d+ B/);
 	assert.match(text(), /▤ #2 notes\.md · text\/markdown · 8 B/);
@@ -317,14 +317,14 @@ test("edge bars, grouping, header, status and prompt history survive resizing", 
 	conversation.record({ kind: "idle", status: "failed" });
 	await frame(() => text().includes("✗ work failed"), "failure");
 	assert.match(text(), /^pirex  fake +✓ 1 done *\n─{100}/);
-	for (const [width, promptColumn] of [[100, 7], [80, 7], [50, 3]] as const) {
+	for (const width of [100, 80, 50]) {
 		t.resize(width, 40);
 		await frame(() => text().split("\n").some(line => line.indexOf("▕") === width - 2), "right bar");
 		const lines = text().split("\n");
 		assert.equal(lines.filter(l => l.includes("▕")).length, 4);
 		assert.equal(lines.filter(l => l.includes("▏")).length, 3);
 		assert.ok(lines.filter(l => l.includes("▏")).every(l => l.startsWith(" ▏") && !l.includes("▕")));
-		assert.equal(lines.find(l => l.includes("right"))?.trimEnd(), " ".repeat(promptColumn) + "right".padEnd(width - 2 - promptColumn) + "▕");
+		assert.equal(lines.find(l => l.includes("right"))?.trimEnd(), "right ▕".padStart(width - 1));
 		assert.match(lines[lines.findIndex(l => l.includes("right")) - 1] ?? "", /\d\d:\d\d you ▕ *$/);
 		assert.equal(text().match(/fake \d\d:\d\d/g)?.length, 1);
 		assert.equal(text().match(/◇ idle/g)?.length, 1);
@@ -337,6 +337,17 @@ test("edge bars, grouping, header, status and prompt history survive resizing", 
 	await frame(() => /│ again/.test(text()), "previous message");
 	t.mockInput.pressKey("n", { ctrl: true });
 	await frame(() => /│ draft/.test(text()), "restored draft");
+});
+
+test("user text switches alignment when a resize wraps or unwraps it", async () => {
+	const { t, conversation, text, frame } = await open(fs.mkdtempSync(path.join(tmp, "align-")), { width: 100 });
+	const prompt = "First line 012345678901234567890123456789 wraps here";
+	conversation.record({ kind: "user", text: prompt });
+	await frame(() => text().includes(prompt + " ▕"), "right aligned");
+	t.resize(50, 40);
+	await frame(() => text().includes("\n   wraps here "), "wrapped lines start at the left gutter");
+	t.resize(100, 40);
+	await frame(() => text().includes(prompt + " ▕"), "right aligned again");
 });
 
 test("multiline user prompts preserve indentation, blank lines and word wrapping", async () => {
