@@ -11,7 +11,7 @@
   - Claude Code (tested with 2.1.341). Sign in with `claude`, then `/login`. Without a `claude` on `PATH`, the SDK uses the Claude Code it bundles.
   - Any ACP agent you register (see [Agents](#agents)).
 
-Nothing else needs configuring. If `codex` and `claude` work in your terminal, Pirex works.
+Nothing else needs configuring. If `codex` and `claude` work in your terminal, Pirex works. Run `pirex doctor` to check all of this at once (see [Doctor](#doctor)).
 
 ## Setup
 
@@ -139,6 +139,7 @@ Ctrl-V reads the system clipboard through OpenTUI's native host clipboard (the m
 
 ```sh
 pirex agents                                              # what Pirex can run, and whether each is installed
+pirex doctor                                              # also check versions, sign-ins, and that ACP agents start
 pirex agents add gemini -- gemini --experimental-acp      # register an ACP agent
 pirex agents add claude-acp -- npx -y @zed-industries/claude-code-acp
 pirex agents add mine --env MY_FLAG=1 -- /path/to/agent --acp
@@ -167,6 +168,27 @@ How each runtime is driven:
 | Instructions | `developerInstructions` | appended to Claude Code's system prompt | prepended to the first prompt |
 | Steering | `turn/steer` | input with `priority: "next"` | queued as the next prompt |
 | Stop | `turn/interrupt` | `interrupt()` | `session/cancel` |
+
+## Doctor
+
+```text
+pirex doctor [--json] [--timeout SECONDS] [--workspace DIR] [--state-dir DIR]
+```
+
+`pirex doctor` checks what Pirex needs, without starting a run or sending a prompt. Each check prints ✓ (fine), ⚠ (Pirex may still work) or ✗ (a run will fail), and every ⚠ or ✗ comes with a one-line fix. The exit code is 0 when nothing fails, 1 otherwise; warnings don't change it. `--json` prints `{ ok, checks: [{ name, status: "ok" | "warn" | "fail", detail, fix? }] }`.
+
+| Check | How |
+| --- | --- |
+| `runtime`, `opentui` | Node.js 26.4 or later with FFI on (or Bun), and OpenTUI's native library loads |
+| `rex`, `rex server` | `$PIREX_REX_BIN` or `rex` on `PATH`; `rex server status --json` answers. The Rex version is compared with the tested range |
+| `default agent` | What a run uses without `--agent`: `$PIREX_AGENT`, else Codex when installed, else Claude |
+| `codex`, `codex login` | `codex --version` against the tested range; `codex login status` |
+| `claude`, `claude login` | `claude --version` against the tested range (the SDK's bundled Claude Code when there is no `claude`); `claude auth status --json` |
+| `acp NAME` | Each registered ACP agent is started and must answer `initialize` within the timeout (default 10 s), then is stopped. No session is opened |
+| `images` | The image protocol Pirex would draw with: `$PIREX_IMAGE_PROTOCOL`, kitty graphics in Rex, else OpenTUI's detection |
+| `git` | When the state directory is inside a git repository, that git ignores it (`git check-ignore`) |
+
+A problem with Codex or Claude Code fails only when that agent is the default; otherwise it warns, since Pirex works with either alone. A registered ACP agent that does not start always fails. A version outside the tested range only warns. The tested ranges are `TESTED_VERSIONS` in `src/doctor.ts`.
 
 ## Inspect, resume, cancel
 
@@ -277,7 +299,8 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
   - Claude, live: with `PIREX_LIVE=1`, your Claude Code login, covering a turn with a steer sent mid-turn.
 - `test/attachments.test.ts` covers the boundaries: type sniffing, header sizes, the stored copies, size limits, non-regular files, unsafe names, and pasted paths.
 - `test/tui.test.ts` runs the interface in OpenTUI's headless renderer and checks pictures cell by cell: half-block glyphs, their truecolor, and aspect-correct sizes. It covers composer chips and their removal, Ctrl-V and pasted paths, pictures in the transcript (sent, from the agent, from a tool), reopening, and resizing.
-- `test/cli.test.ts` covers the entry point: large output reaching a slow reader whole, and the `agents` and `list` commands.
+- `test/cli.test.ts` covers the entry point: large output reaching a slow reader whole, and the `agents` and `list` commands. `doctor` runs against stand-in `rex`, `codex` and `claude` scripts: everything in place (with the fake ACP agent), a missing `rex`, an unreachable Rex server, ACP agents that exit, hang or are missing, and sign-in failures that fail only for the default agent.
+- `test/doctor.test.ts` checks version parsing, tested ranges and the text report.
 - `test/acceptance.ts` uses the fake ACP agent as parent and children, real Rex panes, and keystrokes typed into them:
   - model selection, switching providers, and returning to a saved session after reattaching
   - two children working in parallel
