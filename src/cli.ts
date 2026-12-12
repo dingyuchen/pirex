@@ -24,6 +24,7 @@ Usage:
   pirex agents                         list the agents Pirex can run
   pirex agents add NAME [--env K=V] -- COMMAND [ARGS...]   register an ACP agent (e.g. gemini -- gemini --experimental-acp)
   pirex agents remove NAME             unregister an ACP agent
+  pirex doctor [--json] [--timeout S]  check the runtime, Rex, agent CLIs and sign-ins, and registered ACP agents
   pirex worker --run-dir DIR --child ID [--launch N]   (internal) one child's worker; its Rex pane runs it
   pirex mcp --run-dir DIR [--child ID] (internal) the pane’s MCP tools
 
@@ -57,7 +58,7 @@ Exit codes: 0 answered, 1 error, 2 usage, 3 locked by another Pirex process, 4 r
 /** `parseArgs` defaults must be mutable arrays, so this is typed rather than an `as const` literal. */
 const noStrings: string[] = [];
 
-const COMMANDS = new Set(["run", "list", "attach", "resume", "inspect", "cancel", "agents", "worker", "mcp"]);
+const COMMANDS = new Set(["run", "list", "attach", "resume", "inspect", "cancel", "agents", "doctor", "worker", "mcp"]);
 
 const common = {
 	"state-dir": { type: "string" },
@@ -233,6 +234,22 @@ async function main(argv: string[]): Promise<number> {
 		}
 		case "agents":
 			return agentsCommand(rest);
+		case "doctor": {
+			const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, timeout: { type: "string" } } });
+			if (values.help) return usage(), 0;
+			if (positionals.length) return usage("doctor takes no arguments");
+			const seconds = values.timeout === undefined ? undefined : Number(values.timeout);
+			if (seconds !== undefined && !(Number.isFinite(seconds) && seconds > 0)) return usage("--timeout takes a number of seconds");
+			const { doctor, formatReport } = await import("./doctor.js");
+			const workspace = values.workspace ?? process.cwd();
+			const report = await doctor({
+				workspace,
+				stateDir: values["state-dir"] ?? defaultStateDir(workspace),
+				...(seconds === undefined ? {} : { timeoutMs: seconds * 1000 }),
+			});
+			console.log(values.json ? JSON.stringify(report, null, 2) : formatReport(report));
+			return report.ok ? 0 : 1;
+		}
 		case "worker": {
 			const { values } = parseArgs({ args: rest, options: { "run-dir": { type: "string" }, child: { type: "string" }, launch: { type: "string" } } });
 			const runDir = values["run-dir"];

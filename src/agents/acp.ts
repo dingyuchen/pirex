@@ -60,7 +60,7 @@ const isObj = (value: unknown): value is Obj => typeof value === "object" && val
 const obj = (value: unknown): Obj => (isObj(value) ? value : {});
 const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 
-const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 1;
 
 /** The text of an ACP content block, or of a tool call content item wrapping one. */
 function contentText(value: unknown): string {
