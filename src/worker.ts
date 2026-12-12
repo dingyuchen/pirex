@@ -14,7 +14,7 @@ import type { AgentSession, TurnOutcome } from "./agents/types.js";
 import { LIMITS } from "./attachments.js";
 import { Conversation, endsBusy, mediaSince, readTranscript } from "./conversation.js";
 import { type ChildManifest, type ChildResult, Records, type SessionRecord, type TranscriptEntry } from "./domain.js";
-import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
+import { appendEvent, appendLog, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { testHooks } from "./testhooks.js";
@@ -97,7 +97,7 @@ export async function runWorker({
 	let ui: ChatUI | undefined;
 	const log = (line: string, { show = !interactive }: { show?: boolean } = {}): void => {
 		const stamped = `[${new Date().toISOString()}] ${line}`;
-		fs.appendFileSync(paths.log, `${stamped}\n`);
+		appendLog(paths.log, `${stamped}\n`);
 		if (ui && show) ui.note(line);
 		else if (show) console.log(stamped);
 	};

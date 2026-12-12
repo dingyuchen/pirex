@@ -12,10 +12,11 @@ import path from "node:path";
 import { defaultAgentRef, listAgents, resolveAgentRef, startAgent } from "./agents/registry.js";
 import type { Access, AgentSession, TurnOutcome } from "./agents/types.js";
 import { importFile } from "./attachments.js";
+import { excludeStateDir } from "./git-exclude.js";
 import { listChildren } from "./children.js";
 import { attachmentsDir, Conversation, endsBusy, readTranscript } from "./conversation.js";
 import { type Attachment, type Delivery, type ParentResult, Records, type RunManifest, type SessionRecord } from "./domain.js";
-import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
+import { appendEvent, appendLog, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, defaultStateDir, newRunId, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock } from "./lock.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
@@ -108,6 +109,7 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 		keepWorkerPanes: options.keepWorkerPanes ?? true,
 	};
 	fs.mkdirSync(path.join(runDir, "children"), { recursive: true });
+	excludeStateDir(workspace, stateDir);
 	writeJsonAtomic(runPaths(runDir).manifest, manifest);
 	appendEvent(runPaths(runDir).events, { at: manifest.createdAt, type: "run_created", runId, agent, childAgent, rexSessionId: sessionId });
 	return runDir;
@@ -227,7 +229,7 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		instructions: parentInstructions(run),
 		access: run.access,
 		mcpServers: [paneMcpServer(runDir)],
-		log: (line: string) => fs.appendFileSync(path.join(runDir, "parent.log"), `[${new Date().toISOString()}] ${line}\n`),
+		log: (line: string) => appendLog(path.join(runDir, "parent.log"), `[${new Date().toISOString()}] ${line}\n`),
 	};
 	let session: AgentSession;
 	let resumed = false;

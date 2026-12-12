@@ -85,6 +85,20 @@ export function appendJsonl(file: string, value: unknown): void {
 	fs.appendFileSync(file, `${JSON.stringify(value)}\n`);
 }
 
+/** Size past which `appendLog` moves a log aside to `<file>.1` (replacing the previous one) and starts it afresh. */
+export const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Append `text` to a diagnostic log, rotating it first when the append would take it past `maxBytes`: the log becomes
+ * `<file>.1` and a new one starts, so a log never takes much more than twice `maxBytes` on disk.
+ */
+export function appendLog(file: string, text: string, maxBytes: number = LOG_ROTATE_BYTES): void {
+	const size = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+	if (size > 0 && size + Buffer.byteLength(text) > maxBytes) fs.renameSync(file, `${file}.1`);
+	else if (size === 0) fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.appendFileSync(file, text);
+}
+
 /** Append one event to a run's `events.jsonl`. */
 export const appendEvent = (file: string, event: RunEvent): void => appendJsonl(file, event);
 
