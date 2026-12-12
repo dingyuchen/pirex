@@ -495,23 +495,47 @@ test("scrollback remains accessible without a scrollbar", async () => {
 	await frame(() => text().includes("row 29"), "page down");
 });
 
+test("the picker selects the model default unless a saved effort takes precedence", async () => {
+	const selected: (string | undefined)[] = [];
+	const models: ModelSource = {
+		providers: () => [{ id: "fake", label: "Fake" }],
+		open: async provider => ({
+			provider, context: "active", handoff: undefined,
+			models: [{
+				id: "smart", label: "Smart", current: true, efforts: ["low", "medium", "high"],
+				defaultEffort: "medium", ...(selected.length ? { effort: "high" } : {}),
+			}],
+			select: async (_, effort) => { selected.push(effort); return "applied"; },
+		}),
+	};
+	const { t, frame, type, text } = await open(fs.mkdtempSync(path.join(tmp, "effort-")), { models });
+	for (const track of [/◀ +●─+●─+○ +▶/, /◀ +●─+●─+● +▶/]) {
+		await type("/model fake");
+		await frame(() => track.test(text()), "effective effort highlighted");
+		assert.doesNotMatch(text(), /default +low/);
+		t.mockInput.pressEnter();
+		await frame(() => !text().includes("Switch Model"), "picked");
+	}
+	assert.deepEqual(selected, ["medium", "high"]);
+});
+
 test("the effort track scrolls with the selected level in a narrow pane", async () => {
 	const models: ModelSource = {
 		providers: () => [{ id: "fake", label: "Fake" }],
 		open: async provider => ({
 			provider, context: "active", handoff: undefined,
-			models: [{ id: "smart", label: "Smart", current: true, efforts: ["minimal", "low", "medium", "high", "xhigh", "max"] }],
+			models: [{ id: "smart", label: "Smart", current: true, defaultEffort: "minimal", efforts: ["minimal", "low", "medium", "high", "xhigh", "max"] }],
 			select: async () => "applied",
 		}),
 	};
 	const { t, frame, type, text } = await open(fs.mkdtempSync(path.join(tmp, "effort-")), { models, width: 42 });
 	await type("/model fake");
-	await frame(() => /default +minimal/.test(text()) && !text().includes("xhigh"), "first stops visible");
+	await frame(() => /●─+○/.test(text()) && /minimal +low/.test(text()) && !text().includes("xhigh"), "first stops visible");
 	t.mockInput.pressKey("ARROW_LEFT");
 	await frame(() => /high +xhigh +max/.test(text()) && !text().includes("minimal"), "last stops visible");
 	assert.doesNotMatch(text(), /Extended reasoning/);
 	t.mockInput.pressKey("f", { ctrl: true });
-	await frame(() => /default +minimal/.test(text()), "Ctrl-F wraps to the first stop");
+	await frame(() => /●─+○/.test(text()) && /minimal +low/.test(text()), "Ctrl-F wraps to the first stop");
 	t.mockInput.pressEscape();
 });
 
@@ -565,13 +589,14 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 	await frame(() => /Switch Model +1\/2/.test(text()) && !text().includes("Fake"), "filter by provider");
 	assert.match(text(), /New session · the conversation is handed off/);
 	t.mockInput.pressKey("n", { ctrl: true });
-	await frame(() => /Effort +◀ +●─+○─+○ +▶/.test(text()) && /default +low +high/.test(text()), "Ctrl-N shows effort below a long model label");
+	await frame(() => /Effort +◀ +○─+○ +▶/.test(text()) && /low +high/.test(text()), "Ctrl-N shows effort below a long model label");
 	t.mockInput.pressKey("ARROW_RIGHT");
-	await frame(() => /●─+●─+○/.test(text()), "right changes effort");
+	await frame(() => /●─+○/.test(text()), "right changes effort");
 	t.mockInput.pressKey("b", { ctrl: true });
-	await frame(() => /●─+○─+○/.test(text()), "Ctrl-B resets effort");
+	await frame(() => /●─+●/.test(text()), "Ctrl-B wraps to high");
 	t.mockInput.pressKey("ARROW_LEFT");
-	await frame(() => /●─+●─+●/.test(text()), "left wraps effort");
+	await frame(() => /●─+○/.test(text()), "left selects low");
+	t.mockInput.pressKey("ARROW_LEFT");
 	t.mockInput.pressKey("p", { ctrl: true });
 	await frame(() => /Effort +Unavailable/.test(text()), "Ctrl-P moves to Quick");
 	await t.mockInput.typeText("larg");

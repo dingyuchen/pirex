@@ -7,16 +7,10 @@ import { errorMessage } from "./fsutil.js";
 import type { Catalog, ModelSource } from "./models.js";
 import { COLORS, span, styled, type Span } from "./tui-style.js";
 
-function effortLevels(row: ModelChoice): readonly (string | undefined)[] {
-	const levels = row.efforts ?? [];
-	return row.explicitEffort ? levels : [undefined, ...levels];
-}
-
 /** Center each stop over its label, tightening the spacing before falling back to one value. */
-function effortBar(row: ModelChoice, value: string | undefined, width: number): Span[][] {
-	const levels = effortLevels(row);
-	const index = levels.indexOf(value);
-	const labels = levels.map(level => displaySafe(level ?? "default"));
+function effortBar(levels: readonly string[], value: string | undefined, width: number): Span[][] {
+	const index = value === undefined ? -1 : levels.indexOf(value);
+	const labels = levels.map(level => displaySafe(level));
 	const sizes = labels.map(label => stringWidth(label));
 	const available = width - 16;
 	let first = 0;
@@ -29,8 +23,8 @@ function effortBar(row: ModelChoice, value: string | undefined, width: number): 
 	const gap = Math.min(6, Math.floor((available - total) / Math.max(1, last - first)));
 	const header = [span("  Effort  "), span("◀  ", "blue")];
 	const end = span("  ▶", "blue");
-	if (gap < 1 || index < 0 || (first === last && levels.length > 1)) {
-		return [[span("Effort "), span("◀ ", "blue"), span(displaySafe(value ?? "default"), "red", { bold: true }), span(" ▶", "blue")]];
+	if (gap < 1 || (first === last && levels.length > 1)) {
+		return [[span("Effort "), span("◀ ", "blue"), span(displaySafe(value ?? "—"), "red", { bold: true }), span(" ▶", "blue")]];
 	}
 	const track = [...header];
 	const names = [span(" ".repeat(13))];
@@ -180,7 +174,10 @@ export class ModelPicker {
 	}
 
 	#effort(row: ModelChoice): string | undefined {
-		return this.#efforts.has(row) ? this.#efforts.get(row) : row.effort;
+		const effort = this.#efforts.get(row) ?? row.effort;
+		if (effort && row.efforts?.includes(effort)) return effort;
+		if (row.defaultEffort && row.efforts?.includes(row.defaultEffort)) return row.defaultEffort;
+		return row.efforts?.length === 1 ? row.efforts[0] : undefined;
 	}
 
 	key(key: Shortcut): void {
@@ -194,8 +191,9 @@ export class ModelPicker {
 		} else if (name === "left" || name === "right") {
 			const row = rows[this.#index]?.choice;
 			if (!row?.efforts?.length) return;
-			const levels = effortLevels(row);
-			const index = levels.indexOf(this.#effort(row));
+			const levels = row.efforts;
+			const effort = this.#effort(row);
+			const index = effort === undefined ? (name === "left" ? 0 : -1) : levels.indexOf(effort);
 			this.#efforts.set(row, levels[(index + levels.length + (name === "left" ? -1 : 1)) % levels.length]);
 		} else if (name === "return" || name === "enter") {
 			const entry = rows[this.#index];
@@ -274,7 +272,7 @@ export class ModelPicker {
 		if (catalog && row) {
 			if (row.efforts?.length) {
 				if (roomy) line([span(" ")]);
-				for (const parts of effortBar(row, this.#effort(row), width)) line(parts);
+				for (const parts of effortBar(row.efforts, this.#effort(row), width)) line(parts);
 			} else {
 				line([span("Effort  ", "dim"), span("Unavailable for this model", "dim")]);
 			}
