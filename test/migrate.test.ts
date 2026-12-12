@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, afterEach, before, test } from "node:test";
+import { afterAll, afterEach, beforeAll, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import type { JsonObject } from "../src/domain.js";
 import { readJson, writeJsonAtomic } from "../src/fsutil.js";
@@ -15,10 +15,11 @@ import { childPaths, runPaths } from "../src/layout.js";
 import { acquireStoreLock } from "../src/lock.js";
 import { currentVersion, NewerRecordError, readVersioned, readVersionedLenient, requireVersioned, VERSIONED } from "../src/migrate.js";
 import { driveParent } from "../src/parent.js";
+import { PIREX_COMMAND } from "../src/pane.js";
 
-const FIXTURES = fileURLToPath(new URL("../../test/fixtures/runs/", import.meta.url));
-const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.js", import.meta.url));
-const PIREX = fileURLToPath(new URL("../bin/pirex.js", import.meta.url));
+const FIXTURES = fileURLToPath(new URL("./fixtures/runs/", import.meta.url));
+const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
+const [pirex, ...pirexArgs] = PIREX_COMMAND;
 const NEWER = /this run was written by a newer Pirex/;
 
 const FINISHED = { fixture: "v2-finished", runId: "r20261212030452-3b18", childId: "c-2d629a1be6" };
@@ -26,14 +27,14 @@ const INTERRUPTED = { fixture: "v2-interrupted", runId: "r20261212030459-d588" }
 
 let tmp = "";
 let count = 0;
-before(() => {
+beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-migrate-"));
 	const agents = path.join(tmp, "agents.json");
 	writeJsonAtomic(agents, { agents: { fake: { command: process.execPath, args: [FAKE_ACP] } } });
 	process.env["PIREX_AGENTS_FILE"] = agents;
 	delete process.env["PIREX_TEST_HOOKS"];
 });
-after(() => {
+afterAll(() => {
 	delete process.env["PIREX_AGENTS_FILE"];
 	fs.rmSync(tmp, { recursive: true, force: true });
 });
@@ -172,7 +173,7 @@ test("a record from a newer Pirex is refused by inspect, resume and list", async
 
 	// The command line says so, and fails.
 	const cli = await new Promise<{ code: number | null; stderr: string }>((resolve) => {
-		const child = spawn(process.execPath, [PIREX, "resume", interrupted], { stdio: ["ignore", "pipe", "pipe"] });
+		const child = spawn(pirex, [...pirexArgs, "resume", interrupted], { stdio: ["ignore", "pipe", "pipe"] });
 		let stderr = "";
 		child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
 		child.on("close", (code) => resolve({ code, stderr }));

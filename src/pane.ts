@@ -21,7 +21,7 @@ export const COMPILED = import.meta.url.includes("$bunfs") || /^B:[\\/]~BUN/i.te
  * reads no `.env` or `bunfig.toml` from the workspace it runs in: the binary is built without them, and from source
  * Bun is told to skip `.env` and use Pirex's own `bunfig.toml`.
  */
-export const PIREX_COMMAND: readonly string[] = COMPILED
+export const PIREX_COMMAND: readonly [string, ...string[]] = COMPILED
 	? [process.execPath]
 	: [
 			process.execPath,

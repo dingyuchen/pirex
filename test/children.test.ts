@@ -5,8 +5,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ChildLimitError, childUsage, createChild, describeChildUsage, listChildren } from "../src/children.js";
@@ -15,13 +14,14 @@ import { readEvents, requireRecord, writeJsonAtomic } from "../src/fsutil.js";
 import { formatInspection, inspectRun } from "../src/inspect.js";
 import { childPaths, runPaths } from "../src/layout.js";
 import { paneMcpServer } from "../src/mcp.js";
+import { PIREX_COMMAND } from "../src/pane.js";
 
-const PIREX = fileURLToPath(new URL("../bin/pirex.js", import.meta.url));
+const [pirex, ...pirexArgs] = PIREX_COMMAND;
 let tmp = "";
-before(() => {
+beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-children-"));
 });
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 /** A fresh run directory with a manifest; `limits` are added to it as given (omit them for a run from an older Pirex). */
 function makeRun(name: string, limits: Partial<Pick<RunManifest, "maxChildren" | "maxConcurrentChildren">> = {}): { runDir: string; run: RunManifest } {
@@ -119,12 +119,12 @@ test("delegation past --max-concurrent-children is refused until a child finishe
 	assert.ok(third.childId);
 });
 
-test("the delegate tool refuses past a limit with a model-readable reason, and records delegation_refused", async (t) => {
+test("the delegate tool refuses past a limit with a model-readable reason, and records delegation_refused", async () => {
 	const { runDir } = makeRun("mcp", { maxChildren: 3, maxConcurrentChildren: 1 });
 	const spec = paneMcpServer(runDir);
 	const client = new Client({ name: "test", version: "1" });
 	await client.connect(new StdioClientTransport({ command: spec.command, args: [...spec.args], stderr: "ignore" }));
-	t.after(() => client.close());
+	onTestFinished(() => client.close());
 
 	const delegateTool = (await client.listTools()).tools.find((tool) => tool.name === "delegate");
 	assert.match(delegateTool?.description ?? "", /may start 3 children in all, at most 1 working at once/);
@@ -170,7 +170,7 @@ test("inspect shows the limits and how much of each is used", async () => {
 
 test("the limit options take whole numbers; bad values are usage errors before anything is created", () => {
 	const run = (...args: string[]) =>
-		spawnSync(process.execPath, [PIREX, "run", "--state-dir", path.join(tmp, "cli-state"), ...args, "task"], { encoding: "utf8" });
+		spawnSync(pirex, [...pirexArgs, "run", "--state-dir", path.join(tmp, "cli-state"), ...args, "task"], { encoding: "utf8" });
 	for (const [option, value] of [
 		["--max-children", "x"],
 		["--max-children", "-1"],

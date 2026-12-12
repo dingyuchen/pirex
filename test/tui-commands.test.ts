@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { COMMANDS, complete, findCommand, fuzzyMatch, helpLines, lastWord, quotePath, rank, suggest, usage } from "../src/tui-commands.js";
 
 const names = (query: string): string[] => rank(query, COMMANDS, c => c.name).map(({ item }) => item.name);

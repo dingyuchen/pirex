@@ -610,7 +610,7 @@ async function main(): Promise<void> {
 		console.log("11. supervised: a child's approval request shows in the parent's header and /status until the child's pane answers it");
 		{
 			const ws = workspace();
-			const placed = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), process.execPath, ...NODE_FLAGS, PIREX, "--agent", "fake", "--access", "supervised", "--rex-session", session], {
+			const placed = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...PIREX, "--agent", "fake", "--access", "supervised", "--rex-session", session], {
 				cwd: ws,
 				label: "pirex parent (supervised)",
 			});

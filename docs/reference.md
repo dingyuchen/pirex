@@ -207,11 +207,11 @@ pirex doctor [--json] [--timeout SECONDS] [--workspace DIR] [--state-dir DIR]
 
 | Check | How |
 | --- | --- |
-| `runtime`, `opentui` | Node.js 26.4 or later with FFI on (or Bun), and OpenTUI's native library loads |
+| `runtime`, `opentui` | Bun 1.4.5 or later, embedded in the release binary, and OpenTUI's native library loads |
 | `rex`, `rex server` | `$PIREX_REX_BIN` or `rex` on `PATH`; `rex server status --json` answers. The Rex version is compared with the tested range |
 | `default agent` | What a run uses without `--agent`: `$PIREX_AGENT`, else Codex when installed, else Claude |
 | `codex`, `codex login` | `codex --version` against the tested range; `codex login status` |
-| `claude`, `claude login` | `claude --version` against the tested range (the SDK's bundled Claude Code when there is no `claude`); `claude auth status --json` |
+| `claude`, `claude login` | `claude --version` against the tested range and `claude auth status --json`. Doctor checks `PIREX_CLAUDE_BIN` or `claude` on `PATH`, with an SDK-bundled fallback when running Pirex from source. |
 | `acp NAME` | Each registered ACP agent is started and must answer `initialize` within the timeout (default 10 s), then is stopped. No session is opened |
 | `images` | The image protocol Pirex would draw with: `$PIREX_IMAGE_PROTOCOL`, kitty graphics in Rex, else OpenTUI's detection |
 | `git` | When the state directory is inside a git repository, that git ignores it (`git check-ignore`) |

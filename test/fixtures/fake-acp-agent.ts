@@ -1,6 +1,6 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // A deterministic ACP agent for Pirex's offline tests, built on the official ACP SDK (so Pirex's ACP client is checked
-// against the reference implementation). Register it with `pirex agents add fake -- node <this file>`.
+// against the reference implementation). Register it with `pirex agents add fake -- bun <this file>`.
 //
 // What it does with a prompt:
 //   - Lines `delegate: TASK` or `delegate[agent=REF]: TASK`: as the parent, call Pirex's `delegate` tool through the
