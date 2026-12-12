@@ -69,7 +69,7 @@ The parent gets an MCP `delegate` tool. Each child opens in an unfocused Rex tab
 
 ### Switch models from the conversation
 
-Type **`/model`** in an idle pane. Choose Codex, Claude Code or a registered ACP provider, then select a model from its live list. Type to filter either list, use ↑ / ↓ and Enter, or click a row. ← returns to the providers and Esc cancels.
+Type **`/model`** in any pane. Choose Codex, Claude Code or a registered ACP provider, then select a model from its live list. Type to filter either list, use ↑ / ↓ and Enter, or click a row. ← returns to the providers and Esc cancels.
 
 ```text
 Model · claude  2/4  type to filter
@@ -80,7 +80,13 @@ Model · claude  2/4  type to filter
 ↑↓ move · Enter select · ← back · Esc close
 ```
 
-Use `/model codex` to go straight to a provider or `/model claude:opus` to pick a specific model. The selection persists when you reopen the pane. Models from the same provider share a session. Each provider keeps its own context, so switching leaves the transcript visible without forwarding earlier messages. Wait for outstanding delegated tasks to finish before switching.
+Use `/model codex` to go straight to a provider or `/model claude:opus` to pick a specific model. The selection persists when you reopen the pane. Models from the same provider share a session.
+
+**Switching provider hands off the conversation**, so a mid-task switch, for example when one account hits its usage limit, keeps the work so far. Each provider keeps its own native session. A provider that has never seen the conversation gets its history with your next message. A provider you switch back to resumes its session and gets only what it missed. The history comes from Pirex's own transcript. It includes messages, tool calls with their results and output tail, file changes as paths, and errors. Reasoning is left out, attachments are listed rather than re-sent, and the handoff fits a 16,000-token budget. The transcript shows `⇄ handed off from codex · 23 items · 2 omitted`. Click it to see the exact text that was sent.
+
+- `/handoff` shows what the next message will carry. `/handoff claude` previews what switching to Claude Code would send.
+- `/model claude --fresh` switches without a handoff.
+- A switch never interrupts a turn. If you choose one while the pane is working, it applies when the turn ends. In an idle parent with outstanding delegated tasks, it applies before the next message, which may be a child result.
 
 ## Review work as it happens
 
@@ -95,7 +101,8 @@ The header shows child progress and the percentage used in each account window w
 | In any pane | What you get |
 | --- | --- |
 | `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-P / Ctrl-N move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, `/model` providers, attachment numbers and `/attach` file paths |
-| `/model` | Browse available providers and their models |
+| `/model` | Browse available providers and their models. Add `--fresh` to switch provider without a handoff |
+| `/handoff [PROVIDER]` | Preview the conversation handoff the next message carries, or what switching to `PROVIDER` would send |
 | `/tools` | Toggle all details. Use `/tools collapse` for summaries, `/tools list` for individual calls or `/tools expand` for full details |
 | `/changes` | Current Git branch, changed paths and untracked files |
 | `/diff` or `/diff --staged` | Colour-coded unstaged or staged changes, up to 200 lines |

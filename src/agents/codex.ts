@@ -37,14 +37,14 @@ function mcpConfig(servers: readonly McpServerSpec[]): Obj {
 	return Object.keys(table).length ? { mcp_servers: table } : {};
 }
 
-function describeItem(item: Obj): { name: string; detail: string } | undefined {
+function describeItem(item: Obj): { name: string; detail: string; changedPaths?: string[] } | undefined {
 	switch (item["type"]) {
 		case "commandExecution":
 			return { name: "shell", detail: oneLine(item["command"]) };
 		case "fileChange": {
 			const changes = Array.isArray(item["changes"]) ? item["changes"] : [];
-			const paths = changes.map((change) => `${str(obj(change)["kind"]) ?? "edit"} ${str(obj(change)["path"]) ?? "?"}`);
-			return { name: "edit", detail: oneLine(paths.join(", ")) };
+			const paths = changes.flatMap((change) => str(obj(change)["path"]) ?? []);
+			return { name: "edit", detail: oneLine(paths.join(", ")), changedPaths: paths };
 		}
 		case "mcpToolCall":
 			return { name: `${str(item["server"]) ?? "mcp"}.${str(item["tool"]) ?? "tool"}`, detail: oneLine(item["arguments"]) };
@@ -278,6 +278,7 @@ export class CodexSession extends SessionBase {
 				const id = str(obj(params["turn"])["id"]);
 				if (id) this.#turnId = id;
 				this.begin();
+				this.emit({ type: "prompt-accepted" });
 				break;
 			}
 			case "turn/completed": {
@@ -313,7 +314,8 @@ export class CodexSession extends SessionBase {
 				} else if (describeItem(item)) {
 					this.#itemMedia(item, id);
 					const { ok, detail } = itemResult(item);
-					this.emit({ type: "tool-done", id, ok, detail });
+					const output = item["type"] === "commandExecution" ? str(item["aggregatedOutput"]) : undefined;
+					this.emit({ type: "tool-done", id, ok, detail, ...(output ? { output } : {}) });
 				}
 				break;
 			}

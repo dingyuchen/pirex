@@ -27,7 +27,7 @@ import { testHooks } from "./testhooks.js";
 import { type SupervisorOptions, superviseChild } from "./supervise.js";
 export { parseDelivery } from "./tui-layout.js";
 import { clock } from "./tui-layout.js";
-import { paneModels, type ModelSource } from "./models.js";
+import { handoffAfterReopen, paneModels, type ModelSource } from "./models.js";
 import { ChatUI, chatTitle, span } from "./tui.js";
 
 export function parentInstructions(run: RunManifest): string {
@@ -269,33 +269,42 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 	};
 	let session: AgentSession;
 	let resumed = false;
+	// A switch writes session.json first. It is authoritative if a crash leaves the run's default behind.
+	const agent = earlier?.agent ?? run.agent;
 	try {
 		if (earlier && !earlier.unused) {
 			try {
-				session = await startAgent(run.agent, { ...options, resume: earlier.sessionId });
+				session = await startAgent(agent, { ...options, resume: earlier.sessionId });
 				resumed = session.sessionId === earlier.sessionId;
 			} catch (error) {
 				log(`could not reopen the parent's session ${earlier.sessionId}: ${errorMessage(error)}; starting a new one`);
-				session = await startAgent(run.agent, options);
+				session = await startAgent(agent, options);
 			}
-		} else session = await startAgent(run.agent, options);
+		} else session = await startAgent(agent, options);
 	} catch (error) {
 		lock.release();
 		throw new Error(`${run.agent} did not start: ${errorMessage(error)}`);
 	}
 	const now = new Date().toISOString();
+	const handoff = handoffAfterReopen(earlier, resumed);
 	const record: SessionRecord = {
 		version: currentVersion(VERSIONED.session),
-		agent: run.agent,
+		agent,
 		sessionId: session.sessionId,
 		model: session.model ?? null,
 		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
 		updatedAt: now,
 		unused: !resumed,
 		...(earlier?.previous ? { previous: earlier.previous } : {}),
+		...(handoff ? { handoff } : {}),
 	};
 	writeJsonAtomic(paths.session, record);
-	appendEvent(paths.events, { at: now, type: "parent_opened", pid: process.pid, agent: run.agent, sessionId: session.sessionId, resumed });
+	const updateRun = (agent: string): void => {
+		writeJsonAtomic(paths.manifest, { ...run, agent });
+		run.agent = agent;
+	};
+	if (run.agent !== agent) updateRun(agent);
+	appendEvent(paths.events, { at: now, type: "parent_opened", pid: process.pid, agent, sessionId: session.sessionId, resumed });
 	const conversation = new Conversation(session, paths.transcript, {
 		waitFile: paths.usageWait,
 		autoResume: run.autoResume !== false,
@@ -319,11 +328,8 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 	};
 	const models = paneModels({
 		conversation, sessionFile: paths.session, record, options,
-		blocked: () => listChildren(runDir).some(state => !state.delivered),
-		updateRun(agent) {
-			writeJsonAtomic(paths.manifest, { ...run, agent });
-			run.agent = agent;
-		},
+		hasOutstandingChildren: () => listChildren(runDir).some(state => !state.delivered),
+		updateRun,
 	});
 	return { run, conversation, models, supervisor, replay, resumed, waiting, lastOutcome: () => conversation.lastOutcome, close };
 }

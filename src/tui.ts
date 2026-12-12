@@ -184,10 +184,7 @@ export class ChatUI {
 			this.#picker = new ModelPicker(r, options.models, error => {
 				if (renderer.isDestroyed) return;
 				if (error) this.note(displaySafe(error, 300), "yellow");
-				const session = options.conversation.session;
-				this.#transcript.setAgent(session.agent);
-				this.#left.content = styled(chatTitle(session.agent, session.model, options.cwd ?? process.cwd()));
-				this.refresh();
+				this.#sessionChanged();
 				this.#input.focus();
 			});
 			root.add(this.#picker.panel);
@@ -220,6 +217,7 @@ export class ChatUI {
 			if (event.type === "entry") this.#show(event.entry);
 			else if (event.type === "tool-output") this.#toolOutput(event.id, event.text);
 			else if (event.type === "approval") this.#ask(event.request);
+			else if (event.type === "session") this.#sessionChanged();
 			else if (event.type === "approval-settled") this.#settled(event.request, event.outcome);
 			else this.refresh();
 		});
@@ -272,6 +270,15 @@ export class ChatUI {
 			this.#renderer.once("destroy", () => clearInterval(this.#timer));
 		}
 		this.#input.focus();
+		this.refresh();
+	}
+
+	/** Show the active session's agent and model (after /model, also a switch queued until the work ended). */
+	#sessionChanged(): void {
+		if (this.#renderer.isDestroyed) return;
+		const session = this.#options.conversation.session;
+		this.#transcript.setAgent(session.agent);
+		this.#left.content = styled(chatTitle(session.agent, session.model, this.#options.cwd ?? process.cwd()));
 		this.refresh();
 	}
 
@@ -642,10 +649,25 @@ export class ChatUI {
 		const name: CommandName = command.name;
 		switch (name) {
 			case "model":
-				if (o.conversation.busy) this.note("Wait for this turn to finish before switching models", "yellow");
-				else if (this.#picker) this.#picker.show(rest);
+				// While the pane works, a choice is queued and applies when the work ends.
+				if (this.#picker) this.#picker.show(rest);
 				else this.note("Model selection is unavailable in this pane", "yellow");
 				break;
+			case "handoff": {
+				const preview = o.models?.preview;
+				if (!preview) return this.note("Handoff preview is unavailable in this pane", "yellow");
+				try {
+					const { note, handoff } = preview(rest || undefined);
+					this.note(note);
+					if (handoff) {
+						const summary = `preview for ${handoff.to} · ${handoff.items} item${handoff.items === 1 ? "" : "s"}${handoff.omitted ? ` · ${handoff.omitted} omitted` : ""} · ~${handoff.tokens} tokens`;
+						this.#transcript.handoff([span("⇄ ", "blue"), span(summary, "dim")], handoff.text, true);
+					}
+				} catch (error) {
+					this.note(displaySafe(errorMessage(error), 300), "yellow");
+				}
+				break;
+			}
 			case "tools":
 				if (!rest) this.#transcript.tools();
 				else if (rest === "expand" || rest === "list" || rest === "collapse") this.#transcript.tools(rest);

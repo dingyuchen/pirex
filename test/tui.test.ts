@@ -478,14 +478,18 @@ test("scrollback remains accessible without a scrollbar", async () => {
 	await frame(() => text().includes("row 29"), "page down");
 });
 
-test("model picker filters providers and models, cancels, handles direct picks and guards busy turns", async () => {
+test("model picker filters providers and models, cancels, handles direct picks, --fresh, and opens during busy turns", async () => {
 	const chosen: string[] = [];
+	const opened: { provider: string; fresh: boolean }[] = [];
 	const models: ModelSource = {
 		providers: () => [{ id: "fake", label: "Fake", current: true }, { id: "claude", label: "Claude Code" }],
-		open: async (provider) => ({
-			provider, context: "new", models: [{ id: "quick", label: "Quick" }, { id: "large", label: "Large" }],
-			select: async choice => { chosen.push(provider + ":" + choice.id); },
-		}),
+		open: async (provider, _signal, options) => {
+			opened.push({ provider, fresh: options?.fresh === true });
+			return {
+				provider, context: "new", handoff: options?.fresh ? undefined : "full_thread_summary", models: [{ id: "quick", label: "Quick" }, { id: "large", label: "Large" }],
+				select: async choice => { chosen.push(provider + ":" + choice.id); return "applied"; },
+			};
+		},
 	};
 	const { t, frame, type, text, session } = await open(fs.mkdtempSync(path.join(tmp, "model-")), { models, width: 50 });
 	await type("/model");
@@ -493,6 +497,7 @@ test("model picker filters providers and models, cancels, handles direct picks a
 	t.mockInput.pressKey("ARROW_DOWN");
 	t.mockInput.pressEnter();
 	await frame(() => text().includes("Model · claude"), "model list");
+	assert.match(text(), /New session · the conversation is handed off/);
 	await t.mockInput.typeText("larg");
 	await frame(() => text().includes("Large") && !text().includes("Quick"), "filtered models");
 	t.mockInput.pressEnter();
@@ -506,10 +511,19 @@ test("model picker filters providers and models, cancels, handles direct picks a
 	await type("/model fake:invalid");
 	await frame(() => text().includes("does not offer"), "unknown model");
 	assert.deepEqual(chosen, ["claude:large", "fake:quick"]);
+	await type("/model claude --fresh");
+	await frame(() => text().includes("no handoff (--fresh)"), "fresh");
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("no handoff"), "fresh cancelled");
+	await type("/model --bogus");
+	await frame(() => text().includes("Unknown option --bogus"), "unknown option");
+	assert.deepEqual(opened.map(o => o.fresh), [false, false, false, false, true]);
 	assert.deepEqual(session.sent, []);
+	// While the pane works the picker still opens: the provider queues the choice until the work ends.
 	await type("work");
 	await type("/model");
-	await frame(() => text().includes("Wait for this turn"), "busy");
+	await frame(() => /Provider .*1\/2/.test(text()), "picker while busy");
+	t.mockInput.pressEscape();
 	assert.equal(session.sent.length, 1);
 });
 
@@ -567,7 +581,7 @@ test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, E
 	// Typing / lists every command; a fuzzy query ranks and highlights.
 	await t.mockInput.typeText("/");
 	await frame(open_, "the suggestion list");
-	assert.match(text(), /› \/model \[PROVIDER\[:MODEL\]\] +choose a provider and model/);
+	assert.match(text(), /› \/model \[PROVIDER\[:MODEL\]\] \[--fresh\] +choose a provider and model/);
 	await t.mockInput.typeText("chg");
 	let screen = await frame(() => /› \/changes +show the Git branch/.test(text()), "/chg → /changes");
 	const row = screen.lines.find(line => line.spans.map(s => s.text).join("").includes("/changes"));
@@ -643,7 +657,7 @@ test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, E
 test("slash suggestions leave the model picker and approvals alone", async () => {
 	const models: ModelSource = {
 		providers: () => [{ id: "fake", label: "Fake", current: true }, { id: "claude", label: "Claude Code" }],
-		open: async (provider) => ({ provider, context: "active", models: [{ id: "quick", label: "Quick" }], select: async () => {} }),
+		open: async (provider) => ({ provider, context: "active", handoff: undefined, models: [{ id: "quick", label: "Quick" }], select: async () => "applied" as const }),
 	};
 	const { t, session, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "suggest-model-")), { models, width: 100 });
 	const open_ = () => text().includes("Tab complete");
@@ -689,4 +703,34 @@ test("approvals: y answers the oldest question; a question withdrawn when the wo
 	assert.match(text(shown), / message /, "the composer takes messages again");
 	await type("hello");
 	assert.equal(session.sent.at(-1)?.text, "hello", "typed text is a message again, not an answer");
+});
+
+test("a handoff shows as one line that expands to the exact text sent; /handoff previews", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "handoff-"));
+	const previews: (string | undefined)[] = [];
+	const models: ModelSource = {
+		providers: () => [{ id: "fake", label: "Fake", current: true }],
+		open: async () => { throw new Error("unused"); },
+		preview: (provider) => {
+			previews.push(provider);
+			return provider
+				? { note: `Switching to ${provider} starts a new session`, handoff: { text: "PREVIEW-BODY of the history", strategy: "full_thread_summary", from: "fake", to: provider, items: 4, omitted: 0, bytes: 30, tokens: 8 } }
+				: { note: "No handoff is pending" };
+		},
+	};
+	const { t, conversation, type, text, frame } = await open(dir, { models });
+	conversation.record({ kind: "handoff", from: "codex", status: "full_thread_summary", items: 23, omitted: 2, text: "[Pirex handoff · full_thread_summary] SENT-BODY" });
+	const initial = await frame(() => text().includes("⇄ handed off from codex · 23 items · 2 omitted"), "handoff line");
+	assert.doesNotMatch(text(), /SENT-BODY/, "collapsed by default");
+	const arrow = cells(initial).find(c => c.ch === "▸")!;
+	await t.mockMouse.click(arrow.x, arrow.y);
+	await frame(() => text().includes("SENT-BODY") && text().includes("▾ ⇄ handed off"), "expanded");
+	await t.mockMouse.click(arrow.x, arrow.y);
+	await frame(() => !text().includes("SENT-BODY"), "collapsed again");
+	await type("/handoff");
+	await frame(() => text().includes("No handoff is pending"), "nothing pending");
+	await type("/handoff claude");
+	await frame(() => text().includes("preview for claude · 4 items · ~8 tokens") && text().includes("PREVIEW-BODY"), "preview, expanded");
+	assert.deepEqual(previews, [undefined, "claude"]);
+	assert.equal(readTranscript(path.join(dir, "transcript.jsonl")).filter(e => e.kind === "handoff").length, 1, "previews are not recorded");
 });

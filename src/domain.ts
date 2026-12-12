@@ -110,6 +110,28 @@ export type RunManifest = Static<typeof RunManifestSchema>;
 
 // ── session.json (run dir and each child dir) ──────────────────────────────────────────────────────────────────────
 
+export const HANDOFF_STRATEGIES = ["full_thread_summary", "delta_since_target_last_seen"] as const;
+export type HandoffStrategy = (typeof HANDOFF_STRATEGIES)[number];
+
+/**
+ * Context owed to the active provider session after a switch from another provider (handoff.ts). It is rendered from
+ * the transcript when the next prompt is sent and marked `injected` when the harness acknowledges that prompt.
+ */
+export const PendingHandoffSchema = obj(
+	{
+		state: oneOf(["pending", "injected"]),
+		strategy: oneOf(HANDOFF_STRATEGIES),
+		/** The provider the conversation came from. */
+		from: str(),
+		/** The first transcript entry (index) the handoff covers. */
+		since: int(),
+		at: str(),
+		injectedAt: opt(str()),
+	},
+	open,
+);
+export type PendingHandoff = Static<typeof PendingHandoffSchema>;
+
 /** The agent runtime's own conversation: what `resume`, `attach`, and a relaunched worker reopen. */
 export const SessionRecordSchema = obj(
 	{
@@ -118,7 +140,9 @@ export const SessionRecordSchema = obj(
 		agent: str(), sessionId: str(), model: nullable(str()), startedAt: str(), updatedAt: str(),
 		/** Other providers have their own native conversations. Never pass an ID to a different harness. */
 		unused: opt(bool()),
-		previous: opt(arr(obj({ agent: str(), sessionId: str(), startedAt: str() }, open))),
+		/** `seen`: how many transcript entries that session had seen when the pane switched away from it. */
+		previous: opt(arr(obj({ agent: str(), sessionId: str(), startedAt: str(), seen: opt(int()) }, open))),
+		handoff: opt(PendingHandoffSchema),
 	},
 	open,
 );
@@ -305,12 +329,15 @@ export const TRANSCRIPT_KINDS = [
 	"notice",
 	"busy",
 	"idle",
+	"handoff",
 ] as const;
 export type TranscriptKind = (typeof TRANSCRIPT_KINDS)[number];
 
 /**
  * One line of a conversation as Pirex saw it; panes replay it when they reopen the conversation. What was sent (task,
  * user, steer, pirex) carries its attachments; `media` is an image or file an agent (or one of its tools, `id`) sent.
+ * `tool-done` keeps the tail of the tool's output (`output`). `handoff` is the context Pirex sent a provider after a
+ * switch (`text`, exactly as sent), from provider `from`, with `items` included and `omitted` left out.
  */
 export const TranscriptEntrySchema = obj(
 	{
@@ -327,6 +354,10 @@ export const TranscriptEntrySchema = obj(
 		attachments: opt(arr(AttachmentSchema)),
 		/** `idle` of failed work: what kind of failure. */
 		failure: opt(FailureSchema),
+		output: opt(str()),
+		changedPaths: opt(arr(str())),
+		items: opt(int()),
+		omitted: opt(int()),
 	},
 	open,
 );

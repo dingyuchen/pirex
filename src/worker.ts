@@ -21,7 +21,7 @@ import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import { testHooks } from "./testhooks.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
-import { paneModels } from "./models.js";
+import { handoffAfterReopen, paneModels } from "./models.js";
 import { ChatUI, chatTitle, type Span, span } from "./tui.js";
 
 export const WORKER_INSTRUCTIONS =
@@ -165,7 +165,7 @@ export async function runWorker({
 	}
 	const task = child.task;
 	const earlier = readVersioned(VERSIONED.session, paths.session, { lock });
-	const agentRef = recorded && earlier ? earlier.agent : child.agent;
+	const agentRef = earlier?.agent ?? child.agent;
 
 	const writeResult = (fields: Pick<ChildResult, "status" | "answer" | "reason" | "interrupted" | "attachments" | "failure">, model: string | null): void => {
 		const result: ChildResult = { version: currentVersion(VERSIONED.childResult), childId, agent: agentRef, model, finishedAt: new Date().toISOString(), launch, ...fields };
@@ -213,6 +213,7 @@ export async function runWorker({
 		return 1;
 	}
 	const now = new Date().toISOString();
+	const handoff = handoffAfterReopen(earlier, resumed);
 	const sessionRecord: SessionRecord = {
 		version: currentVersion(VERSIONED.session),
 		agent: agentRef,
@@ -222,6 +223,7 @@ export async function runWorker({
 		updatedAt: now,
 		unused: Boolean(recorded) && !resumed,
 		...(earlier?.previous ? { previous: earlier.previous } : {}),
+		...(handoff ? { handoff } : {}),
 	};
 	writeJsonAtomic(paths.session, sessionRecord);
 	appendEvent(events, { at: now, type: "worker_started", childId, pid: process.pid, launch, interactive, sessionId: session.sessionId, resumed });
@@ -235,6 +237,8 @@ export async function runWorker({
 	if (recorded) conversation.restoreWait();
 	// While the agent waits for an answer in this pane, the parent sees it (approval.json).
 	const stopApprovals = trackApprovals(conversation, { runDir, childId, launch });
+	// Before anything is sent: a handoff owed to this provider goes with the next prompt, interactive or not.
+	const models = paneModels({ conversation, sessionFile: paths.session, record: sessionRecord, options: startOptions });
 
 	let closing = false;
 	const finish = async (code: number): Promise<number> => {
@@ -326,7 +330,7 @@ export async function runWorker({
 	try {
 		ui = await ChatUI.open({
 			resume: { runDir, cwd: child.workspace, childId },
-			models: paneModels({ conversation, sessionFile: paths.session, record: sessionRecord, options: startOptions, blocked: () => pending }),
+			models,
 			header: { left: chatTitle(agentRef, session.model, child.workspace), right: () => [span(`child ${childId} · launch ${launch}`, "dim")] },
 			details: () => [
 				[span("Pirex child ", "text", { bold: true }), span(childId, "cyan", { bold: true }), span(`  launch ${launch}`, "faint")],

@@ -278,7 +278,11 @@ export class ClaudeSession extends SessionBase {
 					else if (block.type === "thinking" && typeof block["thinking"] === "string" && block["thinking"].trim()) {
 						this.emit({ type: "reasoning", text: oneLine(block["thinking"], 400) });
 					} else if (block.type === "tool_use") {
-						this.emit({ type: "tool", id: String(block["id"]), name: String(block["name"]), detail: describeInput(block["input"]) });
+						const name = String(block["name"]);
+						const input = block["input"] as Record<string, unknown> | undefined;
+						const path = input?.["file_path"] ?? input?.["notebook_path"];
+						const edit = ["Edit", "MultiEdit", "Write", "NotebookEdit"].includes(name);
+						this.emit({ type: "tool", id: String(block["id"]), name, detail: describeInput(input), ...(edit ? { changedPaths: typeof path === "string" ? [path] : [] } : {}) });
 					} else if (block.type === "image") {
 						this.#image(block, undefined);
 					}
@@ -288,7 +292,10 @@ export class ClaudeSession extends SessionBase {
 			case "user": {
 				if (message.parent_tool_use_id !== null) break;
 				if ("isReplay" in message && message.isReplay) {
-					if (!message.isSynthetic) this.#consumed = Math.min(this.#consumed + 1, this.#sent);
+					if (!message.isSynthetic && this.#consumed < this.#sent) {
+						this.#consumed++;
+						this.emit({ type: "prompt-accepted" });
+					}
 					break;
 				}
 				for (const block of blocks(message.message.content)) {
@@ -301,6 +308,7 @@ export class ClaudeSession extends SessionBase {
 						id: String(block["tool_use_id"]),
 						ok: block["is_error"] !== true,
 						detail: oneLine(text.split("\n")[0] ?? "", 300),
+						...(text ? { output: text } : {}),
 					});
 				}
 				break;

@@ -182,6 +182,33 @@ An agent reference is `NAME` or `NAME:MODEL`. For Codex and Claude the model goe
 
 An ACP agent without a catalog offers its own default. Selecting a different provider opens a separate native session or resumes that provider’s previous one when supported. The workspace, visible transcript and pending attachments stay in the pane. A switch changes the parent’s default for future children unless you set `--child-agent`. Switching in a finished child only affects follow-up work.
 
+### Provider handoff
+
+Native sessions are never shared between harnesses, so a provider that takes over a pane is handed the conversation. Parent and child panes work the same way.
+
+| Switch | Session | Handoff |
+| --- | --- | --- |
+| Another model of the active provider | The same session, with the model changed | None |
+| A provider this pane has not used | A new session | `full_thread_summary`: the whole conversation |
+| A provider this pane used before | Its earlier session, resumed | `delta_since_target_last_seen`: what happened after the pane left it. If the harness opens a new session instead, that session gets the whole conversation |
+| `/model PROVIDER --fresh` | A new session | None |
+
+- **Timing.** A switch never happens mid-turn. A switch chosen while the pane works applies when the busy period ends. In an idle parent with outstanding delegated tasks, it applies before the next message. A child result can carry the handoff to the new provider.
+- **Content.** The handoff is rendered deterministically from `transcript.jsonl`. It is not an LLM summary.
+  - The history includes user, steer and task messages, assistant messages, Pirex messages such as child results, tool calls with their available command, exit code and output, file-change paths, displays, warnings, errors and interrupted turns.
+  - Output keeps its last 2,000 characters, prefixed `[truncated]`. Attachments are listed by name and stored path, not re-sent.
+  - Excluded: reasoning, native tool state, informational notices and earlier handoffs.
+- **Budget.** `PIREX_HANDOFF_TOKENS`, default 16,000, is clamped to 1,024–64,000. The text is at most min(64,000, tokens × 4) bytes, and tokens are estimated as bytes ÷ 4.
+  - Items are kept in this order: last user message, last assistant message, first user message, latest tool call, then everything else, newest first.
+  - If the last user message alone exceeds the budget, its tail is kept.
+  - Kept items appear in their original order. Omitted items are named where they were, and the preamble gives the count.
+- **Framing.** A preamble says the history is context, not a new request, and that it does not override instructions. Each item is labelled, for example `[Historical tool; shell; codex; 2026-12-12T14:03:12.000Z]`.
+- **Delivery.** No harness offers a clean native history injection, so delivery is inline for Codex, Claude and ACP. The next prompt is sent as `<handoff>\n\nUser message:\n<text>`, and steers never carry the handoff.
+  - `session.json` records the owed handoff as `pending` and marks it `injected` after the harness acknowledges the prompt.
+  - A restart before sending preserves the pending handoff, and a restart after recording the acknowledgement preserves the injected state. If Pirex dies during delivery before it records the acknowledgement, it retains the handoff for the next prompt. The harness may already have received it.
+  - The transcript records the exact text as a `handoff` entry. It appears as one line that expands on click.
+- **Preview.** `/handoff` shows the pending handoff. `/handoff PROVIDER` shows what a switch would send. Previews are not recorded.
+
 How each runtime is driven:
 
 | | Codex | Claude | ACP |
@@ -270,9 +297,12 @@ pirex prune [--older-than 30d] [--dry-run] [--json]   # delete finished runs las
 ```text
 <state-dir>/runs/<runId>/
   run.json                 workspace, Rex session, parent and child agents, access, task (and its attachments), limits
-  session.json             the active model, session ID and previous provider sessions for resume and attach
+  session.json             the active model, session ID and previous provider sessions for resume and attach (with how
+                           many transcript entries each had seen), and any provider handoff still owed (`pending`) or
+                           already delivered (`injected`)
   transcript.jsonl         the parent conversation as Pirex saw it; panes replay it when they reopen. Entries carry
-                           their attachments and inline displays in `media` entries
+                           their attachments and inline displays in `media` entries; `tool-done` keeps the last
+                           2,000 characters of the tool's output; `handoff` is the context sent after a provider switch
   display/                 pending displays for this conversation, removed after recording
   attachments/             Pirex's copies of the parent conversation's attachments, named <sha256 prefix>-<name>
   parent.lock              held by the process driving the parent (+ parent.owner.json)
@@ -353,6 +383,7 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
 ## Testing
 
 - `test/tui-commands.test.ts` checks the slash-command table behind `/help`, the parser and the suggestions, the fuzzy scorer's ranking, and argument and path completion.
+- `test/handoff.test.ts` checks the provider handoff. It covers selection order, the token and byte budgets, output truncation, naming omitted items, the transition policy and the delta strategy. It also switches a pane between two fake ACP providers: the history goes once, a switch-back carries only the delta, a switch chosen mid-turn waits for the turn to end, and `--fresh` sends nothing.
 - `test/tui-layout.test.ts` checks speaker selection, child delivery parsing, palette choices and signed OSC 7577 commands.
 - `test/review.test.ts` checks staged and unstaged changes in a temporary Git repository and local transcript search.
 - `test/limits.test.ts` checks the account windows reported by Claude and Codex.
@@ -361,6 +392,7 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
   - Codex: the installed Codex app-server against a local stand-in for the Responses API (`test/fixtures/fake-responses-server.ts`), with a throwaway `CODEX_HOME`. It covers turns and reopening a thread. On the wire: the `input_image` and text Codex sent upstream, and an image sent with a steer.
   - Claude: the installed Claude Code, through the Agent SDK, against a local stand-in for the Messages API (`test/fixtures/fake-messages-server.ts`), with a throwaway `CLAUDE_CONFIG_DIR` and a dummy key. On the wire: the image and document blocks Claude Code sent upstream, and an image sent with a mid-turn steer. It also checks that the Read tool's image comes back as that tool's media.
   - Claude, live: with `PIREX_LIVE=1`, your Claude Code login, covering a turn with a steer sent mid-turn.
+  - Handoff: a pane moves from the fake ACP agent to Codex, which runs against the fake Responses API. Pirex restarts before the next prompt. The handoff reaches Codex exactly once, and the next turn does not repeat it.
 - `test/attachments.test.ts` covers the boundaries: type sniffing, header sizes, the stored copies, size limits, non-regular files, unsafe names, and pasted paths.
 - `test/tui.test.ts` runs the interface in OpenTUI's headless renderer and checks pictures cell by cell: half-block glyphs, their truecolor, and aspect-correct sizes. It covers approval questions answered or withdrawn, slash-command suggestions (ranking, highlights, keyboard navigation, Tab and Enter, Esc, and leaving history recall, the model picker and approvals alone), composer chips and their removal, Ctrl-V and pasted paths, pictures in the transcript (sent, from the agent, from a tool), reopening, and resizing.
 - `test/migrate.test.ts` opens real run directories written by an earlier Pirex (`test/fixtures/runs/`, the workspace path replaced by `@WORKSPACE@`) with `inspect`, `list` and `resume`, also with a hypothetical v3 upgrade added, and checks that a record from a newer Pirex is refused and that only a lock holder rewrites upgraded files.
@@ -369,7 +401,7 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
 - `test/doctor.test.ts` checks version parsing, tested ranges and the text report.
 - `test/prune.test.ts` covers run-state hygiene. `prune` deletes old finished runs. It keeps recent, unfinished and cut-off runs, and runs whose parent or worker lock another process holds. `--dry-run` changes nothing. The test also covers the command line, the `info/exclude` entry (added exactly once, in subdirectories, custom state dirs and linked worktrees, skipped when already ignored or outside the repository) and log rotation.
 - `test/acceptance.ts` uses the fake ACP agent as parent and children, real Rex panes, and keystrokes typed into them:
-  - model selection, switching providers, and returning to a saved session after reattaching
+  - model selection, switching providers with a `/handoff` preview and the handoff line, and returning to a saved session after reattaching, which receives only the delta
   - two children working in parallel
   - steering a working child from its pane
   - a worker killed mid-task, relaunched, and continuing on the same session

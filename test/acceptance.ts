@@ -20,6 +20,7 @@ import { readTranscript } from "../src/conversation.js";
 import { type ChildResult, type ParentResult, Records } from "../src/domain.js";
 import { errorMessage, readEvents, readRecord, sleep } from "../src/fsutil.js";
 import { childPaths, runPaths } from "../src/layout.js";
+import { readVersioned, VERSIONED } from "../src/migrate.js";
 import { NODE_FLAGS } from "../src/pane.js";
 import * as rex from "../src/rex.js";
 import { encodePng, redOverBlue } from "./fixtures/png.js";
@@ -533,7 +534,7 @@ async function main(): Promise<void> {
 			await rex.sendKey(session, block, "enter");
 		}
 
-		console.log("10. /model changes a running pane, with separate provider history and persistent selection");
+		console.log("10. /model changes a running pane: separate provider sessions, the conversation handed off, persistent selection");
 		{
 			const ws = workspace();
 			const added = await pirex(["agents", "add", "other", "--", process.execPath, FAKE]);
@@ -551,7 +552,7 @@ async function main(): Promise<void> {
 			};
 			await see("Describe the work");
 			const dir = runDirOf(ws);
-			const saved = () => readRecord(Records.session, runPaths(dir).session);
+			const saved = () => readVersioned(VERSIONED.session, runPaths(dir).session);
 			const first = saved()?.sessionId;
 			await enter("/model");
 			await see("Provider ");
@@ -565,15 +566,24 @@ async function main(): Promise<void> {
 				assert.equal(saved()?.sessionId, first);
 				assert.equal(saved()?.agent, "fake:fake-smart");
 			});
+			await enter("/handoff other");
+			await see("[End of handoff history]");
 			await enter("/model other:fake-smart");
 			await see("other · fake-smart");
 			await enter("second");
-			await see("done: second [model: fake-smart]");
-			await until("the second answer", () => parentResult(dir)?.answer === "done: second [model: fake-smart]");
-			check("switching providers starts a separate session and sends no transcript", () => {
+			await see("done: second [model: fake-smart] [handoff]");
+			await see("handed off from fake");
+			await until("the second answer", () => parentResult(dir)?.answer === "done: second [model: fake-smart] [handoff]");
+			const promptText = (n: number) => (readPromptLog(ws)[n]?.blocks ?? []).map((block) => block.text ?? "").join("\n");
+			check("switching providers starts a separate session and hands it the conversation once", () => {
 				assert.notEqual(saved()?.sessionId, first);
 				assert.equal(readPromptLog(ws).length, 2);
-				assert.doesNotMatch(JSON.stringify(readPromptLog(ws)[1]), /done: first/);
+				// A new ACP session gets Pirex's instructions first, then the handoff, then the message.
+				assert.match(promptText(1), /^(<instructions>[\s\S]*?<\/instructions>\n\n)?\[Pirex handoff · full_thread_summary\]/);
+				assert.match(promptText(1), /done: first \[model: fake-smart\]/);
+				assert.match(promptText(1), /\n\nUser message:\nsecond$/);
+				assert.equal(readTranscript(runPaths(dir).transcript).filter((entry) => entry.kind === "handoff").length, 1);
+				assert.equal(saved()?.handoff?.state, "injected");
 			});
 			await enter("/exit");
 			await see("Left the parent conversation");
@@ -584,8 +594,16 @@ async function main(): Promise<void> {
 			await see("resumed provider session");
 			check("attach preserves the model and the original provider can be resumed", () => {
 				assert.equal(saved()?.sessionId, first);
-				assert.equal(readRecord(Records.run, runPaths(dir).manifest)?.agent, "fake:fake-smart");
-				assert.equal(parentResult(dir)?.answer, "done: second [model: fake-smart]");
+				assert.equal(readVersioned(VERSIONED.run, runPaths(dir).manifest)?.agent, "fake:fake-smart");
+				assert.equal(parentResult(dir)?.answer, "done: second [model: fake-smart] [handoff]");
+			});
+			await enter("third");
+			await see("done: third [model: fake-smart] [handoff]");
+			check("the resumed provider is handed only what it missed", () => {
+				const sent = promptText(2);
+				assert.match(sent, /^\[Pirex handoff · delta_since_target_last_seen\]/);
+				assert.match(sent, /\]\nsecond\n/);
+				assert.doesNotMatch(sent, /\]\nfirst\n/);
 			});
 			await enter("/exit");
 		}

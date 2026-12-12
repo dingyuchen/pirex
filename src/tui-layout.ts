@@ -28,7 +28,7 @@ export function speakerOf(e: TranscriptEntry, ctx: {child: boolean}) {
 	switch (e.kind) {
 		case "busy": return "hidden";
 		case "idle": return e.status && e.status !== "completed" ? "system" : "hidden";
-		case "notice": return "system";
+		case "notice": case "handoff": return "system";
 		case "task": return ctx.child ? "parent" : "you";
 		case "user": case "steer": return "you";
 		case "pirex": return e.from || parseDelivery(e.text ?? "") ? "child" : "pirex";
