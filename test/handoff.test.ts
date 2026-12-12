@@ -10,8 +10,8 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { registerAgent, startAgent } from "../src/agents/registry.js";
 import { Conversation, readTranscript } from "../src/conversation.js";
-import { Records, type SessionRecord, type TranscriptEntry } from "../src/domain.js";
-import { readRecord, writeJsonAtomic } from "../src/fsutil.js";
+import type { SessionRecord, TranscriptEntry } from "../src/domain.js";
+import { writeJsonAtomic } from "../src/fsutil.js";
 import {
 	buildHandoff,
 	capOutput,
@@ -23,6 +23,7 @@ import {
 	withHandoff,
 } from "../src/handoff.js";
 import { paneModels } from "../src/models.js";
+import { currentVersion, readVersioned, VERSIONED } from "../src/migrate.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
 
 const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.js", import.meta.url));
@@ -145,6 +146,19 @@ test("tool output is capped at 2,000 characters, keeping the tail after [truncat
 	assert.match(text, /line 399/);
 });
 
+test("file changes list paths and status without including any diff or file content", () => {
+	const items = handoffItems([
+		entry({ kind: "tool", id: "c", name: "edit", changedPaths: ["src/codex.ts"] }),
+		entry({ kind: "tool-done", id: "c", ok: true, output: "+ PRIVATE-DIFF" }),
+		entry({ kind: "tool", id: "a", name: "replace file contents", text: "PRIVATE-INPUT" }),
+		entry({ kind: "tool-done", id: "a", ok: false, text: "PRIVATE-ERROR", changedPaths: ["src/acp.ts"] }),
+	]);
+	assert.deepEqual(items.map(i => [i.kind, i.body]), [
+		["edit", "file changes:\nsrc/codex.ts\nresult: ok"],
+		["edit", "file changes:\nsrc/acp.ts\nresult: failed"],
+	]);
+});
+
 test("delta strategy: only what happened since the provider last saw the conversation", () => {
 	const entries = conversation();
 	const since = 7;
@@ -168,14 +182,14 @@ test("transition policy: reuse, switch the model in-session, resume with a delta
 });
 
 /** A pane on the fake ACP agent, as parent.ts and worker.ts open one. */
-async function pane(dir: string, agent = "fake") {
+async function pane(dir: string, agent = "fake", hasOutstandingChildren?: () => boolean) {
 	const options = { cwd: dir, access: "full" as const };
 	const session = await startAgent(agent, options);
-	const record: SessionRecord = { agent, sessionId: session.sessionId, model: session.model ?? null, startedAt: at(), updatedAt: at(), unused: true };
+	const record: SessionRecord = { version: currentVersion(VERSIONED.session), agent, sessionId: session.sessionId, model: session.model ?? null, startedAt: at(), updatedAt: at(), unused: true };
 	const sessionFile = path.join(dir, "session.json");
 	writeJsonAtomic(sessionFile, record);
 	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"));
-	const models = paneModels({ conversation, sessionFile, record, options });
+	const models = paneModels({ conversation, sessionFile, record, options, ...(hasOutstandingChildren ? { hasOutstandingChildren } : {}) });
 	const turn = async (text: string) => {
 		const idle = conversation.nextIdle();
 		conversation.send(text);
@@ -185,7 +199,7 @@ async function pane(dir: string, agent = "fake") {
 		const catalog = await models.open(provider, new AbortController().signal, { fresh });
 		return { catalog, result: await catalog.select(catalog.models[0]!) };
 	};
-	return { conversation, models, record, sessionFile, turn, switchTo, saved: () => readRecord(Records.session, sessionFile) };
+	return { conversation, models, record, sessionFile, turn, switchTo, saved: () => readVersioned(VERSIONED.session, sessionFile) };
 }
 
 const promptText = (record: { blocks: readonly { text?: string | undefined }[] }): string => record.blocks.map((block) => block.text ?? "").join("\n");
@@ -269,6 +283,45 @@ test("a switch chosen while the pane works is queued and applies when the work e
 		const notices = readTranscript(path.join(dir, "transcript.jsonl")).filter((e) => e.kind === "notice").map((e) => e.text);
 		assert.ok(notices.some((text) => text?.startsWith("Switch to other") && text.includes("queued")));
 		assert.ok(notices.some((text) => text?.startsWith("Model changed to other")));
+	} finally {
+		await p.conversation.close();
+	}
+});
+
+test("a rejected prompt leaves the handoff pending until a prompt is accepted", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "rejected-"));
+	const p = await pane(dir);
+	try {
+		await p.turn("ORIGINAL context");
+		await p.switchTo("other");
+		assert.equal((await p.turn("[reject-prompt]")).status, "failed");
+		assert.equal(p.saved()?.handoff?.state, "pending");
+		assert.equal(readTranscript(p.conversation.transcript).filter(e => e.kind === "handoff").length, 0);
+
+		assert.equal((await p.turn("CONTINUE with the context")).status, "completed");
+		assert.equal(p.saved()?.handoff?.state, "injected");
+		assert.match(promptText(readPromptLog(dir).at(-1)!), /ORIGINAL context[\s\S]*User message:\nCONTINUE with the context$/);
+		assert.equal(readTranscript(p.conversation.transcript).filter(e => e.kind === "handoff").length, 1);
+	} finally {
+		await p.conversation.close();
+	}
+});
+
+test("a child result starts the queued provider's next turn with the handoff", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "children-"));
+	const p = await pane(dir, "fake", () => true);
+	try {
+		await p.turn("ORIGINAL context");
+		assert.equal((await p.switchTo("other")).result, "queued");
+		assert.equal(p.conversation.session.agent, "fake");
+		assert.match(p.models.preview?.().handoff?.text ?? "", /ORIGINAL context/);
+
+		const idle = p.conversation.nextIdle();
+		p.conversation.send("CHILD RESULT", "pirex");
+		assert.equal((await idle).status, "completed");
+		assert.match(p.conversation.session.agent, /^other/);
+		assert.match(promptText(readPromptLog(dir).at(-1)!), /ORIGINAL context[\s\S]*User message:\nCHILD RESULT$/);
+		assert.equal(p.saved()?.handoff?.state, "injected");
 	} finally {
 		await p.conversation.close();
 	}

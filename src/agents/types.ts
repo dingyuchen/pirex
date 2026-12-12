@@ -57,11 +57,13 @@ export type IncomingMedia =
 /** What a session reports while it works. Tool IDs are the runtime's own and only need to be unique per session. */
 export type AgentEvent =
 	| { readonly type: "busy" }
+	/** The harness acknowledged or began processing the input. */
+	| { readonly type: "prompt-accepted" }
 	| { readonly type: "message"; readonly text: string }
 	| { readonly type: "reasoning"; readonly text: string }
-	| { readonly type: "tool"; readonly id: string; readonly name: string; readonly detail: string }
+	| { readonly type: "tool"; readonly id: string; readonly name: string; readonly detail: string; readonly changedPaths?: readonly string[] }
 	| { readonly type: "tool-output"; readonly id: string; readonly text: string }
-	| { readonly type: "tool-done"; readonly id: string; readonly ok: boolean; readonly detail?: string | undefined }
+	| { readonly type: "tool-done"; readonly id: string; readonly ok: boolean; readonly detail?: string | undefined; readonly output?: string; readonly changedPaths?: readonly string[] }
 	| { readonly type: "approval"; readonly request: ApprovalRequest }
 	/** An image the agent (or, with `toolId`, one of its tool calls) sent back. */
 	| { readonly type: "media"; readonly media: IncomingMedia; readonly toolId?: string | undefined }

@@ -148,6 +148,7 @@ const app = agent({ name: "fake-acp-agent" })
 		const full = stripInstructions(params.prompt.map((block) => (block.type === "text" ? block.text : "")).join("\n"));
 		const handoff = /^\[Pirex handoff[\s\S]*?\n\[End of handoff history\]\n\nUser message:\n/.exec(full);
 		const text = handoff ? full.slice(handoff[0].length) : full;
+		if (text === "[reject-prompt]") throw new Error("prompt rejected before work started");
 		const records = params.prompt.map(describeBlock);
 		fs.mkdirSync(path.join(session.cwd, "pirex-fixture"), { recursive: true });
 		fs.appendFileSync(path.join(session.cwd, "pirex-fixture", "prompts.jsonl"), `${JSON.stringify({ sessionId: params.sessionId, blocks: records })}\n`);

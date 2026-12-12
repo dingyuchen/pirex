@@ -108,8 +108,7 @@ export type HandoffStrategy = (typeof HANDOFF_STRATEGIES)[number];
 
 /**
  * Context owed to the active provider session after a switch from another provider (handoff.ts). It is rendered from
- * the transcript when the next prompt is sent, and marked `injected` once the agent took that prompt, so a restart in
- * between neither loses it nor sends it twice.
+ * the transcript when the next prompt is sent and marked `injected` when the harness acknowledges that prompt.
  */
 export const PendingHandoffSchema = obj(
 	{
@@ -323,6 +322,7 @@ export const TranscriptEntrySchema = obj(
 		level: opt(str()),
 		attachments: opt(arr(AttachmentSchema)),
 		output: opt(str()),
+		changedPaths: opt(arr(str())),
 		items: opt(int()),
 		omitted: opt(int()),
 	},

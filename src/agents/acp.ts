@@ -125,12 +125,13 @@ export class AcpSession extends SessionBase {
 	#queue: ContentBlock[][] = [];
 	#capabilities: AcpPromptCapabilities = { image: false, embeddedContext: false };
 	#prompting = false;
+	#promptAccepted = false;
 	#interrupted = false;
 	#failure: string | undefined;
 	#text = "";
 	#instructionsPending: boolean;
 	#loading = false;
-	#tools = new Map<string, { title: string; shown: number }>();
+	#tools = new Map<string, { title: string; shown: number; changedPaths?: Set<string> }>();
 
 	private constructor(agent: string, command: AcpCommand, options: StartOptions) {
 		super();
@@ -274,6 +275,7 @@ export class AcpSession extends SessionBase {
 
 	async #prompt(blocks: ContentBlock[]): Promise<void> {
 		this.#prompting = true;
+		this.#promptAccepted = false;
 		let prompt = blocks;
 		const [first, ...rest] = blocks;
 		if (this.#instructionsPending && this.#options.instructions && first?.type === "text") {
@@ -282,6 +284,7 @@ export class AcpSession extends SessionBase {
 		}
 		try {
 			const response = obj(await this.#rpc.request("session/prompt", { sessionId: this.#sessionId, prompt }));
+			this.#acceptPrompt();
 			const stop = str(response["stopReason"]);
 			if (stop === "cancelled") this.#interrupted = true;
 			else if (stop === "refusal") this.#failure = "the agent refused";
@@ -308,9 +311,16 @@ export class AcpSession extends SessionBase {
 		this.#text = "";
 	}
 
+	#acceptPrompt(): void {
+		if (!this.#prompting || this.#promptAccepted) return;
+		this.#promptAccepted = true;
+		this.emit({ type: "prompt-accepted" });
+	}
+
 	#update(params: Obj): void {
 		if (this.#loading || str(params["sessionId"]) !== this.#sessionId) return;
 		const update = obj(params["update"]);
+		if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "plan"].includes(str(update["sessionUpdate"]) ?? "")) this.#acceptPrompt();
 		switch (update["sessionUpdate"]) {
 			case "agent_message_chunk": {
 				const image = imageBytes(update["content"]);
@@ -331,9 +341,10 @@ export class AcpSession extends SessionBase {
 				this.#flushText();
 				const id = str(update["toolCallId"]) ?? "";
 				const title = str(update["title"]) ?? "tool";
-				this.#tools.set(id, { title, shown: 0 });
 				const kind = str(update["kind"]);
-				this.emit({ type: "tool", id, name: oneLine(title, 100), detail: kind && kind !== "other" ? `(${kind})` : "" });
+				const edit = kind === "edit" || kind === "delete" || kind === "move";
+				this.#tools.set(id, { title, shown: 0, ...(edit ? { changedPaths: new Set<string>() } : {}) });
+				this.emit({ type: "tool", id, name: oneLine(title, 100), detail: kind && kind !== "other" ? `(${kind})` : "", ...(edit ? { changedPaths: [] } : {}) });
 				this.#toolProgress(id, update);
 				break;
 			}
@@ -363,6 +374,16 @@ export class AcpSession extends SessionBase {
 		const tool = this.#tools.get(id);
 		if (!tool) return;
 		const content = Array.isArray(update["content"]) ? update["content"] : [];
+		for (const item of content.map(obj)) {
+			const path = str(item["path"]);
+			if (item["type"] === "diff" && path) (tool.changedPaths ??= new Set()).add(path);
+		}
+		if (tool.changedPaths && Array.isArray(update["locations"])) {
+			for (const location of update["locations"]) {
+				const path = str(obj(location)["path"]);
+				if (path) tool.changedPaths.add(path);
+			}
+		}
 		const text = content.map(contentText).filter(Boolean).join("\n");
 		if (content.length > tool.shown) {
 			if (text) this.emit({ type: "tool-output", id, text: `${text}\n` });
@@ -378,7 +399,7 @@ export class AcpSession extends SessionBase {
 			this.#tools.delete(id);
 			// Output already shown isn't repeated as the result.
 			const detail = tool.shown ? undefined : oneLine(text.split("\n")[0] ?? "", 300) || undefined;
-			this.emit({ type: "tool-done", id, ok: status === "completed", detail });
+			this.emit({ type: "tool-done", id, ok: status === "completed", detail, ...(tool.changedPaths ? { changedPaths: [...tool.changedPaths] } : {}) });
 		}
 	}
 

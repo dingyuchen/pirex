@@ -21,7 +21,7 @@ import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import { testHooks } from "./testhooks.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
-import { paneModels } from "./models.js";
+import { handoffAfterReopen, paneModels } from "./models.js";
 import { ChatUI, chatTitle, type Span, span } from "./tui.js";
 
 export const WORKER_INSTRUCTIONS =
@@ -161,7 +161,7 @@ export async function runWorker({
 	}
 	const task = child.task;
 	const earlier = readVersioned(VERSIONED.session, paths.session, { lock });
-	const agentRef = recorded && earlier ? earlier.agent : child.agent;
+	const agentRef = earlier?.agent ?? child.agent;
 
 	const writeResult = (fields: Pick<ChildResult, "status" | "answer" | "reason" | "interrupted" | "attachments">, model: string | null): void => {
 		const result: ChildResult = { version: currentVersion(VERSIONED.childResult), childId, agent: agentRef, model, finishedAt: new Date().toISOString(), launch, ...fields };
@@ -193,7 +193,7 @@ export async function runWorker({
 		if (earlier && !earlier.unused) {
 			try {
 				session = await startAgent(agentRef, { ...startOptions, resume: earlier.sessionId });
-				resumed = true;
+				resumed = session.sessionId === earlier.sessionId;
 			} catch (error) {
 				log(`could not reopen session ${earlier.sessionId}: ${errorMessage(error)}; starting a new one`, { show: true });
 				session = await startAgent(agentRef, startOptions);
@@ -208,6 +208,7 @@ export async function runWorker({
 		return 1;
 	}
 	const now = new Date().toISOString();
+	const handoff = handoffAfterReopen(earlier, resumed);
 	const sessionRecord: SessionRecord = {
 		version: currentVersion(VERSIONED.session),
 		agent: agentRef,
@@ -217,8 +218,7 @@ export async function runWorker({
 		updatedAt: now,
 		unused: Boolean(recorded) && !resumed,
 		...(earlier?.previous ? { previous: earlier.previous } : {}),
-		// A handoff owed to this provider is still owed, whichever of its sessions takes the next prompt.
-		...(earlier?.handoff ? { handoff: earlier.handoff } : {}),
+		...(handoff ? { handoff } : {}),
 	};
 	writeJsonAtomic(paths.session, sessionRecord);
 	appendEvent(events, { at: now, type: "worker_started", childId, pid: process.pid, launch, interactive, sessionId: session.sessionId, resumed });

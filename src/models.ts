@@ -4,8 +4,8 @@
 // A switch never happens mid-turn: one chosen while the pane works is queued and applies when the work ends. Moving to
 // another provider hands the conversation off (handoff.ts): a provider that never saw it gets the whole history, one
 // whose earlier session is resumed gets what it missed. The handoff is owed in session.json (`handoff`, pending) and
-// goes inline with the next prompt; it is marked injected once the agent takes that prompt, so a restart in between
-// neither loses it nor sends it twice. `/model PROVIDER --fresh` switches without one.
+// goes inline with the next prompt and is marked injected on the provider's acknowledgement.
+// `/model PROVIDER --fresh` switches without one.
 import { listAgents, parseAgentRef, startAgent } from "./agents/registry.js";
 import type { ModelChoice, StartOptions } from "./agents/types.js";
 import { type Conversation, readTranscript } from "./conversation.js";
@@ -38,11 +38,21 @@ type PaneOptions = {
 	sessionFile: string;
 	record: SessionRecord;
 	options: StartOptions;
+	hasOutstandingChildren?: () => boolean;
 	/** The parent also tracks the active agent in run.json for future delegations. */
 	updateRun?: (ref: string) => void;
 };
 
 const providerOf = (agent: string): string => parseAgentRef(agent).name;
+
+/** If a pending delta's native session cannot reopen, the replacement needs the whole history. */
+export function handoffAfterReopen(earlier: SessionRecord | undefined, resumed: boolean): PendingHandoff | undefined {
+	const handoff = earlier?.handoff;
+	if (!resumed && handoff?.state === "pending" && handoff.strategy === "delta_since_target_last_seen") {
+		return { ...handoff, strategy: "full_thread_summary", since: 0 };
+	}
+	return handoff;
+}
 
 export function paneModels(pane: PaneOptions): ModelSource {
 	const { conversation, record } = pane;
@@ -55,9 +65,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 	/** The provider the history comes from: the one that last worked here (a new session that never got a prompt did not). */
 	const origin = (): string => (record.unused && record.handoff ? record.handoff.from : conversation.session.agent);
 
-	// The handoff owed to the active session goes before the next prompt; it counts as delivered once the agent
-	// takes that prompt (busy), which is also when Codex and Claude first create a resumable thread.
-	let injecting = false;
+	// A busy event is local. Keep the handoff pending until the harness acknowledges the prompt.
 	conversation.prelude = () => {
 		const pending = record.handoff;
 		if (pending?.state !== "pending") return undefined;
@@ -67,35 +75,43 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			save();
 			return undefined;
 		}
-		injecting = true;
-		return { context: handoff.text, entry: { from: pending.from, status: pending.strategy, items: handoff.items, omitted: handoff.omitted } };
+		return {
+			context: handoff.text,
+			entry: { from: pending.from, status: pending.strategy, items: handoff.items, omitted: handoff.omitted },
+			accept() {
+				const next = { ...record, unused: false, handoff: { ...pending, state: "injected" as const, injectedAt: new Date().toISOString() } };
+				save(next);
+				Object.assign(record, next);
+			},
+		};
 	};
 
-	type Queued = { label: string; apply: () => Promise<void>; discard: () => void };
+	type Queued = { provider: string; label: string; apply: () => Promise<void>; discard: () => void; fresh: boolean };
 	let queued: Queued | undefined;
 	const dropQueued = (): void => {
 		queued?.discard();
 		queued = undefined;
 	};
+	const applyQueued = (): void => {
+		const next = queued;
+		if (!next) return;
+		queued = undefined;
+		void next.apply().catch((error: unknown) => {
+			next.discard();
+			conversation.record({ kind: "notice", level: "warn", text: `Switching to ${next.label} failed: ${errorMessage(error)}` });
+		});
+	};
+	conversation.beforePrompt = applyQueued;
 	conversation.on((event) => {
 		if (event.type === "closed") return dropQueued();
 		if (event.type !== "entry") return;
 		const { kind } = event.entry;
-		if (kind === "busy" && (record.unused || injecting)) {
+		if (kind === "busy" && record.unused && record.handoff?.state !== "pending") {
 			record.unused = false;
-			if (injecting && record.handoff?.state === "pending") record.handoff = { ...record.handoff, state: "injected", injectedAt: new Date().toISOString() };
-			injecting = false;
 			save();
 		}
 		// The work ended: a queued switch applies before anything else is sent.
-		if (kind === "idle" && queued) {
-			const next = queued;
-			queued = undefined;
-			void next.apply().catch((error: unknown) => {
-				next.discard();
-				conversation.record({ kind: "notice", level: "warn", text: `Switching to ${next.label} failed: ${errorMessage(error)}` });
-			});
-		}
+		if (kind === "idle") applyQueued();
 	});
 
 	const providers = () => {
@@ -127,7 +143,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			signal.throwIfAborted();
 			// An ACP agent may offer only its own default, with no model-selection capability.
 			if (!models.length) models.push({ id: "", label: candidate.model || "Provider default", current: true });
-			const context = option.current ? "active" : saved?.sessionId === candidate.sessionId ? "resumed" : "new";
+			const context = option.current ? "active" : saved && saved.sessionId === candidate.sessionId ? "resumed" : "new";
 			const transition = transitionPolicy({ sameProvider: option.current === true, sameModel: false, resumable: context === "resumed", fresh });
 			const strategy = "handoff" in transition ? transition.handoff : undefined;
 			return {
@@ -207,14 +223,17 @@ export function paneModels(pane: PaneOptions): ModelSource {
 					};
 					const label = provider + (choice.id ? `:${choice.id}` : "");
 					const queue = (): void => {
-						if (queued && queued.label !== label) queued.discard();
-						queued = { label, apply, discard: release };
+						dropQueued();
+						queued = { provider, label, apply, discard: release, fresh };
 					};
-					if (conversation.busy) {
+					const busy = conversation.busy;
+					if (busy || (candidate !== active && pane.hasOutstandingChildren?.())) {
 						queue();
-						conversation.record({ kind: "notice", level: "info", text: `Switch to ${label} queued: it applies when the current work ends` });
+						const when = busy ? "when the current work ends" : "before the next message";
+						conversation.record({ kind: "notice", level: "info", text: `Switch to ${label} queued: it applies ${when}` });
 						return "queued";
 					}
+					dropQueued();
 					try {
 						await apply();
 					} catch (error) {
@@ -233,6 +252,9 @@ export function paneModels(pane: PaneOptions): ModelSource {
 	function preview(provider?: string): HandoffPreview {
 		const target = provider === "claudecode" ? "claude" : provider;
 		if (!target) {
+			if (queued && queued.provider !== providerOf(conversation.session.agent)) {
+				return queued.fresh ? { note: `The queued switch to ${queued.label} skips the handoff` } : preview(queued.provider);
+			}
 			const pending = record.handoff;
 			if (pending?.state !== "pending") {
 				return { note: `No handoff is pending: ${conversation.session.agent} has seen this conversation. /handoff PROVIDER previews a switch.` };

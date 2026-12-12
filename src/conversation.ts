@@ -29,7 +29,11 @@ export type ConversationEvent =
 	| { readonly type: "closed" };
 
 /** Context to put before the next prompt, with how it is recorded (a provider handoff). */
-export type Prelude = { readonly context: string; readonly entry: Omit<TranscriptEntry, "at" | "kind" | "text"> };
+export type Prelude = {
+	readonly context: string;
+	readonly entry: Omit<TranscriptEntry, "at" | "kind" | "text">;
+	accept(): void;
+};
 
 export type ConversationListener = (event: ConversationEvent) => void;
 
@@ -81,6 +85,9 @@ export class Conversation {
 	/** Approval questions not yet answered: what listeners were given, and the runtime's own request. */
 	#approvals = new Map<ApprovalRequest, ApprovalRequest>();
 	#off: () => void;
+	#pendingPrelude: Prelude | undefined;
+	/** Apply a provider change queued for the next prompt before preparing that prompt. */
+	beforePrompt: (() => void) | undefined;
 	/**
 	 * Asked before a prompt starts new work: context owed to this session (a provider handoff), sent inline before the
 	 * prompt and recorded as a `handoff` entry. Steers never carry it.
@@ -126,6 +133,14 @@ export class Conversation {
 				case "busy":
 					this.record({ kind: "busy" });
 					break;
+				case "prompt-accepted": {
+					const prelude = this.#pendingPrelude;
+					if (!prelude) break;
+					this.#pendingPrelude = undefined;
+					prelude.accept();
+					this.record({ ...prelude.entry, kind: "handoff", text: prelude.context });
+					break;
+				}
 				case "message":
 					this.record({ kind: "message", text: event.text });
 					break;
@@ -138,7 +153,7 @@ export class Conversation {
 						break;
 					}
 					displays.delete(event.id);
-					this.record({ kind: "tool", id: event.id, name: event.name, text: event.detail });
+					this.record({ kind: "tool", id: event.id, name: event.name, text: event.detail, ...(event.changedPaths ? { changedPaths: [...event.changedPaths] } : {}) });
 					break;
 				case "tool-done":
 					if (displays.has(event.id)) {
@@ -148,9 +163,14 @@ export class Conversation {
 						break;
 					}
 					{
-						const output = outputs.get(event.id);
+						const output = event.output === undefined ? outputs.get(event.id) : capOutput(event.output);
 						outputs.delete(event.id);
-						this.record({ kind: "tool-done", id: event.id, ok: event.ok, ...(event.detail ? { text: event.detail } : {}), ...(output ? { output } : {}) });
+						this.record({
+							kind: "tool-done", id: event.id, ok: event.ok,
+							...(event.detail ? { text: event.detail } : {}),
+							...(output ? { output } : {}),
+							...(event.changedPaths ? { changedPaths: [...event.changedPaths] } : {}),
+						});
 					}
 					break;
 				case "notice":
@@ -172,6 +192,7 @@ export class Conversation {
 					this.#media(event.media, event.toolId);
 					break;
 				case "idle": {
+					this.#pendingPrelude = undefined;
 					displays.clear();
 					// Nothing is left to do, so nothing still waits for an answer.
 					this.#withdrawApprovals();
@@ -275,11 +296,17 @@ export class Conversation {
 	send(text: string, kind: "task" | "user" | "pirex" = "user", attachments: readonly Attachment[] = [], meta?: { from?: string; agent?: string }): void {
 		if (attachments.length > LIMITS.maxPerMessage) throw new Error(`at most ${LIMITS.maxPerMessage} attachments per message`);
 		const busy = this.session.busy;
+		if (!busy) this.beforePrompt?.();
 		const recorded = kind === "user" && busy ? "steer" : kind;
 		const prelude = busy ? undefined : this.prelude?.();
-		if (prelude) this.record({ ...prelude.entry, kind: "handoff", text: prelude.context });
 		this.record({ ...meta, kind: recorded, text, ...(attachments.length ? { attachments: [...attachments] } : {}) });
-		this.session.send(prelude ? withHandoff(prelude.context, text) : text, attachments);
+		if (!busy) this.#pendingPrelude = prelude;
+		try {
+			this.session.send(prelude ? withHandoff(prelude.context, text) : text, attachments);
+		} catch (error) {
+			if (!busy) this.#pendingPrelude = undefined;
+			throw error;
+		}
 	}
 
 	/** The outcome of the busy period in progress, or of the next one to end. */

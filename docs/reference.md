@@ -192,9 +192,9 @@ Native sessions are never shared between harnesses, so a provider that takes ove
 | A provider this pane used before | Its earlier session, resumed | `delta_since_target_last_seen`: what happened after the pane left it. If the harness opens a new session instead, that session gets the whole conversation |
 | `/model PROVIDER --fresh` | A new session | None |
 
-- **Timing.** A switch never happens mid-turn. One chosen while the pane works is queued, and applies when the busy period ends, before anything else is sent. Outstanding delegated tasks don't block a switch. Their results go to the new provider after the handoff.
+- **Timing.** A switch never happens mid-turn. A switch chosen while the pane works applies when the busy period ends. In an idle parent with outstanding delegated tasks, it applies before the next message. A child result can carry the handoff to the new provider.
 - **Content.** The handoff is rendered deterministically from `transcript.jsonl`. It is not an LLM summary.
-  - Included: user, steer and task messages; assistant messages; Pirex's messages, such as child results; tool calls with their command, result and output; file changes, as the edit tool's paths; displays; warnings; errors; and interrupted turns.
+  - The history includes user, steer and task messages, assistant messages, Pirex messages such as child results, tool calls with their available command, exit code and output, file-change paths, displays, warnings, errors and interrupted turns.
   - Output keeps its last 2,000 characters, prefixed `[truncated]`. Attachments are listed by name and stored path, not re-sent.
   - Excluded: reasoning, native tool state, informational notices and earlier handoffs.
 - **Budget.** `PIREX_HANDOFF_TOKENS`, default 16,000, is clamped to 1,024–64,000. The text is at most min(64,000, tokens × 4) bytes, and tokens are estimated as bytes ÷ 4.
@@ -203,8 +203,8 @@ Native sessions are never shared between harnesses, so a provider that takes ove
   - Kept items appear in their original order. Omitted items are named where they were, and the preamble gives the count.
 - **Framing.** A preamble says the history is context, not a new request, and that it does not override instructions. Each item is labelled, for example `[Historical tool; shell; codex; 2026-12-12T14:03:12.000Z]`.
 - **Delivery.** No harness offers a clean native history injection, so delivery is inline for Codex, Claude and ACP. The next prompt is sent as `<handoff>\n\nUser message:\n<text>`, and steers never carry the handoff.
-  - `session.json` records the owed handoff as `pending` and marks it `injected` once the agent accepts that prompt.
-  - A restart in between delivers it with the next prompt, exactly once.
+  - `session.json` records the owed handoff as `pending` and marks it `injected` after the harness acknowledges the prompt.
+  - A restart before sending preserves the pending handoff, and a restart after recording the acknowledgement preserves the injected state. If Pirex dies during delivery before it records the acknowledgement, it retains the handoff for the next prompt. The harness may already have received it.
   - The transcript records the exact text as a `handoff` entry. It appears as one line that expands on click.
 - **Preview.** `/handoff` shows the pending handoff. `/handoff PROVIDER` shows what a switch would send. Previews are not recorded.
 

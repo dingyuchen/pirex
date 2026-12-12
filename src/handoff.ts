@@ -69,7 +69,7 @@ export type HandoffItem = {
 	readonly index: number;
 	readonly role: "user" | "assistant" | "pirex" | "tool" | "error" | "interruption";
 	/** What it is, for its label and for naming it when omitted (`message`, `steer`, `shell`, …). */
-	readonly kind: string;
+	kind: string;
 	readonly at: string;
 	readonly agent?: string | undefined;
 	body: string;
@@ -86,11 +86,13 @@ const attachmentList = (attachments: readonly Attachment[] | undefined): string 
 		.join("\n");
 
 const joined = (...parts: (string | undefined)[]): string => parts.filter((part) => part).join("\n");
+const fileChanges = (paths: readonly string[]): string =>
+	paths.length ? `file changes:\n${paths.join("\n")}` : "file change (no path recorded)";
 
 /** The history items of `entries` from index `since` on, oldest first. */
 export function handoffItems(entries: readonly TranscriptEntry[], since = 0): HandoffItem[] {
 	const items: HandoffItem[] = [];
-	const tools = new Map<string, HandoffItem & { command: string }>();
+	const tools = new Map<string, { item: HandoffItem; paths: readonly string[] | undefined }>();
 	for (let index = Math.max(0, since); index < entries.length; index++) {
 		const entry = entries[index]!;
 		const text = (entry.text ?? "").trim();
@@ -113,19 +115,22 @@ export function handoffItems(entries: readonly TranscriptEntry[], since = 0): Ha
 				break;
 			}
 			case "tool": {
-				const item = { ...base, role: "tool" as const, kind: entry.name ?? "tool", command: text, body: text ? `command: ${text}` : "" };
+				const paths = entry.changedPaths;
+				const item = { ...base, role: "tool" as const, kind: paths ? "edit" : entry.name ?? "tool", body: paths ? fileChanges(paths) : text ? `command: ${text}` : "" };
 				items.push(item);
-				if (entry.id) tools.set(entry.id, item);
+				if (entry.id) tools.set(entry.id, { item, paths });
 				break;
 			}
 			case "tool-done": {
-				const result = `result: ${entry.ok === false ? "failed" : "ok"}${text ? ` (${text})` : ""}`;
-				const output = entry.output?.trim() ? `output:\n${capOutput(entry.output.trimEnd())}` : undefined;
 				const call = entry.id ? tools.get(entry.id) : undefined;
+				const paths = entry.changedPaths ?? call?.paths;
+				const result = `result: ${entry.ok === false ? "failed" : "ok"}${text && !paths ? ` (${text})` : ""}`;
+				const output = !paths && entry.output?.trim() ? `output:\n${capOutput(entry.output.trimEnd())}` : undefined;
 				if (call) {
-					call.body = joined(call.body, result, output);
+					if (paths) call.item.kind = "edit";
+					call.item.body = joined(paths ? fileChanges(paths) : call.item.body, result, output);
 					tools.delete(entry.id!);
-				} else items.push({ ...base, role: "tool", kind: "result", body: joined(result, output) });
+				} else items.push({ ...base, role: "tool", kind: paths ? "edit" : "result", body: joined(paths ? fileChanges(paths) : undefined, result, output) });
 				break;
 			}
 			case "notice":
@@ -151,10 +156,9 @@ export function priorityOrder(items: readonly HandoffItem[]): number[] {
 		items.findIndex((item) => item.role === "user"),
 		last((item) => item.role === "tool"),
 	];
-	const order: number[] = [];
-	for (const i of anchors) if (i >= 0 && !order.includes(i)) order.push(i);
-	for (let i = items.length - 1; i >= 0; i--) if (!order.includes(i)) order.push(i);
-	return order;
+	const order = new Set(anchors.filter(i => i >= 0));
+	for (let i = items.length - 1; i >= 0; i--) order.add(i);
+	return [...order];
 }
 
 export type Handoff = {

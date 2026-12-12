@@ -86,7 +86,7 @@ Use `/model codex` to go straight to a provider or `/model claude:opus` to pick 
 
 - `/handoff` shows what the next message will carry. `/handoff claude` previews what switching to Claude Code would send.
 - `/model claude --fresh` switches without a handoff.
-- A switch never interrupts a turn. If you choose one while the pane is working, it applies when the work ends. Delegated tasks may still be running: their results reach the new provider, after the handoff.
+- A switch never interrupts a turn. If you choose one while the pane is working, it applies when the turn ends. In an idle parent with outstanding delegated tasks, it applies before the next message, which may be a child result.
 
 ## Review work as it happens
 

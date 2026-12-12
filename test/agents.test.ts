@@ -20,8 +20,9 @@ import { importFile } from "../src/attachments.js";
 import { Conversation, readTranscript } from "../src/conversation.js";
 import type { Attachment, SessionRecord } from "../src/domain.js";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { parseRecord, recordKind, Records } from "../src/domain.js";
-import { readRecord, writeJsonAtomic } from "../src/fsutil.js";
+import { parseRecord, recordKind } from "../src/domain.js";
+import { writeJsonAtomic } from "../src/fsutil.js";
+import { currentVersion, readVersioned, VERSIONED } from "../src/migrate.js";
 import { paneModels } from "../src/models.js";
 import { lastUserBlocks, startFakeMessagesServer } from "./fixtures/fake-messages-server.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
@@ -102,7 +103,7 @@ test("ACP: a task runs to its outcome, with tool activity", async () => {
 		assert.equal(outcome.text, "done: create hello.txt");
 		assert.deepEqual(
 			events.map((event) => event.type),
-			["busy", "tool", "tool-output", "tool-done", "message", "idle"],
+			["busy", "prompt-accepted", "tool", "tool-output", "tool-done", "message", "idle"],
 		);
 		assert.equal(fs.readFileSync(path.join(cwd, "pirex-fixture", "create-hello-txt.txt"), "utf8"), "create hello.txt\n");
 	} finally {
@@ -420,7 +421,7 @@ test("Handoff: a pane moves from the fake ACP agent to Codex (offline upstream);
 	try {
 		// The pane starts on the fake ACP agent and does some work there.
 		const acp = await startAgent("fake", options);
-		let record: SessionRecord = { agent: "fake", sessionId: acp.sessionId, model: acp.model ?? null, startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), unused: true };
+		let record: SessionRecord = { version: currentVersion(VERSIONED.session), agent: "fake", sessionId: acp.sessionId, model: acp.model ?? null, startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), unused: true };
 		writeJsonAtomic(sessionFile, record);
 		conversation = new Conversation(acp, transcript);
 		let models = paneModels({ conversation, sessionFile, record, options });
@@ -431,13 +432,13 @@ test("Handoff: a pane moves from the fake ACP agent to Codex (offline upstream);
 		assert.equal(catalog.handoff, "full_thread_summary");
 		assert.equal(await catalog.select(catalog.models.find((m) => m.current) ?? catalog.models[0]!), "applied");
 		assert.equal(conversation.session.agent.split(":")[0], "codex");
-		assert.equal(readRecord(Records.session, sessionFile)?.handoff?.state, "pending");
+		assert.equal(readVersioned(VERSIONED.session, sessionFile)?.handoff?.state, "pending");
 		assert.equal(upstream.requests.length, 0, "switching sends nothing");
 
 		// Pirex stops before the next prompt, and reopens the pane as parent.ts and worker.ts do.
 		await conversation.close();
 		conversation = undefined;
-		const earlier = readRecord(Records.session, sessionFile);
+		const earlier = readVersioned(VERSIONED.session, sessionFile);
 		assert.ok(earlier?.unused && earlier.handoff?.state === "pending");
 		const codex = await startAgent(earlier.agent, options);
 		record = { ...earlier, sessionId: codex.sessionId, model: codex.model ?? null, updatedAt: new Date().toISOString(), unused: true };
@@ -455,7 +456,7 @@ test("Handoff: a pane moves from the fake ACP agent to Codex (offline upstream);
 		assert.match(sent, /HANDOFF-ONE create notes\.txt/);
 		assert.match(sent, /done: HANDOFF-ONE create notes\.txt/);
 		assert.match(sent, /User message:\nHANDOFF-TWO carry on/);
-		assert.equal(readRecord(Records.session, sessionFile)?.handoff?.state, "injected");
+		assert.equal(readVersioned(VERSIONED.session, sessionFile)?.handoff?.state, "injected");
 
 		// The next turn carries no new handoff; the one in Codex's own history is not repeated.
 		outcome = await turn(conversation, "HANDOFF-THREE and finish");
