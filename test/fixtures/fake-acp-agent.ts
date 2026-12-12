@@ -81,7 +81,7 @@ const attachedFiles = (records: readonly BlockRecord[]): string[] => [
 /** A small picture: a horizontal gradient from green to magenta. */
 const replyImage = (): string => encodePng(8, 4, (x) => [Math.round((x / 7) * 255), 200 - x * 20, Math.round((x / 7) * 255), 255]).toString("base64");
 
-async function callDelegate(session: Session, task: string, agentRef: string | undefined, attachments: readonly string[] = []): Promise<string> {
+async function callTool(session: Session, name: string, args: Record<string, unknown>): Promise<string> {
 	const server = session.mcpServers.find((s) => s.name === "pirex");
 	if (!server) return "no pirex MCP server";
 	const env: Record<string, string> = {};
@@ -91,10 +91,7 @@ async function callDelegate(session: Session, task: string, agentRef: string | u
 	const client = new Client({ name: "fake-acp-agent", version: "1.0.0" });
 	await client.connect(transport);
 	try {
-		const result = await client.callTool({
-			name: "delegate",
-			arguments: { task, ...(agentRef ? { agent: agentRef } : {}), ...(attachments.length ? { attachments: [...attachments] } : {}) },
-		});
+		const result = await client.callTool({ name, arguments: args });
 		const content = Array.isArray(result.content) ? result.content : [];
 		return content.map((block: { text?: unknown }) => (typeof block.text === "string" ? block.text : "")).join("");
 	} finally {
@@ -165,6 +162,20 @@ const app = agent({ name: "fake-acp-agent" })
 		const cancel = new AbortController();
 		session.cancel = cancel;
 
+		if (text.startsWith("[display]")) {
+			await client.notify(methods.client.session.update, {
+				sessionId: params.sessionId,
+				update: { sessionUpdate: "tool_call", toolCallId: "show", title: "pirex.display", kind: "other", status: "in_progress" },
+			});
+			const reply = await callTool(session, "display", { path: "plot.png", markdown: "**Build** succeeded" });
+			await client.notify(methods.client.session.update, {
+				sessionId: params.sessionId,
+				update: { sessionUpdate: "tool_call_update", toolCallId: "show", status: "completed", content: [{ type: "content", content: { type: "text", text: reply } }] },
+			});
+			await say("Here is the *result*.");
+			return { stopReason: "end_turn" };
+		}
+
 		const delegations = [...text.matchAll(/^delegate(?:\[agent=([^\]]+)\])?:\s*(.+)$/gm)];
 		if (delegations.length) {
 			for (const [i, match] of delegations.entries()) {
@@ -173,7 +184,7 @@ const app = agent({ name: "fake-acp-agent" })
 					sessionId: params.sessionId,
 					update: { sessionUpdate: "tool_call", toolCallId: id, title: `delegate ${match[2]}`, kind: "other", status: "in_progress" },
 				});
-				const reply = await callDelegate(session, match[2] ?? "", match[1], attachedFiles(records));
+				const reply = await callTool(session, "delegate", { task: match[2], agent: match[1], attachments: attachedFiles(records) });
 				await client.notify(methods.client.session.update, {
 					sessionId: params.sessionId,
 					update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", content: [{ type: "content", content: { type: "text", text: reply } }] },

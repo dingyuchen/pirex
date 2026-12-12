@@ -18,13 +18,14 @@ import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonA
 import { childPaths, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { testHooks } from "./testhooks.js";
+import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
 import { paneModels } from "./models.js";
 import { ChatUI, chatTitle, type Span, span } from "./tui.js";
 
 export const WORKER_INSTRUCTIONS =
 	"You are a coding agent working on a task that Pirex, a coordinating agent, delegated to you. Do the task in the " +
 	"workspace. A person may watch this conversation and send you messages while you work; follow them. Finish with a " +
-	"short report: what you changed, how you checked it, and anything left undone or failed.";
+	"short report: what you changed, how you checked it, and anything left undone or failed. " + DISPLAY_INSTRUCTIONS;
 
 /** What the agent is told when a relaunched worker continues a task an earlier worker was cut off from. */
 export const continuationPrompt = (task: string): string =>
@@ -176,6 +177,7 @@ export async function runWorker({
 	const startOptions = {
 		cwd: child.workspace,
 		instructions: WORKER_INSTRUCTIONS,
+		mcpServers: [paneMcpServer(runDir, childId)],
 		access: run.access,
 		log: (line: string) => log(line, { show: false }),
 	};

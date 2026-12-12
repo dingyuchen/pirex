@@ -191,6 +191,25 @@ async function main(): Promise<void> {
 			});
 		}
 
+		{
+			const ws = workspace();
+			fs.writeFileSync(path.join(ws, "plot.png"), redOverBlue(8, 4));
+			const exit = await run(ws, "delegate: [display]");
+			const runDir = runDirOf(ws);
+			const id = children(runDir)[0]!;
+			const entries = readTranscript(childPaths(runDir, id).transcript);
+			const screen = await rex.capture(session, blockOf(runDir, id)!);
+			check("display in a delegated pane renders Markdown and an expanded image and delivers it to the parent", () => {
+				assert.equal(exit.code, 0, exit.stderr);
+				assert.equal(entries.find(e => e.kind === "media")?.text, "**Build** succeeded");
+				assert.ok(!entries.some(e => e.kind === "tool" || e.kind === "tool-done"));
+				assert.match(screen, /Build succeeded[\s\S]*▣ #1 plot.png[\s\S]*Here is the result/);
+				assert.doesNotMatch(screen, /pirex.display|Displayed in|\*Build|\*result/);
+				assert.equal(childResult(runDir, id)?.attachments?.[0]?.name, "plot.png");
+				assert.match(exit.stdout, /got: image image\/png/);
+			});
+		}
+
 		console.log("2. a line typed into a working child's pane steers it, and the parent gets the steered outcome");
 		{
 			const ws = workspace();

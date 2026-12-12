@@ -8,8 +8,9 @@
 // Attachments live in `attachments/` beside the transcript: what is sent with a message is imported there first (so
 // the transcript refers to Pirex's own copy), and images an agent sends back are stored there as they arrive.
 import fs from "node:fs";
-import path from "node:path";
-import { displaySafe, importBytes, importFile, LIMITS } from "./attachments.js";
+import { drainDisplays, isDisplay } from "./display.js";
+export { attachmentsDir } from "./attachments.js";
+import { attachmentsDir, displaySafe, importBytes, importFile, LIMITS } from "./attachments.js";
 import type { AgentSession, ApprovalRequest, IncomingMedia, TurnOutcome } from "./agents/types.js";
 import { type Attachment, Records, type TranscriptEntry, type TranscriptKind } from "./domain.js";
 import { appendJsonl, errorMessage } from "./fsutil.js";
@@ -50,9 +51,6 @@ export function endsBusy(entries: readonly TranscriptEntry[]): boolean {
 	return false;
 }
 
-/** Where a conversation whose transcript is `transcript` keeps its attachments. */
-export const attachmentsDir = (transcript: string): string => path.join(path.dirname(transcript), "attachments");
-
 /** The attachments of the media an agent sent back since entry `from` of `entries` (images first, at most `max`). */
 export function mediaSince(entries: readonly TranscriptEntry[], from: number, max: number = LIMITS.maxResultImages): Attachment[] {
 	const found = entries.slice(Math.max(0, from)).flatMap((entry) => (entry.kind === "media" ? (entry.attachments ?? []) : []));
@@ -76,6 +74,7 @@ export class Conversation {
 		this.transcript = transcript;
 		this.attachments = attachmentsDir(transcript);
 		this.#off = this.#listen(session);
+		this.#displays();
 	}
 
 	/** Keep the UI, idle waiters and child supervisor subscribed across provider changes. */
@@ -87,8 +86,21 @@ export class Conversation {
 		void old.close().catch(() => {});
 	}
 
+	#displays(): void {
+		try {
+			drainDisplays(this.transcript, ({ text, attachments }) => {
+				this.record({ kind: "media", ...(text ? { text } : {}), ...(attachments ? { attachments } : {}) });
+			});
+		} catch (error) {
+			this.record({ kind: "notice", level: "warn", text: displaySafe(errorMessage(error), 200) });
+		}
+	}
+
 	#listen(session: AgentSession): () => void {
+		const displays = new Map<string, string>();
 		return session.on((event) => {
+			// Drain before completion so a worker includes displayed images in its result.
+			if (event.type === "tool-done" || event.type === "message" || event.type === "idle") this.#displays();
 			switch (event.type) {
 				case "busy":
 					this.record({ kind: "busy" });
@@ -100,24 +112,41 @@ export class Conversation {
 					this.record({ kind: "reasoning", text: event.text });
 					break;
 				case "tool":
+					if (isDisplay(event.name)) {
+						displays.set(event.id, "");
+						break;
+					}
+					displays.delete(event.id);
 					this.record({ kind: "tool", id: event.id, name: event.name, text: event.detail });
 					break;
 				case "tool-done":
+					if (displays.has(event.id)) {
+						const detail = event.detail || displays.get(event.id) || "Display failed";
+						displays.delete(event.id);
+						if (!event.ok) this.record({ kind: "notice", level: "warn", text: displaySafe(detail, 300) });
+						break;
+					}
 					this.record({ kind: "tool-done", id: event.id, ok: event.ok, ...(event.detail ? { text: event.detail } : {}) });
 					break;
 				case "notice":
 					this.record({ kind: "notice", level: event.level, text: event.text });
 					break;
 				case "tool-output":
+					if (displays.has(event.id)) {
+						displays.set(event.id, event.text.slice(0, 300));
+						break;
+					}
 					this.#emit({ type: "tool-output", id: event.id, text: event.text });
 					break;
 				case "approval":
 					this.#emit({ type: "approval", request: event.request });
 					break;
 				case "media":
+					if (event.toolId !== undefined && displays.has(event.toolId)) break;
 					this.#media(event.media, event.toolId);
 					break;
 				case "idle": {
+					displays.clear();
 					const { outcome } = event;
 					this.lastOutcome = outcome;
 					this.record({ kind: "idle", status: outcome.status, ...(outcome.error ? { text: outcome.error } : {}) });

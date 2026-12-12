@@ -25,7 +25,7 @@ Usage:
   pirex agents add NAME [--env K=V] -- COMMAND [ARGS...]   register an ACP agent (e.g. gemini -- gemini --experimental-acp)
   pirex agents remove NAME             unregister an ACP agent
   pirex worker --run-dir DIR --child ID [--launch N]   (internal) one child's worker; its Rex pane runs it
-  pirex mcp --run-dir DIR              (internal) the MCP server that gives a run's parent its delegate tool
+  pirex mcp --run-dir DIR [--child ID] (internal) the pane’s MCP tools
 
 <run> is a run directory or a run ID under <state-dir>/runs.
 
@@ -244,10 +244,10 @@ async function main(argv: string[]): Promise<number> {
 			return runWorker({ runDir, childId, launch });
 		}
 		case "mcp": {
-			const { values } = parseArgs({ args: rest, options: { "run-dir": { type: "string" } } });
+			const { values } = parseArgs({ args: rest, options: { "run-dir": { type: "string" }, child: { type: "string" } } });
 			if (!values["run-dir"]) return usage("mcp needs --run-dir");
 			const { serveMcp } = await import("./mcp.js");
-			return serveMcp(values["run-dir"]);
+			return serveMcp(values["run-dir"], values.child);
 		}
 		default:
 			return usage(`unknown command "${command}"`);

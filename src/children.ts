@@ -2,26 +2,12 @@
 // (mcp.ts) creates a child; the parent's supervisor (parent.ts) notices it, launches its worker, and delivers its
 // result. Nothing here needs the parent process, so the tool can run in the MCP server the agent starts.
 import fs from "node:fs";
-import path from "node:path";
-import { importFile, LIMITS, resolveAttachmentPath } from "./attachments.js";
+import { checkToolPath, importFile, LIMITS } from "./attachments.js";
 import { resolveAgentRef } from "./agents/registry.js";
 import { attachmentsDir } from "./conversation.js";
 import { type Attachment, type CancelRequest, type ChildManifest, type ChildResult, Records, type RunManifest } from "./domain.js";
 import { appendEvent, createJsonExclusive, readRecord, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, newChildId, runPaths } from "./layout.js";
-
-/** Whether `file` (after symlinks) is `dir` or inside it. */
-function within(file: string, dir: string): boolean {
-	const real = (p: string): string => {
-		try {
-			return fs.realpathSync(p);
-		} catch {
-			return path.resolve(p);
-		}
-	};
-	const relative = path.relative(real(dir), real(file));
-	return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
-}
 
 /**
  * Record a new child of `run` for `task`, on `agent` (default: the run's child agent, else the parent's), with
@@ -36,14 +22,7 @@ export function createChild(
 ): ChildManifest {
 	const ref = resolveAgentRef(agent?.trim() || run.childAgent || run.agent);
 	if (attachments.length > LIMITS.maxPerMessage) throw new Error(`at most ${LIMITS.maxPerMessage} attachments per task`);
-	if (run.access === "supervised") {
-		for (const spec of attachments) {
-			const file = resolveAttachmentPath(spec, run.workspace);
-			if (!within(file, run.workspace) && !within(file, runDir)) {
-				throw new Error(`${path.basename(file)} is outside the workspace; under supervised access only workspace files and the user's attachments can be passed on`);
-			}
-		}
-	}
+	for (const spec of attachments) checkToolPath(spec, runDir, run);
 	for (;;) {
 		const childId = newChildId();
 		const paths = childPaths(runDir, childId);

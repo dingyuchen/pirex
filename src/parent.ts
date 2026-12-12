@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { defaultAgentRef, listAgents, resolveAgentRef, startAgent } from "./agents/registry.js";
-import type { Access, AgentSession, McpServerSpec, TurnOutcome } from "./agents/types.js";
+import type { Access, AgentSession, TurnOutcome } from "./agents/types.js";
 import { importFile } from "./attachments.js";
 import { listChildren } from "./children.js";
 import { attachmentsDir, Conversation, endsBusy, readTranscript } from "./conversation.js";
@@ -18,8 +18,7 @@ import { type Attachment, type Delivery, type ParentResult, Records, type RunMan
 import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, defaultStateDir, newRunId, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock } from "./lock.js";
-import { MCP_SERVER_NAME } from "./mcp.js";
-import { NODE_FLAGS, PIREX_BIN } from "./pane.js";
+import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
 import * as rex from "./rex.js";
 import { type SupervisorOptions, superviseChild } from "./supervise.js";
 export { parseDelivery } from "./tui-layout.js";
@@ -42,17 +41,9 @@ export function parentInstructions(run: RunManifest): string {
 		"child an attached file, pass those paths in `delegate`'s `attachments`. When results arrive (with any images a " +
 		"child sent back attached), check them, delegate follow-ups if needed, and finally summarize for the " +
 		`user, including failures. Omit agent for the default child agent, or choose a specific agent per ` +
-		`task (NAME or NAME:MODEL; available: ${agents}). Tools \`children\` and \`cancel_child\` list and stop children.`
+		`task (NAME or NAME:MODEL; available: ${agents}). Tools \`children\` and \`cancel_child\` list and stop children. ` + DISPLAY_INSTRUCTIONS
 	);
 }
-
-/** The run's MCP server for its parent agent: `pirex mcp --run-dir DIR`, run by the same Node and Pirex. */
-export const parentMcpServer = (runDir: string): McpServerSpec => ({
-	name: MCP_SERVER_NAME,
-	command: process.execPath,
-	args: [...NODE_FLAGS, PIREX_BIN, "mcp", "--run-dir", runDir],
-	env: {},
-});
 
 /** What a run is created with (`pirex run`, plain `pirex`). Unset values take their defaults. */
 export type CreateRunOptions = {
@@ -235,7 +226,7 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		cwd: run.workspace,
 		instructions: parentInstructions(run),
 		access: run.access,
-		mcpServers: [parentMcpServer(runDir)],
+		mcpServers: [paneMcpServer(runDir)],
 		log: (line: string) => fs.appendFileSync(path.join(runDir, "parent.log"), `[${new Date().toISOString()}] ${line}\n`),
 	};
 	let session: AgentSession;

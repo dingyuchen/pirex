@@ -518,3 +518,21 @@ test("Rex uses Kitty for the tray and the transcript, keeping the remove button 
 		process.env = old;
 	}
 });
+
+test("tool images stay in their group while displays and Markdown replies split groups", async () => {
+	const { conversation, type, text, frame } = await open(fs.mkdtempSync(path.join(tmp, "tools-images-")), { width: 50 });
+	const image = conversation.attachBytes(redOverBlue(8, 4), "plot.png", "tool");
+	conversation.record({ kind: "tool", id: "a", name: "Read" });
+	conversation.record({ kind: "media", id: "a", attachments: [image] });
+	conversation.record({ kind: "tool-done", id: "a", ok: true });
+	conversation.record({ kind: "tool", id: "b", name: "Build" });
+	conversation.record({ kind: "media", text: "**Preview**" });
+	conversation.record({ kind: "tool", id: "c", name: "Test" });
+	conversation.record({ kind: "message", text: "## Report\n\n- *Passed* with `npm test`" });
+	await frame(() => text().includes("• Passed with npm test"), "formatted reply");
+	assert.match(text(), /2 tool calls · 1 running[\s\S]*Preview[\s\S]*▸ ⚙ Test/);
+	assert.doesNotMatch(text(), /plot.png|Read|Build|\*\*|## Report/);
+	await type("/unfold 1");
+	await frame(f => !!picture(f) && text().includes("plot.png"), "unfold reveals the containing group and call");
+	assert.match(text(), /▾ ✓ Read/);
+});

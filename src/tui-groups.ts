@@ -223,6 +223,7 @@ export class TranscriptView {
 						group.text([span(entry.ok === false ? "✗ " : "✓ ", entry.ok === false ? "red" : "green"), span(clip(text, 300), "dim")]);
 						break;
 					case "media":
+						if (text) group.text(markdown(text));
 						if (entry.id !== undefined) indent = 2;
 						break;
 					default:

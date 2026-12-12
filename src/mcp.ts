@@ -1,4 +1,4 @@
-// `pirex mcp --run-dir DIR`: the MCP server (stdio) that gives a run's parent agent its Pirex tools. Every runtime
+// `pirex mcp --run-dir DIR`: the MCP server (stdio) that gives each pane its Pirex tools. Every runtime
 // starts it the same way, as one of the agent's MCP servers: Codex from thread/start's config, Claude Code from the
 // SDK's `mcpServers`, an ACP agent from session/new's `mcpServers`.
 //
@@ -8,17 +8,46 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { McpServerSpec } from "./agents/types.js";
+import { postDisplay } from "./display.js";
+import { NODE_FLAGS, PIREX_BIN } from "./pane.js";
 import { listAgents } from "./agents/registry.js";
 import { cancelChildren, createChild, describeChild, listChildren } from "./children.js";
 import { Records } from "./domain.js";
 import { appendEvent, errorMessage, requireRecord } from "./fsutil.js";
-import { runPaths } from "./layout.js";
+import { childPaths, runPaths } from "./layout.js";
 
 export const MCP_SERVER_NAME = "pirex";
 
+export const DISPLAY_INSTRUCTIONS =
+	"Use the pirex display tool to show a local screenshot, diagram or other image inline in this conversation. " +
+	"Pass path and an optional Markdown caption, or markdown alone for a formatted update. Reply normally for your final answer.";
+
+export const paneMcpServer = (runDir: string, childId?: string): McpServerSpec => ({
+	name: MCP_SERVER_NAME,
+	command: process.execPath,
+	args: [...NODE_FLAGS, PIREX_BIN, "mcp", "--run-dir", runDir, ...(childId === undefined ? [] : ["--child", childId])],
+	env: {},
+});
+
+const displayTool = {
+	name: "display",
+	description: "Show an image, Markdown, or both directly in the current chat. Supply at least one field.",
+	inputSchema: {
+		type: "object",
+		properties: {
+			path: { type: "string", description: "Local PNG, JPEG, GIF or WebP path, absolute or relative to the workspace" },
+			markdown: { type: "string", description: "Markdown to display above the image or on its own" },
+		},
+		additionalProperties: false,
+	},
+};
+
 const text = (value: string, isError = false) => ({ content: [{ type: "text" as const, text: value }], isError });
 
-export async function serveMcp(runDir: string): Promise<number> {
+export async function serveMcp(runDir: string, childId?: string): Promise<number> {
+	if (childId !== undefined && !/^c-[0-9a-f]{10}$/.test(childId)) throw new Error("invalid child ID");
+	const transcript = childId ? childPaths(runDir, childId).transcript : runPaths(runDir).transcript;
 	const manifest = runPaths(runDir).manifest;
 	const agents = listAgents()
 		.filter((agent) => agent.available)
@@ -26,7 +55,8 @@ export async function serveMcp(runDir: string): Promise<number> {
 	const server = new Server({ name: "pirex", version: "0.2.0" }, { capabilities: { tools: {} } });
 
 	server.setRequestHandler(ListToolsRequestSchema, async () => ({
-		tools: [
+		tools: childId ? [displayTool] : [
+			displayTool,
 			{
 				name: "delegate",
 				description:
@@ -73,6 +103,15 @@ export async function serveMcp(runDir: string): Promise<number> {
 
 	server.setRequestHandler(CallToolRequestSchema, async (request) => {
 		const args = request.params.arguments ?? {};
+		if (request.params.name === "display") {
+			try {
+				postDisplay(transcript, runDir, requireRecord(Records.run, manifest), args);
+				return text("Displayed in the conversation.");
+			} catch (error) {
+				return text("Display failed: " + errorMessage(error), true);
+			}
+		}
+		if (childId) return text("Only display is available in a child pane.", true);
 		switch (request.params.name) {
 			case "delegate": {
 				// Agents used to Agent-style tools sometimes say `prompt`; take it as the task.

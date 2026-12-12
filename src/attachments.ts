@@ -18,7 +18,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Attachment } from "./domain.js";
+import type { Attachment, RunManifest } from "./domain.js";
+
+export const attachmentsDir = (transcript: string): string => path.join(path.dirname(transcript), "attachments");
 
 export const LIMITS = {
 	/** Largest file attached (20 MiB). */
@@ -179,6 +181,28 @@ export function resolveAttachmentPath(spec: string, cwd: string): string {
 	return resolved;
 }
 
+/** Whether `file` (after symlinks) is `dir` or inside it. */
+function within(file: string, dir: string): boolean {
+	const real = (p: string): string => {
+		try {
+			return fs.realpathSync(p);
+		} catch {
+			return path.resolve(p);
+		}
+	};
+	const relative = path.relative(real(dir), real(file));
+	return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+/** Both display and delegate run without a permission prompt. */
+export function checkToolPath(spec: string, runDir: string, run: RunManifest): void {
+	if (run.access !== "supervised") return;
+	const file = resolveAttachmentPath(spec, run.workspace);
+	if (!within(file, run.workspace) && !within(file, runDir)) {
+		throw new Error(`${path.basename(file)} is outside the workspace; under supervised access only workspace files and the user's attachments can be passed on`);
+	}
+}
+
 /** Read a regular file of at most LIMITS.maxBytes, checked on the open descriptor (no swap between check and read). */
 function readBounded(file: string): Buffer {
 	let fd: number;
@@ -208,7 +232,7 @@ function readBounded(file: string): Buffer {
 }
 
 /** Store `bytes` in `storeDir` (by content hash) and describe them. */
-export function importBytes(bytes: Uint8Array, storeDir: string, { name, source }: { name: string; source?: string | undefined }): Attachment {
+export function importBytes(bytes: Uint8Array, storeDir: string, { name, source, imageOnly }: { name: string; source?: string | undefined; imageOnly?: boolean | undefined }): Attachment {
 	if (bytes.length > LIMITS.maxBytes) {
 		throw new AttachmentError(`${displaySafe(name)} is ${formatBytes(bytes.length)}; Pirex attaches files up to ${formatBytes(LIMITS.maxBytes)}`);
 	}
@@ -222,6 +246,7 @@ export function importBytes(bytes: Uint8Array, storeDir: string, { name, source 
 	if (isImageMime(mime) && !path.extname(stored)) stored += IMAGE_EXTENSIONS[mime];
 	const size = isImageMime(mime) ? imageSize(bytes, mime) : undefined;
 	const image = size !== undefined && size.width * size.height <= LIMITS.maxImagePixels;
+	if (imageOnly && !image) throw new AttachmentError("expected a PNG, JPEG, GIF or WebP within the image limits");
 	const file = path.join(storeDir, `${sha256.slice(0, 16)}-${stored}`);
 	if (!fs.existsSync(file)) {
 		fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
@@ -242,9 +267,9 @@ export function importBytes(bytes: Uint8Array, storeDir: string, { name, source 
 }
 
 /** Copy the file `spec` names (see resolveAttachmentPath) into `storeDir` and describe it. */
-export function importFile(spec: string, storeDir: string, { cwd = process.cwd(), source }: { cwd?: string; source?: string } = {}): Attachment {
+export function importFile(spec: string, storeDir: string, { cwd = process.cwd(), source, imageOnly }: { cwd?: string; source?: string; imageOnly?: boolean } = {}): Attachment {
 	const file = resolveAttachmentPath(spec, cwd);
-	return importBytes(readBounded(file), storeDir, { name: path.basename(file), source: source ?? file });
+	return importBytes(readBounded(file), storeDir, { name: path.basename(file), source: source ?? file, imageOnly });
 }
 
 /** Bytes from base64 an agent sent, or undefined when they would exceed LIMITS.maxBytes (they are then not decoded). */
