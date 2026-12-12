@@ -23,7 +23,7 @@ import { NODE_FLAGS, PIREX_BIN } from "./pane.js";
 import * as rex from "./rex.js";
 import { type SupervisorOptions, superviseChild } from "./supervise.js";
 export { parseDelivery } from "./tui-layout.js";
-import { ChatUI, span } from "./tui.js";
+import { ChatUI, chatTitle, span } from "./tui.js";
 
 export function parentInstructions(run: RunManifest): string {
 	const agents = listAgents()
@@ -411,7 +411,24 @@ export async function interactiveParent(
 			conversation.send(text, "task", attachments);
 		};
 		ui = await ChatUI.open({
-			header: [
+			header: {
+				left: chatTitle(run.agent, conversation.session.model, run.workspace),
+				right: () => {
+					let working = 0, done = 0, failed = 0;
+					for (const state of listChildren(runDir)) {
+						const status = state.result?.status ?? (state.delivered ? "worker_missing" : undefined);
+						if (!status) working++;
+						else if (status === "done") done++;
+						else failed++;
+					}
+					return [
+						...(working ? [span(`◐ ${working} working`, "yellow")] : []),
+						...(done ? [span(`${working ? " " : ""}✓ ${done} done`, "green")] : []),
+						...(failed ? [span(`${working || done ? " " : ""}✗ ${failed} failed`, "red")] : []),
+					];
+				},
+			},
+			details: () => [
 				[span("Pirex", "cyan", { bold: true }), span(`  run ${run.runId}`, "faint")],
 				[
 					span("agent     ", "dim"),

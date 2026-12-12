@@ -1,0 +1,290 @@
+/**
+ * The transcript as message groups with edge bars: your groups on the right (magenta `▕` bar on the right edge),
+ * everyone else on the left (coloured `▏` bar on the left edge), system lines full width. Right alignment uses
+ * OpenTUI's `textAlign: "right"` on text and `alignItems: "flex-end"` on the group.
+ */
+import { BoxRenderable, type BorderCharacters, type RenderContext, type Renderable, type ScrollBoxRenderable, TextRenderable } from "@opentui/core";
+import type { Attachment, TranscriptEntry } from "./domain.js";
+import type { Thumbnails } from "./images.js";
+import { ToolCall } from "./tui-tools.js";
+import { TranscriptAttachment } from "./tui-attachments.js";
+import { agentLabel, attachmentKey, clock, foldedByDefault, gutter, originOf, parseDelivery, speakerOf } from "./tui-layout.js";
+import { COLORS, span, type Span, styled } from "./tui-style.js";
+
+type Color = keyof typeof COLORS;
+
+const bar = (glyph: string): BorderCharacters => ({
+	topLeft: glyph,
+	topRight: glyph,
+	bottomLeft: glyph,
+	bottomRight: glyph,
+	horizontal: glyph,
+	vertical: glyph,
+	topT: glyph,
+	bottomT: glyph,
+	leftT: glyph,
+	rightT: glyph,
+	cross: glyph,
+});
+const LEFT_BAR = bar("▏");
+const RIGHT_BAR = bar("▕");
+
+const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+/** One run of consecutive entries from the same speaker: a bar box with a header line. */
+export class MessageGroup extends BoxRenderable {
+	readonly rightAligned: boolean;
+	readonly key: string;
+	readonly #ctx: RenderContext;
+
+	constructor(ctx: RenderContext, opts: { key: string; right: boolean; color: Color; header: readonly Span[]; gutter: number; first: boolean }) {
+		super(ctx, {
+			flexDirection: "column",
+			flexShrink: 0,
+			border: [opts.right ? "right" : "left"],
+			customBorderChars: opts.right ? RIGHT_BAR : LEFT_BAR,
+			borderColor: COLORS[opts.color],
+			...(opts.right ? { paddingRight: 1, marginLeft: opts.gutter, alignItems: "flex-end" as const } : { paddingLeft: 1, marginRight: opts.gutter }),
+			marginTop: opts.first ? 0 : 1,
+		});
+		this.#ctx = ctx;
+		this.rightAligned = opts.right;
+		this.key = opts.key;
+		this.text(opts.header);
+	}
+
+	/** Add a line of spans, word-wrapped, right-aligned on your side. */
+	text(spans: readonly Span[]): TextRenderable {
+		const line = new TextRenderable(this.#ctx, {
+			content: styled(spans),
+			wrapMode: "word",
+			flexShrink: 0,
+			...(this.rightAligned ? { textAlign: "right" as const } : {}),
+		});
+		this.add(line);
+		return line;
+	}
+
+	setGutter(n: number): void {
+		if (this.rightAligned) this.marginLeft = n;
+		else this.marginRight = n;
+	}
+}
+
+export type TranscriptOptions = {
+	agent: string;
+	child: boolean;
+	width: number;
+	thumbnails: Thumbnails;
+	attach: (attachment: Attachment) => void;
+};
+
+/** Owns the log's groups, the current group, attachment numbers, the views and which group holds each tool. */
+export class TranscriptView {
+	readonly views: TranscriptAttachment[] = [];
+	readonly numbers = new Map<string, number>();
+	readonly #ctx: RenderContext;
+	readonly #log: ScrollBoxRenderable;
+	readonly #opts: TranscriptOptions;
+	readonly #groups: MessageGroup[] = [];
+	readonly #running = new Map<string, ToolCall>();
+	#current: MessageGroup | undefined;
+	#width: number;
+	#selected = -1;
+	#empty = true;
+
+	constructor(ctx: RenderContext, log: ScrollBoxRenderable, opts: TranscriptOptions) {
+		this.#ctx = ctx;
+		this.#log = log;
+		this.#opts = opts;
+		this.#width = opts.width;
+	}
+
+	get #inner(): number {
+		return Math.max(1, this.#width - gutter(this.#width) - 2);
+	}
+
+	#add(renderable: Renderable): void {
+		this.#log.content.add(renderable);
+		this.#empty = false;
+	}
+
+	#group(key: string, right: boolean, color: Color, header: readonly Span[]): MessageGroup {
+		if (this.#current?.key === key) return this.#current;
+		const group = new MessageGroup(this.#ctx, { key, right, color, header, gutter: gutter(this.#width), first: this.#empty });
+		this.#add(group);
+		this.#groups.push(group);
+		this.#current = group;
+		return group;
+	}
+
+	#agentGroup(at: string, agent = this.#opts.agent): MessageGroup {
+		const label = agentLabel(agent);
+		return this.#group("agent:" + agent, false, "cyan", [span(label, "cyan", { bold: true }), span(` ${clock(at)}`, "dim")]);
+	}
+
+	/** Show one transcript entry: its text in the right group, then its attachments. */
+	entry(entry: TranscriptEntry): void {
+		if (entry.kind === "idle") {
+			for (const call of this.#running.values()) call.finish(false, "No result before the turn ended");
+			this.#running.clear();
+		}
+		const speaker = speakerOf(entry, { child: this.#opts.child });
+		if (speaker === "hidden") return;
+		const text = entry.text ?? "";
+		if (speaker === "system") {
+			if (entry.kind === "notice") this.system([span(`! ${text}`, entry.level === "error" ? "red" : entry.level === "warn" ? "yellow" : "dim")]);
+			else if (entry.kind === "idle") this.system([span(`✗ work ${entry.status ?? "failed"}${text ? `: ${clip(text, 300)}` : ""}`, "red")]);
+			else if (text) this.system([span(text, "dim")]);
+			return;
+		}
+		if (entry.kind === "tool-done" && entry.id) {
+			const call = this.#running.get(entry.id);
+			if (call) {
+				call.finish(entry.ok !== false, clip(text, 300));
+				this.#running.delete(entry.id);
+				if (!entry.attachments?.length) return;
+			}
+		}
+		const time = clock(entry.at);
+		let group: MessageGroup;
+		let indent = 0;
+		switch (speaker) {
+			case "you": {
+				const steer = entry.kind === "steer";
+				group = this.#group("you", true, "magenta", [
+					span(`${time} `, "dim"),
+					span("you", "magenta", { bold: true }),
+					...(steer ? [span(" · steer", "yellow")] : []),
+				]);
+				if (text) group.text([span(text)]);
+				break;
+			}
+			case "parent":
+				group = this.#group("parent", false, "blue", [span("parent", "blue", { bold: true }), span(` ${time}`, "dim")]);
+				if (text) group.text([span(text)]);
+				break;
+			case "pirex":
+				group = this.#group("pirex", false, "blue", [span("pirex", "blue", { bold: true }), span(` ${time}`, "dim")]);
+				if (text) group.text([span(text)]);
+				break;
+			case "child": {
+				const parsed = parseDelivery(entry.text ?? "");
+				const from = entry.from ?? parsed?.childId ?? "child";
+				const agent = entry.agent ?? parsed?.agent ?? "";
+				group = this.#group(`child:${from}`, false, "green", [
+					span(from, "green", { bold: true }),
+					span(agent ? ` ${agent}` : "", "green"),
+					span(` · ${time}`, "dim"),
+				]);
+				if (parsed) {
+					group.text([span(`${parsed.status} · task: ${parsed.summary}`, "dim")]);
+					if (parsed.warning) group.text([span(parsed.warning, "yellow")]);
+					const answer = parsed.answer;
+					group.text(answer ? [span(answer)] : [span("(no final message)", "faint")]);
+				} else if (text) group.text([span(text)]);
+				break;
+			}
+			default: {
+				group = this.#agentGroup(entry.at, entry.agent);
+				switch (entry.kind) {
+					case "message":
+						if (text) group.text([span(text)]);
+						break;
+					case "reasoning":
+						group.text([span(`∴ ${clip(text, 300)}`, "faint", { italic: true })]);
+						break;
+					case "tool": {
+						const call = new ToolCall(this.#ctx, entry.name ?? "tool", clip(text, 400), false);
+						group.add(call);
+						if (entry.id) this.#running.set(entry.id, call);
+						break;
+					}
+					case "tool-done":
+						// A result can be the first entry after a restart.
+						group.text([span(entry.ok === false ? "✗ " : "✓ ", entry.ok === false ? "red" : "green"), span(clip(text, 300), "dim")]);
+						break;
+					case "media":
+						if (entry.id !== undefined) indent = 2;
+						break;
+					default:
+						if (text) group.text([span(text)]);
+				}
+			}
+		}
+		for (const attachment of entry.attachments ?? []) this.#attachment(group, attachment, entry, indent);
+	}
+
+	#attachment(group: MessageGroup, attachment: Attachment, entry: TranscriptEntry, indent: number): void {
+		const key = attachmentKey(attachment);
+		let number = this.numbers.get(key);
+		if (number === undefined) {
+			number = this.numbers.size + 1;
+			this.numbers.set(key, number);
+		}
+		const view = new TranscriptAttachment(this.#ctx, {
+			attachment,
+			number,
+			origin: originOf(attachment, entry),
+			right: group.rightAligned,
+			indent,
+			folded: foldedByDefault(entry),
+			width: this.#inner,
+			thumbnails: this.#opts.thumbnails,
+			attach: () => this.#opts.attach(attachment),
+		});
+		group.add(view);
+		this.views.push(view);
+	}
+
+	setAgent(agent: string): void {
+		this.#opts.agent = agent;
+	}
+
+	/** A full-width line with no bar; it ends the current group. */
+	system(spans: readonly Span[]): void {
+		this.#add(new TextRenderable(this.#ctx, { content: styled(spans), wrapMode: "word", flexShrink: 0 }));
+		this.#current = undefined;
+	}
+
+	/** An approval question, in the agent's group. */
+	approval(spans: readonly Span[]): void {
+		this.#agentGroup(new Date().toISOString()).text(spans);
+	}
+
+	/** One line of a tool's live output (already clipped and counted), in the group holding the tool's line. */
+	toolOutput(id: string, line: string): void {
+		const call = this.#running.get(id);
+		if (call) call.output(line);
+		else this.#agentGroup(new Date().toISOString()).text([span(`│ ${line}`, "faint")]);
+	}
+
+	/** Apply a new transcript inner width: gutters on every group, pictures refit. */
+	relayout(width: number): void {
+		this.#width = width;
+		const g = gutter(width);
+		for (const group of this.#groups) group.setGutter(g);
+		for (const view of this.views) view.refit(this.#inner);
+	}
+
+	/** Fold or expand attachment number n (undefined: all). False when no view has that number. */
+	fold(n: number | undefined, folded: boolean): boolean {
+		let found = false;
+		for (const view of this.views) {
+			if (n !== undefined && view.number !== n) continue;
+			view.setFolded(folded);
+			found = true;
+		}
+		return found;
+	}
+
+	/** Highlight the view at index (-1 clears) and scroll it into view. */
+	select(index: number): void {
+		this.views[this.#selected]?.setSelected(false);
+		this.#selected = index >= 0 && index < this.views.length ? index : -1;
+		const view = this.views[this.#selected];
+		if (!view) return;
+		view.setSelected(true);
+		this.#log.scrollChildIntoView(view);
+	}
+}

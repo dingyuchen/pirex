@@ -1,5 +1,5 @@
 // Image previews in the terminal, through OpenTUI: decoding (OpenTUI's native PNG, JPEG, GIF and WebP decoder),
-// bounded thumbnails, the renderable that shows one attachment, and reading a screenshot from the clipboard.
+// bounded thumbnails, and reading a screenshot from the clipboard.
 //
 // Use Kitty graphics in Rex, including during the first frame before terminal discovery completes.
 // Elsewhere OpenTUI detects Kitty or sixel and falls back to truecolor half-blocks.
@@ -12,17 +12,12 @@
 // at most thumbnailMax() pixels on its longer side and the full image released, and at most CACHE_MAX thumbnails are
 // kept (shared by every view of the same content).
 import {
-	BoxRenderable,
-	type BoxOptions,
 	createHostClipboard,
-	ImageRenderable,
 	type ImageRenderProtocol,
+	type RenderContext,
 	resolveImageRenderProtocol,
 	imageInfo,
 	NativeImage,
-	type RenderContext,
-	type StyledText,
-	TextRenderable,
 } from "@opentui/core";
 import fs from "node:fs";
 import { displaySafe, IMAGE_MIMES, LIMITS, readAttachment } from "./attachments.js";
@@ -78,7 +73,7 @@ export function fitCells(width: number, height: number, maxCols: number, maxRows
 }
 
 /**
- * The longer side of a kept thumbnail, in pixels: enough for the largest picture Pirex draws (64×16 cells are 64×32
+ * The longer side of a kept thumbnail, in pixels: enough for the largest picture Pirex draws (40×8 cells are 40×16
  * half-block pixels; kitty and sixel draw real pixels, so they keep more).
  */
 export const thumbnailMax = (): number => (imageProtocol() === "blocks" ? 128 : 512);
@@ -141,61 +136,6 @@ export class Thumbnails {
 	dispose(): void {
 		for (const image of this.#cache.values()) if (image instanceof NativeImage) image.dispose();
 		this.#cache.clear();
-	}
-}
-
-export type AttachmentViewOptions = Omit<BoxOptions, "flexDirection"> & {
-	attachment: Attachment;
-	thumbnails: Thumbnails;
-	/** The most cells the picture may take. */
-	maxCols: number;
-	maxRows: number;
-	/** Lines under the picture (or instead of it, for a file). */
-	caption: StyledText | string;
-	/** Shown instead of the picture when it cannot be decoded. */
-	unavailable?: (reason: string) => StyledText | string;
-};
-
-/** One attachment: its picture, when it is an image that decodes, and its caption. */
-export class AttachmentView extends BoxRenderable {
-	readonly attachment: Attachment;
-	#image: ImageRenderable | undefined;
-	#source: { width: number; height: number } | undefined;
-	#maxRows: number;
-	#ctx: RenderContext;
-
-	constructor(ctx: RenderContext, options: AttachmentViewOptions) {
-		const { attachment, thumbnails, maxCols, maxRows, caption, unavailable, ...box } = options;
-		super(ctx, { ...box, flexDirection: "column", flexShrink: 0 });
-		this.#ctx = ctx;
-		this.attachment = attachment;
-		this.#maxRows = maxRows;
-		if (attachment.kind === "image") {
-			const thumbnail = thumbnails.get(attachment);
-			if (thumbnail instanceof NativeImage) {
-				// The picture keeps the source's shape; the thumbnail may be smaller, never differently shaped.
-				this.#source = { width: attachment.width ?? thumbnail.width, height: attachment.height ?? thumbnail.height };
-				const { cols, rows } = fitCells(this.#source.width, this.#source.height, maxCols, maxRows, cellAspect(ctx));
-				this.#image = new ImageRenderable(ctx, { source: thumbnail, width: cols, height: rows, protocol: imageProtocol(), fit: "fit", flexShrink: 0 });
-				this.add(this.#image);
-			} else if (unavailable) {
-				this.add(new TextRenderable(ctx, { content: unavailable(thumbnail.message), wrapMode: "none" }));
-			}
-		}
-		this.add(new TextRenderable(ctx, { content: caption, wrapMode: "none", flexShrink: 0 }));
-	}
-
-	/** The cells the picture takes now (0×0 without one). */
-	get cells(): { cols: number; rows: number } {
-		return this.#image ? { cols: Number(this.#image.width), rows: Number(this.#image.height) } : { cols: 0, rows: 0 };
-	}
-
-	/** Size the picture again for at most `maxCols` columns (after the terminal was resized). */
-	refit(maxCols: number): void {
-		if (!this.#image || !this.#source) return;
-		const { cols, rows } = fitCells(this.#source.width, this.#source.height, maxCols, this.#maxRows, cellAspect(this.#ctx));
-		this.#image.width = cols;
-		this.#image.height = rows;
 	}
 }
 

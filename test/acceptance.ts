@@ -176,10 +176,11 @@ async function main(): Promise<void> {
 			const block = first ? blockOf(runDir, first) : undefined;
 			const screen = block ? await rex.capture(session, block) : "";
 			check("a child pane shows the header, the task from the parent, the tool call, and the answer", () => {
-				assert.match(screen, /Pirex child c-/);
-				assert.match(screen, /task \(from parent\) ▸ create/);
-				assert.match(screen, /⚙ write pirex-fixture\/create-\w+\.txt \(edit\)/);
-				assert.match(screen, /● done: create/);
+				assert.match(screen, /child c-/);
+				assert.match(screen, /parent \d\d:\d\d[\s\S]*?▏ create/);
+				assert.match(screen, /▸ ✓ write pirex-fixture\/create-\w+\.txt/);
+				assert.doesNotMatch(screen, /│ wrote |\(edit\)/);
+				assert.match(screen, /▏ done: create/);
 			});
 			check("result.json and the event log", () => {
 				assert.equal(parentResult(runDir)?.status, "done");
@@ -324,8 +325,8 @@ async function main(): Promise<void> {
 			});
 			check("the parent pane shows the delivery and the answer; the transcript has the task", () => {
 				assert.ok(readTranscript(runPaths(runDir).transcript).some((entry) => entry.kind === "task" && entry.text === "delegate: create zeta"));
-				assert.match(screen, /pirex ▸ \[Pirex\] Child c-/);
-				assert.match(screen, /● parent saw: done: create zeta/);
+				assert.match(screen, /c-\S+ fake · \d\d:\d\d/);
+				assert.match(screen, /▏ parent saw: done: create zeta/);
 			});
 			await until("result.json", () => parentResult(runDir));
 			check("the run's task and result are recorded", () => {
@@ -355,28 +356,28 @@ async function main(): Promise<void> {
 			await rex.sendKey(session, block, "enter");
 			const tray = await until("the composer's chips", async () => {
 				const text = await rex.capture(session, block);
-				return /╭─ 2 ─/.test(text) && text;
+				return /#2 /.test(text) && text;
 			});
 			const trayVt = await rex.capture(session, block, { format: "vt" });
-			check("/attach puts chips in the composer: a numbered preview of the picture, and the file's type", () => {
-				assert.match(tray, /╭─ 1 ─/);
+			check("/attach puts chips in the composer: a numbered preview of the picture, and a removable file", () => {
+				assert.match(tray, /#1 /);
 				assert.match(tray, /shot\.png/);
-				assert.match(tray, /64×32 · /);
+				assert.match(tray, /64×32/);
 				assert.match(tray, /notes\.md/);
-				assert.match(tray, /text\/markdown/);
-				assert.match(tray, /\+ 2 attachments/);
+				assert.match(tray, /▤ #2 notes\.md ×/);
+				assert.match(tray, /attached/);
 				assert.ok(showsRedOverBlue(trayVt), "the chip's preview is drawn in truecolor half-blocks");
 			});
 			await rex.sendKey(session, block, "ctrl+v");
 			const pasted = await until("the clipboard chip", async () => {
 				const text = await rex.capture(session, block);
-				return /╭─ 3 ─/.test(text) && text;
+				return /#3 /.test(text) && text;
 			}, 10_000).catch(() => "");
 			check("Ctrl-V attaches the clipboard's screenshot", () => assert.match(pasted, /screenshot-\d{8}-/));
 			await rex.sendKey(session, block, "backspace");
 			const removed = await until("the clipboard chip removed", async () => {
 				const text = await rex.capture(session, block);
-				return !/╭─ 3 ─/.test(text) && /╭─ 2 ─/.test(text) && text;
+				return !/#3 /.test(text) && /#2 /.test(text) && text;
 			}, 10_000).catch(() => "");
 			check("Backspace on an empty line removes the last chip", () => assert.doesNotMatch(removed, /screenshot-/));
 
@@ -412,15 +413,17 @@ async function main(): Promise<void> {
 				assert.equal(result?.status, "done");
 				assert.equal(result?.attachments?.length, 2);
 				const delivery = parentEntries.find((entry) => entry.kind === "pirex");
+				assert.equal(delivery?.from, id);
+				assert.equal(delivery?.agent, "fake");
 				assert.deepEqual(delivery?.attachments?.map((a) => a.sha256), result?.attachments?.map((a) => a.sha256));
 				assert.match(delivery?.text ?? "", /It sent back 2 images, attached to this message\./);
 				assert.equal(readRecord(Records.parentResult, runPaths(runDir).result)?.answer ?? parentEntries.findLast((e) => e.kind === "message")?.text, "parent saw: done: inspect the screenshot [got: image image/png, resource:text text/markdown] [got: image image/png, image image/png]");
 			});
 			const parentVt = await rex.capture(session, block, { format: "vt" });
 			check("the parent pane shows the delivery with the child's pictures", () => {
-				assert.match(screen, /It sent back 2 images, attached to this message\./);
-				assert.match(screen, /▣ tool-image\.png · 8×4/);
-				assert.match(screen, /▣ agent-image\.png · 8×4/);
+				assert.match(screen, /finished · task: inspect the screenshot/);
+				assert.match(screen, /▣ #\d+ tool-image\.png[\s\S]*?8×4/);
+				assert.match(screen, /▣ #\d+ agent-image\.png[\s\S]*?8×4/);
 				// The fake agent's pictures: a gradient whose left column is (0, 200, 0).
 				assert.ok(vtPictureCells(parentVt).some((cell) => cell.top.join() === "0,200,0"), "drawn in truecolor half-blocks");
 			});
@@ -431,16 +434,16 @@ async function main(): Promise<void> {
 				return /delegated task done/.test(text) && text;
 			});
 			// The pane follows the end of the conversation and is too short to show all of it (the task's picture alone is
-			// 16 rows high): page through it from the top.
+			// up to 8 rows high): page through it from the top.
 			const pages = await scrollThrough(session, childBlock);
 			check("the child pane shows the task's picture and file, and the pictures its agent and its tool sent back", () => {
-				assert.match(childScreen, /● the agent sent:/);
-				assert.match(pages.text, /task \(from parent\) ▸ inspect the screenshot/);
-				assert.match(pages.text, /▣ shot\.png · 64×32/);
-				assert.match(pages.text, /▤ notes\.md · text\/markdown/);
-				assert.match(pages.text, /│ the tool returned:/);
-				assert.match(pages.text, /▣ tool-image\.png · 8×4/);
-				assert.match(pages.text, /▣ agent-image\.png · 8×4/);
+				assert.match(childScreen, /fake \d\d:\d\d[\s\S]*▣ #\d+ agent-image/);
+				assert.match(pages.text, /parent \d\d:\d\d[\s\S]*?▏ inspect the screenshot/);
+				assert.match(pages.text, /▣ #\d+ shot\.png[\s\S]*?64×32/);
+				assert.match(pages.text, /▤ #\d+ notes\.md · text\/markdown/);
+				assert.match(pages.text, /\[▣ #\d+ tool-image\.png · 8×4 ▸\]/);
+				assert.match(pages.text, /▣ #\d+ tool-image\.png[\s\S]*?8×4/);
+				assert.match(pages.text, /▣ #\d+ agent-image\.png[\s\S]*?8×4/);
 				assert.ok(showsRedOverBlue(pages.vt), "the screenshot is drawn in truecolor half-blocks in the child's pane");
 			});
 
@@ -461,7 +464,7 @@ async function main(): Promise<void> {
 				return showsRedOverBlue(vt) && vt;
 			}, 10_000).catch(() => "");
 			check("`pirex attach` reopens the conversation with its pictures", () => {
-				assert.match(reopenedScreen, /▣ agent-image\.png|▣ tool-image\.png/);
+				assert.match(reopenedScreen, /▣ #\d+ agent-image\.png|▣ #\d+ tool-image\.png/);
 				assert.ok(top, "the screenshot is drawn again, in truecolor half-blocks");
 			});
 			await rex.send(session, again, "/exit");
@@ -489,7 +492,7 @@ async function main(): Promise<void> {
 			await until("the pane's UI", async () => /queued|message/.test(await rex.capture(session, block)));
 			await rex.send(session, block, "/attach second.png");
 			await rex.sendKey(session, block, "enter");
-			await until("the chip", async () => /╭─ 1 ─/.test(await rex.capture(session, block)), 10_000);
+			await until("the chip", async () => /#1 /.test(await rex.capture(session, block)), 10_000);
 			await rex.send(session, block, "also add captions");
 			await rex.sendKey(session, block, "enter");
 			const exit = await running;

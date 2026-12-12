@@ -1,18 +1,10 @@
 // Pirex's interactive terminal UI, built on OpenTUI (https://opentui.com): one conversation, live, in a terminal.
 //
-// Layout, top to bottom: a header (who this agent is, its workspace and task), the transcript (sticks to the bottom
-// as it grows; scroll up to read back), a status line (working or idle, and how input will be used), and the input
-// box. The transcript shows what Pirex records of the conversation (conversation.ts) and, live, each tool's output.
-//
-// Keyboard: Enter sends the line. While the agent works, the line steers the running work; while idle it starts the
-// next turn. Commands start with "/". Ctrl-C clears the line; Ctrl-D on an empty line is /exit. When the agent asks
-// for approval (supervised access), the input box asks: y allows, n declines.
-//
-// Attachments: `/attach PATH…`, pasting or dragging in file paths, and Ctrl-V or `/paste` (a screenshot on the
-// clipboard) put files in the composer's tray, above the input box: each is a chip with a preview of the picture (or
-// the file's name and type). A click on a chip, `/detach N`, or Backspace on an empty line removes one. Enter sends
-// them with the line (or alone). The transcript shows the pictures that were sent and the ones the agent sends back,
-// again when the conversation reopens (images.ts draws them).
+// The header and child counts sit above a sticky transcript. Your groups align right, agents and children left.
+// Enter sends or steers. Ctrl-C clears, Ctrl-D leaves, y/n answers an approval. Up/Down recall sent messages.
+// /attach, path drops and Ctrl-V add previews to the tray. Click × or use Backspace to remove one.
+// Alt-Up selects an inline attachment. Move with arrows, fold with z, reattach with a, return with Esc.
+// Pictures and captions also accept clicks. Replaying a transcript restores numbers and default folds.
 //
 // OpenTUI loads a native library; under Node it needs `--experimental-ffi` (bin/pirex.ts and pane.ts pass it).
 import {
@@ -26,100 +18,29 @@ import {
 	type PasteEvent,
 	type RenderContext,
 	ScrollBoxRenderable,
-	StyledText,
-	type TextChunk,
 	TextRenderable,
-	bold as boldChunk,
-	fg,
-	italic,
 } from "@opentui/core";
-import { describeAttachment, displaySafe, formatBytes, LIMITS, pastedPaths, shellWords } from "./attachments.js";
+import { describeAttachment, displaySafe, LIMITS, pastedPaths, shellWords } from "./attachments.js";
 import type { ApprovalRequest } from "./agents/types.js";
 import type { Conversation } from "./conversation.js";
 import type { Attachment, TranscriptEntry } from "./domain.js";
 import { errorMessage } from "./fsutil.js";
-import { AttachmentView, type ClipboardImage, readClipboardImage, Thumbnails } from "./images.js";
+import { effectiveProtocol, type ClipboardImage, readClipboardImage, Thumbnails } from "./images.js";
+import { homedir } from "node:os";
+import { agentLabel, attachmentKey } from "./tui-layout.js";
+import { trayItem, type TranscriptAttachment } from "./tui-attachments.js";
+import { TranscriptView } from "./tui-groups.js";
+import { COLORS, type ColorName, span, type Span, styled } from "./tui-style.js";
+export { COLORS, type ColorName, span, type Span, styled };
 
-export const COLORS = {
-	text: "#c0caf5",
-	dim: "#737aa2",
-	faint: "#565f89",
-	cyan: "#7dcfff",
-	blue: "#7aa2f7",
-	green: "#9ece6a",
-	red: "#f7768e",
-	yellow: "#e0af68",
-	magenta: "#bb9af7",
-} as const;
-export type ColorName = keyof typeof COLORS;
-
-/** A piece of a line: text in a color, optionally bold or italic. */
-export type Span = { readonly text: string; readonly color?: ColorName; readonly bold?: boolean; readonly italic?: boolean };
-export const span = (text: string, color?: ColorName, style: { bold?: boolean; italic?: boolean } = {}): Span => ({
-	text,
-	...(color ? { color } : {}),
-	...style,
-});
-
-export function styled(spans: readonly Span[]): StyledText {
-	const chunks: TextChunk[] = spans.map((part) => {
-		let chunk = fg(COLORS[part.color ?? "text"])(part.text);
-		if (part.bold) chunk = boldChunk(chunk);
-		if (part.italic) chunk = italic(chunk);
-		return chunk;
-	});
-	return new StyledText(chunks);
+export function chatTitle(ref: string, model: string | undefined | null, workspace: string): Span[] {
+	const home = homedir();
+	const dir = workspace === home || workspace.startsWith(home + "/") ? "~" + workspace.slice(home.length) : workspace;
+	const name = model || ref.split(":").slice(1).join(":");
+	return [span("pirex", "blue", { bold: true }), span("  " + agentLabel(ref) + (name ? " · " + name : "")), span("  " + displaySafe(dir, 500), "dim")];
 }
 
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
-
-/** How a transcript entry is shown, as lines of spans (none for entries that only change state). */
-export function entryLines(entry: TranscriptEntry, { taskLabel = "task", toolName }: { taskLabel?: string; toolName?: string } = {}): Span[][] {
-	const text = (entry.text ?? "").trim();
-	const block = (label: string, color: ColorName): Span[][] => {
-		const [first = "", ...rest] = text.split("\n");
-		return [[span(`${label} ▸ `, color, { bold: true }), span(first)], ...rest.map((line) => [span(`  ${line}`)])];
-	};
-	switch (entry.kind) {
-		case "task":
-			return block(taskLabel, "magenta");
-		case "user":
-			return block("you", "magenta");
-		case "steer":
-			return block("steer", "yellow");
-		case "pirex":
-			return block("pirex", "blue");
-		case "message": {
-			const [first = "", ...rest] = text.split("\n");
-			return [[span("● ", "cyan"), span(first)], ...rest.map((line) => [span(`  ${line}`)])];
-		}
-		case "reasoning":
-			return [[span(`  ∴ ${clip(text, 300)}`, "faint", { italic: true })]];
-		case "tool":
-			return [[span("⚙ ", "yellow"), span(entry.name ?? "tool", "text", { bold: true }), span(` ${clip(text, 400)}`, "dim")]];
-		case "tool-done":
-			return [
-				[
-					span(entry.ok === false ? "✗ " : "✓ ", entry.ok === false ? "red" : "green"),
-					span(toolName ?? "", "dim"),
-					span(text ? ` ${clip(text, 300)}` : "", "dim"),
-				],
-			];
-		case "media":
-			return entry.id === undefined
-				? [[span("● ", "cyan"), span("the agent sent:", "dim")]]
-				: [[span("  │ ", "faint"), span("the tool returned:", "faint")]];
-		case "notice":
-			return [[span(`! ${text}`, entry.level === "error" ? "red" : entry.level === "warn" ? "yellow" : "dim")]];
-		case "idle":
-			if (entry.status && entry.status !== "completed") {
-				return [[span(`✗ work ${entry.status}${text ? `: ${clip(text, 300)}` : ""}`, "red")]];
-			}
-			return [[span("◇ idle", "faint")]];
-		default:
-			return [];
-	}
-}
 
 /** The line under an attachment in the transcript: `▣ shot.png · 1280×800 · 412 KB`. */
 export const attachmentCaption = (attachment: Attachment): Span[] => [
@@ -127,13 +48,9 @@ export const attachmentCaption = (attachment: Attachment): Span[] => [
 	span(describeAttachment(attachment), "dim"),
 ];
 
-/** Largest picture in the transcript, and in a composer chip, in cells. */
-const TRANSCRIPT_IMAGE = { cols: 64, rows: 16 } as const;
-const CHIP_IMAGE = { cols: 18, rows: 4 } as const;
-
 export type ChatOptions = {
-	/** Header lines (the first is the title). */
-	header: readonly (readonly Span[])[];
+	header: { left: readonly Span[]; right?: () => readonly Span[] };
+	details?: readonly (readonly Span[])[] | (() => readonly (readonly Span[])[]);
 	conversation: Conversation;
 	/** Earlier entries of this conversation, shown before anything new. */
 	replay?: readonly TranscriptEntry[];
@@ -159,8 +76,15 @@ const HELP = [
 	"Enter        send: steers the running work, or starts the next turn when idle",
 	"/attach PATH attach files or images (quote paths with spaces); pasting or dragging in paths works too",
 	"/paste       attach the screenshot on the clipboard (also Ctrl-V)",
-	"/detach [N]  remove attachment N, or all; Backspace on an empty line or a click on a chip removes one",
+	"/detach [N|#N|all]  remove by tray position or displayed number, or clear the tray",
+	"Backspace    remove the last attachment on an empty line, or click ×",
+	"/attach #N   reuse a transcript attachment",
+	"/fold [N|all]  fold one picture or all pictures",
+	"/unfold [N|all]  expand one picture or all pictures",
+	"Alt-↑        select an image (↑↓ move, z fold, a attach, Esc back)",
+	"↑↓           recall sent messages, including after reopening",
 	"/cancel      stop the work in progress",
+	"/usage       show the latest account limits reported by the agent",
 	"/status      show what this pane is attached to",
 	"/exit        leave (Ctrl-D on an empty line)",
 	"Ctrl-C       clear the line",
@@ -181,10 +105,17 @@ export class ChatUI {
 	#thumbnails = new Thumbnails();
 	/** Attachments waiting in the composer, sent with the next line. */
 	#pending: Attachment[] = [];
-	#chips: AttachmentView[] = [];
-	/** Pictures in the transcript, sized again when the terminal is resized. */
-	#views: AttachmentView[] = [];
-	#toolNames = new Map<string, string>();
+	#chips: BoxRenderable[] = [];
+	#trayNumbers: number[] = [];
+	#transcript: TranscriptView;
+	#selected = -1;
+	#left: TextRenderable;
+	#right: TextRenderable;
+	#rule: TextRenderable;
+	#timer?: NodeJS.Timeout;
+	#history: string[] = [];
+	#historyIndex = 0;
+	#draft = "";
 	#toolLines = new Map<string, number>();
 	#toolPartial = new Map<string, string>();
 	#approvals: ApprovalRequest[] = [];
@@ -198,25 +129,39 @@ export class ChatUI {
 		this.#options = options;
 		const r = this.#ctx;
 		const root = new BoxRenderable(r, { width: "100%", height: "100%", flexDirection: "column" });
-		const header = new BoxRenderable(r, {
-			flexDirection: "column",
-			borderStyle: "rounded",
-			borderColor: COLORS.faint,
-			paddingLeft: 1,
-			paddingRight: 1,
-			flexShrink: 0,
-		});
-		for (const line of options.header) header.add(new TextRenderable(r, { content: styled(line), wrapMode: "none" }));
+		const header = new BoxRenderable(r, { flexDirection: "row", height: 1, flexShrink: 0 });
+		this.#left = new TextRenderable(r, { content: styled(options.header.left), wrapMode: "none", flexShrink: 1, minWidth: 0 });
+		header.add(this.#left);
+		header.add(new BoxRenderable(r, { flexGrow: 1 }));
+		this.#right = new TextRenderable(r, { flexShrink: 0, wrapMode: "none" });
+		header.add(this.#right);
+		this.#rule = new TextRenderable(r, { height: 1, flexShrink: 0, wrapMode: "none", fg: COLORS.faint });
 		this.#log = new ScrollBoxRenderable(r, {
 			flexGrow: 1,
 			minHeight: 0,
 			stickyScroll: true,
+			scrollbarOptions: { visible: false },
+			onMouseDown: event => event.preventDefault(),
 			stickyStart: "bottom",
 			paddingLeft: 1,
 			paddingRight: 1,
 		});
-		this.#status = new TextRenderable(r, { content: "", flexShrink: 0, paddingLeft: 1 });
-		this.#tray = new BoxRenderable(r, { flexDirection: "row", flexWrap: "wrap", flexShrink: 0, paddingLeft: 1, columnGap: 1, visible: false });
+		this.#transcript = new TranscriptView(r, this.#log, {
+			agent: options.conversation.session.agent, child: options.taskLabel !== undefined, width: renderer.width - 2,
+			thumbnails: this.#thumbnails, attach: a => this.#addPending(a),
+		});
+		const status = new BoxRenderable(r, { flexDirection: "row", height: 1, flexShrink: 0 });
+		this.#status = new TextRenderable(r, { flexGrow: 1, flexShrink: 1, minWidth: 0, wrapMode: "none", paddingLeft: 1 });
+		status.add(this.#status);
+		const protocol = new TextRenderable(r, { fg: COLORS.dim, flexShrink: 0 });
+		const updateProtocol = () => { protocol.content = " img: " + effectiveProtocol(r); };
+		updateProtocol();
+		renderer.on("capabilities", () => {
+			updateProtocol();
+			if (this.#pending.length) this.#renderTray();
+		});
+		status.add(protocol);
+		this.#tray = new BoxRenderable(r, { flexDirection: "row", flexWrap: "wrap", flexShrink: 0, paddingLeft: 1, columnGap: 2, visible: false });
 		this.#inputBox = new BoxRenderable(r, {
 			borderStyle: "rounded",
 			borderColor: COLORS.green,
@@ -234,8 +179,9 @@ export class ChatUI {
 		});
 		this.#inputBox.add(this.#input);
 		root.add(header);
+		root.add(this.#rule);
 		root.add(this.#log);
-		root.add(this.#status);
+		root.add(status);
 		root.add(this.#tray);
 		root.add(this.#inputBox);
 		renderer.root.add(root);
@@ -262,10 +208,14 @@ export class ChatUI {
 		});
 		this.#input.on(InputRenderableEvents.ENTER, (value: string) => {
 			this.#input.value = "";
+			this.#historyIndex = this.#history.length;
 			void this.#submit(value.trim());
 		});
 		this.#renderer.keyInput.on("keypress", (key: KeyEvent) => {
-			if (key.ctrl && key.name === "c") {
+			if (this.#navigation(key)) {
+				key.preventDefault();
+			} else if (key.ctrl && key.name === "c") {
+				this.#historyIndex = this.#history.length;
 				key.preventDefault();
 				if (this.#input.value) this.#input.value = "";
 				else this.line([span("(Ctrl-C clears the line; /cancel stops the work, /exit leaves)", "faint")]);
@@ -287,16 +237,68 @@ export class ChatUI {
 		});
 		this.#renderer.keyInput.on("paste", (event: PasteEvent) => this.#paste(event));
 		this.#renderer.on("resize", () => {
-			const cols = this.#transcriptCols();
-			for (const view of this.#views) view.refit(cols);
+			this.#transcript.relayout(this.#renderer.width - 2);
+			this.refresh();
+			this.#drawRule();
 		});
+		this.#drawRule();
+		if (o.header.right) {
+			this.#timer = setInterval(() => this.#updateHeader(), 2000).unref();
+			this.#renderer.once("destroy", () => clearInterval(this.#timer));
+		}
 		this.#input.focus();
 		this.refresh();
 	}
 
+	#drawRule(): void {
+		this.#rule.content = "─".repeat(this.#renderer.width);
+	}
+
+	#updateHeader(): void {
+		const right = this.#options.header.right;
+		if (!right) return;
+		try {
+			const parts = [...right()];
+			for (const limit of this.#options.conversation.session.limits ?? []) {
+				const label = `  ${limit.window} ${limit.used}%`;
+				if (parts.reduce((n, part) => n + part.text.length, label.length) > this.#renderer.width - 16) break;
+				parts.push(span(label, limit.used >= 90 ? "yellow" : "dim"));
+			}
+			this.#right.content = styled(parts);
+		} catch {
+			this.#right.content = styled([span("status unavailable", "yellow")]);
+		}
+	}
+
+	#navigation(key: KeyEvent): boolean {
+		const { name } = key;
+		if (this.#selected >= 0 || (key.meta && name === "up" && this.views.length)) {
+			const view = this.views[this.#selected];
+			let handled = true;
+			if (!view) this.#selected = this.views.length - 1;
+			else if (name === "up") this.#selected = Math.max(0, this.#selected - 1);
+			else if (name === "down") this.#selected = Math.min(this.views.length - 1, this.#selected + 1);
+			else if (name === "z" || name === "space") view.toggle();
+			else if (name === "a") this.#addPending(view.attachment);
+			else {
+				this.#selected = -1;
+				handled = ["escape", "return", "enter"].includes(name);
+			}
+			this.#transcript.select(this.#selected);
+			this.refresh();
+			return handled;
+		}
+		if (key.ctrl || key.meta || key.shift || this.#approvals.length || !this.#history.length || (name !== "up" && name !== "down")) return false;
+		if (this.#historyIndex === this.#history.length) this.#draft = this.#input.value;
+		this.#historyIndex = Math.max(0, Math.min(this.#history.length, this.#historyIndex + (name === "up" ? -1 : 1)));
+		this.#input.value = this.#history[this.#historyIndex] ?? this.#draft;
+		this.#input.cursorOffset = this.#input.value.length;
+		return true;
+	}
+
 	/** Print a line of spans in the transcript. */
 	line(spans: readonly Span[]): void {
-		this.#log.content.add(new TextRenderable(this.#ctx, { content: styled(spans), wrapMode: "word" }));
+		this.#transcript.system(spans);
 	}
 
 	/** Print a dim note in the transcript. */
@@ -310,33 +312,13 @@ export class ChatUI {
 	}
 
 	/** The pictures and files shown in the transcript so far. */
-	get views(): readonly AttachmentView[] {
-		return this.#views;
+	get views(): readonly TranscriptAttachment[] {
+		return this.#transcript.views;
 	}
 
 	/** The composer's chips. */
-	get chips(): readonly AttachmentView[] {
+	get chips(): readonly BoxRenderable[] {
 		return this.#chips;
-	}
-
-	#transcriptCols(): number {
-		return Math.max(4, Math.min(TRANSCRIPT_IMAGE.cols, this.#renderer.width - 8));
-	}
-
-	#showAttachments(attachments: readonly Attachment[], indent: number): void {
-		for (const attachment of attachments) {
-			const view = new AttachmentView(this.#ctx, {
-				attachment,
-				thumbnails: this.#thumbnails,
-				maxCols: this.#transcriptCols(),
-				maxRows: TRANSCRIPT_IMAGE.rows,
-				caption: styled(attachmentCaption(attachment)),
-				unavailable: (reason) => styled([span(`(no preview: ${reason})`, "faint")]),
-				paddingLeft: indent,
-			});
-			this.#log.content.add(view);
-			this.#views.push(view);
-		}
 	}
 
 	/** Put an attachment in the composer's tray. */
@@ -416,68 +398,60 @@ export class ChatUI {
 	}
 
 	#renderTray(): void {
-		for (const chip of this.#chips) {
-			this.#tray.remove(chip);
-			chip.destroyRecursively();
-		}
-		this.#chips = this.#pending.map((attachment, index) => {
-			const details = attachment.width && attachment.height ? `${attachment.width}×${attachment.height} · ` : `${attachment.mime} · `;
-			const chip = new AttachmentView(this.#ctx, {
-				attachment,
-				thumbnails: this.#thumbnails,
-				maxCols: CHIP_IMAGE.cols,
-				maxRows: CHIP_IMAGE.rows,
-				caption: styled([span(displaySafe(attachment.name, 22), "text"), span(`\n${details}${formatBytes(attachment.bytes)}`, "dim")]),
-				unavailable: () => styled([span("(no preview)", "faint")]),
-				border: true,
-				borderStyle: "rounded",
-				borderColor: COLORS.faint,
-				title: ` ${index + 1} `,
-				bottomTitle: " ✕ ",
-				bottomTitleAlignment: "right",
-				paddingLeft: 1,
-				paddingRight: 1,
-				onMouseDown: () => this.detach(index),
+		for (const item of this.#tray.getChildren()) item.destroyRecursively();
+		this.#tray.visible = this.#pending.length > 0;
+		this.#chips = [];
+		this.#trayNumbers = [];
+		if (this.#pending.length) {
+			const r = this.#ctx;
+			this.#tray.add(new TextRenderable(r, { content: "attached", fg: COLORS.dim }));
+			let next = this.#transcript.numbers.size + 1;
+			this.#pending.forEach((a, index) => {
+				const n = this.#transcript.numbers.get(attachmentKey(a)) ?? next++;
+				this.#trayNumbers.push(n);
+				const item = trayItem(r, a, n, this.#thumbnails, () => this.detach(index));
+				this.#tray.add(item);
+				this.#chips.push(item);
 			});
-			this.#tray.add(chip);
-			return chip;
-		});
-		this.#tray.visible = this.#chips.length > 0;
+			this.#tray.add(new BoxRenderable(r, { flexGrow: 1 }));
+			this.#tray.add(new TextRenderable(r, { content: "Ctrl-V paste · /attach #N\n⌫ or click × removes", textAlign: "right", fg: COLORS.dim }));
+		}
 		this.refresh();
 	}
 
 	#show(entry: TranscriptEntry): void {
-		if (entry.kind === "tool" && entry.id) this.#toolNames.set(entry.id, entry.name ?? "tool");
+		if (entry.text && (entry.kind === "user" || entry.kind === "steer" || (entry.kind === "task" && !this.#options.taskLabel))) {
+			this.#history.push(entry.text);
+			this.#historyIndex = this.#history.length;
+		}
 		if (entry.kind === "tool-done" && entry.id) {
 			const rest = this.#toolPartial.get(entry.id);
 			if (rest) this.#toolOutputLine(entry.id, rest);
 			this.#toolPartial.delete(entry.id);
+			this.#toolLines.delete(entry.id);
 		}
-		const toolName = entry.kind === "tool-done" && entry.id ? this.#toolNames.get(entry.id) : undefined;
-		for (const spans of entryLines(entry, { ...(this.#options.taskLabel ? { taskLabel: this.#options.taskLabel } : {}), ...(toolName ? { toolName } : {}) })) {
-			this.line(spans);
-		}
-		if (entry.attachments?.length) this.#showAttachments(entry.attachments, entry.kind === "media" && entry.id !== undefined ? 4 : 2);
+		const count = this.#transcript.numbers.size;
+		this.#transcript.entry(entry);
+		if (this.#pending.length && count !== this.#transcript.numbers.size) this.#renderTray();
 		if (entry.kind === "busy" || entry.kind === "idle") this.refresh();
 	}
 
 	#toolOutput(id: string, text: string): void {
 		const buffered = (this.#toolPartial.get(id) ?? "") + text;
 		const lines = buffered.split("\n");
-		this.#toolPartial.set(id, lines.pop() ?? "");
+		this.#toolPartial.set(id, (lines.pop() ?? "").slice(0, 401));
 		for (const line of lines) this.#toolOutputLine(id, line);
 	}
 
 	#toolOutputLine(id: string, line: string): void {
 		const shown = this.#toolLines.get(id) ?? 0;
 		this.#toolLines.set(id, shown + 1);
-		if (shown < 12) this.line([span(`  │ ${clip(line, 400)}`, "faint")]);
-		else if (shown === 12) this.line([span("  │ …", "faint")]);
+		if (shown <= 12) this.#transcript.toolOutput(id, shown === 12 ? "…" : clip(line, 400));
 	}
 
 	#ask(request: ApprovalRequest): void {
 		this.#approvals.push(request);
-		this.line([span("? ", "yellow", { bold: true }), span(`allow ${request.title}`, "yellow"), span(request.detail ? `  (${request.detail})` : "", "dim")]);
+		this.#transcript.approval([span("? ", "yellow", { bold: true }), span(`allow ${request.title}`, "yellow"), span(request.detail ? `  (${request.detail})` : "", "dim")]);
 		this.refresh();
 	}
 
@@ -485,7 +459,7 @@ export class ChatUI {
 	refresh(): void {
 		const session = this.#options.conversation.session;
 		const busy = session.busy;
-		const who = `${session.agent}${session.model && !session.agent.includes(":") ? ` (${session.model})` : ""}`;
+		this.#updateHeader();
 		if (this.#approvals.length) {
 			this.#inputBox.title = " approve? y / n ";
 			this.#inputBox.borderColor = COLORS.yellow;
@@ -496,14 +470,13 @@ export class ChatUI {
 			this.#inputBox.title = " message ";
 			this.#inputBox.borderColor = COLORS.green;
 		}
-		const count = this.#pending.length;
-		if (count && !this.#approvals.length) {
-			this.#inputBox.title = `${this.#inputBox.title.trimEnd()} + ${count} attachment${count === 1 ? "" : "s"} (⌫ removes) `;
-		}
-		this.#status.content = styled([
-			span(busy ? "● working" : "◇ idle", busy ? "yellow" : "faint"),
-			span(`  ${who}`, "dim"),
-		]);
+		const selected = this.views[this.#selected];
+		const action = busy && session.steering === "native" ? "Enter steers" : "Enter send";
+		const compact = this.#renderer.width < 65;
+		const hint = compact
+			? selected ? `#${selected.number} selected · z/a · Esc` : "Alt-↑ images · /help"
+			: selected ? `#${selected.number} selected · ↑↓ move · z fold · a attach · Esc back` : action + " · Alt-↑ select an image · /help";
+		this.#status.content = styled([span(busy ? "● working" : "◇ idle", busy ? "yellow" : "faint"), span("  " + hint, "dim")]);
 	}
 
 	async #submit(text: string): Promise<void> {
@@ -547,7 +520,20 @@ export class ChatUI {
 			case "attach": {
 				const specs = shellWords(rest);
 				if (!specs?.length) this.note("usage: /attach PATH [PATH…] (quote paths with spaces)", "yellow");
-				for (const spec of specs ?? []) this.attachFile(spec);
+				for (const spec of specs ?? []) {
+					if (!/^#\d+$/.test(spec)) this.attachFile(spec);
+					else {
+						const view = this.views.find(v => v.number === Number(spec.slice(1)));
+						if (view) this.#addPending(view.attachment);
+						else this.note("no attachment " + spec, "yellow");
+					}
+				}
+				break;
+			}
+			case "fold":
+			case "unfold": {
+				const n = !rest || rest === "all" ? undefined : Number(rest);
+				if (!this.#transcript.fold(n, name === "fold") && n !== undefined) this.note("no attachment #" + rest, "yellow");
 				break;
 			}
 			case "paste":
@@ -559,7 +545,7 @@ export class ChatUI {
 					this.#renderTray();
 					break;
 				}
-				const index = Number(rest) - 1;
+				const index = /^#\d+$/.test(rest) ? this.#trayNumbers.indexOf(Number(rest.slice(1))) : Number(rest) - 1;
 				if (Number.isInteger(index) && this.#pending[index]) this.detach(index);
 				else this.note(`no attachment ${rest} (there ${this.#pending.length === 1 ? "is 1" : `are ${this.#pending.length}`})`, "yellow");
 				break;
@@ -581,7 +567,17 @@ export class ChatUI {
 					this.note(`cancel failed: ${errorMessage(error)}`, "red");
 				}
 				break;
+			case "usage": {
+				const limits = o.conversation.session.limits;
+				if (!limits?.length) this.note("The agent has not reported account usage");
+				for (const limit of limits ?? []) {
+					const reset = limit.reset ? ", resets " + new Date(limit.reset * 1000).toLocaleString() : "";
+					this.note(`${limit.window}: ${limit.used}% used${reset}`, limit.used >= 90 ? "yellow" : "dim");
+				}
+				break;
+			}
 			case "status":
+				for (const detail of (typeof o.details === "function" ? o.details() : o.details) ?? []) this.line(detail);
 				for (const statusLine of o.status?.() ?? []) this.note(statusLine);
 				this.note(`conversation: ${o.conversation.busy ? "working" : "idle"} (${o.conversation.session.agent}, session ${o.conversation.session.sessionId})`);
 				break;
@@ -605,6 +601,7 @@ export class ChatUI {
 
 	/** Give the terminal back. Idempotent. */
 	close(): void {
+		clearInterval(this.#timer);
 		this.#offConversation();
 		for (const approval of this.#approvals.splice(0)) approval.respond(false);
 		this.#renderer.destroy();

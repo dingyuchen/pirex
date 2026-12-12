@@ -18,7 +18,7 @@ import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonA
 import { childPaths, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { testHooks } from "./testhooks.js";
-import { ChatUI, type Span, span } from "./tui.js";
+import { ChatUI, chatTitle, type Span, span } from "./tui.js";
 
 export const WORKER_INSTRUCTIONS =
 	"You are a coding agent working on a task that Pirex, a coordinating agent, delegated to you. Do the task in the " +
@@ -293,9 +293,10 @@ export async function runWorker({
 
 	try {
 		ui = await ChatUI.open({
-			header: [
+			header: { left: chatTitle(agentRef, session.model, child.workspace), right: () => [span(`child ${childId} · launch ${launch}`, "dim")] },
+			details: () => [
 				[span("Pirex child ", "text", { bold: true }), span(childId, "cyan", { bold: true }), span(`  launch ${launch}`, "faint")],
-				[span("agent     ", "dim"), span(agentRef, "text", { bold: true }), span(session.model && !agentRef.includes(":") ? `  ${session.model}` : "", "dim")],
+				[span("agent     ", "dim"), span(conversation.session.agent, "text", { bold: true }), span(conversation.session.model && !conversation.session.agent.includes(":") ? `  ${conversation.session.model}` : "", "dim")],
 				[span("parent    ", "dim"), span(`run ${child.runId}`)],
 				[span("workspace ", "dim"), span(child.workspace)],
 				[span("task      ", "dim"), span((task.split("\n")[0] ?? "").slice(0, 200))],
@@ -318,8 +319,8 @@ export async function runWorker({
 			status: () => {
 				const result = readRecord(Records.childResult, paths.result);
 				return [
-					`child ${childId} on ${agentRef}, launch ${launch}`,
-					`session ${session.sessionId}`,
+					`child ${childId} on ${conversation.session.agent}, launch ${launch}`,
+					`session ${conversation.session.sessionId}`,
 					`delegated task: ${result ? `${result.status}, delivered via ${paths.result}` : "working; the parent is waiting"}`,
 				];
 			},

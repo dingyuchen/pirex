@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, afterEach, before, test } from "node:test";
-import type { CapturedFrame } from "@opentui/core";
+import { ImageRenderable, type CapturedFrame, type Renderable } from "@opentui/core";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 import { type IncomingMedia, SessionBase } from "../src/agents/types.js";
 import { Conversation, readTranscript } from "../src/conversation.js";
@@ -107,7 +107,7 @@ async function open(dir: string, { width = 80, height = 40, replay = false, clip
 	const conversation = new Conversation(session, transcript);
 	ui = await ChatUI.open(
 		{
-			header: [[span("Pirex test", "text", { bold: true })]],
+			header: { left: [span("pirex  fake")], right: () => [span("✓ 1 done")] }, details: [[span("test details")]],
 			conversation,
 			cwd: dir,
 			...(replay ? { replay: readTranscript(transcript) } : {}),
@@ -133,6 +133,7 @@ async function open(dir: string, { width = 80, height = 40, replay = false, clip
 }
 
 test("fitCells keeps a picture's shape for the cell's aspect ratio", () => {
+	assert.deepEqual(fitCells(64, 32, 40, 8), { cols: 32, rows: 8 });
 	assert.deepEqual(fitCells(64, 32, 64, 16), { cols: 64, rows: 16 }, "2:1 pixels → 64×16 cells of 1:2");
 	assert.deepEqual(fitCells(1280, 800, 64, 16), { cols: 51, rows: 16 });
 	assert.deepEqual(fitCells(800, 1280, 64, 16), { cols: 20, rows: 16 }, "portrait: limited by rows");
@@ -156,16 +157,16 @@ test("composer: /attach shows a chip with a real preview; Enter sends it; the tr
 	assert.equal(ui.pending.length, 2);
 	const chip = picture(screen);
 	assert.ok(chip);
-	// A 64×32 picture in a chip of at most 18×4 cells: 4 rows of 2 pixels, 16 columns, its shape kept.
-	assert.deepEqual({ cols: chip.cols, rows: chip.rows }, { cols: 16, rows: 4 });
+	assert.deepEqual({ cols: chip.cols, rows: chip.rows }, fitCells(64, 32, 10, 3));
 	assertRedOverBlue(chip);
-	assert.match(text(), /╭─ 1 ─/, "the chip is numbered");
-	assert.match(text(), /─ ✕ ─╯/, "and says it can be removed");
-	assert.match(text(), /shot\.png/);
-	assert.match(text(), /64×32 · /);
-	assert.match(text(), /notes\.md/);
-	assert.match(text(), /text\/markdown · 8 B/);
-	assert.match(text(), /\+ 2 attachments \(⌫ removes\)/, "the input box says what goes with the line");
+	assert.match(text(), /attached/);
+	assert.match(text(), /#1 shot\.png/);
+	assert.match(text(), /64×32/);
+	assert.match(text(), /▤ #2 notes\.md ×/);
+	assert.match(text(), / message /);
+	const x = cells(screen).find(c => c.x === chip.x + chip.cols - 1 && c.y === chip.y);
+	assert.equal(x?.ch, "×");
+	assert.ok(x && x.fg[0]! > x.fg[1]!);
 	assert.ok(chip.y > 25, "the chip is in the composer, under the transcript");
 
 	await type("what is wrong here?");
@@ -182,11 +183,12 @@ test("composer: /attach shows a chip with a real preview; Enter sends it; the tr
 	assert.deepEqual(ui.pending, [], "the tray empties once sent");
 	const shown = picture(screen);
 	assert.ok(shown);
-	assert.deepEqual({ cols: shown.cols, rows: shown.rows }, { cols: 64, rows: 16 }, "at most 64×16 cells in the transcript, shape kept");
+	assert.deepEqual({ cols: shown.cols, rows: shown.rows }, { cols: 32, rows: 8 });
 	assertRedOverBlue(shown);
-	assert.match(text(), /you ▸ what is wrong here\?/);
-	assert.match(text(), /▣ shot\.png · 64×32 · \d+ B/);
-	assert.match(text(), /▤ notes\.md · text\/markdown · 8 B/);
+	assert.match(text(), /what is wrong here\? ▕/);
+	assert.match(text(), /▣ #1 shot\.png/);
+	assert.match(text(), /64×32 · \d+ B/);
+	assert.match(text(), /▤ #2 notes\.md · text\/markdown · 8 B/);
 	const [entry] = readTranscript(transcript).filter((e) => e.kind === "user");
 	assert.equal(entry?.attachments?.length, 2, "the transcript records what was sent");
 	assert.ok(entry?.attachments?.every((a) => a.path.startsWith(path.join(dir, "attachments"))), "as Pirex's own copies");
@@ -208,6 +210,8 @@ test("composer: removing chips with /detach, Backspace on an empty line, and a c
 	const [chip] = ui.chips;
 	assert.ok(chip);
 	await t.mockMouse.click(chip.x + 1, chip.y + 1);
+	assert.equal(ui.pending.length, 1);
+	await t.mockMouse.click(chip.x + 7, chip.y);
 	await frame(() => ui.pending.length === 0, "no chips");
 	await type("/detach 3");
 	await frame(() => /no attachment 3/.test(text()), "the refusal");
@@ -243,7 +247,7 @@ test("an image the agent sends back is shown; reopening shows every picture agai
 		await type("draw it smaller");
 		await frame(() => session.sent.length === 1, "the send");
 		session.reply("here it is", { data: redOverBlue(16, 8) });
-		await frame(() => /the agent sent:/.test(text()), "the agent's image");
+		await frame(() => /▣ #2/.test(text()), "the agent's image");
 		const media = readTranscript(transcript).filter((entry) => entry.kind === "media");
 		assert.equal(media.length, 1);
 		assert.equal(media[0]?.attachments?.[0]?.source, "agent");
@@ -256,30 +260,26 @@ test("an image the agent sends back is shown; reopening shows every picture agai
 	}
 	// Reopen: a new terminal, the same transcript.
 	const { t, frame, text } = await open(dir, { replay: true, height: 60 });
-	let screen = await frame((f) => (picture(f)?.rows ?? 0) > 16 + 1, "both pictures again");
-	assert.match(text(), /you ▸ draw it smaller/);
-	assert.match(text(), /● the agent sent:/);
+	let screen = await frame((f) => (picture(f)?.rows ?? 0) > 8 + 1, "both pictures again");
+	assert.match(text(), /draw it smaller/);
+	assert.match(text(), /▣ #2/);
 	assert.match(text(), /── reopened ──/);
-	// The sent picture (64×16 cells) and the agent's (16×8 pixels: its natural 16×4 cells) under it.
+	// The sent picture (32×8 cells) and the agent's (16×8 pixels: its natural 16×4 cells) under it.
 	const sent = picture(screen, 0, screen.rows);
 	assert.ok(sent);
-	assert.equal(sent.cols, 64);
+
 	const rowsOf = (from: number, to: number) => picture(screen, from, to);
-	const first = rowsOf(0, sent.y + 16);
-	const second = rowsOf(sent.y + 16, screen.rows);
-	assert.deepEqual(first && { cols: first.cols, rows: first.rows }, { cols: 64, rows: 16 });
+	const first = rowsOf(0, sent.y + 8);
+	const second = rowsOf(sent.y + 8, screen.rows);
+	assert.deepEqual(first && { cols: first.cols, rows: first.rows }, { cols: 32, rows: 8 });
 	assert.deepEqual(second && { cols: second.cols, rows: second.rows }, { cols: 16, rows: 4 }, "the agent's 16×8 image at its natural size");
 	if (first) assertRedOverBlue(first);
 	if (second) assertRedOverBlue(second);
 
-	// A narrower terminal: the pictures are sized again for it (at most width - 8 columns).
-	t.resize(40, 60);
-	screen = await frame((f) => (picture(f)?.cols ?? 99) <= 32, "the refitted pictures");
-	const narrow = picture(screen, 0, screen.rows);
-	assert.ok(narrow);
-	assert.equal(narrow.cols, 32);
-	const top = picture(screen, narrow.y, narrow.y + 8);
-	assert.deepEqual(top && { cols: top.cols, rows: top.rows }, { cols: 32, rows: 8 }, "64×32 pixels in 32 columns: 8 rows");
+	// A narrower terminal refits the picture next to its caption.
+	t.resize(50, 60);
+	screen = await frame(f => picture(f, 0, sent.y + 4)?.cols === 18, "refitted picture");
+	assert.equal(picture(screen, 0, sent.y + 5)?.rows, 5);
 });
 
 test("an image from a tool call is shown under the tool; an undecodable image says so", async () => {
@@ -288,10 +288,160 @@ test("an image from a tool call is shown under the tool; an undecodable image sa
 	fs.writeFileSync(path.join(dir, "broken.png"), broken);
 	const { session, frame, type, text } = await open(dir);
 	await type("/attach broken.png");
-	await frame(() => /no preview/.test(text()), "the chip without a preview");
+	await frame(() => /#1 broken\.png/.test(text()), "the chip without a preview");
 	await type("look");
 	await frame(() => /no preview: /.test(text()), "the transcript's note");
 	session.reply("done", { data: redOverBlue(8, 4) }, "tool-1");
-	await frame(() => /│ the tool returned:/.test(text()), "the tool's image");
+	await frame(() => /\[▣ #2 .*8×4 ▸\]/.test(text()), "the folded image");
+	await type("/unfold 2");
 	await frame((f) => picture(f) !== undefined, "the tool's picture");
+});
+
+test("edge bars, grouping, header, status and prompt history survive resizing", async () => {
+	const { t, conversation, text, frame, type } = await open(fs.mkdtempSync(path.join(tmp, "groups-")), { width: 100 });
+	conversation.record({ kind: "user", text: "right" });
+	conversation.record({ kind: "message", text: "left" });
+	conversation.record({ kind: "message", text: "second" });
+	conversation.record({ kind: "idle", status: "completed" });
+	conversation.record({ kind: "user", text: "again" });
+	conversation.record({ kind: "idle", status: "failed" });
+	await frame(() => text().includes("✗ work failed"), "failure");
+	assert.match(text(), /^pirex  fake +✓ 1 done *\n─{100}/);
+	for (const width of [100, 80, 50]) {
+		t.resize(width, 40);
+		await frame(() => text().split("\n").some(line => line.indexOf("▕") === width - 2), "right bar");
+		const lines = text().split("\n");
+		assert.equal(lines.filter(l => l.includes("▕")).length, 4);
+		assert.equal(lines.filter(l => l.includes("▏")).length, 3);
+		assert.ok(lines.filter(l => l.includes("▏")).every(l => l.startsWith(" ▏") && !l.includes("▕")));
+		assert.equal(lines.find(l => l.includes("right"))?.trimEnd(), " ".repeat(width - 8) + "right ▕");
+		assert.equal(text().match(/fake \d\d:\d\d/g)?.length, 1);
+		assert.equal(text().match(/◇ idle/g)?.length, 1);
+		assert.match(text(), /right ▕ *\n *\n ▏ fake/);
+	}
+	await type("/status");
+	await frame(() => text().includes("test details"), "header details");
+	await t.mockInput.typeText("draft");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => /│ again/.test(text()), "previous message");
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => /│ draft/.test(text()), "restored draft");
+});
+
+test("mouse folding, numbered reuse and keyboard attachment selection", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "selection-"));
+	const { t, conversation, ui, text, frame, type } = await open(dir, { width: 100, height: 60 });
+	const a = conversation.attachBytes(redOverBlue(16, 8), "a.png", "agent");
+	const b = conversation.attachBytes(redOverBlue(8, 4), "b.png", "tool");
+	conversation.record({ kind: "media", attachments: [a] });
+	conversation.record({ kind: "media", id: "tool", attachments: [b] });
+	const folded = await frame(() => text().includes("[▣ #2"), "tool chip");
+	const cell = cells(folded).find(c => c.ch === "▸")!;
+	await t.mockMouse.click(cell.x, cell.y);
+	const expanded = await frame(() => !text().includes("[▣ #2"), "expanded");
+	const pic = picture(expanded, cell.y)!;
+	await t.mockMouse.click(pic.x, pic.y);
+	await frame(() => text().includes("[▣ #2"), "folded");
+	await type("/fold all");
+	await frame(f => !picture(f), "all folded");
+	await type("/unfold 2");
+	await frame(f => picture(f)?.cols === 8, "one image");
+	await type("/fold 9");
+	await frame(() => text().includes("no attachment #9"), "missing number");
+	const files = () => fs.readdirSync(path.join(dir, "attachments"));
+	const before = files();
+	await type("/attach #1");
+	assert.equal(ui.pending[0], a);
+	assert.deepEqual(files(), before);
+	await type("again");
+	await frame(() => ui.views.length === 3, "reuse");
+	assert.equal(ui.views[2]?.number, 1);
+	t.mockInput.pressKey("ARROW_UP", { meta: true });
+	await frame(() => text().includes("#1 selected"), "latest");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => text().includes("#2 selected"), "previous");
+	t.mockInput.pressKey("z");
+	t.mockInput.pressKey("a");
+	await frame(() => text().includes("[▣ #2") && ui.pending[0] === b, "folded and attached");
+	t.mockInput.pressEscape();
+	await frame(() => text().includes("Alt-↑"), "normal mode");
+	t.mockInput.pressKey("ARROW_UP", { meta: true });
+	t.mockInput.pressKey("x");
+	await frame(() => /│ x/.test(text()) && text().includes("Alt-↑"), "typed in input");
+});
+
+test("recorded and legacy child deliveries share their layout and preserve images", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "delivery-"));
+	const { deliveryText } = await import("../src/parent.js");
+	const body = deliveryText("check UI", "codex", "c-1", {
+		childId: "c-1", agent: "codex", model: null, finishedAt: new Date().toISOString(), launch: 1,
+		status: "done", answer: "looks good", reason: null, interrupted: false,
+	});
+	const file = path.join(dir, "transcript.jsonl");
+	fs.writeFileSync(file, JSON.stringify({ kind: "pirex", at: new Date().toISOString(), text: body }) + "\n");
+	const { conversation, frame, text, session } = await open(dir, { replay: true });
+	const a = conversation.attachBytes(redOverBlue(8, 4), "image.png", "agent");
+	conversation.send(body, "pirex", [a], { from: "c-1", agent: "codex" });
+	await frame(() => text().includes("from c-1"), "child image");
+	assert.equal(text().match(/c-1 codex · \d\d:\d\d/g)?.length, 2);
+	assert.equal(text().match(/finished · task: check UI/g)?.length, 2);
+	assert.equal(text().match(/looks good/g)?.length, 2);
+	assert.equal(readTranscript(file)[1]?.from, "c-1");
+	assert.equal(session.sent.length, 1);
+});
+
+test("live images renumber the tray, and usage reports stay local", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "tray-number-"));
+	fs.writeFileSync(path.join(dir, "file.md"), "review");
+	const { session, conversation, ui, type, frame, text } = await open(dir);
+	await type("/attach file.md");
+	await frame(() => text().includes("#1 file.md"), "first pending");
+	const a = conversation.attachBytes(redOverBlue(16, 8), "from-agent.png", "agent");
+	conversation.record({ kind: "media", attachments: [a] });
+	await frame(() => text().includes("#1 from-agent.png") && text().includes("#2 file.md"), "new number");
+	await type("/detach #2");
+	assert.equal(ui.pending.length, 0);
+	session.limits = [{ window: "5h", used: 91, reset: 1800000000 }];
+	ui.refresh();
+	await type("/usage");
+	await frame(() => text().includes("5h 91%") && text().includes("5h: 91% used, resets"), "account usage");
+	assert.deepEqual(session.sent, []);
+});
+
+test("scrollback remains accessible without a scrollbar", async () => {
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "scroll-")), { height: 15, width: 50 });
+	for (let i = 0; i < 30; i++) conversation.record({ kind: "message", text: "row " + i });
+	await frame(() => text().includes("row 29"), "last row");
+	assert.doesNotMatch(text(), /row 10/);
+	assert.ok(text().split("\n").slice(2, 11).every(row => !row[49]?.trim()));
+	t.mockInput.pressKey("\x1b[5~");
+	await frame(() => !text().includes("row 29"), "page up");
+	t.mockInput.pressKey("\x1b[6~");
+	await frame(() => text().includes("row 29"), "page down");
+});
+
+test("Rex uses Kitty for the tray and the transcript, keeping the remove button outside the image", async () => {
+	const old = { ...process.env };
+	try {
+		delete process.env["PIREX_IMAGE_PROTOCOL"];
+		delete process.env["TMUX"];
+		delete process.env["STY"];
+		process.env["TERM_PROGRAM"] = "rex";
+		const dir = fs.mkdtempSync(path.join(tmp, "kitty-"));
+		fs.writeFileSync(path.join(dir, "shot.png"), redOverBlue(320, 160));
+		const { ui, frame, type, text } = await open(dir);
+		function images(node: Renderable): ImageRenderable[] {
+			return node instanceof ImageRenderable ? [node] : node.getChildren().flatMap(images);
+		}
+		await type("/attach shot.png");
+		const screen = await frame(() => text().includes("img: kitty") && text().includes("#1 shot.png"), "kitty tray");
+		const thumb = images(ui.chips[0]!)[0]!;
+		assert.equal(thumb.effectiveProtocol, "kitty");
+		assert.equal(cells(screen).find(c => c.y === thumb.y && c.x === thumb.x + thumb.width)?.ch, "×");
+		await type("send");
+		await frame(() => ui.views.length === 1, "kitty picture");
+		assert.equal(images(ui.views[0]!)[0]?.effectiveProtocol, "kitty");
+	} finally {
+		process.env = old;
+	}
 });
