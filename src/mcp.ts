@@ -12,9 +12,9 @@ import type { McpServerSpec } from "./agents/types.js";
 import { postDisplay } from "./display.js";
 import { NODE_FLAGS, PIREX_BIN } from "./pane.js";
 import { listAgents } from "./agents/registry.js";
-import { cancelChildren, createChild, describeChild, listChildren } from "./children.js";
+import { cancelChildren, ChildLimitError, childLimits, childUsage, createChild, describeChild, describeChildUsage, listChildren } from "./children.js";
 import { Records } from "./domain.js";
-import { appendEvent, errorMessage, requireRecord } from "./fsutil.js";
+import { appendEvent, errorMessage, readRecordLenient, requireRecord } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
 
 export const MCP_SERVER_NAME = "pirex";
@@ -54,6 +54,14 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 		.map((agent) => agent.name);
 	const server = new Server({ name: "pirex", version: "0.2.0" }, { capabilities: { tools: {} } });
 
+	/** The run's limits on children, for `delegate`'s description (read when listed: the manifest is the truth). */
+	const limitsNote = (): string => {
+		const run = readRecordLenient(Records.run, manifest);
+		if (!run) return "";
+		const limits = childLimits(run);
+		return ` This run may start ${limits.maxChildren} children in all, at most ${limits.maxConcurrentChildren} working at once; past either limit, delegate refuses.`;
+	};
+
 	server.setRequestHandler(ListToolsRequestSchema, async () => ({
 		tools: childId ? [displayTool] : [
 			displayTool,
@@ -62,7 +70,8 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 				description:
 					"Start a coding agent on a self-contained task, in its own terminal pane in the shared workspace, where a person can " +
 					"watch and steer it. Returns at once with the child's ID; the child's result arrives later as a message from Pirex. " +
-					"Delegate independent tasks together so they run in parallel; don't delegate conflicting edits at the same time.",
+					"Delegate independent tasks together so they run in parallel; don't delegate conflicting edits at the same time." +
+					limitsNote(),
 				inputSchema: {
 					type: "object",
 					properties: {
@@ -140,13 +149,15 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 						type: "delegation_refused",
 						agent: agent ?? null,
 						reason: errorMessage(error),
+						...(error instanceof ChildLimitError ? { limit: error.limit } : {}),
 					});
 					return text(`Delegation refused: ${errorMessage(error)}. Nothing was started.`, true);
 				}
 			}
 			case "children": {
 				const states = listChildren(runDir);
-				return text(states.length ? states.map(describeChild).join("\n") : "No children yet.");
+				const limits = `Limits: ${describeChildUsage(childUsage(requireRecord(Records.run, manifest), states))}.`;
+				return text(states.length ? [...states.map(describeChild), limits].join("\n") : `No children yet. ${limits}`);
 			}
 			case "cancel_child": {
 				const id = typeof args["child_id"] === "string" ? args["child_id"].trim() : "";

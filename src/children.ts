@@ -5,13 +5,82 @@ import fs from "node:fs";
 import { checkToolPath, importFile, LIMITS } from "./attachments.js";
 import { resolveAgentRef } from "./agents/registry.js";
 import { attachmentsDir } from "./conversation.js";
-import { type Attachment, type CancelRequest, type ChildManifest, type ChildResult, Records, type RunManifest } from "./domain.js";
+import {
+	type Attachment,
+	type CancelRequest,
+	type ChildLimitKind,
+	type ChildManifest,
+	type ChildResult,
+	DEFAULT_CHILD_LIMITS,
+	Records,
+	type RunManifest,
+} from "./domain.js";
 import { appendEvent, createJsonExclusive, readRecord, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, newChildId, runPaths } from "./layout.js";
 
+/** How many children a run may start in all, and how many may work at once. */
+export type ChildLimits = { readonly maxChildren: number; readonly maxConcurrentChildren: number };
+
+/** The run's limits on children, with the defaults for what its manifest leaves unset (older runs have neither). */
+export function childLimits(run: RunManifest): ChildLimits {
+	return {
+		maxChildren: run.maxChildren ?? DEFAULT_CHILD_LIMITS.maxChildren,
+		maxConcurrentChildren: run.maxConcurrentChildren ?? DEFAULT_CHILD_LIMITS.maxConcurrentChildren,
+	};
+}
+
+/** A run's limits on children, and how much of each is in use. */
+export type ChildUsage = ChildLimits & {
+	/** Children started so far (every child counts, finished or not). */
+	readonly started: number;
+	/** Children still working: no result recorded, and the parent not told the child has no worker. */
+	readonly working: number;
+};
+
+/** How much of its limits on children the run (whose children are `states`, from `listChildren`) has used. */
+export function childUsage(run: RunManifest, states: readonly ChildState[]): ChildUsage {
+	return { ...childLimits(run), started: states.length, working: states.filter(isWorking).length };
+}
+
+/** `2/8 started, 1/4 working`: a run's use of its limits on children, for people. */
+export function describeChildUsage(usage: ChildUsage): string {
+	return `${usage.started}/${usage.maxChildren} started, ${usage.working}/${usage.maxConcurrentChildren} working`;
+}
+
+/** A delegation refused because the run is at one of its limits on children. */
+export class ChildLimitError extends Error {
+	constructor(
+		readonly limit: ChildLimitKind,
+		message: string,
+	) {
+		super(message);
+		this.name = "ChildLimitError";
+	}
+}
+
+/** Refuse a new child when the run has started all the children it may, or has as many working as it may. */
+function checkChildLimits(runDir: string, run: RunManifest): void {
+	const usage = childUsage(run, listChildren(runDir));
+	if (usage.started >= usage.maxChildren) {
+		throw new ChildLimitError(
+			"max_children",
+			`this run has already started ${usage.started} of its ${usage.maxChildren} allowed children (--max-children). ` +
+				"No more can be delegated in this run: do the remaining work yourself, or tell the user the limit was reached",
+		);
+	}
+	if (usage.working >= usage.maxConcurrentChildren) {
+		throw new ChildLimitError(
+			"max_concurrent_children",
+			`${usage.working === 1 ? "1 child is" : `${usage.working} children are`} already working, the most this run allows at once (--max-concurrent-children ` +
+				`${usage.maxConcurrentChildren}). Wait for a child's result to arrive before delegating again, or do this task yourself`,
+		);
+	}
+}
+
 /**
  * Record a new child of `run` for `task`, on `agent` (default: the run's child agent, else the parent's), with
- * `attachments` (paths, relative to the workspace) copied into the child's directory for its worker to send. `delegate`
+ * `attachments` (paths, relative to the workspace) copied into the child's directory for its worker to send. Throws
+ * `ChildLimitError` when the run is at its limit on children (`childLimits`). `delegate`
  * never asks for approval, so under supervised access a parent may only pass files from the workspace or the run's
  * own directory (where the person's attachments are kept): nothing else leaves the machine without the person seeing.
  */
@@ -23,6 +92,7 @@ export function createChild(
 	const ref = resolveAgentRef(agent?.trim() || run.childAgent || run.agent);
 	if (attachments.length > LIMITS.maxPerMessage) throw new Error(`at most ${LIMITS.maxPerMessage} attachments per task`);
 	for (const spec of attachments) checkToolPath(spec, runDir, run);
+	checkChildLimits(runDir, run);
 	for (;;) {
 		const childId = newChildId();
 		const paths = childPaths(runDir, childId);
@@ -56,6 +126,9 @@ export type ChildState = {
 	readonly delivered: boolean;
 	readonly cancelRequested: boolean;
 };
+
+/** A child is working until its result is recorded, or the parent was told it has no worker. */
+const isWorking = (state: ChildState): boolean => !state.result && !state.delivered;
 
 /** Every child of the run, oldest first. */
 export function listChildren(runDir: string): ChildState[] {

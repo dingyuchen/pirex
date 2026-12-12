@@ -1,7 +1,7 @@
 // `pirex inspect`: a read-only view of a run, its parent, and each child, from the files alone (and Rex, for panes).
 import path from "node:path";
 import fs from "node:fs";
-import { listChildren } from "./children.js";
+import { type ChildUsage, childUsage, describeChildUsage, listChildren } from "./children.js";
 import { endsBusy, readTranscript } from "./conversation.js";
 import { type ChildResult, type LaunchExit, type LoggedEvent, type ParentResult, Records, type RunManifest, type SessionRecord, type StoreOwner, type TranscriptEntry } from "./domain.js";
 import { readEvents, readRecordLenient, requireRecord } from "./fsutil.js";
@@ -45,6 +45,8 @@ export type RunView = {
 		result: ParentResult | null;
 	};
 	children: ChildView[];
+	/** The run's limits on children (defaults filled in) and how much of each is used. */
+	childLimits: ChildUsage;
 	events: LoggedEvent[];
 };
 
@@ -63,7 +65,8 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 	const run = requireRecord(Records.run, paths.manifest);
 	const parentTranscript = summary(readTranscript(paths.transcript));
 	const children: ChildView[] = [];
-	for (const state of listChildren(runDir)) {
+	const states = listChildren(runDir);
+	for (const state of states) {
 		const cp = childPaths(runDir, state.child.childId);
 		const launches = [];
 		for (const launch of state.child.launches) {
@@ -108,6 +111,7 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 			result: readRecordLenient(Records.parentResult, paths.result) ?? null,
 		},
 		children,
+		childLimits: childUsage(run, states),
 		events: fs.existsSync(paths.events) ? readEvents(paths.events) : [],
 	};
 }
@@ -126,6 +130,7 @@ export function formatInspection(view: RunView): string {
 		`  workspace  ${run.workspace}`,
 		`  agents     parent ${run.agent}, children ${run.childAgent ?? run.agent}; access ${run.access}`,
 		`  rex        ${run.rex.sessionId}${run.rex.created ? " (created for this run)" : ""}`,
+		`  children   ${describeChildUsage(view.childLimits)} (limits: --max-children, --max-concurrent-children)`,
 		`  task       ${one(run.task) || "(none yet)"}`,
 		"",
 		"Parent",
