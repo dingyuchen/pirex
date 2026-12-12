@@ -293,6 +293,7 @@ export async function runWorker({
 
 	try {
 		ui = await ChatUI.open({
+			resume: { runDir, cwd: child.workspace, childId },
 			header: { left: chatTitle(agentRef, session.model, child.workspace), right: () => [span(`child ${childId} · launch ${launch}`, "dim")] },
 			details: () => [
 				[span("Pirex child ", "text", { bold: true }), span(childId, "cyan", { bold: true }), span(`  launch ${launch}`, "faint")],

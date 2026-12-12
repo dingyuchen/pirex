@@ -411,6 +411,7 @@ export async function interactiveParent(
 			conversation.send(text, "task", attachments);
 		};
 		ui = await ChatUI.open({
+			resume: { runDir, cwd: run.workspace },
 			header: {
 				left: chatTitle(run.agent, conversation.session.model, run.workspace),
 				right: () => {

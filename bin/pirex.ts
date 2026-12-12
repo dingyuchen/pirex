@@ -1,6 +1,7 @@
 #!/usr/bin/env -S node --experimental-ffi --no-warnings=ExperimentalWarning
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { takeResumeToken } from "../src/resume.js";
 import { cli } from "../src/cli.js";
 import { NODE_FLAGS } from "../src/pane.js";
 
@@ -30,6 +31,7 @@ function drained(stream: NodeJS.WriteStream): Promise<void> {
 	});
 }
 
+takeResumeToken();
 const code = await cli(process.argv.slice(2));
 process.exitCode = code;
 // Stores are closed before `cli` returns. Exit explicitly (a dependency may leave a handle open), but only after

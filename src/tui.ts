@@ -26,6 +26,7 @@ import type { Conversation } from "./conversation.js";
 import type { Attachment, TranscriptEntry } from "./domain.js";
 import { errorMessage } from "./fsutil.js";
 import { effectiveProtocol, type ClipboardImage, readClipboardImage, Thumbnails } from "./images.js";
+import { registerResume, type ResumeTarget } from "./resume.js";
 import { homedir } from "node:os";
 import { agentLabel, attachmentKey } from "./tui-layout.js";
 import { trayItem, type TranscriptAttachment } from "./tui-attachments.js";
@@ -50,6 +51,7 @@ export const attachmentCaption = (attachment: Attachment): Span[] => [
 
 export type ChatOptions = {
 	header: { left: readonly Span[]; right?: () => readonly Span[] };
+	resume?: ResumeTarget;
 	details?: readonly (readonly Span[])[] | (() => readonly (readonly Span[])[]);
 	conversation: Conversation;
 	/** Earlier entries of this conversation, shown before anything new. */
@@ -192,6 +194,10 @@ export class ChatUI {
 	/** Take over the terminal (alternate screen) and show the conversation; or use `renderer` (tests). */
 	static async open(options: ChatOptions, renderer?: CliRenderer): Promise<ChatUI> {
 		const ui = new ChatUI(renderer ?? (await createCliRenderer({ exitOnCtrlC: false, exitSignals: ["SIGTERM", "SIGHUP", "SIGQUIT"], useMouse: true })), options);
+		if (!renderer && options.resume) {
+			const clear = registerResume(options.resume);
+			if (clear) ui.#renderer.once("destroy", clear);
+		}
 		ui.#start();
 		return ui;
 	}
