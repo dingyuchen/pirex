@@ -4,9 +4,10 @@ import fs from "node:fs";
 import { listChildren } from "./children.js";
 import { endsBusy, readTranscript } from "./conversation.js";
 import { type ChildResult, type LaunchExit, type LoggedEvent, type ParentResult, Records, type RunManifest, type SessionRecord, type StoreOwner, type TranscriptEntry } from "./domain.js";
-import { readEvents, readRecordLenient, requireRecord } from "./fsutil.js";
+import { readEvents, readJson, readRecordLenient } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
 import { probeStoreLock } from "./lock.js";
+import { NewerRecordError, readVersionedLenient, requireVersioned, VERSIONED } from "./migrate.js";
 import * as rex from "./rex.js";
 
 type LockView = { held: boolean; owner: StoreOwner | null };
@@ -60,7 +61,7 @@ function summary(entries: readonly TranscriptEntry[]): { entries: number; workin
 
 export async function inspectRun(runDir: string, { rexStatus = true }: { rexStatus?: boolean } = {}): Promise<RunView> {
 	const paths = runPaths(runDir);
-	const run = requireRecord(Records.run, paths.manifest);
+	const run = requireVersioned(VERSIONED.run, paths.manifest);
 	const parentTranscript = summary(readTranscript(paths.transcript));
 	const children: ChildView[] = [];
 	for (const state of listChildren(runDir)) {
@@ -88,7 +89,7 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 			agent: state.child.agent,
 			task: state.child.task,
 			createdAt: state.child.createdAt,
-			session: readRecordLenient(Records.session, cp.session) ?? null,
+			session: readVersionedLenient(VERSIONED.session, cp.session) ?? null,
 			lock: lockView(cp.lock),
 			launches,
 			result: state.result ?? null,
@@ -101,11 +102,11 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 		runDir,
 		run,
 		parent: {
-			session: readRecordLenient(Records.session, paths.session) ?? null,
+			session: readVersionedLenient(VERSIONED.session, paths.session) ?? null,
 			lock: lockView(paths.lock),
 			working: parentTranscript.working,
 			lastMessage: parentTranscript.lastMessage,
-			result: readRecordLenient(Records.parentResult, paths.result) ?? null,
+			result: readVersionedLenient(VERSIONED.parentResult, paths.result) ?? null,
 		},
 		children,
 		events: fs.existsSync(paths.events) ? readEvents(paths.events) : [],
@@ -157,18 +158,51 @@ export function formatInspection(view: RunView): string {
 	return lines.join("\n");
 }
 
-/** Browse saved runs without opening an agent, scanning large transcripts or querying Rex. */
-export function listRuns(stateDir: string, query: string) {
+export type RunListing = { runId: string; createdAt: string; agent: string; task: string | null; workspace: string; status: string };
+
+/** What a run written by a newer Pirex still says about itself, as far as it can be read. Status `newer`. */
+function newerListing(manifest: string, fallbackId: string): RunListing {
+	let raw: unknown;
+	try {
+		raw = readJson(manifest);
+	} catch {}
+	const field = (name: string): string | undefined => {
+		const value = typeof raw === "object" && raw !== null && name in raw ? (raw as Record<string, unknown>)[name] : undefined;
+		return typeof value === "string" ? value : undefined;
+	};
+	return {
+		runId: field("runId") ?? fallbackId,
+		createdAt: field("createdAt") ?? "",
+		agent: field("agent") ?? "",
+		task: field("task") ?? null,
+		workspace: field("workspace") ?? "",
+		status: "newer",
+	};
+}
+
+/**
+ * Browse saved runs without opening an agent, scanning large transcripts or querying Rex. A run written by a newer
+ * Pirex is listed with status `newer`; this Pirex cannot open it.
+ */
+export function listRuns(stateDir: string, query: string): RunListing[] {
 	const root = path.resolve(stateDir, "runs");
 	if (!fs.existsSync(root)) return [];
 	const needle = query.toLowerCase();
-	return fs.readdirSync(root, { withFileTypes: true }).flatMap(entry => {
+	return fs.readdirSync(root, { withFileTypes: true }).flatMap((entry): RunListing[] => {
 		if (!entry.isDirectory()) return [];
 		const paths = runPaths(path.join(root, entry.name));
-		const run = readRecordLenient(Records.run, paths.manifest);
-		if (!run || ![run.runId, run.agent, run.task ?? ""].some(value => value.toLowerCase().includes(needle))) return [];
-		const { runId, createdAt, agent, task, workspace } = run;
-		const status = readRecordLenient(Records.parentResult, paths.result)?.status ?? "open";
-		return [{ runId, createdAt, agent, task, workspace, status }];
+		let listing: RunListing;
+		try {
+			const run = readVersionedLenient(VERSIONED.run, paths.manifest);
+			if (!run) return [];
+			const { runId, createdAt, agent, task, workspace } = run;
+			const status = readVersionedLenient(VERSIONED.parentResult, paths.result)?.status ?? "open";
+			listing = { runId, createdAt, agent, task, workspace, status };
+		} catch (error) {
+			if (!(error instanceof NewerRecordError)) throw error;
+			listing = newerListing(paths.manifest, entry.name);
+		}
+		const { runId, agent, task } = listing;
+		return [runId, agent, task ?? ""].some((value) => value.toLowerCase().includes(needle)) ? [listing] : [];
 	}).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }

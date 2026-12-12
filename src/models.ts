@@ -5,6 +5,7 @@ import type { ModelChoice, StartOptions } from "./agents/types.js";
 import type { Conversation } from "./conversation.js";
 import type { SessionRecord } from "./domain.js";
 import { writeJsonAtomic } from "./fsutil.js";
+import { currentVersion, VERSIONED } from "./migrate.js";
 
 export type Catalog = {
 	provider: string;
@@ -92,6 +93,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 							previous.push({ agent: oldAgent, sessionId: active.sessionId, startedAt: record.startedAt });
 						}
 						const next: SessionRecord = {
+							version: currentVersion(VERSIONED.session),
 							agent: candidate.agent, sessionId: candidate.sessionId, model: candidate.model ?? null,
 							startedAt: context === "active" ? record.startedAt : context === "resumed" ? saved!.startedAt : now,
 							updatedAt: now, previous, unused: context === "active" ? Boolean(record.unused) : context === "new",

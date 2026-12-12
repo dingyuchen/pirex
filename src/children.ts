@@ -5,9 +5,10 @@ import fs from "node:fs";
 import { checkToolPath, importFile, LIMITS } from "./attachments.js";
 import { resolveAgentRef } from "./agents/registry.js";
 import { attachmentsDir } from "./conversation.js";
-import { type Attachment, type CancelRequest, type ChildManifest, type ChildResult, Records, type RunManifest } from "./domain.js";
-import { appendEvent, createJsonExclusive, readRecord, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
+import { type Attachment, type CancelRequest, type ChildManifest, type ChildResult, type RunManifest } from "./domain.js";
+import { appendEvent, createJsonExclusive, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, newChildId, runPaths } from "./layout.js";
+import { currentVersion, readVersioned, readVersionedLenient, VERSIONED } from "./migrate.js";
 
 /**
  * Record a new child of `run` for `task`, on `agent` (default: the run's child agent, else the parent's), with
@@ -34,6 +35,7 @@ export function createChild(
 			throw error;
 		}
 		const child: ChildManifest = {
+			version: currentVersion(VERSIONED.child),
 			childId,
 			runId: run.runId,
 			workspace: run.workspace,
@@ -64,11 +66,11 @@ export function listChildren(runDir: string): ChildState[] {
 	const states: ChildState[] = [];
 	for (const id of ids) {
 		const paths = childPaths(runDir, id);
-		const child = readRecordLenient(Records.child, paths.manifest);
+		const child = readVersionedLenient(VERSIONED.child, paths.manifest);
 		if (!child) continue;
 		states.push({
 			child,
-			result: readRecordLenient(Records.childResult, paths.result),
+			result: readVersionedLenient(VERSIONED.childResult, paths.result),
 			delivered: fs.existsSync(paths.delivered),
 			cancelRequested: fs.existsSync(paths.cancel),
 		});
@@ -82,7 +84,7 @@ export function cancelChildren(runDir: string, childId?: string, by: CancelReque
 	const requested: string[] = [];
 	for (const id of ids) {
 		const paths = childPaths(runDir, id);
-		if (!fs.existsSync(paths.manifest) || readRecord(Records.childResult, paths.result)) continue;
+		if (!fs.existsSync(paths.manifest) || readVersioned(VERSIONED.childResult, paths.result)) continue;
 		const request: CancelRequest = { requestedAt: new Date().toISOString(), by, pid: process.pid };
 		writeJsonAtomic(paths.cancel, request);
 		appendEvent(runPaths(runDir).events, {

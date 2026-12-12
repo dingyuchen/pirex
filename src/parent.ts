@@ -14,11 +14,12 @@ import type { Access, AgentSession, TurnOutcome } from "./agents/types.js";
 import { importFile } from "./attachments.js";
 import { listChildren } from "./children.js";
 import { attachmentsDir, Conversation, endsBusy, readTranscript } from "./conversation.js";
-import { type Attachment, type Delivery, type ParentResult, Records, type RunManifest, type SessionRecord } from "./domain.js";
-import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
+import { type Attachment, type Delivery, type ParentResult, type RunManifest, type SessionRecord } from "./domain.js";
+import { appendEvent, errorMessage, sleep, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, defaultStateDir, newRunId, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock } from "./lock.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
+import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import * as rex from "./rex.js";
 import { type SupervisorOptions, superviseChild } from "./supervise.js";
 export { parseDelivery } from "./tui-layout.js";
@@ -94,7 +95,7 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 	}
 
 	const manifest: RunManifest = {
-		version: 2,
+		version: currentVersion(VERSIONED.run),
 		runId,
 		createdAt: new Date().toISOString(),
 		workspace,
@@ -218,10 +219,19 @@ type OpenParent = {
 
 async function openParent(runDir: string, { log, supervisorOptions }: { log: Log; supervisorOptions?: SupervisorOptions | undefined }): Promise<OpenParent> {
 	const paths = runPaths(runDir);
-	const run = requireRecord(Records.run, paths.manifest);
-	const lock: StoreLock = acquireStoreLock(paths.lock, { role: "parent", info: { runId: run.runId } });
+	const { runId } = requireVersioned(VERSIONED.run, paths.manifest);
+	const lock: StoreLock = acquireStoreLock(paths.lock, { role: "parent", info: { runId } });
+	// Under the lock, older records are upgraded on disk too.
+	let run: RunManifest;
+	let earlier: SessionRecord | undefined;
+	try {
+		run = requireVersioned(VERSIONED.run, paths.manifest, { lock });
+		earlier = readVersioned(VERSIONED.session, paths.session, { lock });
+	} catch (error) {
+		lock.release();
+		throw error;
+	}
 	const replay = readTranscript(paths.transcript);
-	const earlier = readRecord(Records.session, paths.session);
 	const options = {
 		cwd: run.workspace,
 		instructions: parentInstructions(run),
@@ -247,6 +257,7 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 	}
 	const now = new Date().toISOString();
 	const record: SessionRecord = {
+		version: currentVersion(VERSIONED.session),
 		agent: run.agent,
 		sessionId: session.sessionId,
 		model: session.model ?? null,
@@ -294,6 +305,7 @@ async function quiescent(parent: OpenParent): Promise<void> {
 function writeParentResult(runDir: string, run: RunManifest, outcome: TurnOutcome | undefined): ParentResult {
 	const status = !outcome || outcome.status === "completed" ? "done" : outcome.status;
 	const result: ParentResult = {
+		version: currentVersion(VERSIONED.parentResult),
 		runId: run.runId,
 		finishedAt: new Date().toISOString(),
 		status,
@@ -329,9 +341,9 @@ export async function driveParent(
 	{ continueRun = false, log = (line) => console.error(`pirex: ${line}`), supervisorOptions }: { continueRun?: boolean; log?: Log; supervisorOptions?: SupervisorOptions } = {},
 ): Promise<ParentResult> {
 	const paths = runPaths(runDir);
-	const run = requireRecord(Records.run, paths.manifest);
+	const run = requireVersioned(VERSIONED.run, paths.manifest);
 	if (!run.task) throw new Error(`Run ${run.runId} has no task yet; open it with: pirex attach ${runDir}`);
-	const recorded = readRecord(Records.parentResult, paths.result);
+	const recorded = readVersioned(VERSIONED.parentResult, paths.result);
 	const undelivered = listChildren(runDir).some((state) => !state.delivered);
 	if (recorded && !undelivered && !endsBusy(readTranscript(paths.transcript)) && !(continueRun && recorded.status !== "done")) {
 		return recorded;
@@ -401,7 +413,7 @@ export async function interactiveParent(
 	try {
 		const record = (typed: string, attachments: readonly Attachment[]): void => {
 			const text = typed || "(see the attached files)";
-			const manifest = requireRecord(Records.run, paths.manifest);
+			const manifest = requireVersioned(VERSIONED.run, paths.manifest);
 			manifest.task = text;
 			if (attachments.length) manifest.taskAttachments = [...attachments];
 			writeJsonAtomic(paths.manifest, manifest);

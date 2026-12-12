@@ -14,9 +14,10 @@ import type { AgentSession, TurnOutcome } from "./agents/types.js";
 import { LIMITS } from "./attachments.js";
 import { Conversation, endsBusy, mediaSince, readTranscript } from "./conversation.js";
 import { type ChildManifest, type ChildResult, Records, type SessionRecord, type TranscriptEntry } from "./domain.js";
-import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
+import { appendEvent, errorMessage, readRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
+import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import { testHooks } from "./testhooks.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
 import { paneModels } from "./models.js";
@@ -101,12 +102,11 @@ export async function runWorker({
 		if (ui && show) ui.note(line);
 		else if (show) console.log(stamped);
 	};
-	let child = readRecord(Records.child, paths.manifest);
-	if (!child) throw new Error(`No child record at ${paths.manifest}`);
-	const run = requireRecord(Records.run, runPaths(runDir).manifest);
+	let child = requireVersioned(VERSIONED.child, paths.manifest);
+	const run = requireVersioned(VERSIONED.run, runPaths(runDir).manifest);
 	const launch = launchArg ?? child.launches.at(-1)?.n ?? 0;
 
-	if (readRecord(Records.childResult, paths.result) && !interactive) {
+	if (readVersioned(VERSIONED.childResult, paths.result) && !interactive) {
 		log(`child ${childId} already has a recorded result; nothing to do`);
 		return 0;
 	}
@@ -138,8 +138,15 @@ export async function runWorker({
 
 	// Under the lock: is this launch still wanted? A child with a result is no longer supervised, so any interactive
 	// worker may reopen its conversation.
-	child = requireRecord(Records.child, paths.manifest);
-	const recorded = readRecord(Records.childResult, paths.result);
+	// Under the lock: older records are upgraded on disk too.
+	let recorded: ChildResult | undefined;
+	try {
+		child = requireVersioned(VERSIONED.child, paths.manifest, { lock });
+		recorded = readVersioned(VERSIONED.childResult, paths.result, { lock });
+	} catch (error) {
+		lock.release();
+		throw error;
+	}
 	const refusal = recorded ? undefined : fenced(child, launch);
 	if (refusal) {
 		log(`refusing to start: ${refusal}`, { show: true });
@@ -152,11 +159,11 @@ export async function runWorker({
 		return 0;
 	}
 	const task = child.task;
-	const earlier = readRecord(Records.session, paths.session);
+	const earlier = readVersioned(VERSIONED.session, paths.session, { lock });
 	const agentRef = recorded && earlier ? earlier.agent : child.agent;
 
 	const writeResult = (fields: Pick<ChildResult, "status" | "answer" | "reason" | "interrupted" | "attachments">, model: string | null): void => {
-		const result: ChildResult = { childId, agent: agentRef, model, finishedAt: new Date().toISOString(), launch, ...fields };
+		const result: ChildResult = { version: currentVersion(VERSIONED.childResult), childId, agent: agentRef, model, finishedAt: new Date().toISOString(), launch, ...fields };
 		writeJsonAtomic(paths.result, result);
 		appendEvent(events, { at: result.finishedAt, type: "child_result", childId, status: result.status });
 	};
@@ -201,6 +208,7 @@ export async function runWorker({
 	}
 	const now = new Date().toISOString();
 	const sessionRecord: SessionRecord = {
+		version: currentVersion(VERSIONED.session),
 		agent: agentRef,
 		sessionId: session.sessionId,
 		model: session.model ?? null,
@@ -324,7 +332,7 @@ export async function runWorker({
 				}
 			},
 			status: () => {
-				const result = readRecord(Records.childResult, paths.result);
+				const result = readVersioned(VERSIONED.childResult, paths.result);
 				return [
 					`child ${childId} on ${conversation.session.agent}, launch ${launch}`,
 					`session ${conversation.session.sessionId}`,
