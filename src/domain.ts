@@ -214,6 +214,35 @@ export type Delivered = Static<typeof DeliveredSchema>;
 export const StartedSchema = obj({ at: str(), launch: int(), sessionId: str() }, open);
 export type Started = Static<typeof StartedSchema>;
 
+// ── children/<id>/approval.json ────────────────────────────────────────────────────────────────────────────────────
+
+/** How an approval request ended: the person allowed or declined it, or it was withdrawn unanswered. */
+export const APPROVAL_OUTCOMES = ["allowed", "declined", "cancelled"] as const;
+export type ApprovalOutcome = (typeof APPROVAL_OUTCOMES)[number];
+
+/** One question a child's agent is waiting on. */
+export const PendingApprovalSchema = obj(
+	{
+		/** Unique within the run (events name it too). */
+		id: str(),
+		/** What the agent asks to do, as its pane shows it (`allow <summary>`). */
+		summary: str(),
+		/** The tool or kind of action asking, when the runtime says (`Bash`, `command`, `edit`). */
+		tool: nullable(str()),
+		requestedAt: str(),
+	},
+	open,
+);
+export type PendingApproval = Static<typeof PendingApprovalSchema>;
+
+/**
+ * `children/<id>/approval.json`: the child's agent waits for the person to answer in its pane. Written atomically by
+ * the worker while at least one request is pending, removed once none is. Only meaningful while a worker holds the
+ * child's lock: a worker that died leaves it behind, and the next one removes it.
+ */
+export const ApprovalStateSchema = obj({ childId: str(), launch: int(), pid: int(), requests: arr(PendingApprovalSchema) }, open);
+export type ApprovalState = Static<typeof ApprovalStateSchema>;
+
 // ── result.json (the run's) ────────────────────────────────────────────────────────────────────────────────────────
 
 export const ParentResultSchema = obj(
@@ -335,7 +364,9 @@ export type RunEvent =
 	| Event<"result_delivered", { childId: string; status: Delivery["status"] }>
 	| Event<"worker_started", { childId: string; pid: number; launch: number; interactive: boolean; sessionId: string; resumed: boolean }>
 	| Event<"worker_refused", { childId: string; launch: number; reason: string }>
-	| Event<"child_result", { childId: string; status: ChildStatus }>;
+	| Event<"child_result", { childId: string; status: ChildStatus }>
+	| Event<"approval_requested", { childId: string; launch: number; requestId: string; summary: string; tool: string | null }>
+	| Event<"approval_answered", { childId: string; launch: number; requestId: string; outcome: ApprovalOutcome }>;
 export type RunEventType = RunEvent["type"];
 
 /** An event line as read back: any JSON object with a `type` (older or foreign lines are kept as they are). */
@@ -383,6 +414,7 @@ export const Records = {
 	childResult: recordKind("child result", ChildResultSchema),
 	delivered: recordKind("delivery record", DeliveredSchema),
 	started: recordKind("task start record", StartedSchema),
+	approval: recordKind("pending approval record", ApprovalStateSchema),
 	parentResult: recordKind("run result", ParentResultSchema),
 	transcript: recordKind("transcript entry", TranscriptEntrySchema),
 	launchExit: recordKind("worker exit record", LaunchExitSchema),

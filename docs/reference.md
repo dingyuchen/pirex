@@ -72,6 +72,17 @@ Each run caps how many children `delegate` may start, so a looping parent cannot
 - Past either limit, `delegate` starts nothing. It returns an error the model can act on, such as `Delegation refused: 4 children are already working, the most this run allows at once (--max-concurrent-children 4). Wait for a child's result to arrive before delegating again, or do this task yourself. Nothing was started.` Pirex appends a `delegation_refused` event with `limit: "max_children"` or `"max_concurrent_children"`.
 - `delegate`'s description gives the model both limits. The `children` tool, `/status` in the parent pane, and `pirex inspect` show usage, for example `3/8 started, 1/4 working`. `inspect --json` reports it under `childLimits`.
 
+### Approvals in child panes
+
+Child panes open without focus, so a child that asks for approval would otherwise wait unseen. While a child's agent waits for an answer:
+
+- Its worker writes `children/<id>/approval.json` (each pending request: summary, tool, requested at) and removes it once nothing is pending. The events log gets `approval_requested`, then `approval_answered` with `allowed`, `declined` or `cancelled`.
+- The parent's header shows `⚠ <childId> needs approval`, `/status` lists each request, and the parent's pane (or `pirex run`'s stderr) gets a note naming the child's pane. Answer with `y` or `n` in that pane.
+- The child's pane reports itself blocked on a permission to the terminal (OSC 7501 program status), so Rex marks its tab and session.
+- `pirex inspect` lists the pending requests. A file left by a worker that is no longer running is shown as stale.
+
+A question still unanswered when its work ends (the turn is interrupted or cancelled, or the pane closes) is withdrawn: Pirex declines it and records `cancelled`.
+
 ## Inline display
 
 Pirex registers `display` on its stdio MCP server for Codex, Claude Code and ACP clients with MCP support. The parent also has `delegate`, `children` and `cancel_child`. A child only gets `display`.
@@ -206,7 +217,7 @@ A problem with Codex or Claude Code fails only when that agent is the default; o
 
 ```text
 pirex list [query] [--json]     # search saved runs by ID, task or agent
-pirex inspect <run> [--json]     # the run, its child limits, the parent, each child: session, launches, panes, results
+pirex inspect <run> [--json]     # the run, its child limits, the parent, each child: session, launches, panes, pending approvals, results, deliveries
 pirex resume <run>               # drive the run again, without a UI
 pirex attach <run> [--child ID]  # reopen the parent (or a child) in this terminal
 pirex cancel <run> [--child ID]  # ask unfinished children to stop
@@ -247,7 +258,7 @@ pirex prune [--older-than 30d] [--dry-run] [--json]   # delete finished runs las
   result.json              the parent's last answer once it is idle and every child is delivered
   events.jsonl             run_created, parent_opened, child_created, worker_launched/relaunched/adopted/missing/
                            refused/started, child_result, result_delivered, delegation_refused, cancel_requested,
-                           parent_settled
+                           approval_requested, approval_answered, parent_settled
   children/<childId>/
     child.json             agent, task (and its attachments), every launch {n, at, label, placement, windowId, blockId, ended}
     session.json           the child agent's session ID, reopened by a relaunched worker or `attach`
@@ -259,6 +270,7 @@ pirex prune [--older-than 30d] [--dry-run] [--json]   # delete finished runs las
     result.json            status (done | failed | cancelled), answer, reason, interrupted, images sent back
     delivered.json         present once the parent was sent the result
     cancel.json            present once cancellation was requested
+    approval.json          present while the child's agent waits for an approval: each request's summary, tool, time
     worker.log             the worker's diagnostic log; past 5 MiB it moves to worker.log.1 (replacing the previous one)
     launch-<n>.exit.json   how launch n's worker process ended, written by its pane wrapper
 ```
@@ -325,8 +337,9 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
   - Claude: the installed Claude Code, through the Agent SDK, against a local stand-in for the Messages API (`test/fixtures/fake-messages-server.ts`), with a throwaway `CLAUDE_CONFIG_DIR` and a dummy key. On the wire: the image and document blocks Claude Code sent upstream, and an image sent with a mid-turn steer. It also checks that the Read tool's image comes back as that tool's media.
   - Claude, live: with `PIREX_LIVE=1`, your Claude Code login, covering a turn with a steer sent mid-turn.
 - `test/attachments.test.ts` covers the boundaries: type sniffing, header sizes, the stored copies, size limits, non-regular files, unsafe names, and pasted paths.
-- `test/tui.test.ts` runs the interface in OpenTUI's headless renderer and checks pictures cell by cell: half-block glyphs, their truecolor, and aspect-correct sizes. It covers slash-command suggestions (ranking, highlights, keyboard navigation, Tab and Enter, Esc, and leaving history recall, the model picker and approvals alone), composer chips and their removal, Ctrl-V and pasted paths, pictures in the transcript (sent, from the agent, from a tool), reopening, and resizing.
+- `test/tui.test.ts` runs the interface in OpenTUI's headless renderer and checks pictures cell by cell: half-block glyphs, their truecolor, and aspect-correct sizes. It covers approval questions answered or withdrawn, slash-command suggestions (ranking, highlights, keyboard navigation, Tab and Enter, Esc, and leaving history recall, the model picker and approvals alone), composer chips and their removal, Ctrl-V and pasted paths, pictures in the transcript (sent, from the agent, from a tool), reopening, and resizing.
 - `test/migrate.test.ts` opens real run directories written by an earlier Pirex (`test/fixtures/runs/`, the workspace path replaced by `@WORKSPACE@`) with `inspect`, `list` and `resume`, also with a hypothetical v3 upgrade added, and checks that a record from a newer Pirex is refused and that only a lock holder rewrites upgraded files.
+- `test/approvals.test.ts` covers approval escalation: each question settled once (answered, or withdrawn when its work ends), `approval.json` and its events following the pending questions, stale files, the supervisor's notes, and `pirex inspect`.
 - `test/cli.test.ts` covers the entry point: large output reaching a slow reader whole, and the `agents` and `list` commands. `doctor` runs against stand-in `rex`, `codex` and `claude` scripts: everything in place (with the fake ACP agent), a missing `rex`, an unreachable Rex server, ACP agents that exit, hang or are missing, and sign-in failures that fail only for the default agent.
 - `test/doctor.test.ts` checks version parsing, tested ranges and the text report.
 - `test/prune.test.ts` covers run-state hygiene. `prune` deletes old finished runs. It keeps recent, unfinished and cut-off runs, and runs whose parent or worker lock another process holds. `--dry-run` changes nothing. The test also covers the command line, the `info/exclude` entry (added exactly once, in subdirectories, custom state dirs and linked worktrees, skipped when already ignored or outside the repository) and log rotation.
@@ -341,3 +354,4 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
   - the interactive parent in a pane
   - attachments in panes: `/attach`, Ctrl-V and Backspace in the parent's composer; the task's picture and file passed on to a child; the child's pictures delivered back. Pictures are checked as truecolor half-blocks in `rex capture --format vt`; `pirex attach` reopens with them
   - `pirex run --attach`, a refused missing attachment, and a working child steered with an attachment from its pane
+  - under `--access supervised`, a child's approval request in the parent's header, `/status` and the child's Rex program status, cleared once the child's pane answers it

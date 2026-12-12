@@ -43,6 +43,8 @@ export type TurnOutcome = {
 export type ApprovalRequest = {
 	readonly title: string;
 	readonly detail?: string | undefined;
+	/** What is asking, when the runtime says: a tool name (`Bash`), or a kind of action (`command`, `edit`). */
+	readonly tool?: string | undefined;
 	/** Answer once; later answers are ignored. */
 	respond(allow: boolean): void;
 };

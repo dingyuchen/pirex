@@ -34,9 +34,13 @@ class FakeSession extends SessionBase {
 		if (media) this.emit({ type: "media", media, toolId });
 		this.finish("completed");
 	}
-	/** The agent asks to be allowed something; resolves with the answer. */
+	/** The agent asks for approval: resolves with the answer, which is also recorded in `answers`. */
+	answers: boolean[] = [];
 	ask(title: string): Promise<boolean> {
-		return new Promise(respond => this.emit({ type: "approval", request: { title, respond } }));
+		return new Promise(resolve => this.emit({ type: "approval", request: { title, respond: (allow) => { this.answers.push(allow); resolve(allow); } } }));
+	}
+	end(): void {
+		this.finish("completed");
 	}
 	async interrupt(): Promise<void> {}
 	async close(): Promise<void> {}
@@ -654,4 +658,23 @@ test("slash suggestions leave the model picker and approvals alone", async () =>
 	await t.mockInput.typeText("y");
 	t.mockInput.pressEnter();
 	assert.equal(await answer, true);
+});
+
+test("approvals: y answers the oldest question; a question withdrawn when the work ends leaves the composer", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "approvals-"));
+	const { session, conversation, frame, type } = await open(dir);
+	conversation.send("go");
+	session.ask("run npm test");
+	session.ask("write a.txt");
+	await frame((f) => /approve\? y \/ n/.test(f.lines.map((l) => l.spans.map((s) => s.text).join("")).join("\n")), "the approval prompt");
+	await type("y");
+	assert.deepEqual(session.answers, [true]);
+	assert.deepEqual(conversation.approvals.map((r) => r.title), ["write a.txt"]);
+	session.end();
+	assert.deepEqual(session.answers, [true, false], "the unanswered question is withdrawn (declined to the runtime)");
+	const text = (f: CapturedFrame) => f.lines.map((l) => l.spans.map((s) => s.text).join("")).join("\n");
+	const shown = await frame((f) => /no longer asking: allow write a\.txt/.test(text(f)) && !/approve\? y \/ n/.test(text(f)), "the withdrawn question");
+	assert.match(text(shown), / message /, "the composer takes messages again");
+	await type("hello");
+	assert.equal(session.sent.at(-1)?.text, "hello", "typed text is a message again, not an answer");
 });

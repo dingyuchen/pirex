@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { defaultAgentRef, listAgents, resolveAgentRef, startAgent } from "./agents/registry.js";
 import type { Access, AgentSession, TurnOutcome } from "./agents/types.js";
+import { approvalBadge, pendingApprovals } from "./approvals.js";
 import { importFile } from "./attachments.js";
 import { childUsage, describeChildUsage, listChildren } from "./children.js";
 import { attachmentsDir, Conversation, endsBusy, readTranscript } from "./conversation.js";
@@ -24,6 +25,7 @@ import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./mi
 import * as rex from "./rex.js";
 import { type SupervisorOptions, superviseChild } from "./supervise.js";
 export { parseDelivery } from "./tui-layout.js";
+import { clock } from "./tui-layout.js";
 import { paneModels, type ModelSource } from "./models.js";
 import { ChatUI, chatTitle, span } from "./tui.js";
 
@@ -435,13 +437,17 @@ export async function interactiveParent(
 				left: chatTitle(run.agent, conversation.session.model, run.workspace),
 				right: () => {
 					let working = 0, done = 0, failed = 0;
+					const asking: string[] = [];
 					for (const state of listChildren(runDir)) {
 						const status = state.result?.status ?? (state.delivered ? "worker_missing" : undefined);
 						if (!status) working++;
 						else if (status === "done") done++;
 						else failed++;
+						if (pendingApprovals(runDir, state.child.childId).length) asking.push(state.child.childId);
 					}
+					const badge = approvalBadge(asking);
 					return [
+						...(badge ? [span(`${badge}  `, "yellow", { bold: true })] : []),
 						...(working ? [span(`◐ ${working} working`, "yellow")] : []),
 						...(done ? [span(`${working ? " " : ""}✓ ${done} done`, "green")] : []),
 						...(failed ? [span(`${working || done ? " " : ""}✗ ${failed} failed`, "red")] : []),
@@ -475,7 +481,15 @@ export async function interactiveParent(
 				return [
 					`run ${run.runId}: ${runDir}`,
 					`children: ${describeChildUsage(childUsage(run, children))}`,
-					...children.map((state) => `child ${state.child.childId}: ${state.result?.status ?? "working"}${state.delivered ? ", delivered" : ""}`),
+					...children.flatMap((state) => {
+						const id = state.child.childId;
+						return [
+							`child ${id}: ${state.result?.status ?? "working"}${state.delivered ? ", delivered" : ""}`,
+							...pendingApprovals(runDir, id).map(
+								(request) => `  ⚠ needs approval since ${clock(request.requestedAt)}: ${request.summary}${request.tool ? ` [${request.tool}]` : ""}; answer y or n in its pane`,
+							),
+						];
+					}),
 				];
 			},
 		});

@@ -1,9 +1,10 @@
 // `pirex inspect`: a read-only view of a run, its parent, and each child, from the files alone (and Rex, for panes).
 import path from "node:path";
 import fs from "node:fs";
+import { readApprovalState } from "./approvals.js";
 import { type ChildUsage, childUsage, describeChildUsage, listChildren } from "./children.js";
 import { endsBusy, readTranscript } from "./conversation.js";
-import { type ChildResult, type LaunchExit, type LoggedEvent, type ParentResult, Records, type RunManifest, type SessionRecord, type StoreOwner, type TranscriptEntry } from "./domain.js";
+import { type ApprovalState, type ChildResult, type LaunchExit, type LoggedEvent, type ParentResult, Records, type RunManifest, type SessionRecord, type StoreOwner, type TranscriptEntry } from "./domain.js";
 import { readEvents, readJson, readRecordLenient } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
 import { probeStoreLock } from "./lock.js";
@@ -32,6 +33,8 @@ export type ChildView = {
 	result: ChildResult | null;
 	delivered: boolean;
 	cancelRequested: boolean;
+	/** Approval requests the child's agent waits on (`live` false: left behind by a worker that is gone). */
+	approval: (ApprovalState & { live: boolean }) | null;
 	transcript: { entries: number; working: boolean; lastMessage: string | null };
 };
 
@@ -59,6 +62,11 @@ const lockView = (base: string): LockView => {
 function summary(entries: readonly TranscriptEntry[]): { entries: number; working: boolean; lastMessage: string | null } {
 	const last = [...entries].reverse().find((entry) => entry.kind === "message");
 	return { entries: entries.length, working: endsBusy(entries), lastMessage: last?.text ?? null };
+}
+
+function approvalView(runDir: string, childId: string): ChildView["approval"] {
+	const found = readApprovalState(runDir, childId);
+	return found ? { ...found.state, live: found.live } : null;
 }
 
 export async function inspectRun(runDir: string, { rexStatus = true }: { rexStatus?: boolean } = {}): Promise<RunView> {
@@ -98,6 +106,7 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 			result: state.result ?? null,
 			delivered: state.delivered,
 			cancelRequested: state.cancelRequested,
+			approval: approvalView(runDir, state.child.childId),
 			transcript: summary(readTranscript(cp.transcript)),
 		});
 	}
@@ -152,6 +161,11 @@ export function formatInspection(view: RunView): string {
 			const exit = launch.exit ? `, worker exited ${launch.exit.code}` : "";
 			const ended = launch.ended ? `, ended: ${launch.ended.reason}` : "";
 			lines.push(`  launch ${launch.n}   ${launch.placement} ${launch.blockId ?? ""}${launch.pane ? ` (pane ${launch.pane})` : ""}${exit}${ended}`);
+		}
+		for (const request of child.approval?.requests ?? []) {
+			const tool = request.tool ? ` [${request.tool}]` : "";
+			const stale = child.approval?.live ? "" : " (stale: no worker is running)";
+			lines.push(`  approval   ${child.approval?.live ? "needs approval" : "was asking"} since ${request.requestedAt}: ${one(request.summary)}${tool}${stale}`);
 		}
 		const result = child.result;
 		lines.push(

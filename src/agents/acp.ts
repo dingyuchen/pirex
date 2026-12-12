@@ -398,6 +398,7 @@ export class AcpSession extends SessionBase {
 					type: "approval",
 					request: {
 						title: str(toolCall["title"]) ?? "a tool call",
+						tool: str(toolCall["kind"]),
 						respond: (value) => {
 							if (answered) return;
 							answered = true;

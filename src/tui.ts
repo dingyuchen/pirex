@@ -24,7 +24,7 @@ import {
 import { describeAttachment, displaySafe, LIMITS, pastedPaths, shellWords } from "./attachments.js";
 import type { ApprovalRequest } from "./agents/types.js";
 import type { Conversation } from "./conversation.js";
-import type { Attachment, TranscriptEntry } from "./domain.js";
+import type { ApprovalOutcome, Attachment, TranscriptEntry } from "./domain.js";
 import { errorMessage } from "./fsutil.js";
 import { effectiveProtocol, type ClipboardImage, readClipboardImage, Thumbnails } from "./images.js";
 import { registerResume, type ResumeTarget } from "./resume.js";
@@ -112,6 +112,8 @@ export class ChatUI {
 	#toolLines = new Map<string, number>();
 	#toolPartial = new Map<string, string>();
 	#approvals: ApprovalRequest[] = [];
+	/** Whether this pane told the terminal it is blocked on an approval. */
+	#blockedReported = false;
 	#offConversation: () => void = () => {};
 	#closed: Promise<void>;
 	#leave: () => void = () => {};
@@ -212,10 +214,13 @@ export class ChatUI {
 		if (o.replay?.length) this.line([span("── reopened ──", "faint")]);
 		if (o.intro) this.line([span(o.intro, "dim")]);
 		for (const entry of o.conversation.recorded) this.#show(entry);
+		// Questions asked before this UI opened (an agent can ask as soon as the task is sent).
+		for (const request of o.conversation.approvals) this.#ask(request);
 		this.#offConversation = o.conversation.on((event) => {
 			if (event.type === "entry") this.#show(event.entry);
 			else if (event.type === "tool-output") this.#toolOutput(event.id, event.text);
-			else this.#ask(event.request);
+			else if (event.type === "approval") this.#ask(event.request);
+			else this.#settled(event.request, event.outcome);
 		});
 		this.#input.on(InputRenderableEvents.INPUT, () => this.#suggest());
 		this.#input.on(InputRenderableEvents.ENTER, (value: string) => {
@@ -530,7 +535,36 @@ export class ChatUI {
 		this.#approvals.push(request);
 		this.#suggest();
 		this.#transcript.approval([span("? ", "yellow", { bold: true }), span(`allow ${request.title}`, "yellow"), span(request.detail ? `  (${request.detail})` : "", "dim")]);
+		this.#reportApprovals();
 		this.refresh();
+	}
+
+	/** A question was answered (here, or by the conversation withdrawing it when its work ended). */
+	#settled(request: ApprovalRequest, outcome: ApprovalOutcome): void {
+		const index = this.#approvals.indexOf(request);
+		if (index < 0) return;
+		this.#approvals.splice(index, 1);
+		if (outcome === "cancelled") this.note(`no longer asking: allow ${request.title}`, "dim");
+		this.#reportApprovals();
+		this.refresh();
+	}
+
+	/**
+	 * Tell the terminal (OSC 7501) that this pane waits on the person while a question is open, so Rex marks its tab and
+	 * session even when nobody is looking at it; clear the report once nothing waits.
+	 */
+	#reportApprovals(): void {
+		const first = this.#approvals[0];
+		if (!first && !this.#blockedReported) return;
+		try {
+			if (first) {
+				const message = `allow ${first.title}`.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").slice(0, 300);
+				this.#blockedReported = this.#renderer.setProgramStatus({ state: "blocked", kind: "permission", app: "pirex", message });
+			} else {
+				this.#renderer.setProgramStatus({ state: "clear" });
+				this.#blockedReported = false;
+			}
+		} catch {}
 	}
 
 	/** Redraw the status line and the input box's title for the conversation's state. */
@@ -569,6 +603,7 @@ export class ChatUI {
 			this.#approvals.shift();
 			const allow = answer.startsWith("y");
 			approval.respond(allow);
+			this.#reportApprovals();
 			this.note(allow ? "allowed" : "declined", allow ? "green" : "yellow");
 			this.refresh();
 			return;
@@ -717,7 +752,8 @@ export class ChatUI {
 		clearInterval(this.#timer);
 		this.#picker?.close();
 		this.#offConversation();
-		for (const approval of this.#approvals.splice(0)) approval.respond(false);
+		// Unanswered questions are withdrawn when the conversation closes, right after its UI.
+		this.#approvals = [];
 		this.#renderer.destroy();
 		this.#thumbnails.dispose();
 	}

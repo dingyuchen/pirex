@@ -11,6 +11,7 @@
 import fs from "node:fs";
 import { startAgent } from "./agents/registry.js";
 import type { AgentSession, TurnOutcome } from "./agents/types.js";
+import { approvalSummary, trackApprovals } from "./approvals.js";
 import { LIMITS } from "./attachments.js";
 import { Conversation, endsBusy, mediaSince, readTranscript } from "./conversation.js";
 import { type ChildManifest, type ChildResult, Records, type SessionRecord, type TranscriptEntry } from "./domain.js";
@@ -221,6 +222,8 @@ export async function runWorker({
 	appendEvent(events, { at: now, type: "worker_started", childId, pid: process.pid, launch, interactive, sessionId: session.sessionId, resumed });
 	log(`worker for ${childId} (launch ${launch}) pid ${process.pid}: ${agentRef}, session ${session.sessionId}${resumed ? " (reopened)" : ""}`, { show: false });
 	const conversation = new Conversation(session, paths.transcript);
+	// While the agent waits for an answer in this pane, the parent sees it (approval.json).
+	const stopApprovals = trackApprovals(conversation, { runDir, childId, launch });
 
 	let closing = false;
 	const finish = async (code: number): Promise<number> => {
@@ -229,6 +232,7 @@ export async function runWorker({
 		clearInterval(cancelTimer);
 		ui?.close();
 		await conversation.close().catch(() => {});
+		stopApprovals();
 		lock.release();
 		return code;
 	};
@@ -337,6 +341,7 @@ export async function runWorker({
 					`child ${childId} on ${conversation.session.agent}, launch ${launch}`,
 					`session ${conversation.session.sessionId}`,
 					`delegated task: ${result ? `${result.status}, delivered via ${paths.result}` : "working; the parent is waiting"}`,
+					...conversation.approvals.map((request) => `waiting for your approval (y / n): ${approvalSummary(request)}`),
 				];
 			},
 		});

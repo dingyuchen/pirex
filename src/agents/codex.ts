@@ -330,16 +330,17 @@ export class CodexSession extends SessionBase {
 		switch (method) {
 			case "item/commandExecution/requestApproval": {
 				const command = oneLine(params["command"] ?? params["reason"] ?? "a command");
-				const allow = await this.#approve(`run ${command}`, str(params["reason"]));
+				const allow = await this.#approve(`run ${command}`, str(params["reason"]), "command");
 				return { decision: allow ? "accept" : "decline" };
 			}
 			case "item/fileChange/requestApproval": {
-				const allow = await this.#approve("apply a file change", str(params["reason"]));
+				const allow = await this.#approve("apply a file change", str(params["reason"]), "file change");
 				return { decision: allow ? "accept" : "decline" };
 			}
 			case "execCommandApproval":
 			case "applyPatchApproval": {
-				const allow = await this.#approve(method === "execCommandApproval" ? `run ${oneLine(params["command"])}` : "apply a patch", str(params["reason"]));
+				const exec = method === "execCommandApproval";
+				const allow = await this.#approve(exec ? `run ${oneLine(params["command"])}` : "apply a patch", str(params["reason"]), exec ? "command" : "file change");
 				return { decision: allow ? "approved" : "denied" };
 			}
 			default:
@@ -347,7 +348,7 @@ export class CodexSession extends SessionBase {
 		}
 	}
 
-	#approve(title: string, detail: string | undefined): Promise<boolean> {
+	#approve(title: string, detail: string | undefined, tool: string): Promise<boolean> {
 		if (this.#options.access === "full") return Promise.resolve(true);
 		return new Promise((resolve) => {
 			let answered = false;
@@ -356,6 +357,7 @@ export class CodexSession extends SessionBase {
 				request: {
 					title,
 					detail,
+					tool,
 					respond: (allow) => {
 						if (answered) return;
 						answered = true;

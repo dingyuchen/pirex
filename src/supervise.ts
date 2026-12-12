@@ -5,6 +5,10 @@
 // (`placement: "pending"`) before Rex is asked to place it, so a parent that dies in between finds the record, and the
 // block by its label, when it resumes. A worker checks its launch against `child.json` under the same lock (fencing),
 // so a launch the supervisor gave up on can never start work.
+//
+// While it waits, the supervisor watches the child's `approval.json`: a child that waits for a `y`/`n` in a pane nobody
+// looks at is reported to the parent (its log: a note in the parent's pane, or stderr) once per request.
+import { readApprovalState } from "./approvals.js";
 import {
 	type ChildManifest,
 	type Delivery,
@@ -101,6 +105,22 @@ export async function superviseChild({
 	const maxLaunches = run.maxWorkerLaunches ?? 2;
 	let lockSeenForLaunch: number | undefined;
 	let waitedForExit: number | undefined;
+	const approvalsSeen = new Set<string>();
+	/** Report approval requests of a live worker that were not reported yet. */
+	const watchApprovals = (): void => {
+		let found;
+		try {
+			found = readApprovalState(runDir, childId);
+		} catch {
+			return;
+		}
+		if (!found?.live) return;
+		for (const request of found.state.requests) {
+			if (approvalsSeen.has(request.id)) continue;
+			approvalsSeen.add(request.id);
+			log(`child ${childId} needs approval: ${request.summary}. Answer y or n in its pane ("${launchLabel(childId, found.state.launch)}").`);
+		}
+	};
 	const event = (value: ChildEvent): void => appendEvent(events, { at: new Date().toISOString(), childId, ...value });
 	const readManifest = (): ChildManifest => requireVersioned(VERSIONED.child, paths.manifest);
 
@@ -128,6 +148,7 @@ export async function superviseChild({
 		const last = manifest.launches.at(-1);
 		if (probe.held) {
 			if (probe.owner?.role === "worker") lockSeenForLaunch = probe.owner.launch ?? last?.n;
+			watchApprovals();
 			await sleep(pollMs);
 			continue;
 		}

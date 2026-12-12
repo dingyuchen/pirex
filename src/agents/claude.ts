@@ -201,6 +201,7 @@ export class ClaudeSession extends SessionBase {
 				type: "approval",
 				request: {
 					title: `${toolName} ${describeInput(input)}`,
+					tool: toolName,
 					respond: (allow) => {
 						if (answered) return;
 						answered = true;
