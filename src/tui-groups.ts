@@ -6,6 +6,7 @@
 import { BoxRenderable, type BorderCharacters, type RenderContext, type Renderable, type ScrollBoxRenderable, TextRenderable } from "@opentui/core";
 import type { Attachment, TranscriptEntry } from "./domain.js";
 import type { Thumbnails } from "./images.js";
+import { markdown } from "./tui-markdown.js";
 import { ToolGroup, ToolCall } from "./tui-tools.js";
 import { TranscriptAttachment } from "./tui-attachments.js";
 import { agentLabel, attachmentKey, clock, foldedByDefault, gutter, originOf, parseDelivery, speakerOf } from "./tui-layout.js";
@@ -194,15 +195,15 @@ export class TranscriptView {
 					group.text([span(`${parsed.status} · task: ${parsed.summary}`, "dim")]);
 					if (parsed.warning) group.text([span(parsed.warning, "yellow")]);
 					const answer = parsed.answer;
-					group.text(answer ? [span(answer)] : [span("(no final message)", "faint")]);
-				} else if (text) group.text([span(text)]);
+					group.text(answer ? markdown(answer) : [span("(no final message)", "faint")]);
+				} else if (text) group.text(markdown(text));
 				break;
 			}
 			default: {
 				group = this.#agentGroup(entry.at, entry.agent);
 				switch (entry.kind) {
 					case "message":
-						if (text) group.text([span(text)]);
+						if (text) group.text(markdown(text));
 						break;
 					case "reasoning":
 						group.text([span(`∴ ${clip(text, 300)}`, "faint", { italic: true })]);
