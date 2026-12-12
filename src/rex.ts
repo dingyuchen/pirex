@@ -5,7 +5,8 @@ import { execFile } from "node:child_process";
 import { arr, compile, int, nullable, obj, opt, type Schema, type Static, str } from "@earendil-works/pi-schema";
 import { type JsonObject, JsonObjectSchema, parseRecord, recordKind } from "./domain.js";
 
-const REX_BIN = (): string => process.env["PIREX_REX_BIN"] || "rex";
+/** The Rex CLI Pirex runs: `$PIREX_REX_BIN`, else `rex` on PATH. */
+export const REX_BIN = (): string => process.env["PIREX_REX_BIN"] || "rex";
 
 export class RexError extends Error {
 	readonly args: readonly string[] | undefined;

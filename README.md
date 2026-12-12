@@ -42,8 +42,10 @@ git clone https://github.com/dingyuchen/pirex.git
 cd pirex
 npm install
 npm link
-pirex agents
+pirex doctor
 ```
+
+`pirex doctor` checks the runtime, the Rex server, your Codex and Claude Code versions and sign-ins, and every registered ACP agent, and prints a one-line fix for anything missing.
 
 From the project you want to edit, run `pirex --access supervised`. Answer approval requests with **y** or **n** in the pane that asked. Plain `pirex` defaults to **full access**, which lets agents act without asking. All panes in a run share the workspace, so give parallel workers separate files or tasks.
 
