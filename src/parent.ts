@@ -22,6 +22,7 @@ import { MCP_SERVER_NAME } from "./mcp.js";
 import { NODE_FLAGS, PIREX_BIN } from "./pane.js";
 import * as rex from "./rex.js";
 import { type SupervisorOptions, superviseChild } from "./supervise.js";
+export { parseDelivery } from "./tui-layout.js";
 import { ChatUI, span } from "./tui.js";
 
 export function parentInstructions(run: RunManifest): string {
@@ -189,7 +190,7 @@ class ChildSupervisor {
 			if (this.#abort.signal.aborted) return;
 			// Images the child's agent sent back go with its result, as attachments of the message.
 			const images = result.status === "worker_missing" ? [] : (result.attachments ?? []);
-			this.#conversation.send(deliveryText(task, agent, childId, result), "pirex", images);
+			this.#conversation.send(deliveryText(task, agent, childId, result), "pirex", images, { from: childId, agent });
 			const at = new Date().toISOString();
 			writeJsonAtomic(childPaths(this.#runDir, childId).delivered, { at, status: result.status });
 			appendEvent(runPaths(this.#runDir).events, { at, type: "result_delivered", childId, status: result.status });

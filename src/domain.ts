@@ -227,6 +227,8 @@ export const TranscriptEntrySchema = obj(
 	{
 		at: str(),
 		kind: oneOf(TRANSCRIPT_KINDS),
+		from: opt(str()),
+		agent: opt(str()),
 		text: opt(str()),
 		id: opt(str()),
 		name: opt(str()),

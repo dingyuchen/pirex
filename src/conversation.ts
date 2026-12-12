@@ -160,7 +160,8 @@ export class Conversation {
 
 	/** Append an entry to the transcript and show it. */
 	record(fields: Omit<TranscriptEntry, "at"> & { kind: TranscriptKind }): void {
-		const entry = { at: new Date().toISOString(), ...fields } as TranscriptEntry;
+		const attributed = ["message", "reasoning", "tool", "tool-done", "media"].includes(fields.kind);
+		const entry = { at: new Date().toISOString(), ...(attributed ? { agent: this.session.agent } : {}), ...fields } as TranscriptEntry;
 		this.#recorded.push(entry);
 		try {
 			appendJsonl(this.transcript, entry);
@@ -172,10 +173,10 @@ export class Conversation {
 	 * Send `text` as `kind`: the delegated task, a line the person typed, or a message from Pirex itself (a child's
 	 * result). Sent while the agent works, it steers the work; a typed line is then recorded as a steer.
 	 */
-	send(text: string, kind: "task" | "user" | "pirex" = "user", attachments: readonly Attachment[] = []): void {
+	send(text: string, kind: "task" | "user" | "pirex" = "user", attachments: readonly Attachment[] = [], meta?: { from?: string; agent?: string }): void {
 		if (attachments.length > LIMITS.maxPerMessage) throw new Error(`at most ${LIMITS.maxPerMessage} attachments per message`);
 		const recorded = kind === "user" && this.session.busy ? "steer" : kind;
-		this.record({ kind: recorded, text, ...(attachments.length ? { attachments: [...attachments] } : {}) });
+		this.record({ ...meta, kind: recorded, text, ...(attachments.length ? { attachments: [...attachments] } : {}) });
 		this.session.send(text, attachments);
 	}
 
