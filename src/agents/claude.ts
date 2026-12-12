@@ -6,6 +6,7 @@
 // Attachments go as Messages API content blocks: an image as an `image` block (base64; PNG, JPEG, GIF or WebP up to
 // 5 MB, the API's limit), a PDF or small text file as a `document` block, anything else by the path in the attachment
 // note. Image blocks in Claude's replies and in tool results (the Read tool on an image) come back as media.
+import { accountLimits } from "./limits.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -224,6 +225,11 @@ export class ClaudeSession extends SessionBase {
 
 	#handle(message: SDKMessage): void {
 		switch (message.type) {
+			case "rate_limit_event": {
+				const limits = accountLimits("claude", message.rate_limit_info);
+				if (limits.length) this.limits = limits;
+				break;
+			}
 			case "system":
 				if (message.subtype === "init") this.#model = message.model;
 				break;

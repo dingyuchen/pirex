@@ -11,6 +11,7 @@
 // items, Claude image and document blocks, ACP image and resource blocks) and says where Pirex keeps each one in the
 // text. Images the agent sends back arrive as `media` events; the conversation stores them.
 import type { Attachment } from "../domain.js";
+import type { Limit } from "./limits.js";
 
 /**
  * How much an agent may do without asking.
@@ -69,6 +70,7 @@ export type AgentListener = (event: AgentEvent) => void;
 
 /** One live conversation with an agent. */
 export interface AgentSession {
+	readonly limits?: readonly Limit[];
 	/** The agent reference as Pirex writes it (`codex`, `claude:claude-opus-5-5`, `gemini`, ...). */
 	readonly agent: string;
 	/** The runtime's own ID for this conversation: what `resume` needs to reopen it. */
@@ -109,6 +111,7 @@ export type StartOptions = {
  * starts, `message()` for each assistant message, and `finish()` when nothing is left to do.
  */
 export abstract class SessionBase implements AgentSession {
+	limits: Limit[] = [];
 	abstract readonly agent: string;
 	abstract readonly sessionId: string;
 	abstract readonly model: string | undefined;

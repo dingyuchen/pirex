@@ -5,6 +5,7 @@
 // Attachments: an image goes as a `localImage` input item (Codex reads Pirex's stored copy and sends it to the model),
 // a small text file as a text item holding its content, anything else by the path in the attachment note. Images the
 // agent looks at (`imageView` items) or generates (`imageGeneration`) come back as media.
+import { accountLimits } from "./limits.js";
 import { decodeBase64, inlineText, textWithNotes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
 import { JsonRpcProcess } from "./jsonrpc.js";
@@ -219,6 +220,11 @@ export class CodexSession extends SessionBase {
 	#notification(method: string, params: Obj): void {
 		if (str(params["threadId"]) !== undefined && params["threadId"] !== this.#threadId) return;
 		switch (method) {
+			case "account/rateLimits/updated": {
+				const limits = accountLimits("codex", params["rateLimits"]);
+				if (limits.length) this.limits = limits;
+				break;
+			}
 			case "turn/started": {
 				const id = str(obj(params["turn"])["id"]);
 				if (id) this.#turnId = id;
