@@ -1,0 +1,11 @@
+{
+  "childId": "c-2d629a1be6",
+  "agent": "fake",
+  "model": "fake-fast",
+  "finishedAt": "2026-12-12T03:04:53.748Z",
+  "launch": 1,
+  "status": "done",
+  "answer": "done: create alpha",
+  "reason": null,
+  "interrupted": false
+}

@@ -12,11 +12,11 @@ import {
 	type ChildManifest,
 	type ChildResult,
 	DEFAULT_CHILD_LIMITS,
-	Records,
 	type RunManifest,
 } from "./domain.js";
-import { appendEvent, createJsonExclusive, readRecord, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
+import { appendEvent, createJsonExclusive, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, newChildId, runPaths } from "./layout.js";
+import { currentVersion, readVersioned, readVersionedLenient, VERSIONED } from "./migrate.js";
 
 /** How many children a run may start in all, and how many may work at once. */
 export type ChildLimits = { readonly maxChildren: number; readonly maxConcurrentChildren: number };
@@ -104,6 +104,7 @@ export function createChild(
 			throw error;
 		}
 		const child: ChildManifest = {
+			version: currentVersion(VERSIONED.child),
 			childId,
 			runId: run.runId,
 			workspace: run.workspace,
@@ -137,11 +138,11 @@ export function listChildren(runDir: string): ChildState[] {
 	const states: ChildState[] = [];
 	for (const id of ids) {
 		const paths = childPaths(runDir, id);
-		const child = readRecordLenient(Records.child, paths.manifest);
+		const child = readVersionedLenient(VERSIONED.child, paths.manifest);
 		if (!child) continue;
 		states.push({
 			child,
-			result: readRecordLenient(Records.childResult, paths.result),
+			result: readVersionedLenient(VERSIONED.childResult, paths.result),
 			delivered: fs.existsSync(paths.delivered),
 			cancelRequested: fs.existsSync(paths.cancel),
 		});
@@ -155,7 +156,7 @@ export function cancelChildren(runDir: string, childId?: string, by: CancelReque
 	const requested: string[] = [];
 	for (const id of ids) {
 		const paths = childPaths(runDir, id);
-		if (!fs.existsSync(paths.manifest) || readRecord(Records.childResult, paths.result)) continue;
+		if (!fs.existsSync(paths.manifest) || readVersioned(VERSIONED.childResult, paths.result)) continue;
 		const request: CancelRequest = { requestedAt: new Date().toISOString(), by, pid: process.pid };
 		writeJsonAtomic(paths.cancel, request);
 		appendEvent(runPaths(runDir).events, {

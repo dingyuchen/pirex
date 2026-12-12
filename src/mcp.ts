@@ -13,9 +13,9 @@ import { postDisplay } from "./display.js";
 import { NODE_FLAGS, PIREX_BIN } from "./pane.js";
 import { listAgents } from "./agents/registry.js";
 import { cancelChildren, ChildLimitError, childLimits, childUsage, createChild, describeChild, describeChildUsage, listChildren } from "./children.js";
-import { Records } from "./domain.js";
-import { appendEvent, errorMessage, readRecordLenient, requireRecord } from "./fsutil.js";
+import { appendEvent, errorMessage } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
+import { readVersionedLenient, requireVersioned, VERSIONED } from "./migrate.js";
 
 export const MCP_SERVER_NAME = "pirex";
 
@@ -56,7 +56,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 
 	/** The run's limits on children, for `delegate`'s description (read when listed: the manifest is the truth). */
 	const limitsNote = (): string => {
-		const run = readRecordLenient(Records.run, manifest);
+		const run = readVersionedLenient(VERSIONED.run, manifest);
 		if (!run) return "";
 		const limits = childLimits(run);
 		return ` This run may start ${limits.maxChildren} children in all, at most ${limits.maxConcurrentChildren} working at once; past either limit, delegate refuses.`;
@@ -114,7 +114,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 		const args = request.params.arguments ?? {};
 		if (request.params.name === "display") {
 			try {
-				postDisplay(transcript, runDir, requireRecord(Records.run, manifest), args);
+				postDisplay(transcript, runDir, requireVersioned(VERSIONED.run, manifest), args);
 				return text("Displayed in the conversation.");
 			} catch (error) {
 				return text("Display failed: " + errorMessage(error), true);
@@ -137,7 +137,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 					return text(`delegate needs \`task\`: the complete, self-contained instruction for the child (got: ${keys}). Nothing was started.`, true);
 				}
 				try {
-					const child = createChild(runDir, requireRecord(Records.run, manifest), { task, agent, attachments });
+					const child = createChild(runDir, requireVersioned(VERSIONED.run, manifest), { task, agent, attachments });
 					const files = child.attachments?.length ? ` with ${child.attachments.length} attachment${child.attachments.length === 1 ? "" : "s"}` : "";
 					return text(
 						`Delegated to ${child.childId} (${child.agent})${files}. It opens in its own pane and works there; its result will ` +
@@ -156,7 +156,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 			}
 			case "children": {
 				const states = listChildren(runDir);
-				const limits = `Limits: ${describeChildUsage(childUsage(requireRecord(Records.run, manifest), states))}.`;
+				const limits = `Limits: ${describeChildUsage(childUsage(requireVersioned(VERSIONED.run, manifest), states))}.`;
 				return text(states.length ? [...states.map(describeChild), limits].join("\n") : `No children yet. ${limits}`);
 			}
 			case "cancel_child": {

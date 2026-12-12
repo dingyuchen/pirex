@@ -217,6 +217,7 @@ pirex prune [--older-than 30d] [--dry-run] [--json]   # delete finished runs las
 
 - `resume` on a finished run, with every child delivered, prints the recorded answer and starts nothing.
 - Otherwise `resume` reopens the parent's agent session and delivers any child results that are waiting. If the parent was cut off mid-turn, Pirex tells it so and asks it to carry on. `--continue` asks a run that ended `failed` to carry on.
+- `list` shows a run written by a newer Pirex with status `newer`; `inspect`, `resume` and `attach` refuse it (see [Record versions](#record-versions)).
 - `cancel` writes `cancel.json` for each unfinished child. Its worker stops the agent, records `cancelled`, and the parent receives that. A child cancelled before it starts records `cancelled_before_start` and runs nothing.
 - `prune` looks at every run under `<state-dir>/runs` (`--state-dir`, or `--workspace` for its default) and deletes each finished run whose last activity is older than `--older-than` (default `30d`; also `s`, `m`, `h`, `w`). Last activity is the newest modification time of the run's and its children's files, so a run you reattached to recently stays. A run is finished when the parent recorded a result, every child's result was delivered, and the parent wasn't cut off mid-turn. A run opened but never given a task counts as finished. Any held parent or worker lock keeps the run. Pirex takes every lock of the run before it deletes it, so nothing can reopen the run during the deletion. The directory is moved to `<state-dir>/.pruning/` and then removed, so `list` never shows a half-deleted run. `--dry-run` lists what would go and changes nothing. Kept runs are reported with a reason (`recent`, `locked`, `unfinished`, `unreadable`, `failed`). Exits 1 if a deletion failed.
 
@@ -263,6 +264,16 @@ pirex prune [--older-than 30d] [--dry-run] [--json]   # delete finished runs las
 ```
 
 The default `<state-dir>` is `<workspace>/.pirex`. When a run is created in a git work tree and the state directory is inside it, Pirex adds the directory, anchored at the repository root (for example `/.pirex/`), to the repository's `info/exclude`, shared by linked worktrees. It skips this when git already ignores the directory or the line is already there, and it never edits `.gitignore`. Each agent runtime also keeps its own copy of the conversation: Codex under `~/.codex`, Claude Code under `~/.claude`, and an ACP agent wherever it keeps sessions.
+
+### Record versions
+
+`run.json`, `session.json`, `child.json` and both `result.json` files carry a `version` (currently 2 for each; a
+`session.json`, `child.json` or `result.json` without one was written before records carried it, and is version 2).
+Pirex reads them all through one path (`src/migrate.ts`): it upgrades an older record step by step to the current
+version and validates it. The process that holds the conversation's lock (`parent.lock` for the run's files, the
+child's `worker.lock` for a child's) also rewrites the upgraded file atomically; everyone else, including `inspect`
+and `list`, upgrades it in memory only, so a file another Pirex process holds is never rewritten. A record with a
+higher version than this Pirex knows is refused with `this run was written by a newer Pirex`; upgrade Pirex to open it.
 
 ## Guarantees
 
@@ -315,6 +326,7 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
   - Claude, live: with `PIREX_LIVE=1`, your Claude Code login, covering a turn with a steer sent mid-turn.
 - `test/attachments.test.ts` covers the boundaries: type sniffing, header sizes, the stored copies, size limits, non-regular files, unsafe names, and pasted paths.
 - `test/tui.test.ts` runs the interface in OpenTUI's headless renderer and checks pictures cell by cell: half-block glyphs, their truecolor, and aspect-correct sizes. It covers slash-command suggestions (ranking, highlights, keyboard navigation, Tab and Enter, Esc, and leaving history recall, the model picker and approvals alone), composer chips and their removal, Ctrl-V and pasted paths, pictures in the transcript (sent, from the agent, from a tool), reopening, and resizing.
+- `test/migrate.test.ts` opens real run directories written by an earlier Pirex (`test/fixtures/runs/`, the workspace path replaced by `@WORKSPACE@`) with `inspect`, `list` and `resume`, also with a hypothetical v3 upgrade added, and checks that a record from a newer Pirex is refused and that only a lock holder rewrites upgraded files.
 - `test/cli.test.ts` covers the entry point: large output reaching a slow reader whole, and the `agents` and `list` commands. `doctor` runs against stand-in `rex`, `codex` and `claude` scripts: everything in place (with the fake ACP agent), a missing `rex`, an unreachable Rex server, ACP agents that exit, hang or are missing, and sign-in failures that fail only for the default agent.
 - `test/doctor.test.ts` checks version parsing, tested ranges and the text report.
 - `test/prune.test.ts` covers run-state hygiene. `prune` deletes old finished runs. It keeps recent, unfinished and cut-off runs, and runs whose parent or worker lock another process holds. `--dry-run` changes nothing. The test also covers the command line, the `info/exclude` entry (added exactly once, in subdirectories, custom state dirs and linked worktrees, skipped when already ignored or outside the repository) and log rotation.

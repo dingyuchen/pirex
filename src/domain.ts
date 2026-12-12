@@ -4,12 +4,15 @@
 // one definition gives both the type and the narrowing of the parsed JSON. Records are checked where they are read
 // (`readRecord` in fsutil.ts); a record that does not match is an error naming the file and the offending fields.
 // Schemas are open: unknown extra fields are kept, as a newer Pirex may add some.
+//
+// `run.json`, `session.json`, `child.json` and `result.json` carry a `version` and are read through migrate.ts, which
+// upgrades older versions to the schemas here and refuses newer ones. Changing one of those schemas needs an upgrade
+// there.
 import {
 	arr,
 	bool,
 	compile,
 	int,
-	lit,
 	map,
 	nul,
 	nullable,
@@ -71,7 +74,8 @@ export type Attachment = Static<typeof AttachmentSchema>;
 
 export const RunManifestSchema = obj(
 	{
-		version: lit(2),
+		/** The record's version (migrate.ts); this schema is the current one. */
+		version: int(),
 		runId: str(),
 		createdAt: str(),
 		workspace: str(),
@@ -102,6 +106,8 @@ export type RunManifest = Static<typeof RunManifestSchema>;
 /** The agent runtime's own conversation: what `resume`, `attach`, and a relaunched worker reopen. */
 export const SessionRecordSchema = obj(
 	{
+		/** The record's version (migrate.ts); absent in records written before records carried one. */
+		version: opt(int()),
 		agent: str(), sessionId: str(), model: nullable(str()), startedAt: str(), updatedAt: str(),
 		/** Other providers have their own native conversations. Never pass an ID to a different harness. */
 		unused: opt(bool()),
@@ -142,6 +148,8 @@ export type Launch = Static<typeof LaunchSchema>;
 
 export const ChildManifestSchema = obj(
 	{
+		/** The record's version (migrate.ts); absent in records written before records carried one. */
+		version: opt(int()),
 		childId: str(),
 		runId: str(),
 		workspace: str(),
@@ -164,6 +172,8 @@ export const CHILD_STATUSES = ["done", "failed", "cancelled"] as const;
 /** What a child's worker records once the delegated task's work ends; the parent delivers it as a message. */
 export const ChildResultSchema = obj(
 	{
+		/** The record's version (migrate.ts); absent in records written before records carried one. */
+		version: opt(int()),
 		childId: str(),
 		agent: str(),
 		model: nullable(str()),
@@ -208,6 +218,8 @@ export type Started = Static<typeof StartedSchema>;
 
 export const ParentResultSchema = obj(
 	{
+		/** The record's version (migrate.ts); absent in records written before records carried one. */
+		version: opt(int()),
 		runId: str(),
 		finishedAt: str(),
 		status: oneOf(["done", "failed", "interrupted"]),

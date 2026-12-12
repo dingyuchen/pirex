@@ -11,10 +11,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { listChildren } from "./children.js";
 import { endsBusy, readTranscript } from "./conversation.js";
-import { Records, type StoreOwner } from "./domain.js";
-import { errorMessage, readRecordLenient } from "./fsutil.js";
+import type { StoreOwner } from "./domain.js";
+import { errorMessage } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
 import { acquireStoreLock, probeStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
+import { NewerRecordError, readVersionedLenient, VERSIONED } from "./migrate.js";
 
 export const DEFAULT_PRUNE_AGE = "30d";
 
@@ -86,14 +87,23 @@ function diskBytes(target: string): number {
 	return total;
 }
 
-/** Why the run is not finished, or undefined when it is. */
+/** Why the run is not finished, or undefined when it is. A run with records from a newer Pirex is never pruned. */
 function unfinished(runDir: string): string | undefined {
+	try {
+		return unfinishedRecords(runDir);
+	} catch (error) {
+		if (error instanceof NewerRecordError) return "written by a newer Pirex";
+		throw error;
+	}
+}
+
+function unfinishedRecords(runDir: string): string | undefined {
 	const paths = runPaths(runDir);
-	const run = readRecordLenient(Records.run, paths.manifest);
+	const run = readVersionedLenient(VERSIONED.run, paths.manifest);
 	if (!run) return "run.json is missing or unreadable";
 	const children = listChildren(runDir);
 	const transcript = readTranscript(paths.transcript);
-	const result = readRecordLenient(Records.parentResult, paths.result);
+	const result = readVersionedLenient(VERSIONED.parentResult, paths.result);
 	if (!result && (run.task || children.length || transcript.length)) return "the parent has no recorded result";
 	const undelivered = children.filter((state) => !state.delivered).map((state) => state.child.childId);
 	if (undelivered.length) return `not delivered to the parent yet: ${undelivered.join(", ")}`;
@@ -165,7 +175,12 @@ export function pruneRuns(
 	const entries = fs.existsSync(runsDir) ? fs.readdirSync(runsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
 	for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
 		const runDir = path.join(runsDir, entry.name);
-		const runId = readRecordLenient(Records.run, runPaths(runDir).manifest)?.runId ?? entry.name;
+		let runId = entry.name;
+		try {
+			runId = readVersionedLenient(VERSIONED.run, runPaths(runDir).manifest)?.runId ?? entry.name;
+		} catch {
+			// A newer Pirex's run keeps its directory name; `unfinished` keeps the run.
+		}
 		let latest: number;
 		try {
 			latest = lastActivity(runDir);

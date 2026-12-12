@@ -1,0 +1,19 @@
+{
+  "childId": "c-2d629a1be6",
+  "runId": "r20261212030452-3b18",
+  "workspace": "@WORKSPACE@",
+  "agent": "fake",
+  "task": "create alpha",
+  "createdAt": "2026-12-12T03:04:53.191Z",
+  "launches": [
+    {
+      "n": 1,
+      "at": "2026-12-12T03:04:53.251Z",
+      "sessionId": "session:01a26835-e4fe-7743-a993-c8139e2791b7",
+      "label": "pirex c-2d629a1be6",
+      "placement": "placed",
+      "windowId": "window:01a26835-e931-7562-b3ab-22c98a279fe2",
+      "blockId": "block:01a26835-e921-7979-9250-ee884f2045be"
+    }
+  ]
+}
