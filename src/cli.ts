@@ -55,6 +55,8 @@ run options:
   --max-concurrent-children N
                            children that may work at once (default 4); a child stops counting once its result is in
   --close-worker-panes     close a child's pane when its worker exits, instead of leaving a shell in it
+  --no-auto-resume         when an account hits its usage limit, fail the work instead of waiting for the reset and
+                           carrying on (default: wait, when the reset time is known; /resume or /cancel in the pane)
   --json                   (run) print the result as JSON
 
 Exit codes: 0 answered, 1 error, 2 usage, 3 locked by another Pirex process, 4 run ended without an answer,
@@ -97,6 +99,7 @@ const runOptions = {
 	"max-children": { type: "string" },
 	"max-concurrent-children": { type: "string" },
 	"close-worker-panes": { type: "boolean", default: false },
+	"no-auto-resume": { type: "boolean", default: false },
 } as const;
 
 const isTerminal = (): boolean => Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -141,6 +144,7 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 		maxChildren,
 		maxConcurrentChildren,
 		keepWorkerPanes: !values["close-worker-panes"],
+		autoResume: !values["no-auto-resume"],
 		// Interactive: the files go in the composer instead, with the first message.
 		attachments: interactive ? [] : values.attach,
 	});

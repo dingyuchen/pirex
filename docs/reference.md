@@ -48,6 +48,7 @@ Pirex is written in strict TypeScript and compiled ahead of time to `dist/`. Aft
 | `--max-children N` | Children the parent may delegate in this run, in all (default 8; `0` disables delegation). See [Limits on children](#limits-on-children) |
 | `--max-concurrent-children N` | Children that may work at once (default 4, at least 1) |
 | `--close-worker-panes` | Close a child's pane when its worker exits, instead of leaving a shell |
+| `--no-auto-resume` | When an account hits its usage limit, fail the work instead of waiting for the reset. See [Failures and usage limits](#failures-and-usage-limits) |
 | `--task-file FILE` | Read a task from a file. Batch runs accept `-` for standard input |
 | `--json` | Print machine-readable output with `run`, `list`, `inspect`, `resume` or `prune` |
 | `--attach FILE` | Attach a file or image to the task (repeatable). Interactive: it waits in the composer until you send the first message. See [Attachments and images](#attachments-and-images) |
@@ -192,6 +193,27 @@ How each runtime is driven:
 | Steering | `turn/steer` | input with `priority: "next"` | queued as the next prompt |
 | Stop | `turn/interrupt` | `interrupt()` | `session/cancel` |
 
+## Failures and usage limits
+
+When an agent's work fails, Pirex classifies why from what the runtime reports, and records it as `failure: { kind, message, resetsAt? }` on the turn's outcome, the child's `result.json` and the run's `result.json`:
+
+| Kind | Meaning | Recognized from |
+| --- | --- | --- |
+| `usage_limit` | The account hit its usage limit. `resetsAt` says when it resets, when known | HTTP 429; Codex `usageLimitExceeded`; Claude `rate_limit`; ACP error data with status 429 |
+| `auth` | Not signed in, or the credentials were refused | HTTP 401/403; Codex `unauthorized`; Claude `authentication_failed` and similar; ACP "authentication required" (-32000) |
+| `transient` | Overloaded, a 5xx, or the network | HTTP 408, 425, 5xx (529 included); Codex `serverOverloaded`, connection and stream failures |
+| `other` | Anything else (refusal, context window, bad request, ...) | |
+
+Without a structured code or status, the error message decides. A usage limit's reset comes from the error when it carries one (ACP error data `resetsAt`, Claude's `usage limit reached|<epoch>` text, a rejecting Claude rate-limit event), else from the account limits the runtime last reported (`/usage`), taking the latest reset of the windows at 100%.
+
+- **Transient failures** are retried on the same session: Pirex tells the agent its last turn stopped on a temporary error and asks it to continue. Up to 3 retries per busy period, after 2, 4 and 8 s. Then the failure ends the work.
+- **Usage limits with a known reset** don't end the work. The conversation, parent or child, waits: its status line shows `◷ waiting for usage reset · resumes 14:05`, and the work stays in progress. At the reset, plus up to 20 s of jitter so agents on one account don't all resume at once, Pirex tells the agent it was paused by a usage limit and asks it to continue, on the same session. `/resume` carries on at once; `/cancel` stops waiting and ends the work with the `usage_limit` failure; a message sent meanwhile (one you type, or a child's result reaching a waiting parent) goes at once, and if the limit still holds, the wait starts again. A child that waits has no result yet, so the parent sees it as working: its header shows `◷ 1 waiting · resumes 14:05`, and the `children` tool says when it resumes.
+- **The wait survives restarts.** It is kept in `usage-wait.json` beside the conversation's transcript. `pirex resume`, `pirex attach` and a relaunched worker pick it up and resume at the recorded time.
+- **A usage limit without a known reset**, or any limit under `--no-auto-resume`, fails the work as other failures do.
+- **The parent is told the kind.** A failed child's message reads `Ended failed (usage_limit: ...)` with advice: for `usage_limit` and `auth`, delegate again with another `agent`.
+
+Codex and Claude Code also retry some failures themselves before reporting them.
+
 ## Doctor
 
 ```text
@@ -255,10 +277,12 @@ pirex prune [--older-than 30d] [--dry-run] [--json]   # delete finished runs las
   attachments/             Pirex's copies of the parent conversation's attachments, named <sha256 prefix>-<name>
   parent.lock              held by the process driving the parent (+ parent.owner.json)
   parent.log               the parent agent runtime's diagnostic log, rotated like worker.log
-  result.json              the parent's last answer once it is idle and every child is delivered
+  result.json              the parent's last answer once it is idle and every child is delivered (with `failure`)
+  usage-wait.json          present while the parent waits for a usage limit to reset
   events.jsonl             run_created, parent_opened, child_created, worker_launched/relaunched/adopted/missing/
                            refused/started, child_result, result_delivered, delegation_refused, cancel_requested,
-                           approval_requested, approval_answered, parent_settled
+                           approval_requested, approval_answered, parent_settled, usage_wait_started/ended, turn_retried (the last three with `childId`
+                           when a child's)
   children/<childId>/
     child.json             agent, task (and its attachments), every launch {n, at, label, placement, windowId, blockId, ended}
     session.json           the child agent's session ID, reopened by a relaunched worker or `attach`
@@ -267,7 +291,8 @@ pirex prune [--older-than 30d] [--dry-run] [--json]   # delete finished runs las
     attachments/           Pirex's copies of the child conversation's attachments (the task's, and images sent back)
     started.json           present once a worker sent the task to the agent
     worker.lock            held by the child's worker (+ worker.owner.json)
-    result.json            status (done | failed | cancelled), answer, reason, interrupted, images sent back
+    result.json            status (done | failed | cancelled), answer, reason, interrupted, images sent back, failure
+    usage-wait.json        present while the child waits for a usage limit to reset
     delivered.json         present once the parent was sent the result
     cancel.json            present once cancellation was requested
     approval.json          present while the child's agent waits for an approval: each request's summary, tool, time

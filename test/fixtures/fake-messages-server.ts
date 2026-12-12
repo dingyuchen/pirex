@@ -5,6 +5,10 @@
 // Answers: when the last user message asks `[read-image PATH]` and holds no tool result yet, a `Read` tool call for
 // PATH (Claude Code then sends the image back as a tool result); otherwise a text that lists the block types of the
 // last user message: `fake claude saw: text,image,document`. `[slow:MS]` in the last user message delays the answer.
+// `[fail:STATUS]` fails the request instead: `[fail:429:SECONDS]` a usage limit that resets in SECONDS (its message
+// ends `|<reset>` as Claude's usage-limit errors did), 401 a refused key, 529 overloaded, any other status an API error.
+// Only the newest text block is looked at for it. Claude Code is run with CLAUDE_CODE_MAX_RETRIES=0 (`env`), so it does
+// not retry them itself.
 import http from "node:http";
 
 export type MessagesRequest = { url: string; body: unknown };
@@ -55,6 +59,20 @@ export async function startFakeMessagesServer(): Promise<FakeMessagesServer> {
 			const hasToolResult = blocks.some((block) => field(block, "type") === "tool_result");
 			const id = `msg_${++n}`;
 			const delay = Number(/\[slow:(\d+)\]/.exec(texts.join("\n"))?.[1] ?? 0);
+			// Only the newest text: after a failed turn Claude Code merges the next message into the same user message.
+			const newest = texts.filter((text) => !text.trimStart().startsWith("<")).at(-1) ?? "";
+			const fail = /\[fail:(\d{3})(?::(\d+))?\]/.exec(newest);
+			if (fail) {
+				const status = Number(fail[1]);
+				const reset = Math.floor(Date.now() / 1000) + Number(fail[2] ?? 60);
+				const [type, message] =
+					status === 429 ? ["rate_limit_error", `Claude AI usage limit reached|${reset}`]
+					: status === 401 ? ["authentication_error", "invalid x-api-key"]
+					: status === 529 ? ["overloaded_error", "Overloaded"]
+					: ["api_error", "Internal server error"];
+				res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type, message } }));
+				return;
+			}
 			const answer = (): void => {
 				res.writeHead(200, { "content-type": "text/event-stream" });
 				const send = (type: string, data: Record<string, unknown>) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
@@ -89,6 +107,7 @@ export async function startFakeMessagesServer(): Promise<FakeMessagesServer> {
 			ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}`,
 			ANTHROPIC_API_KEY: "offline-dummy",
 			DISABLE_TELEMETRY: "1",
+			CLAUDE_CODE_MAX_RETRIES: "0",
 			DISABLE_ERROR_REPORTING: "1",
 			CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
 		}),

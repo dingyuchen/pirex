@@ -11,6 +11,7 @@
 // items, Claude image and document blocks, ACP image and resource blocks) and says where Pirex keeps each one in the
 // text. Images the agent sends back arrive as `media` events; the conversation stores them.
 import type { Attachment } from "../domain.js";
+import { classifyFailure } from "./failures.js";
 import type { Limit } from "./limits.js";
 
 /**
@@ -31,12 +32,30 @@ export type McpServerSpec = {
 	readonly env: Readonly<Record<string, string>>;
 };
 
+/**
+ * Why work failed, as far as a parent (or a person) can act on it:
+ * - `usage_limit`: the account hit its usage limit; try again after `resetsAt`, or use another agent.
+ * - `auth`: the agent is not signed in, or its credentials were refused; sign in again or use another agent.
+ * - `transient`: overloaded, a 5xx, or the network; trying again soon may work.
+ * - `other`: anything else.
+ */
+export const FAILURE_KINDS = ["usage_limit", "auth", "transient", "other"] as const;
+export type FailureKind = (typeof FAILURE_KINDS)[number];
+export type Failure = {
+	readonly kind: FailureKind;
+	readonly message: string;
+	/** When the usage limit resets (ISO 8601), when it is known. */
+	readonly resetsAt?: string;
+};
+
 /** How a busy period ended. */
 export type TurnOutcome = {
 	readonly status: "completed" | "interrupted" | "failed";
 	/** The agent's last message ("" when it gave none). */
 	readonly text: string;
 	readonly error?: string | undefined;
+	/** Set when `status` is `failed`: what kind of failure it was. */
+	readonly failure?: Failure | undefined;
 };
 
 /** A question the agent puts to the person: allow this command, edit, or tool call? */
@@ -165,10 +184,15 @@ export abstract class SessionBase implements AgentSession {
 		this.emit({ type: "message", text: trimmed });
 	}
 
-	protected finish(status: TurnOutcome["status"], error?: string): void {
+	/** End the busy period. A failure the runtime did not classify is classified from its message. */
+	protected finish(status: TurnOutcome["status"], error?: string, failure?: Failure): void {
 		if (!this.#busy) return;
 		this.#busy = false;
-		this.emit({ type: "idle", outcome: { status, text: this.#lastText, ...(error === undefined ? {} : { error }) } });
+		const failed = status === "failed" ? (failure ?? classifyFailure({ message: error ?? "the agent failed", limits: this.limits })) : undefined;
+		this.emit({
+			type: "idle",
+			outcome: { status, text: this.#lastText, ...(error === undefined ? {} : { error }), ...(failed ? { failure: failed } : {}) },
+		});
 	}
 }
 

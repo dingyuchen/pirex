@@ -5,11 +5,12 @@
 // Attachments: an image goes as a `localImage` input item (Codex reads Pirex's stored copy and sends it to the model),
 // a small text file as a text item holding its content, anything else by the path in the attachment note. Images the
 // agent looks at (`imageView` items) or generates (`imageGeneration`) come back as media.
+import { classifyFailure } from "./failures.js";
 import { accountLimits } from "./limits.js";
 import { decodeBase64, inlineText, textWithNotes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
 import { JsonRpcProcess } from "./jsonrpc.js";
-import { type McpServerSpec, oneLine, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
+import { type Failure, type McpServerSpec, oneLine, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
 
 const CLIENT = { name: "pirex", title: "Pirex", version: "0.2.0" };
 
@@ -84,6 +85,18 @@ function itemResult(item: Obj): { ok: boolean; detail?: string | undefined } {
 	}
 }
 
+/**
+ * A Codex `TurnError`'s `codexErrorInfo`: a bare variant (`"usageLimitExceeded"`) or one with fields
+ * (`{ "httpConnectionFailed": { "httpStatusCode": 503 } }`), as its code and HTTP status.
+ */
+export function codexErrorInfo(info: unknown): { code?: string; status?: number } {
+	if (typeof info === "string") return { code: info };
+	const [code] = Object.keys(obj(info));
+	if (!code) return {};
+	const status = obj(obj(info)[code])["httpStatusCode"];
+	return { code, ...(typeof status === "number" ? { status } : {}) };
+}
+
 export class CodexSession extends SessionBase {
 	agent: string;
 	readonly steering = "native" as const;
@@ -97,6 +110,7 @@ export class CodexSession extends SessionBase {
 	#interrupted = false;
 	#lastStatus: "completed" | "interrupted" | "failed" = "completed";
 	#lastError: string | undefined;
+	#lastFailure: Failure | undefined;
 	#lastNotice: string | undefined;
 	#options: StartOptions;
 
@@ -231,9 +245,10 @@ export class CodexSession extends SessionBase {
 				this.emit({ type: "notice", level: "error", text: `Codex refused the turn: ${error instanceof Error ? error.message : String(error)}` });
 				this.#lastStatus = "failed";
 				this.#lastError = error instanceof Error ? error.message : String(error);
+				this.#lastFailure = classifyFailure({ message: this.#lastError, limits: this.limits });
 				this.#turnId = undefined;
 				this.#queue = [];
-				this.finish("failed", this.#lastError);
+				this.finish("failed", this.#lastError, this.#lastFailure);
 			})
 			.finally(() => {
 				this.#starting = undefined;
@@ -248,7 +263,7 @@ export class CodexSession extends SessionBase {
 			return;
 		}
 		this.#queue = [];
-		this.finish(this.#interrupted ? "interrupted" : this.#lastStatus, this.#lastError);
+		this.finish(this.#interrupted ? "interrupted" : this.#lastStatus, this.#lastError, this.#lastFailure);
 	}
 
 	#notification(method: string, params: Obj): void {
@@ -269,10 +284,15 @@ export class CodexSession extends SessionBase {
 				const turn = obj(params["turn"]);
 				const status = str(turn["status"]);
 				this.#lastStatus = status === "failed" ? "failed" : status === "interrupted" ? "interrupted" : "completed";
-				const error = str(obj(turn["error"])["message"]);
+				const turnError = obj(turn["error"]);
+				const error = str(turnError["message"]);
 				// The same failure usually arrived as an `error` notification already.
 				if (this.#lastStatus === "failed" && error && error !== this.#lastNotice) this.emit({ type: "notice", level: "error", text: error });
 				this.#lastError = error;
+				this.#lastFailure =
+					this.#lastStatus === "failed"
+						? classifyFailure({ message: error ?? "the turn failed", ...codexErrorInfo(turnError["codexErrorInfo"]), limits: this.limits })
+						: undefined;
 				this.#turnId = undefined;
 				this.#drain();
 				break;

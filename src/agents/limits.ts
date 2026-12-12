@@ -22,3 +22,12 @@ export function accountLimits(agent: "claude" | "codex", info: unknown): Limit[]
 		return [{ window, used, ...(typeof reset === "number" && Number.isFinite(reset) ? { reset } : {}) }];
 	});
 }
+
+/**
+ * When the exhausted usage windows reset (Unix seconds): the latest future reset among windows at 100%. Undefined when
+ * no window is exhausted or none says when it resets, so a limit that is not the account's is never waited out.
+ */
+export function exhaustedReset(limits: readonly Limit[], now = Date.now()): number | undefined {
+	const resets = limits.filter((limit) => limit.used >= 100 && limit.reset !== undefined && limit.reset * 1000 > now).map((limit) => limit.reset ?? 0);
+	return resets.length ? Math.max(...resets) : undefined;
+}

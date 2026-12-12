@@ -13,14 +13,19 @@ import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { AcpSession } from "../src/agents/acp.js";
 import { ClaudeSession, claudeBin } from "../src/agents/claude.js";
-import { CodexSession } from "../src/agents/codex.js";
+import { CodexSession, codexErrorInfo } from "../src/agents/codex.js";
+import { acpFailure } from "../src/agents/acp.js";
+import { classifyFailure } from "../src/agents/failures.js";
+import { JsonRpcError } from "../src/agents/jsonrpc.js";
+import { exhaustedReset } from "../src/agents/limits.js";
+import { deliveryText, parseDelivery } from "../src/parent.js";
 import { parseAgentRef, registerAgent, registeredAgents, resolveAgentRef, unregisterAgent } from "../src/agents/registry.js";
 import type { AgentEvent, AgentSession, TurnOutcome } from "../src/agents/types.js";
 import { importFile } from "../src/attachments.js";
-import { Conversation, readTranscript } from "../src/conversation.js";
+import { Conversation, endsBusy, readTranscript, RECOVERY, type RecoveryEvent, USAGE_RESUME_PROMPT } from "../src/conversation.js";
 import type { Attachment } from "../src/domain.js";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { parseRecord, recordKind } from "../src/domain.js";
+import { parseRecord, recordKind, Records } from "../src/domain.js";
 import { lastUserBlocks, startFakeMessagesServer } from "./fixtures/fake-messages-server.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
 import { startFakeResponsesServer } from "./fixtures/fake-responses-server.js";
@@ -398,3 +403,320 @@ test("Claude wire (the installed Claude Code, offline upstream): image and docum
 		await upstream.close();
 	}
 });
+
+// ── failures: classification, retries, and waiting out usage limits ──────────────────────────────────────────────
+
+test("failures are classified from codes, HTTP statuses, and messages; usage limits carry their reset", () => {
+	const now = Date.parse("2026-12-12T10:00:00Z");
+	const soon = now / 1000 + 600;
+	assert.deepEqual(classifyFailure({ message: "limit", code: "usageLimitExceeded", limits: [{ window: "5h", used: 100, reset: soon }] }, now), {
+		kind: "usage_limit",
+		message: "limit",
+		resetsAt: "2026-12-12T10:10:00.000Z",
+	});
+	// A window that is not used up is not what failed: its reset is not waited for.
+	assert.equal(classifyFailure({ message: "x", status: 429, limits: [{ window: "5h", used: 40, reset: soon }] }, now).resetsAt, undefined);
+	assert.equal(classifyFailure({ message: "Claude AI usage limit reached|1797084000" }).resetsAt, new Date(1797084000 * 1000).toISOString());
+	assert.equal(classifyFailure({ message: "x", status: 429, resetsAt: "2026-12-12T11:00:00Z" }).resetsAt, "2026-12-12T11:00:00.000Z");
+	assert.equal(classifyFailure({ message: "x", status: 429, resetsAt: Number.MAX_SAFE_INTEGER }).resetsAt, undefined);
+	assert.equal(classifyFailure({ message: "nope", code: "unauthorized" }).kind, "auth");
+	assert.equal(classifyFailure({ message: "nope", status: 401 }).kind, "auth");
+	assert.equal(classifyFailure({ message: "x", code: "httpConnectionFailed", status: 401 }).kind, "auth", "the status beats a generic connection code");
+	assert.equal(classifyFailure({ message: "x", code: "httpConnectionFailed" }).kind, "transient");
+	assert.equal(classifyFailure({ message: "x", status: 529 }).kind, "transient");
+	assert.equal(classifyFailure({ message: "read ECONNRESET" }).kind, "transient");
+	assert.equal(classifyFailure({ message: "Not logged in · Please run /login" }).kind, "auth");
+	assert.equal(classifyFailure({ message: "context window exceeded", code: "contextWindowExceeded" }).kind, "other");
+	assert.deepEqual(codexErrorInfo("usageLimitExceeded"), { code: "usageLimitExceeded" });
+	assert.deepEqual(codexErrorInfo({ httpConnectionFailed: { httpStatusCode: 503 } }), { code: "httpConnectionFailed", status: 503 });
+	assert.equal(acpFailure(new JsonRpcError("session/prompt: Authentication required", -32000)).kind, "auth");
+	assert.equal(acpFailure(new JsonRpcError("session/prompt: x", -32603, { status: 429, resetsAt: soon })).resetsAt, "2026-12-12T10:10:00.000Z");
+	assert.equal(exhaustedReset([{ window: "5h", used: 100, reset: soon }, { window: "7d", used: 100, reset: soon + 60 }], now), soon + 60);
+});
+
+test("the parent is told a failed child's failure kind and what to do about it", () => {
+	const base = { childId: "c-0123456789", agent: "codex", model: null, finishedAt: "", launch: 1, answer: "", interrupted: false } as const;
+	const text = deliveryText("fix it", "codex", "c-0123456789", {
+		...base,
+		status: "failed",
+		reason: "You've hit your usage limit.",
+		failure: { kind: "usage_limit", message: "You've hit your usage limit." },
+	});
+	assert.match(text, /Ended failed \(usage_limit: You've hit your usage limit\.\)\. .*delegate again with another `agent`/);
+	assert.match(parseDelivery(text)?.status ?? "", /^ended failed \(usage_limit/, "the pane still reads it as a delivery");
+});
+
+/** Await the outcome of `text` sent to a fresh session. */
+async function failOnce(session: AgentSession, text: string): Promise<TurnOutcome> {
+	const { idle } = collect(session);
+	const done = idle();
+	session.send(text);
+	return done;
+}
+
+test("ACP: a usage limit, a missing sign-in, and an overloaded provider each fail with their kind", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "acp-fail-"));
+	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	try {
+		const before = Date.now();
+		let outcome = await failOnce(session, "work [fail:usage_limit:120]");
+		assert.equal(outcome.status, "failed");
+		assert.equal(outcome.failure?.kind, "usage_limit");
+		const reset = Date.parse(outcome.failure?.resetsAt ?? "");
+		assert.ok(reset >= before + 118_000 && reset <= Date.now() + 121_000, outcome.failure?.resetsAt);
+		outcome = await failOnce(session, "work [fail:auth]");
+		assert.equal(outcome.failure?.kind, "auth");
+		outcome = await failOnce(session, "work [fail:overloaded]");
+		assert.equal(outcome.failure?.kind, "transient");
+		outcome = await failOnce(session, "work");
+		assert.equal(outcome.status, "completed");
+		assert.equal(outcome.failure, undefined);
+	} finally {
+		await session.close();
+	}
+});
+
+test("Codex (the installed CLI, offline upstream): 429 with a reset, 401 and 503 fail with their kind", { skip: !hasCodex && "codex not installed" }, async () => {
+	const upstream = await startFakeResponsesServer();
+	const saved = { ...process.env };
+	Object.assign(process.env, upstream.codexHome(path.join(tmp, "codex-fail-home")));
+	const cwd = fs.mkdtempSync(path.join(tmp, "codex-fail-"));
+	const session = await CodexSession.start("codex", { cwd, access: "full" });
+	try {
+		const before = Date.now();
+		let outcome = await failOnce(session, "work [fail:429:300]");
+		assert.equal(outcome.failure?.kind, "usage_limit", JSON.stringify(outcome));
+		const reset = Date.parse(outcome.failure?.resetsAt ?? "");
+		assert.ok(Math.abs(reset - (before + 300_000)) < 5_000, `reset from Codex's rate limits: ${outcome.failure?.resetsAt}`);
+		outcome = await failOnce(session, "work [fail:401]");
+		assert.equal(outcome.failure?.kind, "auth", JSON.stringify(outcome));
+		outcome = await failOnce(session, "work [fail:503]");
+		assert.equal(outcome.failure?.kind, "transient", JSON.stringify(outcome));
+	} finally {
+		await session.close();
+		process.env = saved;
+		await upstream.close();
+	}
+});
+
+test("Claude (the installed Claude Code, offline upstream): 429 with a reset, 401, 529 and 503 fail with their kind", { skip: !hasClaude && "claude not installed" }, async () => {
+	const upstream = await startFakeMessagesServer();
+	const saved = { ...process.env };
+	delete process.env["ANTHROPIC_AUTH_TOKEN"];
+	Object.assign(process.env, upstream.env(fs.mkdtempSync(path.join(tmp, "claude-fail-config-"))));
+	const cwd = fs.mkdtempSync(path.join(tmp, "claude-fail-"));
+	const session = await ClaudeSession.start("claude", { cwd, access: "full", model: "claude-haiku-5-5" });
+	try {
+		const before = Date.now();
+		let outcome = await failOnce(session, "work [fail:429:300]");
+		assert.equal(outcome.failure?.kind, "usage_limit", JSON.stringify(outcome));
+		const reset = Date.parse(outcome.failure?.resetsAt ?? "");
+		assert.ok(Math.abs(reset - (before + 300_000)) < 5_000, `reset: ${outcome.failure?.resetsAt}`);
+		for (const [status, kind] of [["401", "auth"], ["529", "transient"], ["503", "transient"]] as const) {
+			outcome = await failOnce(session, `work [fail:${status}]`);
+			assert.equal(outcome.failure?.kind, kind, `${status}: ${JSON.stringify(outcome)}`);
+		}
+		outcome = await failOnce(session, "work");
+		assert.equal(outcome.status, "completed", outcome.error);
+	} finally {
+		await session.close();
+		process.env = saved;
+		await upstream.close();
+	}
+});
+
+/** The session IDs of the prompts the fake ACP agent received in `cwd`. */
+const promptSessions = (cwd: string): string[] => prompts(cwd).map((prompt) => prompt.sessionId);
+
+test("recovery: a transient failure is retried on the same session, with backoff, until it works", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "retry-"));
+	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	const events: RecoveryEvent[] = [];
+	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), { backoffMs: 50, event: (event) => events.push(event) });
+	try {
+		const done = conversation.nextIdle();
+		conversation.send("work [fail:overloaded]", "user");
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		assert.equal(conversation.busy, true, "busy while the retry waits");
+		const outcome = await done;
+		assert.equal(outcome.status, "completed", outcome.error);
+		assert.deepEqual(events.map((event) => event.type), ["turn_retried"]);
+		assert.equal(new Set(promptSessions(cwd)).size, 1, "the same session");
+		const entries = readTranscript(conversation.transcript);
+		assert.deepEqual(entries.filter((entry) => entry.kind === "busy" || entry.kind === "idle").map((entry) => entry.kind), ["busy", "idle"], "one busy period");
+		assert.match(entries.find((entry) => entry.name === RECOVERY)?.text ?? "", /^\[Pirex\] Your last turn stopped on a temporary provider error/);
+	} finally {
+		await conversation.close();
+	}
+});
+
+test("recovery: retries are bounded; the failure then ends the work", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "retry-bound-"));
+	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), { backoffMs: 10, retries: 2 });
+	// Every prompt fails: each goes to the fake as a task carrying the marker (Pirex's retries included).
+	const original = session.send.bind(session);
+	session.send = (text, attachments) => original(`task: ${text} [fail:overloaded]`, attachments);
+	try {
+		const done = conversation.nextIdle();
+		conversation.send("work", "user");
+		const outcome = await done;
+		assert.equal(outcome.status, "failed");
+		assert.equal(outcome.failure?.kind, "transient");
+		assert.equal(prompts(cwd).length, 3, "the first try and two retries");
+	} finally {
+		await conversation.close();
+	}
+});
+
+test("recovery: a usage limit with a near reset waits, then resumes on the same session without input", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "wait-"));
+	const waitFile = path.join(cwd, "convo", "usage-wait.json");
+	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	const events: RecoveryEvent[] = [];
+	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), { waitFile, jitterMs: 0, event: (event) => events.push(event) });
+	try {
+		const done = conversation.nextIdle();
+		conversation.send("work [fail:usage_limit:2]", "user");
+		await waitUntil(() => conversation.usageWait !== undefined);
+		assert.equal(conversation.busy, true, "busy while it waits");
+		const recorded = parseRecord(Records.usageWait, JSON.parse(fs.readFileSync(waitFile, "utf8")), waitFile);
+		assert.equal(recorded.sessionId, session.sessionId);
+		assert.equal(recorded.failure.kind, "usage_limit");
+		const outcome = await done;
+		assert.equal(outcome.status, "completed", outcome.error);
+		assert.equal(fs.existsSync(waitFile), false, "the wait is over");
+		assert.deepEqual(events.map((event) => event.type === "usage_wait_ended" ? `ended:${event.reason}` : event.type), ["usage_wait_started", "ended:reset"]);
+		assert.deepEqual(promptSessions(cwd), [session.sessionId, session.sessionId]);
+		const last = prompts(cwd).at(-1)?.blocks[0]?.text ?? "";
+		assert.equal(last, USAGE_RESUME_PROMPT);
+		const entries = readTranscript(conversation.transcript);
+		assert.ok(entries.some((entry) => entry.kind === "notice" && /waiting for usage reset · resumes \d\d:\d\d/.test(entry.text ?? "")));
+		assert.equal(entries.filter((entry) => entry.kind === "idle").length, 1, "one busy period");
+	} finally {
+		await conversation.close();
+	}
+});
+
+test("recovery: a usage wait survives a restart: the reopened conversation picks it up and resumes", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "wait-restart-"));
+	const dir = path.join(cwd, "convo");
+	const waitFile = path.join(dir, "usage-wait.json");
+	let session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	const sessionId = session.sessionId;
+	let conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { waitFile, jitterMs: 0 });
+	conversation.send("work [fail:usage_limit:3]", "user");
+	await waitUntil(() => conversation.usageWait !== undefined);
+	await conversation.close(); // the process ends mid-wait
+	assert.ok(fs.existsSync(waitFile), "the wait stays recorded");
+	assert.equal(endsBusy(readTranscript(path.join(dir, "transcript.jsonl"))), true);
+
+	session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full", resume: sessionId });
+	conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { waitFile, jitterMs: 0 });
+	try {
+		const done = conversation.nextIdle();
+		const restored = conversation.restoreWait();
+		assert.equal(restored?.sessionId, sessionId);
+		assert.equal(conversation.busy, true);
+		const outcome = await done;
+		assert.equal(outcome.status, "completed", outcome.error);
+		assert.deepEqual(promptSessions(cwd), [sessionId, sessionId], "resumed on the same session");
+		assert.equal(fs.existsSync(waitFile), false);
+	} finally {
+		await conversation.close();
+	}
+});
+
+test("recovery: /resume carries on early, /cancel ends the wait with the usage-limit failure, and opting out fails at once", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "wait-control-"));
+	const waitFile = path.join(cwd, "convo", "usage-wait.json");
+	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), { waitFile });
+	try {
+		let done = conversation.nextIdle();
+		conversation.send("work [fail:usage_limit:3600]", "user");
+		await waitUntil(() => conversation.usageWait !== undefined);
+		assert.equal(conversation.resumeNow(), true);
+		assert.equal((await done).status, "completed");
+
+		done = conversation.nextIdle();
+		conversation.send("work [fail:usage_limit:3600]", "user");
+		await waitUntil(() => conversation.usageWait !== undefined);
+		await conversation.interrupt();
+		const cancelled = await done;
+		assert.equal(cancelled.status, "failed");
+		assert.equal(cancelled.failure?.kind, "usage_limit");
+		assert.equal(conversation.busy, false);
+		assert.equal(fs.existsSync(waitFile), false);
+		assert.equal(conversation.resumeNow(), false, "nothing waits");
+	} finally {
+		await conversation.close();
+	}
+	const optOut = new Conversation(await AcpSession.start("fake", fakeAcp, { cwd, access: "full" }), path.join(cwd, "other", "transcript.jsonl"), { autoResume: false });
+	try {
+		const done = optOut.nextIdle();
+		optOut.send("work [fail:usage_limit:60]", "user");
+		const outcome = await done;
+		assert.equal(outcome.status, "failed");
+		assert.equal(outcome.failure?.kind, "usage_limit");
+	} finally {
+		await optOut.close();
+	}
+});
+
+test("Codex (the installed CLI, offline upstream): a usage limit with a near reset resumes the same thread by itself", { skip: !hasCodex && "codex not installed" }, async () => {
+	const upstream = await startFakeResponsesServer();
+	const saved = { ...process.env };
+	Object.assign(process.env, upstream.codexHome(path.join(tmp, "codex-wait-home")));
+	const cwd = fs.mkdtempSync(path.join(tmp, "codex-wait-"));
+	const session = await CodexSession.start("codex", { cwd, access: "full" });
+	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), { waitFile: path.join(cwd, "convo", "usage-wait.json"), jitterMs: 0 });
+	try {
+		const threadId = session.sessionId;
+		const done = conversation.nextIdle();
+		conversation.send("work [fail:429:2]", "user");
+		await waitUntil(() => conversation.usageWait !== undefined);
+		const outcome = await done;
+		assert.equal(outcome.status, "completed", outcome.error);
+		assert.match(outcome.text, /handled: \[Pirex\] Your work was paused because the account hit its usage limit/);
+		assert.equal(conversation.session.sessionId, threadId);
+		assert.equal(upstream.requests.length, 2);
+	} finally {
+		await conversation.close();
+		process.env = saved;
+		await upstream.close();
+	}
+});
+
+test("Claude (the installed Claude Code, offline upstream): a usage limit with a near reset resumes the same session by itself", { skip: !hasClaude && "claude not installed" }, async () => {
+	const upstream = await startFakeMessagesServer();
+	const saved = { ...process.env };
+	delete process.env["ANTHROPIC_AUTH_TOKEN"];
+	Object.assign(process.env, upstream.env(fs.mkdtempSync(path.join(tmp, "claude-wait-config-"))));
+	const cwd = fs.mkdtempSync(path.join(tmp, "claude-wait-"));
+	const session = await ClaudeSession.start("claude", { cwd, access: "full", model: "claude-haiku-5-5" });
+	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), { waitFile: path.join(cwd, "convo", "usage-wait.json"), jitterMs: 0 });
+	try {
+		const done = conversation.nextIdle();
+		conversation.send("work [fail:429:2]", "user");
+		await waitUntil(() => conversation.usageWait !== undefined);
+		const outcome = await done;
+		assert.equal(outcome.status, "completed", outcome.error);
+		assert.match(outcome.text, /^fake claude saw:/);
+		assert.equal(upstream.requests.length, 2);
+		assert.equal(conversation.session, session, "the same session, never restarted");
+		assert.equal(readTranscript(conversation.transcript).filter((entry) => entry.kind === "idle").length, 1, "one busy period");
+	} finally {
+		await conversation.close();
+		process.env = saved;
+		await upstream.close();
+	}
+});
+
+async function waitUntil(condition: () => boolean, ms = 10_000): Promise<void> {
+	const deadline = Date.now() + ms;
+	while (!condition()) {
+		if (Date.now() > deadline) throw new Error("timed out waiting");
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+}

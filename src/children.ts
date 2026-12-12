@@ -12,9 +12,11 @@ import {
 	type ChildManifest,
 	type ChildResult,
 	DEFAULT_CHILD_LIMITS,
+	Records,
 	type RunManifest,
+	type UsageWait,
 } from "./domain.js";
-import { appendEvent, createJsonExclusive, writeJsonAtomic } from "./fsutil.js";
+import { appendEvent, createJsonExclusive, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, newChildId, runPaths } from "./layout.js";
 import { currentVersion, readVersioned, readVersionedLenient, VERSIONED } from "./migrate.js";
 
@@ -126,6 +128,8 @@ export type ChildState = {
 	readonly result: ChildResult | undefined;
 	readonly delivered: boolean;
 	readonly cancelRequested: boolean;
+	/** Set while the child, with no result yet, waits for a usage limit to reset. */
+	readonly usageWait?: UsageWait | undefined;
 };
 
 /** A child is working until its result is recorded, or the parent was told it has no worker. */
@@ -140,11 +144,14 @@ export function listChildren(runDir: string): ChildState[] {
 		const paths = childPaths(runDir, id);
 		const child = readVersionedLenient(VERSIONED.child, paths.manifest);
 		if (!child) continue;
+		const result = readVersionedLenient(VERSIONED.childResult, paths.result);
+		const usageWait = result ? undefined : readRecordLenient(Records.usageWait, paths.usageWait);
 		states.push({
 			child,
-			result: readVersionedLenient(VERSIONED.childResult, paths.result),
+			result,
 			delivered: fs.existsSync(paths.delivered),
 			cancelRequested: fs.existsSync(paths.cancel),
+			...(usageWait ? { usageWait } : {}),
 		});
 	}
 	return states.sort((a, b) => a.child.createdAt.localeCompare(b.child.createdAt));
@@ -171,10 +178,15 @@ export function cancelChildren(runDir: string, childId?: string, by: CancelReque
 }
 
 /** One line about a child, for the agent and for people. */
-export function describeChild({ child, result, delivered, cancelRequested }: ChildState): string {
+export function describeChild({ child, result, delivered, cancelRequested, usageWait }: ChildState): string {
 	const task = child.task.replace(/\s+/g, " ").trim();
 	const files = child.attachments?.length ? ` (+${child.attachments.length} attached)` : "";
 	const head = `${child.childId} [${child.agent}] ${task.length > 120 ? `${task.slice(0, 120)}…` : task}${files}`;
-	if (result) return `${head} — ${result.status}${delivered ? "" : " (result not yet delivered)"}`;
-	return `${head} — ${cancelRequested ? "cancelling" : "working"}`;
+	if (result) {
+		const kind = result.status === "failed" && result.failure ? ` [${result.failure.kind}]` : "";
+		return `${head} — ${result.status}${kind}${delivered ? "" : " (result not yet delivered)"}`;
+	}
+	if (cancelRequested) return `${head} — cancelling`;
+	if (usageWait) return `${head} — working, paused by a usage limit: resumes by itself at ${usageWait.resumeAt}`;
+	return `${head} — working`;
 }
