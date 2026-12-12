@@ -99,6 +99,7 @@ export async function superviseChild({
 	const startupTimeoutMs = options.startupTimeoutMs ?? hooks.startupTimeoutMs ?? 60_000;
 	const maxLaunches = run.maxWorkerLaunches ?? 2;
 	let lockSeenForLaunch: number | undefined;
+	let waitedForExit: number | undefined;
 	const event = (value: ChildEvent): void => appendEvent(events, { at: new Date().toISOString(), childId, ...value });
 	const readManifest = (): ChildManifest => requireRecord(Records.child, paths.manifest);
 
@@ -166,6 +167,13 @@ export async function superviseChild({
 			// worker process ended comes from the exit record its pane wrapper writes; the pane's own state only tells
 			// a closed pane (or one whose wrapper died) apart from one still starting.
 			const exited = readRecord(Records.launchExit, paths.launchExit(last.n));
+			// The OS releases the worker lock before the shell can publish its exit record.
+			// Allow one poll for that atomic rename, then fall back to the pane/lock evidence.
+			if (!exited && lockSeenForLaunch === last.n && waitedForExit !== last.n) {
+				waitedForExit = last.n;
+				await sleep(pollMs);
+				continue;
+			}
 			const proc = exited ? undefined : await rex.launchProcess(run.rex.sessionId, last.blockId);
 			const age = Date.now() - Date.parse(last.at);
 			const starting =
