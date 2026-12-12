@@ -27,7 +27,7 @@ import {
 	union,
 	type Validator,
 } from "@earendil-works/pi-schema";
-import { ACCESS_MODES } from "./agents/types.js";
+import { ACCESS_MODES, FAILURE_KINDS, type FailureKind } from "./agents/types.js";
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
@@ -70,6 +70,11 @@ export const AttachmentSchema = obj(
 );
 export type Attachment = Static<typeof AttachmentSchema>;
 
+// ── failures ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** Why work failed (see `Failure` in agents/types.ts): its kind, the runtime's message, and when a usage limit resets. */
+export const FailureSchema = obj({ kind: oneOf(FAILURE_KINDS), message: str(), resetsAt: opt(str()) }, open);
+
 // ── run.json ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export const RunManifestSchema = obj(
@@ -96,6 +101,8 @@ export const RunManifestSchema = obj(
 		maxChildren: opt(nullable(int())),
 		/** Children that may work at once (`--max-concurrent-children`); absent or null: the default. */
 		maxConcurrentChildren: opt(nullable(int())),
+		/** False (`--no-auto-resume`): a usage limit fails the work instead of waiting for the reset. Absent means true. */
+		autoResume: opt(bool()),
 	},
 	open,
 );
@@ -190,6 +197,8 @@ export const ChildResultSchema = obj(
 		interrupted: bool(),
 		/** Images the agent sent back while it worked on the task (bounded); delivered to the parent with the result. */
 		attachments: opt(arr(AttachmentSchema)),
+		/** When `status` is `failed`: what kind of failure, so the parent can wait, retry, or use another agent. */
+		failure: opt(FailureSchema),
 	},
 	open,
 );
@@ -254,10 +263,32 @@ export const ParentResultSchema = obj(
 		status: oneOf(["done", "failed", "interrupted"]),
 		answer: str(),
 		reason: nullable(str()),
+		failure: opt(FailureSchema),
 	},
 	open,
 );
 export type ParentResult = Static<typeof ParentResultSchema>;
+
+// ── usage-wait.json (run dir and each child dir) ───────────────────────────────────────────────────────────────────
+
+/**
+ * A conversation paused by a usage limit, waiting for the reset to carry on on the same session. Present only while it
+ * waits; a reopened conversation (`resume`, `attach`, a relaunched worker) picks the wait up from here.
+ */
+export const UsageWaitSchema = obj(
+	{
+		since: str(),
+		/** When the usage limit resets. */
+		resetsAt: str(),
+		/** When Pirex tells the agent to continue: the reset plus a small jitter. */
+		resumeAt: str(),
+		agent: str(),
+		sessionId: str(),
+		failure: FailureSchema,
+	},
+	open,
+);
+export type UsageWait = Static<typeof UsageWaitSchema>;
 
 // ── transcript.jsonl (run dir and each child dir) ──────────────────────────────────────────────────────────────────
 
@@ -294,6 +325,8 @@ export const TranscriptEntrySchema = obj(
 		status: opt(str()),
 		level: opt(str()),
 		attachments: opt(arr(AttachmentSchema)),
+		/** `idle` of failed work: what kind of failure. */
+		failure: opt(FailureSchema),
 	},
 	open,
 );
@@ -341,6 +374,8 @@ export const TestHooksSchema = obj(
 		holdWorkerUntil: opt(str()),
 		workerEnv: opt(map(str())),
 		clipboardImage: opt(str()),
+		/** The most added to a usage-limit reset before resuming (default 20 s). */
+		usageJitterMs: opt(num()),
 	},
 	open,
 );
@@ -364,9 +399,14 @@ export type RunEvent =
 	| Event<"result_delivered", { childId: string; status: Delivery["status"] }>
 	| Event<"worker_started", { childId: string; pid: number; launch: number; interactive: boolean; sessionId: string; resumed: boolean }>
 	| Event<"worker_refused", { childId: string; launch: number; reason: string }>
-	| Event<"child_result", { childId: string; status: ChildStatus }>
 	| Event<"approval_requested", { childId: string; launch: number; requestId: string; summary: string; tool: string | null }>
-	| Event<"approval_answered", { childId: string; launch: number; requestId: string; outcome: ApprovalOutcome }>;
+	| Event<"approval_answered", { childId: string; launch: number; requestId: string; outcome: ApprovalOutcome }>
+	| Event<"child_result", { childId: string; status: ChildStatus; failure?: FailureKind }>
+	/** A conversation (the parent's, or a child's with `childId`) started or stopped waiting for a usage reset. */
+	| Event<"usage_wait_started", { childId?: string; resetsAt: string; resumeAt: string; agent: string }>
+	| Event<"usage_wait_ended", { childId?: string; reason: "reset" | "resumed" | "message" | "cancelled" }>
+	/** A turn failed on a transient error and Pirex asked the agent to carry on. */
+	| Event<"turn_retried", { childId?: string; attempt: number; delayMs: number; message: string }>;
 export type RunEventType = RunEvent["type"];
 
 /** An event line as read back: any JSON object with a `type` (older or foreign lines are kept as they are). */
@@ -416,6 +456,7 @@ export const Records = {
 	started: recordKind("task start record", StartedSchema),
 	approval: recordKind("pending approval record", ApprovalStateSchema),
 	parentResult: recordKind("run result", ParentResultSchema),
+	usageWait: recordKind("usage wait record", UsageWaitSchema),
 	transcript: recordKind("transcript entry", TranscriptEntrySchema),
 	launchExit: recordKind("worker exit record", LaunchExitSchema),
 	owner: recordKind("lock owner record", StoreOwnerSchema),

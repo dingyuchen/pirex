@@ -90,7 +90,7 @@ Pirex uses your **terminal theme**, including the default foreground, background
 
 Replies and child reports render **Markdown** in your terminal colours. Headings, lists, quotes, tables, links and code blocks keep their structure. Your prompts and command output stay literal.
 
-The header shows child progress and the percentage used in each account window when the harness reports it. Use `/usage` for reset times. These are the latest provider reports, so they can include work outside Pirex.
+The header shows child progress and the percentage used in each account window when the harness reports it. Use `/usage` for reset times. These are the latest provider reports, so they can include work outside Pirex. When an account hits its usage limit, the agent waits for the reset (`◷ waiting for usage reset · resumes 14:05`) and then carries on by itself, even across restarts; temporary provider errors are retried. See [failures and usage limits](docs/reference.md#failures-and-usage-limits).
 
 | In any pane | What you get |
 | --- | --- |
@@ -103,7 +103,8 @@ The header shows child progress and the percentage used in each account window w
 | ↑ / ↓ | Recall your previous prompts, including after reopening a run |
 | PageUp / PageDown or mouse wheel | Scroll back through the transcript |
 | `/status` | Run, workspace, session and child details: children started and working against the run’s limits, and approvals children wait on |
-| `/cancel` | Interrupt work in this pane |
+| `/cancel` | Interrupt work in this pane, or stop waiting for a usage reset |
+| `/resume` | Carry on now instead of waiting for a usage reset |
 | Ctrl-C | Clear the input |
 | `/exit` (or `/quit`), or Ctrl-D on empty input | Leave the conversation. Finish or cancel a pending delegated task first |
 | `/help` | See the commands and shortcuts |

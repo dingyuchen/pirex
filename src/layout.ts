@@ -8,6 +8,7 @@
 //   parent.lock              held by the process driving the parent (plus parent.owner.json)
 //   result.json              the parent's answer once its work, every delegation included, has ended
 //   events.jsonl             append-only log of delegations, launches, deliveries, and recoveries
+//   usage-wait.json          present while the parent waits for a usage limit to reset (conversation.ts)
 //   children/<childId>/
 //     child.json             spawn record: agent, task, launches
 //     session.json           the child agent's own conversation, reopened by a relaunched worker or `attach`
@@ -19,6 +20,7 @@
 //     delivered.json         present once the parent was told the result
 //     cancel.json            present when cancellation was requested
 //     approval.json          present while the child's agent waits for the person to answer an approval request
+//     usage-wait.json        present while the child waits for a usage limit to reset
 //     worker.log             the worker's diagnostic log (its Rex pane shows the live conversation)
 //     launch-<n>.exit.json   how launch n's worker process ended, written by its pane wrapper; the pane itself goes on
 //                            as a shell, so the pane's process state says nothing about the worker
@@ -36,6 +38,7 @@ export type RunPaths = {
 	readonly result: string;
 	readonly events: string;
 	readonly children: string;
+	readonly usageWait: string;
 };
 
 export type ChildPaths = {
@@ -50,6 +53,7 @@ export type ChildPaths = {
 	readonly delivered: string;
 	readonly cancel: string;
 	readonly approval: string;
+	readonly usageWait: string;
 	readonly log: string;
 	readonly launchExit: (n: number) => string;
 };
@@ -63,6 +67,7 @@ export const runPaths = (runDir: string): RunPaths => ({
 	result: path.join(runDir, "result.json"),
 	events: path.join(runDir, "events.jsonl"),
 	children: path.join(runDir, "children"),
+	usageWait: path.join(runDir, "usage-wait.json"),
 });
 
 export const childPaths = (runDir: string, childId: string): ChildPaths => {
@@ -78,6 +83,7 @@ export const childPaths = (runDir: string, childId: string): ChildPaths => {
 		delivered: path.join(dir, "delivered.json"),
 		cancel: path.join(dir, "cancel.json"),
 		approval: path.join(dir, "approval.json"),
+		usageWait: path.join(dir, "usage-wait.json"),
 		log: path.join(dir, "worker.log"),
 		launchExit: (n) => path.join(dir, `launch-${n}.exit.json`),
 	};

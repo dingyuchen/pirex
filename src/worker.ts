@@ -13,7 +13,7 @@ import { startAgent } from "./agents/registry.js";
 import type { AgentSession, TurnOutcome } from "./agents/types.js";
 import { approvalSummary, trackApprovals } from "./approvals.js";
 import { LIMITS } from "./attachments.js";
-import { Conversation, endsBusy, mediaSince, readTranscript } from "./conversation.js";
+import { Conversation, endsBusy, mediaSince, RECOVERY, readTranscript, resumeLabel } from "./conversation.js";
 import { type ChildManifest, type ChildResult, Records, type SessionRecord, type TranscriptEntry } from "./domain.js";
 import { appendEvent, appendLog, errorMessage, readRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
@@ -54,7 +54,11 @@ function fenced(manifest: ChildManifest, n: number): string | undefined {
 /** Where the delegated task (or its latest continuation) was sent in `entries`; -1 when it was not. */
 function taskSentAt(entries: readonly TranscriptEntry[]): number {
 	let sentAt = -1;
-	for (let i = 0; i < entries.length; i++) if (entries[i]?.kind === "task" || entries[i]?.kind === "pirex") sentAt = i;
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i];
+		// Pirex's own recovery messages (retries, usage resumes) continue the work; they don't restart it.
+		if ((entry?.kind === "task" || entry?.kind === "pirex") && entry.name !== RECOVERY) sentAt = i;
+	}
 	return sentAt;
 }
 
@@ -72,7 +76,7 @@ function recordedOutcome(entries: readonly TranscriptEntry[]): TurnOutcome | und
 		if (entry?.kind === "message") text = entry.text ?? "";
 		if (entry?.kind === "idle") {
 			const status = entry.status === "failed" || entry.status === "interrupted" ? entry.status : "completed";
-			return { status, text, ...(entry.text ? { error: entry.text } : {}) };
+			return { status, text, ...(entry.text ? { error: entry.text } : {}), ...(entry.failure ? { failure: entry.failure } : {}) };
 		}
 	}
 	return undefined;
@@ -163,10 +167,11 @@ export async function runWorker({
 	const earlier = readVersioned(VERSIONED.session, paths.session, { lock });
 	const agentRef = recorded && earlier ? earlier.agent : child.agent;
 
-	const writeResult = (fields: Pick<ChildResult, "status" | "answer" | "reason" | "interrupted" | "attachments">, model: string | null): void => {
+	const writeResult = (fields: Pick<ChildResult, "status" | "answer" | "reason" | "interrupted" | "attachments" | "failure">, model: string | null): void => {
 		const result: ChildResult = { version: currentVersion(VERSIONED.childResult), childId, agent: agentRef, model, finishedAt: new Date().toISOString(), launch, ...fields };
 		writeJsonAtomic(paths.result, result);
-		appendEvent(events, { at: result.finishedAt, type: "child_result", childId, status: result.status });
+		fs.rmSync(paths.usageWait, { force: true });
+		appendEvent(events, { at: result.finishedAt, type: "child_result", childId, status: result.status, ...(result.failure ? { failure: result.failure.kind } : {}) });
 	};
 	const cancelRequested = (): boolean => fs.existsSync(paths.cancel);
 	const started = readRecord(Records.started, paths.started);
@@ -221,7 +226,12 @@ export async function runWorker({
 	writeJsonAtomic(paths.session, sessionRecord);
 	appendEvent(events, { at: now, type: "worker_started", childId, pid: process.pid, launch, interactive, sessionId: session.sessionId, resumed });
 	log(`worker for ${childId} (launch ${launch}) pid ${process.pid}: ${agentRef}, session ${session.sessionId}${resumed ? " (reopened)" : ""}`, { show: false });
-	const conversation = new Conversation(session, paths.transcript);
+	const conversation = new Conversation(session, paths.transcript, {
+		// Only the delegated task's work waits out a usage limit; a finished child's later turns just fail.
+		...(recorded ? { autoResume: false } : { waitFile: paths.usageWait, autoResume: run.autoResume !== false }),
+		event: (event) => appendEvent(events, { at: new Date().toISOString(), childId, ...event }),
+		jitterMs: hooks.usageJitterMs,
+	});
 	// While the agent waits for an answer in this pane, the parent sees it (approval.json).
 	const stopApprovals = trackApprovals(conversation, { runDir, childId, launch });
 
@@ -267,6 +277,7 @@ export async function runWorker({
 					reason: status === "done" ? null : (outcome.error ?? outcome.status),
 					interrupted,
 					...(attachments.length ? { attachments } : {}),
+					...(status === "failed" && outcome.failure ? { failure: outcome.failure } : {}),
 				},
 				session.model ?? null,
 			);
@@ -287,7 +298,10 @@ export async function runWorker({
 			const outcome = conversation.nextIdle();
 			// The task's attachments go again with a continuation, in case the agent's session could not be reopened.
 			const attachments = child.attachments ?? [];
-			if (started) conversation.send(continuationPrompt(task), "pirex", attachments);
+			// A usage wait an earlier worker recorded carries on here; a session that could not be reopened gets the task again.
+			const waiting = started ? conversation.restoreWait(resumed ? undefined : { text: continuationPrompt(task), attachments }) : undefined;
+			if (waiting) log(`waiting for the usage reset; resumes ${waiting.resumeAt}`, { show: false });
+			else if (started) conversation.send(continuationPrompt(task), "pirex", attachments);
 			else {
 				writeJsonAtomic(paths.started, { at: new Date().toISOString(), launch, sessionId: session.sessionId });
 				conversation.send(task, "task", attachments);
@@ -340,7 +354,7 @@ export async function runWorker({
 				return [
 					`child ${childId} on ${conversation.session.agent}, launch ${launch}`,
 					`session ${conversation.session.sessionId}`,
-					`delegated task: ${result ? `${result.status}, delivered via ${paths.result}` : "working; the parent is waiting"}`,
+					`delegated task: ${result ? `${result.status}, delivered via ${paths.result}` : conversation.usageWait ? `waiting for usage reset, resumes ${resumeLabel(conversation.usageWait.resumeAt)}; the parent is waiting` : "working; the parent is waiting"}`,
 					...conversation.approvals.map((request) => `waiting for your approval (y / n): ${approvalSummary(request)}`),
 				];
 			},

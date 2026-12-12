@@ -23,7 +23,7 @@ import {
 } from "@opentui/core";
 import { describeAttachment, displaySafe, LIMITS, pastedPaths, shellWords } from "./attachments.js";
 import type { ApprovalRequest } from "./agents/types.js";
-import type { Conversation } from "./conversation.js";
+import { type Conversation, resumeLabel } from "./conversation.js";
 import type { ApprovalOutcome, Attachment, TranscriptEntry } from "./domain.js";
 import { errorMessage } from "./fsutil.js";
 import { effectiveProtocol, type ClipboardImage, readClipboardImage, Thumbnails } from "./images.js";
@@ -220,7 +220,8 @@ export class ChatUI {
 			if (event.type === "entry") this.#show(event.entry);
 			else if (event.type === "tool-output") this.#toolOutput(event.id, event.text);
 			else if (event.type === "approval") this.#ask(event.request);
-			else this.#settled(event.request, event.outcome);
+			else if (event.type === "approval-settled") this.#settled(event.request, event.outcome);
+			else this.refresh();
 		});
 		this.#input.on(InputRenderableEvents.INPUT, () => this.#suggest());
 		this.#input.on(InputRenderableEvents.ENTER, (value: string) => {
@@ -569,11 +570,16 @@ export class ChatUI {
 
 	/** Redraw the status line and the input box's title for the conversation's state. */
 	refresh(): void {
-		const session = this.#options.conversation.session;
-		const busy = session.busy;
+		const conversation = this.#options.conversation;
+		const session = conversation.session;
+		const busy = conversation.busy;
+		const wait = conversation.usageWait;
 		this.#updateHeader();
 		if (this.#approvals.length) {
 			this.#inputBox.title = " approve? y / n ";
+			this.#inputBox.borderColor = COLORS.yellow;
+		} else if (wait || conversation.retrying) {
+			this.#inputBox.title = " paused: a message goes now · /resume · /cancel ";
 			this.#inputBox.borderColor = COLORS.yellow;
 		} else if (busy) {
 			this.#inputBox.title = session.steering === "native" ? " steer: joins the running work " : " queued: sent when this turn ends ";
@@ -588,7 +594,12 @@ export class ChatUI {
 		const hint = compact
 			? selected ? `#${selected.number} selected · z/a · Esc` : "Alt-↑ images · /help"
 			: selected ? `#${selected.number} selected · ↑↓ move · z fold · a attach · Esc back` : action + " · Alt-↑ select an image · /help";
-		this.#status.content = styled([span(busy ? "● working" : "◇ idle", busy ? "yellow" : "faint"), span("  " + hint, "dim")]);
+		const state = wait
+			? span(`◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`, "yellow")
+			: conversation.retrying
+				? span("◷ retrying after a temporary error", "yellow")
+				: span(busy ? "● working" : "◇ idle", busy ? "yellow" : "faint");
+		this.#status.content = styled([state, span("  " + (wait || conversation.retrying ? "/resume now · /cancel" : hint), "dim")]);
 	}
 
 	async #submit(text: string): Promise<void> {
@@ -679,12 +690,15 @@ export class ChatUI {
 			case "exit":
 				this.#exit();
 				break;
+			case "resume":
+				if (!o.conversation.resumeNow()) this.note("nothing is waiting to resume");
+				break;
 			case "cancel":
 				if (!o.conversation.busy) {
 					this.note("nothing is running");
 					break;
 				}
-				this.note("stopping the work in progress…", "yellow");
+				this.note(o.conversation.usageWait ? "cancelling the wait for the usage reset…" : "stopping the work in progress…", "yellow");
 				try {
 					await o.onCancel?.();
 					await o.conversation.interrupt();
@@ -727,7 +741,7 @@ export class ChatUI {
 			case "status":
 				for (const detail of (typeof o.details === "function" ? o.details() : o.details) ?? []) this.line(detail);
 				for (const statusLine of o.status?.() ?? []) this.note(statusLine);
-				this.note(`conversation: ${o.conversation.busy ? "working" : "idle"} (${o.conversation.session.agent}, session ${o.conversation.session.sessionId})`);
+				this.note(`conversation: ${o.conversation.usageWait ? `waiting for usage reset, resumes ${resumeLabel(o.conversation.usageWait.resumeAt)}` : o.conversation.busy ? "working" : "idle"} (${o.conversation.session.agent}, session ${o.conversation.session.sessionId})`);
 				break;
 			default:
 				name satisfies never;

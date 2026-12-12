@@ -6,6 +6,7 @@
 //   holdWorkerUntil       worker: wait, before taking the store lock, until this file exists
 //   workerEnv             worker: extra environment variables, set before models load
 //   clipboardImage        any pane: read this file instead of the system clipboard for Ctrl-V / /paste
+//   usageJitterMs         parent and worker: the most added to a usage-limit reset before resuming (default 20 000)
 import { parseRecord, Records, type TestHooks } from "./domain.js";
 
 export const HOOKS_ENV = "PIREX_TEST_HOOKS";

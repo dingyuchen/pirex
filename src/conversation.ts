@@ -9,21 +9,75 @@
 //
 // Attachments live in `attachments/` beside the transcript: what is sent with a message is imported there first (so
 // the transcript refers to Pirex's own copy), and images an agent sends back are stored there as they arrive.
+//
+// Recovery: a busy period that fails on a transient error (overloaded, 5xx, network) is carried on with bounded
+// exponential backoff: Pirex asks the agent, on the same session, to continue. One that fails on a usage limit whose
+// reset is known *waits* instead of ending: the conversation stays busy, `usage-wait.json` records the wait (so a
+// reopened conversation picks it up), and at the reset plus a small jitter Pirex tells the agent it was paused and to
+// continue. `/resume` (resumeNow) ends the wait early, `/cancel` (interrupt) ends it with the usage-limit failure, and a
+// message sent meanwhile goes at once. Only the outcome after recovery ends the busy period for listeners.
 import fs from "node:fs";
 import { drainDisplays, isDisplay } from "./display.js";
 export { attachmentsDir } from "./attachments.js";
 import { attachmentsDir, displaySafe, importBytes, importFile, LIMITS } from "./attachments.js";
-import type { AgentSession, ApprovalRequest, IncomingMedia, TurnOutcome } from "./agents/types.js";
-import { type ApprovalOutcome, type Attachment, Records, type TranscriptEntry, type TranscriptKind } from "./domain.js";
-import { appendJsonl, errorMessage } from "./fsutil.js";
+import type { AgentSession, ApprovalRequest, Failure, IncomingMedia, TurnOutcome } from "./agents/types.js";
+import { type ApprovalOutcome, type Attachment, Records, type TranscriptEntry, type TranscriptKind, type UsageWait } from "./domain.js";
+import { appendJsonl, errorMessage, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
 
 export type ConversationEvent =
 	| { readonly type: "entry"; readonly entry: TranscriptEntry }
 	| { readonly type: "tool-output"; readonly id: string; readonly text: string }
 	| { readonly type: "approval"; readonly request: ApprovalRequest }
-	| { readonly type: "approval-settled"; readonly request: ApprovalRequest; readonly outcome: ApprovalOutcome };
+	| { readonly type: "approval-settled"; readonly request: ApprovalRequest; readonly outcome: ApprovalOutcome }
+	/** A usage wait or a retry started or ended (see `usageWait` and `retrying`). */
+	| { readonly type: "state" };
 
 export type ConversationListener = (event: ConversationEvent) => void;
+
+/** A wait or retry, for the run's event log (the caller adds `at` and, for a child, `childId`). */
+export type RecoveryEvent =
+	| { readonly type: "usage_wait_started"; readonly resetsAt: string; readonly resumeAt: string; readonly agent: string }
+	| { readonly type: "usage_wait_ended"; readonly reason: "reset" | "resumed" | "message" | "cancelled" }
+	| { readonly type: "turn_retried"; readonly attempt: number; readonly delayMs: number; readonly message: string };
+
+/** How a conversation recovers from failed work. */
+export type RecoveryOptions = {
+	/** Where a usage wait is kept while it lasts (`usage-wait.json`); without it a wait does not survive a restart. */
+	readonly waitFile?: string | undefined;
+	/** Wait for a usage limit's reset and carry on (default true; `--no-auto-resume` turns it off). */
+	readonly autoResume?: boolean | undefined;
+	/** Retries of a transient failure per busy period (default 3). */
+	readonly retries?: number | undefined;
+	/** Delay before the first retry; each later one doubles, up to a minute (default 2 s). */
+	readonly backoffMs?: number | undefined;
+	/** At most this much is added to a reset time, so agents waiting on one account don't all resume at once (default 20 s). */
+	readonly jitterMs?: number | undefined;
+	readonly event?: ((event: RecoveryEvent) => void) | undefined;
+};
+
+/** What the agent is told when its usage limit has reset. */
+export const USAGE_RESUME_PROMPT =
+	"[Pirex] Your work was paused because the account hit its usage limit. The limit has reset: continue where you left off.";
+
+/** What the agent is told after a transient failure. */
+export const retryPrompt = (message: string): string =>
+	`[Pirex] Your last turn stopped on a temporary provider error (${message.replace(/\s+/g, " ").slice(0, 300)}). Continue where you left off.`;
+
+/** Entries Pirex records for its own recovery messages carry this `name`. */
+export const RECOVERY = "recovery";
+
+/** A time to show: `14:05` today, else `Dec 14 14:05`. */
+export function resumeLabel(iso: string, now = new Date()): string {
+	const date = new Date(iso);
+	const time = [date.getHours(), date.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":");
+	return date.toDateString() === now.toDateString() ? time : `${date.toLocaleString("en-US", { month: "short", day: "numeric" })} ${time}`;
+}
+
+/** The longest a single timer may run (setTimeout's limit); longer waits re-arm. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+type Held = { readonly text: string; readonly attachments: readonly Attachment[] };
+type Wait = { readonly record: UsageWait; readonly outcome: TurnOutcome; timer: NodeJS.Timeout | undefined; readonly prompt: Held | undefined };
 
 /** Every entry of a transcript file (none when it does not exist); malformed lines are skipped. */
 export function readTranscript(file: string): TranscriptEntry[] {
@@ -73,13 +127,31 @@ export class Conversation {
 	/** Approval questions not yet answered: what listeners were given, and the runtime's own request. */
 	#approvals = new Map<ApprovalRequest, ApprovalRequest>();
 	#off: () => void;
+	#recovery: RecoveryOptions;
+	/** A busy period is open: from the first `busy` until the outcome after any recovery. */
+	#period = false;
+	#retries = 0;
+	#retry: { readonly outcome: TurnOutcome; readonly timer: NodeJS.Timeout } | undefined;
+	#wait: Wait | undefined;
+	#closed = false;
 
-	constructor(session: AgentSession, transcript: string) {
+	constructor(session: AgentSession, transcript: string, recovery: RecoveryOptions = {}) {
 		this.#session = session;
 		this.transcript = transcript;
 		this.attachments = attachmentsDir(transcript);
+		this.#recovery = recovery;
 		this.#off = this.#listen(session);
 		this.#displays();
+	}
+
+	/** The usage wait in progress, if the conversation is paused by a usage limit. */
+	get usageWait(): UsageWait | undefined {
+		return this.#wait?.record;
+	}
+
+	/** Whether a retry after a transient failure is pending. */
+	get retrying(): boolean {
+		return this.#retry !== undefined;
 	}
 
 	/** Keep the UI, idle waiters and child supervisor subscribed across provider changes. */
@@ -109,6 +181,9 @@ export class Conversation {
 			if (event.type === "tool-done" || event.type === "message" || event.type === "idle") this.#displays();
 			switch (event.type) {
 				case "busy":
+					// A retry or a resumed wait continues the busy period that is already open.
+					if (this.#period) break;
+					this.#period = true;
 					this.record({ kind: "busy" });
 					break;
 				case "message":
@@ -155,10 +230,7 @@ export class Conversation {
 					displays.clear();
 					// Nothing is left to do, so nothing still waits for an answer.
 					this.#withdrawApprovals();
-					const { outcome } = event;
-					this.lastOutcome = outcome;
-					this.record({ kind: "idle", status: outcome.status, ...(outcome.error ? { text: outcome.error } : {}) });
-					for (const waiter of this.#idleWaiters.splice(0)) waiter(outcome);
+					if (!this.#recover(event.outcome)) this.#settle(event.outcome);
 					break;
 				}
 			}
@@ -167,12 +239,12 @@ export class Conversation {
 
 	/** Pass an approval question on; its answer goes back to the runtime once and ends it (`approval-settled`). */
 	#ask(original: ApprovalRequest): void {
-		const request: ApprovalRequest = { ...original, respond: (allow) => this.#settle(request, allow ? "allowed" : "declined") };
+		const request: ApprovalRequest = { ...original, respond: (allow) => this.#settleApproval(request, allow ? "allowed" : "declined") };
 		this.#approvals.set(request, original);
 		this.#emit({ type: "approval", request });
 	}
 
-	#settle(request: ApprovalRequest, outcome: ApprovalOutcome): void {
+	#settleApproval(request: ApprovalRequest, outcome: ApprovalOutcome): void {
 		const original = this.#approvals.get(request);
 		if (!original) return;
 		this.#approvals.delete(request);
@@ -182,7 +254,7 @@ export class Conversation {
 
 	/** Decline every unanswered question: the work that asked has ended or is being stopped. */
 	#withdrawApprovals(): void {
-		for (const request of [...this.#approvals.keys()]) this.#settle(request, "cancelled");
+		for (const request of [...this.#approvals.keys()]) this.#settleApproval(request, "cancelled");
 	}
 
 	/** The approval questions waiting for an answer, oldest first. */
@@ -190,8 +262,134 @@ export class Conversation {
 		return [...this.#approvals.keys()];
 	}
 
+	/** Busy while the agent works, and while Pirex waits to retry or for a usage reset. */
 	get busy(): boolean {
-		return this.session.busy;
+		return this.session.busy || this.#retry !== undefined || this.#wait !== undefined;
+	}
+
+	/** End the busy period with `outcome`. */
+	#settle(outcome: TurnOutcome): void {
+		this.#period = false;
+		this.#retries = 0;
+		this.lastOutcome = outcome;
+		this.record({
+			kind: "idle",
+			status: outcome.status,
+			...(outcome.error ? { text: outcome.error } : {}),
+			...(outcome.failure ? { failure: outcome.failure } : {}),
+		});
+		for (const waiter of this.#idleWaiters.splice(0)) waiter(outcome);
+	}
+
+	/** Retry a transient failure, or wait out a usage limit. False when the outcome ends the busy period. */
+	#recover(outcome: TurnOutcome): boolean {
+		const failure = outcome.failure;
+		if (outcome.status !== "failed" || !failure || this.#closed) return false;
+		const retries = this.#recovery.retries ?? 3;
+		if (failure.kind === "transient" && this.#retries < retries) {
+			const attempt = ++this.#retries;
+			const delayMs = Math.min((this.#recovery.backoffMs ?? 2000) * 2 ** (attempt - 1), 60_000);
+			this.record({
+				kind: "notice",
+				level: "warn",
+				text: `temporary provider error; retrying in ${Math.round(delayMs / 100) / 10} s (attempt ${attempt} of ${retries})`,
+			});
+			this.#recovery.event?.({ type: "turn_retried", attempt, delayMs, message: failure.message });
+			this.#retry = { outcome, timer: setTimeout(() => this.#retryNow(), delayMs) };
+			this.#emit({ type: "state" });
+			return true;
+		}
+		if (failure.kind !== "usage_limit") return false;
+		const reset = failure.resetsAt ? Date.parse(failure.resetsAt) : NaN;
+		if (this.#recovery.autoResume === false || !(reset > Date.now())) return false;
+		this.#startWait(failure, reset, outcome);
+		return true;
+	}
+
+	#retryNow(): void {
+		const retry = this.#retry;
+		if (!retry) return;
+		clearTimeout(retry.timer);
+		this.#retry = undefined;
+		this.#emit({ type: "state" });
+		this.#sendNow(retryPrompt(retry.outcome.failure?.message ?? retry.outcome.error ?? "error"), "pirex", [], { name: RECOVERY });
+	}
+
+	#startWait(failure: Failure, reset: number, outcome: TurnOutcome): void {
+		const jitter = Math.round(Math.random() * (this.#recovery.jitterMs ?? 20_000));
+		const record: UsageWait = {
+			since: new Date().toISOString(),
+			resetsAt: new Date(reset).toISOString(),
+			resumeAt: new Date(reset + jitter).toISOString(),
+			agent: this.session.agent,
+			sessionId: this.session.sessionId,
+			failure,
+		};
+		if (this.#recovery.waitFile) {
+			try {
+				writeJsonAtomic(this.#recovery.waitFile, record);
+			} catch (error) {
+				this.record({ kind: "notice", level: "warn", text: `the usage wait was not saved: ${displaySafe(errorMessage(error), 200)}` });
+			}
+		}
+		this.record({ kind: "notice", level: "warn", text: `usage limit reached; waiting for usage reset · resumes ${resumeLabel(record.resumeAt)} (/resume to try now, /cancel to stop)` });
+		this.#recovery.event?.({ type: "usage_wait_started", resetsAt: record.resetsAt, resumeAt: record.resumeAt, agent: record.agent });
+		this.#wait = { record, outcome, timer: undefined, prompt: undefined };
+		this.#armWait();
+	}
+
+	#armWait(): void {
+		const wait = this.#wait;
+		if (!wait) return;
+		const left = Date.parse(wait.record.resumeAt) - Date.now();
+		if (left <= 0) {
+			wait.timer = setTimeout(() => this.resumeNow("reset"), 0);
+		} else wait.timer = setTimeout(() => this.#armWait(), Math.min(left, MAX_TIMER_MS));
+		this.#emit({ type: "state" });
+	}
+
+	#endWait(reason: "reset" | "resumed" | "message" | "cancelled"): Wait | undefined {
+		const wait = this.#wait;
+		if (!wait) return undefined;
+		clearTimeout(wait.timer);
+		this.#wait = undefined;
+		if (this.#recovery.waitFile) fs.rmSync(this.#recovery.waitFile, { force: true });
+		this.#recovery.event?.({ type: "usage_wait_ended", reason });
+		this.#emit({ type: "state" });
+		return wait;
+	}
+
+	/**
+	 * Pick up a usage wait an earlier process recorded (`usage-wait.json`): the conversation is busy and carries on at
+	 * the recorded time. `prompt` replaces the usage-reset message (a worker whose session could not be reopened sends
+	 * the task again). Returns the wait, or undefined when there is none.
+	 */
+	restoreWait(prompt?: Held): UsageWait | undefined {
+		const file = this.#recovery.waitFile;
+		const record = file ? readRecordLenient(Records.usageWait, file) : undefined;
+		if (!record || this.#wait) return this.#wait?.record;
+		this.#period = true;
+		const outcome: TurnOutcome = { status: "failed", text: "", error: record.failure.message, failure: record.failure };
+		this.#wait = { record, outcome, timer: undefined, prompt };
+		this.record({ kind: "notice", level: "warn", text: `waiting for usage reset · resumes ${resumeLabel(record.resumeAt)} (/resume to try now, /cancel to stop)` });
+		this.#armWait();
+		return record;
+	}
+
+	/**
+	 * Carry on now: end the usage wait (or skip the retry delay) and tell the agent to continue. `reason` is `reset`
+	 * when the wait ran its course. Returns false when nothing was waiting.
+	 */
+	resumeNow(reason: "reset" | "resumed" = "resumed"): boolean {
+		if (this.#retry) {
+			this.#retryNow();
+			return true;
+		}
+		const wait = this.#endWait(reason);
+		if (!wait) return false;
+		this.record({ kind: "notice", level: "info", text: reason === "reset" ? "the usage limit has reset; continuing" : "resuming before the usage reset" });
+		this.#sendNow(wait.prompt?.text ?? USAGE_RESUME_PROMPT, "pirex", wait.prompt?.attachments ?? [], { name: RECOVERY });
+		return true;
 	}
 
 	/** The entries this process recorded so far (a UI that opens late shows them first). */
@@ -253,6 +451,17 @@ export class Conversation {
 	 */
 	send(text: string, kind: "task" | "user" | "pirex" = "user", attachments: readonly Attachment[] = [], meta?: { from?: string; agent?: string }): void {
 		if (attachments.length > LIMITS.maxPerMessage) throw new Error(`at most ${LIMITS.maxPerMessage} attachments per message`);
+		// A message sent during a usage wait or a retry delay goes at once, in the same busy period.
+		if (this.#retry) {
+			clearTimeout(this.#retry.timer);
+			this.#retry = undefined;
+			this.#emit({ type: "state" });
+		}
+		this.#endWait("message");
+		this.#sendNow(text, kind, attachments, meta);
+	}
+
+	#sendNow(text: string, kind: "task" | "user" | "pirex", attachments: readonly Attachment[], meta?: { from?: string; agent?: string; name?: string }): void {
 		const recorded = kind === "user" && this.session.busy ? "steer" : kind;
 		this.record({ ...meta, kind: recorded, text, ...(attachments.length ? { attachments: [...attachments] } : {}) });
 		this.session.send(text, attachments);
@@ -263,13 +472,28 @@ export class Conversation {
 		return new Promise((resolve) => this.#idleWaiters.push(resolve));
 	}
 
+	/** Stop the work in progress. A usage wait or pending retry ends with the failure that started it. */
 	interrupt(): Promise<void> {
 		this.#withdrawApprovals();
+		const pending = this.#retry?.outcome ?? this.#wait?.outcome;
+		if (pending) {
+			if (this.#retry) clearTimeout(this.#retry.timer);
+			this.#retry = undefined;
+			const wait = this.#endWait("cancelled");
+			this.#emit({ type: "state" });
+			this.record({ kind: "notice", level: "warn", text: wait ? "stopped waiting for the usage reset" : "retry cancelled" });
+			this.#settle({ ...pending, error: `${pending.error ?? pending.failure?.message ?? "failed"}${wait ? " (the wait for the usage reset was cancelled)" : ""}` });
+			return Promise.resolve();
+		}
 		return this.session.interrupt();
 	}
 
+	/** Close the session. A usage wait stays recorded, for whoever reopens the conversation. */
 	async close(): Promise<void> {
 		this.#withdrawApprovals();
+		this.#closed = true;
+		if (this.#retry) clearTimeout(this.#retry.timer);
+		if (this.#wait) clearTimeout(this.#wait.timer);
 		this.#off();
 		await this.session.close();
 	}

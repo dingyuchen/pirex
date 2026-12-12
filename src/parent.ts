@@ -10,11 +10,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { defaultAgentRef, listAgents, resolveAgentRef, startAgent } from "./agents/registry.js";
-import type { Access, AgentSession, TurnOutcome } from "./agents/types.js";
+import type { Access, AgentSession, FailureKind, TurnOutcome } from "./agents/types.js";
 import { approvalBadge, pendingApprovals } from "./approvals.js";
 import { importFile } from "./attachments.js";
 import { childUsage, describeChildUsage, listChildren } from "./children.js";
-import { attachmentsDir, Conversation, endsBusy, readTranscript } from "./conversation.js";
+import { attachmentsDir, Conversation, endsBusy, readTranscript, resumeLabel } from "./conversation.js";
 import { type Attachment, DEFAULT_CHILD_LIMITS, type Delivery, type ParentResult, type RunManifest, type SessionRecord } from "./domain.js";
 import { appendEvent, appendLog, errorMessage, sleep, writeJsonAtomic } from "./fsutil.js";
 import { excludeStateDir } from "./git-exclude.js";
@@ -23,6 +23,7 @@ import { acquireStoreLock, type StoreLock } from "./lock.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
 import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import * as rex from "./rex.js";
+import { testHooks } from "./testhooks.js";
 import { type SupervisorOptions, superviseChild } from "./supervise.js";
 export { parseDelivery } from "./tui-layout.js";
 import { clock } from "./tui-layout.js";
@@ -61,6 +62,8 @@ export type CreateRunOptions = {
 	rexSession?: string | undefined;
 	/** Open children in the Rex session holding the caller's pane (`$REX_BLOCK`), when there is one. */
 	sessionOfCaller?: boolean;
+	/** False (`--no-auto-resume`): fail on a usage limit instead of waiting for its reset. */
+	autoResume?: boolean | undefined;
 	maxWorkerLaunches?: number | undefined;
 	/** Children `delegate` may start in all, and may have working at once (defaults: DEFAULT_CHILD_LIMITS). */
 	maxChildren?: number | undefined;
@@ -115,6 +118,7 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 		keepWorkerPanes: options.keepWorkerPanes ?? true,
 		maxChildren: options.maxChildren ?? DEFAULT_CHILD_LIMITS.maxChildren,
 		maxConcurrentChildren: options.maxConcurrentChildren ?? DEFAULT_CHILD_LIMITS.maxConcurrentChildren,
+		...(options.autoResume === false ? { autoResume: false } : {}),
 	};
 	fs.mkdirSync(path.join(runDir, "children"), { recursive: true });
 	excludeStateDir(workspace, stateDir);
@@ -125,6 +129,15 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 
 type Log = (line: string) => void;
 
+/** What the parent model is told to do about each kind of failure (on the same line as the status). */
+const FAILURE_ADVICE: Record<FailureKind, string> = {
+	usage_limit:
+		"Its account hit a usage limit and no reset time was known (or waiting was turned off); to carry on now, delegate again with another `agent`.",
+	auth: "Its agent is not signed in or its credentials were refused; delegate again with another `agent`, or ask the user to sign in.",
+	transient: "A temporary provider error persisted after retries; delegating again may work.",
+	other: "Check the reason before delegating it again.",
+};
+
 /** The text Pirex sends the parent when a child's work ends. */
 export function deliveryText(task: string, agent: string, childId: string, result: Delivery): string {
 	const summary = task.replace(/\s+/g, " ").trim();
@@ -134,7 +147,12 @@ export function deliveryText(task: string, agent: string, childId: string, resul
 		return lines.join("\n");
 	}
 	if (result.status === "done") lines.push("Finished.");
-	else lines.push(`Ended ${result.status}${result.reason ? ` (${result.reason})` : ""}.`);
+	else {
+		const failure = result.status === "failed" ? result.failure : undefined;
+		const reason = result.reason?.replace(/\s+/g, " ").trim();
+		const detail = failure ? `${failure.kind}: ${reason || failure.message}` : reason;
+		lines.push(`Ended ${result.status}${detail ? ` (${detail})` : ""}.${failure ? ` ${FAILURE_ADVICE[failure.kind]}` : ""}`);
+	}
 	if (result.interrupted) {
 		lines.push("Warning: its worker stopped mid-task and the agent continued afterwards; check the workspace for partial changes.");
 	}
@@ -222,6 +240,8 @@ type OpenParent = {
 	replay: ReturnType<typeof readTranscript>;
 	/** Whether this process reopened an earlier session. */
 	resumed: boolean;
+	/** Whether the conversation picked up a usage wait recorded before (it carries on by itself at the reset). */
+	waiting: boolean;
 	lastOutcome: () => TurnOutcome | undefined;
 	close: () => Promise<void>;
 };
@@ -277,7 +297,14 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 	};
 	writeJsonAtomic(paths.session, record);
 	appendEvent(paths.events, { at: now, type: "parent_opened", pid: process.pid, agent: run.agent, sessionId: session.sessionId, resumed });
-	const conversation = new Conversation(session, paths.transcript);
+	const conversation = new Conversation(session, paths.transcript, {
+		waitFile: paths.usageWait,
+		autoResume: run.autoResume !== false,
+		event: (event) => appendEvent(paths.events, { at: new Date().toISOString(), ...event }),
+		jitterMs: testHooks().usageJitterMs,
+	});
+	// A usage wait recorded before a restart carries on: the parent stays busy until the reset.
+	const waiting = Boolean(conversation.restoreWait());
 	const supervisor = new ChildSupervisor(runDir, run, conversation, log, supervisorOptions);
 
 	let closed = false;
@@ -296,7 +323,7 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 			run.agent = agent;
 		},
 	});
-	return { run, conversation, models, supervisor, replay, resumed, lastOutcome: () => conversation.lastOutcome, close };
+	return { run, conversation, models, supervisor, replay, resumed, waiting, lastOutcome: () => conversation.lastOutcome, close };
 }
 
 /** Resolve once the parent is idle and every child's result has been delivered. */
@@ -320,6 +347,7 @@ function writeParentResult(runDir: string, run: RunManifest, outcome: TurnOutcom
 		status,
 		answer: outcome?.text ?? "",
 		reason: status === "done" ? null : (outcome?.error ?? outcome?.status ?? null),
+		...(status === "failed" && outcome?.failure ? { failure: outcome.failure } : {}),
 	};
 	writeJsonAtomic(runPaths(runDir).result, result);
 	appendEvent(runPaths(runDir).events, { at: result.finishedAt, type: "parent_settled", status: result.status });
@@ -333,7 +361,7 @@ const restartPrompt = (task: string): string =>
 /** What the parent should be sent when its conversation is (re)opened, if anything. */
 function openingMessage(parent: OpenParent): { text: string; kind: "task" | "pirex"; attachments: readonly Attachment[] } | undefined {
 	const task = parent.run.task;
-	if (!task) return undefined;
+	if (!task || parent.waiting) return undefined;
 	const attachments = parent.run.taskAttachments ?? [];
 	if (!parent.replay.some((entry) => entry.kind === "task")) return { text: task, kind: "task", attachments };
 	if (endsBusy(parent.replay)) return { text: restartPrompt(task), kind: "pirex", attachments };
@@ -391,14 +419,16 @@ function lastOutcomeFromTranscript(runDir: string): TurnOutcome | undefined {
 	let text = "";
 	let status: TurnOutcome["status"] | undefined;
 	let error: string | undefined;
+	let failure: TurnOutcome["failure"];
 	for (const entry of entries) {
 		if (entry.kind === "message") text = entry.text ?? "";
 		if (entry.kind === "idle") {
 			status = entry.status === "failed" || entry.status === "interrupted" ? entry.status : "completed";
 			error = entry.text;
+			failure = entry.failure;
 		}
 	}
-	return status ? { status, text, ...(error ? { error } : {}) } : undefined;
+	return status ? { status, text, ...(error ? { error } : {}), ...(failure ? { failure } : {}) } : undefined;
 }
 
 /**
@@ -438,19 +468,24 @@ export async function interactiveParent(
 				right: () => {
 					let working = 0, done = 0, failed = 0;
 					const asking: string[] = [];
+					const waits: string[] = [];
 					for (const state of listChildren(runDir)) {
 						const status = state.result?.status ?? (state.delivered ? "worker_missing" : undefined);
-						if (!status) working++;
+						if (!status && state.usageWait) waits.push(state.usageWait.resumeAt);
+						else if (!status) working++;
 						else if (status === "done") done++;
 						else failed++;
 						if (pendingApprovals(runDir, state.child.childId).length) asking.push(state.child.childId);
 					}
 					const badge = approvalBadge(asking);
+					// A child waiting for a usage reset is still on its task; the earliest resume is shown.
+					const next = waits.sort()[0];
 					return [
 						...(badge ? [span(`${badge}  `, "yellow", { bold: true })] : []),
 						...(working ? [span(`◐ ${working} working`, "yellow")] : []),
-						...(done ? [span(`${working ? " " : ""}✓ ${done} done`, "green")] : []),
-						...(failed ? [span(`${working || done ? " " : ""}✗ ${failed} failed`, "red")] : []),
+						...(next ? [span(`${working ? " " : ""}◷ ${waits.length} waiting · resumes ${resumeLabel(next)}`, "yellow")] : []),
+						...(done ? [span(`${working || next ? " " : ""}✓ ${done} done`, "green")] : []),
+						...(failed ? [span(`${working || next || done ? " " : ""}✗ ${failed} failed`, "red")] : []),
 					];
 				},
 			},
@@ -483,8 +518,11 @@ export async function interactiveParent(
 					`children: ${describeChildUsage(childUsage(run, children))}`,
 					...children.flatMap((state) => {
 						const id = state.child.childId;
+						const status = state.result
+							? `${state.result.status}${state.result.failure ? ` (${state.result.failure.kind})` : ""}`
+							: state.usageWait ? `waiting for usage reset, resumes ${resumeLabel(state.usageWait.resumeAt)}` : "working";
 						return [
-							`child ${id}: ${state.result?.status ?? "working"}${state.delivered ? ", delivered" : ""}`,
+							`child ${id}: ${status}${state.delivered ? ", delivered" : ""}`,
 							...pendingApprovals(runDir, id).map(
 								(request) => `  ⚠ needs approval since ${clock(request.requestedAt)}: ${request.summary}${request.tool ? ` [${request.tool}]` : ""}; answer y or n in its pane`,
 							),
