@@ -198,7 +198,7 @@ export async function runWorker({
 		if (earlier && !earlier.unused) {
 			try {
 				session = await startAgent(agentRef, { ...startOptions, resume: earlier.sessionId });
-				resumed = true;
+				resumed = session.sessionId === earlier.sessionId;
 			} catch (error) {
 				log(`could not reopen session ${earlier.sessionId}: ${errorMessage(error)}; starting a new one`, { show: true });
 				session = await startAgent(agentRef, startOptions);
@@ -227,11 +227,12 @@ export async function runWorker({
 	appendEvent(events, { at: now, type: "worker_started", childId, pid: process.pid, launch, interactive, sessionId: session.sessionId, resumed });
 	log(`worker for ${childId} (launch ${launch}) pid ${process.pid}: ${agentRef}, session ${session.sessionId}${resumed ? " (reopened)" : ""}`, { show: false });
 	const conversation = new Conversation(session, paths.transcript, {
-		// Only the delegated task's work waits out a usage limit; a finished child's later turns just fail.
-		...(recorded ? { autoResume: false } : { waitFile: paths.usageWait, autoResume: run.autoResume !== false }),
+		waitFile: paths.usageWait,
+		autoResume: run.autoResume !== false,
 		event: (event) => appendEvent(events, { at: new Date().toISOString(), childId, ...event }),
 		jitterMs: hooks.usageJitterMs,
 	});
+	if (recorded) conversation.restoreWait();
 	// While the agent waits for an answer in this pane, the parent sees it (approval.json).
 	const stopApprovals = trackApprovals(conversation, { runDir, childId, launch });
 

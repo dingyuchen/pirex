@@ -131,8 +131,7 @@ type Log = (line: string) => void;
 
 /** What the parent model is told to do about each kind of failure (on the same line as the status). */
 const FAILURE_ADVICE: Record<FailureKind, string> = {
-	usage_limit:
-		"Its account hit a usage limit and no reset time was known (or waiting was turned off); to carry on now, delegate again with another `agent`.",
+	usage_limit: "Its account hit a usage limit. To carry on now, delegate again with another `agent`.",
 	auth: "Its agent is not signed in or its credentials were refused; delegate again with another `agent`, or ask the user to sign in.",
 	transient: "A temporary provider error persisted after retries; delegating again may work.",
 	other: "Check the reason before delegating it again.",
@@ -274,7 +273,7 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		if (earlier && !earlier.unused) {
 			try {
 				session = await startAgent(run.agent, { ...options, resume: earlier.sessionId });
-				resumed = true;
+				resumed = session.sessionId === earlier.sessionId;
 			} catch (error) {
 				log(`could not reopen the parent's session ${earlier.sessionId}: ${errorMessage(error)}; starting a new one`);
 				session = await startAgent(run.agent, options);
@@ -304,7 +303,10 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		jitterMs: testHooks().usageJitterMs,
 	});
 	// A usage wait recorded before a restart carries on: the parent stays busy until the reset.
-	const waiting = Boolean(conversation.restoreWait());
+	const fallback = !resumed && run.task
+		? { text: restartPrompt(run.task), attachments: run.taskAttachments ?? [] }
+		: undefined;
+	const waiting = Boolean(conversation.restoreWait(fallback));
 	const supervisor = new ChildSupervisor(runDir, run, conversation, log, supervisorOptions);
 
 	let closed = false;
@@ -404,7 +406,7 @@ export async function driveParent(
 	try {
 		const opening = openingMessage(parent);
 		if (opening) parent.conversation.send(opening.text, opening.kind, opening.attachments);
-		else if (continueRun && recorded && recorded.status !== "done") parent.conversation.send("[Pirex] Continue the user's request.", "pirex");
+		else if (!parent.waiting && continueRun && recorded && recorded.status !== "done") parent.conversation.send("[Pirex] Continue the user's request.", "pirex");
 		await quiescent(parent);
 		return writeParentResult(runDir, parent.run, parent.lastOutcome() ?? lastOutcomeFromTranscript(runDir));
 	} finally {

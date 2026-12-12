@@ -10,9 +10,11 @@ import { fileURLToPath } from "node:url";
 import { registerAgent } from "../src/agents/registry.js";
 import { describeChild, listChildren } from "../src/children.js";
 import { readTranscript } from "../src/conversation.js";
-import { type ChildManifest, Records, type RunManifest, type UsageWait } from "../src/domain.js";
-import { readEvents, readRecord, writeJsonAtomic } from "../src/fsutil.js";
+import type { ChildManifest, RunManifest, UsageWait } from "../src/domain.js";
+import { readEvents, writeJsonAtomic } from "../src/fsutil.js";
 import { childPaths, runPaths } from "../src/layout.js";
+import { readVersioned, VERSIONED } from "../src/migrate.js";
+import { driveParent } from "../src/parent.js";
 import { runWorker } from "../src/worker.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
 
@@ -30,8 +32,7 @@ after(() => {
 	fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-/** A run with one child on the fake ACP agent, written as `pirex run` and `delegate` would. */
-function childRun(task: string, { autoResume }: { autoResume?: boolean } = {}): { runDir: string; childId: string; workspace: string } {
+function fakeRun({ autoResume }: { autoResume?: boolean } = {}): { runDir: string; workspace: string } {
 	const workspace = fs.mkdtempSync(path.join(tmp, "ws-"));
 	const runDir = path.join(workspace, ".pirex", "runs", "r1");
 	const run: RunManifest = {
@@ -49,6 +50,12 @@ function childRun(task: string, { autoResume }: { autoResume?: boolean } = {}): 
 		...(autoResume === false ? { autoResume } : {}),
 	};
 	writeJsonAtomic(runPaths(runDir).manifest, run);
+	return { runDir, workspace };
+}
+
+/** A run with one child on the fake ACP agent. */
+function childRun(task: string, opts?: { autoResume?: boolean }): { runDir: string; childId: string; workspace: string } {
+	const { runDir, workspace } = fakeRun(opts);
 	const childId = "c-0123456789";
 	const child: ChildManifest = {
 		childId,
@@ -75,7 +82,7 @@ test("worker: a usage limit leaves the child working until the reset, then it fi
 	assert.match(describeChild(state), /working, paused by a usage limit: resumes by itself at \d{4}-/);
 
 	assert.equal(await worker, 0);
-	const result = readRecord(Records.childResult, paths.result);
+	const result = readVersioned(VERSIONED.childResult, paths.result);
 	assert.equal(result?.status, "done");
 	assert.equal(fs.existsSync(paths.usageWait), false);
 	const sessions = readPromptLog(workspace).map((prompt) => prompt.sessionId);
@@ -98,7 +105,7 @@ test("worker: a relaunched worker picks up the recorded wait instead of sending 
 	writeJsonAtomic(paths.usageWait, wait);
 
 	assert.equal(await runWorker({ runDir, childId, launch: 1, interactive: false }), 0);
-	assert.equal(readRecord(Records.childResult, paths.result)?.status, "done");
+	assert.equal(readVersioned(VERSIONED.childResult, paths.result)?.status, "done");
 	const prompts = readPromptLog(workspace);
 	assert.equal(prompts.length, 1, "only the resume was sent");
 	assert.equal(prompts[0]?.sessionId, "s-earlier", "on the reopened session");
@@ -109,7 +116,7 @@ test("worker: a relaunched worker picks up the recorded wait instead of sending 
 test("worker: with --no-auto-resume a usage limit fails the child, and its result says so", async () => {
 	const { runDir, childId } = childRun("build it [fail:usage_limit:60]", { autoResume: false });
 	assert.equal(await runWorker({ runDir, childId, launch: 1, interactive: false }), 0);
-	const result = readRecord(Records.childResult, childPaths(runDir, childId).result);
+	const result = readVersioned(VERSIONED.childResult, childPaths(runDir, childId).result);
 	assert.equal(result?.status, "failed");
 	assert.equal(result?.failure?.kind, "usage_limit");
 	assert.ok(result?.failure?.resetsAt);
@@ -118,4 +125,33 @@ test("worker: with --no-auto-resume a usage limit fails the child, and its resul
 	assert.match(describeChild(state), /failed \[usage_limit\]/);
 	const event = readEvents(runPaths(runDir).events).find((entry) => entry.type === "child_result");
 	assert.equal(event?.["failure"], "usage_limit");
+});
+
+test("parent: resume preserves a recorded usage wait even with --continue and an older failed result", async () => {
+	const { runDir, workspace } = fakeRun();
+	const paths = runPaths(runDir);
+	const at = new Date().toISOString();
+	const reset = Date.now() + 1500;
+	const soon = new Date(reset).toISOString();
+	writeJsonAtomic(paths.session, { agent: "fake", sessionId: "s-earlier", model: null, startedAt: at, updatedAt: at });
+	writeJsonAtomic(paths.result, { runId: "r1", finishedAt: at, status: "failed", answer: "", reason: "earlier failure" });
+	fs.writeFileSync(paths.transcript, [
+		{ at, kind: "task", text: "parent task" },
+		{ at, kind: "busy" },
+		{ at, kind: "idle", status: "failed" },
+		{ at, kind: "user", text: "try again" },
+		{ at, kind: "busy" },
+	].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+	const wait: UsageWait = { since: at, resetsAt: soon, resumeAt: soon, agent: "fake", sessionId: "s-earlier", failure: { kind: "usage_limit", message: "Usage limit reached", resetsAt: soon } };
+	writeJsonAtomic(paths.usageWait, wait);
+
+	const result = await driveParent(runDir, { continueRun: true, log: () => {} });
+	assert.equal(result.status, "done");
+	const [prompt, ...extra] = readPromptLog(workspace);
+	assert.equal(extra.length, 0);
+	assert.equal(prompt?.sessionId, "s-earlier");
+	assert.match(prompt?.blocks[0]?.text ?? "", /paused because the account hit its usage limit/);
+	const ended = readEvents(paths.events).find((event) => event.type === "usage_wait_ended");
+	assert.equal(ended?.["reason"], "reset");
+	assert.ok(Date.parse(ended?.at ?? "") >= reset);
 });

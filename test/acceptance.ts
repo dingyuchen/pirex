@@ -658,6 +658,52 @@ async function main(): Promise<void> {
 			await enter(childBlock, "/exit");
 			await enter(block, "/exit");
 		}
+		console.log("12. usage limits: a waiting child is visible in both panes and /resume continues on its session");
+		{
+			const ws = workspace();
+			const placed = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), process.execPath, ...NODE_FLAGS, PIREX, "--agent", "fake", "--rex-session", session], {
+				cwd: ws,
+				label: "pirex parent (usage wait)",
+			});
+			const parent = placed.blockId;
+			assert.ok(parent);
+			const enter = async (block: string, line: string) => {
+				await rex.send(session, block, line);
+				await rex.sendKey(session, block, "enter");
+			};
+			await until("the parent's UI", async () => /Describe the work/.test(await rex.capture(session, parent)));
+			await enter(parent, "delegate: build it [fail:usage_limit:120]");
+			const dir = runDirOf(ws);
+			const id = await until("the child", () => children(dir)[0]);
+			const child = await until("the child's pane", () => blockOf(dir, id));
+			const paths = childPaths(dir, id);
+			const wait = await until("the usage wait", () => readRecord(Records.usageWait, paths.usageWait));
+			const badge = await until("the parent's wait badge", async () => /1 waiting · resumes \d\d:\d\d/.test(await rex.capture(session, parent)));
+			const status = await until("the child's wait status", async () => /waiting for usage reset · resumes \d\d:\d\d/.test(await rex.capture(session, child)));
+			check("a child showing a usage wait has no task result and the parent shows its resume time", () => {
+				assert.ok(badge && status);
+				assert.equal(childResult(dir, id), undefined);
+			});
+			await enter(child, "/resume");
+			const result = await until("the child result", () => childResult(dir, id));
+			await until("the delivered result", () => fs.existsSync(paths.delivered));
+			check("/resume continues in the same session and delivers the result", () => {
+				assert.equal(result.status, "done");
+				assert.equal(fs.existsSync(paths.usageWait), false);
+				const prompt = readPromptLog(ws).find((entry) => entry.blocks.some((block) => block.text?.includes("The user asked to try again now")));
+				assert.equal(prompt?.sessionId, wait.sessionId);
+			});
+			await enter(child, "follow-up [fail:usage_limit:120]");
+			await until("the follow-up usage wait", () => readRecord(Records.usageWait, paths.usageWait));
+			await enter(child, "/resume");
+			await until("the follow-up finishing", () => readTranscript(paths.transcript).filter((entry) => entry.kind === "idle").length === 2);
+			check("a follow-up wait leaves the original delegated result intact", () => {
+				assert.deepEqual(childResult(dir, id), result);
+				assert.equal(fs.existsSync(paths.usageWait), false);
+			});
+			await enter(child, "/exit");
+			await enter(parent, "/exit");
+		}
 	} finally {
 		if (!keep) {
 			await rex.killSession(session).catch(() => {});

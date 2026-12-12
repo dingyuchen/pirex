@@ -418,6 +418,7 @@ test("failures are classified from codes, HTTP statuses, and messages; usage lim
 	assert.equal(classifyFailure({ message: "x", status: 429, limits: [{ window: "5h", used: 40, reset: soon }] }, now).resetsAt, undefined);
 	assert.equal(classifyFailure({ message: "Claude AI usage limit reached|1797084000" }).resetsAt, new Date(1797084000 * 1000).toISOString());
 	assert.equal(classifyFailure({ message: "x", status: 429, resetsAt: "2026-12-12T11:00:00Z" }).resetsAt, "2026-12-12T11:00:00.000Z");
+	assert.equal(classifyFailure({ message: "x", status: 429, resetsAt: Number.MAX_SAFE_INTEGER }).resetsAt, undefined);
 	assert.equal(classifyFailure({ message: "nope", code: "unauthorized" }).kind, "auth");
 	assert.equal(classifyFailure({ message: "nope", status: 401 }).kind, "auth");
 	assert.equal(classifyFailure({ message: "x", code: "httpConnectionFailed", status: 401 }).kind, "auth", "the status beats a generic connection code");

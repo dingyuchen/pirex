@@ -59,6 +59,9 @@ export type RecoveryOptions = {
 export const USAGE_RESUME_PROMPT =
 	"[Pirex] Your work was paused because the account hit its usage limit. The limit has reset: continue where you left off.";
 
+const EARLY_USAGE_RESUME_PROMPT =
+	"[Pirex] Your work was paused because the account hit its usage limit. The user asked to try again now: continue where you left off.";
+
 /** What the agent is told after a transient failure. */
 export const retryPrompt = (message: string): string =>
 	`[Pirex] Your last turn stopped on a temporary provider error (${message.replace(/\s+/g, " ").slice(0, 300)}). Continue where you left off.`;
@@ -368,7 +371,7 @@ export class Conversation {
 		const file = this.#recovery.waitFile;
 		const record = file ? readRecordLenient(Records.usageWait, file) : undefined;
 		if (!record || this.#wait) return this.#wait?.record;
-		this.#period = true;
+		this.#period = record.sessionId === this.session.sessionId;
 		const outcome: TurnOutcome = { status: "failed", text: "", error: record.failure.message, failure: record.failure };
 		this.#wait = { record, outcome, timer: undefined, prompt };
 		this.record({ kind: "notice", level: "warn", text: `waiting for usage reset · resumes ${resumeLabel(record.resumeAt)} (/resume to try now, /cancel to stop)` });
@@ -388,7 +391,8 @@ export class Conversation {
 		const wait = this.#endWait(reason);
 		if (!wait) return false;
 		this.record({ kind: "notice", level: "info", text: reason === "reset" ? "the usage limit has reset; continuing" : "resuming before the usage reset" });
-		this.#sendNow(wait.prompt?.text ?? USAGE_RESUME_PROMPT, "pirex", wait.prompt?.attachments ?? [], { name: RECOVERY });
+		const prompt = reason === "reset" ? USAGE_RESUME_PROMPT : EARLY_USAGE_RESUME_PROMPT;
+		this.#sendNow(wait.prompt?.text ?? prompt, "pirex", wait.prompt?.attachments ?? [], { name: RECOVERY });
 		return true;
 	}
 

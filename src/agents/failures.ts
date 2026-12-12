@@ -51,7 +51,8 @@ function statusKind(status: number): FailureKind | undefined {
 export function resetDate(value: number | string | undefined): string | undefined {
 	if (value === undefined) return undefined;
 	const ms = typeof value === "number" ? (value < 1e12 ? value * 1000 : value) : Date.parse(value);
-	return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : undefined;
+	const date = new Date(ms);
+	return ms > 0 && Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
 
 /** Classify a failure. A `usage_limit` failure carries `resetsAt` when the error, its text, or the limits tell. */
