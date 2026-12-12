@@ -1,6 +1,7 @@
 // Claude through the Claude Agent SDK: one streaming `query()` per conversation, fed from an input queue, so input sent
 // while Claude works joins the running turn. The SDK runs Claude Code itself (your installed `claude` when it is on
-// PATH), which signs in with your Claude Code login and loads your settings and CLAUDE.md files as the CLI would.
+// PATH), which signs in with your Claude Code login and loads your settings and CLAUDE.md files as the CLI would. The
+// compiled `pirex` binary cannot reach the Claude Code the SDK bundles, so it needs `claude` on PATH.
 // Claude Code keeps the session; Pirex reopens it with `resume`.
 //
 // Attachments go as Messages API content blocks: an image as an `image` block (base64; PNG, JPEG, GIF or WebP up to
@@ -23,6 +24,7 @@ import {
 import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
 import { errorMessage } from "../fsutil.js";
+import { COMPILED } from "../pane.js";
 import { oneLine, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
 
 /** A user message's content, as the SDK takes it. */
@@ -56,7 +58,10 @@ export function claudeContent(text: string, attachments: readonly Attachment[] =
 	return content;
 }
 
-/** `$PIREX_CLAUDE_BIN`, else `claude` on PATH, else undefined (the SDK's bundled Claude Code). */
+/**
+ * `$PIREX_CLAUDE_BIN`, else `claude` on PATH, else undefined: the SDK's bundled Claude Code, which only Pirex run from
+ * source can use (see `claudeUnavailable`).
+ */
 export function claudeBin(): string | undefined {
 	const explicit = process.env["PIREX_CLAUDE_BIN"];
 	if (explicit) return explicit;
@@ -67,6 +72,17 @@ export function claudeBin(): string | undefined {
 			fs.accessSync(candidate, fs.constants.X_OK);
 			return candidate;
 		} catch {}
+	}
+	return undefined;
+}
+
+/**
+ * Why Pirex cannot run Claude, or undefined when it can. The SDK ships Claude Code as a per-platform package that a
+ * compiled `pirex` binary cannot find, so the compiled binary needs `claude` on PATH or `$PIREX_CLAUDE_BIN`.
+ */
+export function claudeUnavailable(): string | undefined {
+	if (COMPILED && claudeBin() === undefined) {
+		return "Claude Code not found: install `claude` on PATH or set PIREX_CLAUDE_BIN (the pirex binary cannot use the SDK's bundled Claude Code)";
 	}
 	return undefined;
 }
@@ -191,6 +207,8 @@ export class ClaudeSession extends SessionBase {
 	}
 
 	static start(agent: string, options: StartOptions): Promise<ClaudeSession> {
+		const unavailable = claudeUnavailable();
+		if (unavailable) return Promise.reject(new Error(unavailable));
 		return Promise.resolve(new ClaudeSession(agent, options));
 	}
 
