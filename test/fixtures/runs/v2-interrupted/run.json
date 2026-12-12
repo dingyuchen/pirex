@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "runId": "r20261212030459-d588",
+  "createdAt": "2026-12-12T03:04:59.086Z",
+  "workspace": "@WORKSPACE@",
+  "task": "write the release notes [slow:30000]",
+  "agent": "fake",
+  "childAgent": null,
+  "access": "full",
+  "rex": {
+    "sessionId": "session:01a26835-e4fe-7743-a993-c8139e2791b7",
+    "created": false
+  },
+  "maxWorkerLaunches": 2,
+  "keepWorkerPanes": true
+}

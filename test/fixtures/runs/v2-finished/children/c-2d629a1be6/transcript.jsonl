@@ -1,0 +1,7 @@
+{"at":"2026-12-12T03:04:53.740Z","kind":"task","text":"create alpha"}
+{"at":"2026-12-12T03:04:53.740Z","kind":"busy"}
+{"at":"2026-12-12T03:04:53.747Z","agent":"fake","kind":"tool","id":"write","name":"write pirex-fixture/create-alpha.txt","text":"(edit)"}
+{"at":"2026-12-12T03:04:53.748Z","agent":"fake","kind":"tool-done","id":"write","ok":true}
+{"at":"2026-12-12T03:04:53.748Z","agent":"fake","kind":"message","text":"done: create alpha"}
+{"at":"2026-12-12T03:04:53.748Z","kind":"idle","status":"completed"}
+{"at":"2026-12-12T03:05:00.419Z","kind":"notice","level":"error","text":"fake stopped: node exited (SIGKILL)"}
