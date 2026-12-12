@@ -10,7 +10,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServerSpec } from "./agents/types.js";
 import { postDisplay } from "./display.js";
-import { NODE_FLAGS, PIREX_BIN } from "./pane.js";
+import { PIREX_COMMAND } from "./pane.js";
 import { listAgents } from "./agents/registry.js";
 import { cancelChildren, ChildLimitError, childLimits, childUsage, createChild, describeChild, describeChildUsage, listChildren } from "./children.js";
 import { appendEvent, errorMessage } from "./fsutil.js";
@@ -25,8 +25,8 @@ export const DISPLAY_INSTRUCTIONS =
 
 export const paneMcpServer = (runDir: string, childId?: string): McpServerSpec => ({
 	name: MCP_SERVER_NAME,
-	command: process.execPath,
-	args: [...NODE_FLAGS, PIREX_BIN, "mcp", "--run-dir", runDir, ...(childId === undefined ? [] : ["--child", childId])],
+	command: PIREX_COMMAND[0]!,
+	args: [...PIREX_COMMAND.slice(1), "mcp", "--run-dir", runDir, ...(childId === undefined ? [] : ["--child", childId])],
 	env: {},
 });
 

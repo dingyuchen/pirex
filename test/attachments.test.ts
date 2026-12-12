@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "bun:test";
 import { pathToFileURL } from "node:url";
 import {
 	AttachmentError,
@@ -28,11 +28,11 @@ import { redOverBlue } from "./fixtures/png.js";
 
 let tmp = "";
 let store = "";
-before(() => {
+beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-attachments-"));
 	store = path.join(tmp, "store");
 });
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const write = (name: string, data: string | Uint8Array): string => {
 	const file = path.join(tmp, name);

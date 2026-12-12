@@ -9,22 +9,39 @@
 // it uses the child's result file, the child's worker lock, and this exit record.
 import { fileURLToPath } from "node:url";
 
-/** The compiled CLI entry point (dist/bin/pirex.js), beside this module's dist/src/. */
-export const PIREX_BIN = fileURLToPath(new URL("../bin/pirex.js", import.meta.url));
+/**
+ * Whether this process is the compiled `pirex` binary (`bun build --compile`). Its modules then live in Bun's embedded
+ * file system (`/$bunfs/root/…`, or `B:\~BUN\root\…` on Windows) instead of on disk.
+ */
+export const COMPILED = import.meta.url.includes("$bunfs") || /^B:[\\/]~BUN/i.test(import.meta.path);
 
-/** Node flags every Pirex process runs with: OpenTUI's native renderer needs Node's FFI. */
-export const NODE_FLAGS = ["--experimental-ffi", "--no-warnings=ExperimentalWarning"] as const;
+/**
+ * The command that starts Pirex again, for worker panes, MCP servers and OSC 7577: the compiled binary itself
+ * (`process.execPath`), or Bun running the entry point `bin/pirex.ts` beside this module's `src/`. Either way Pirex
+ * reads no `.env` or `bunfig.toml` from the workspace it runs in: the binary is built without them, and from source
+ * Bun is told to skip `.env` and use Pirex's own `bunfig.toml`.
+ */
+export const PIREX_COMMAND: readonly string[] = COMPILED
+	? [process.execPath]
+	: [
+			process.execPath,
+			"--no-env-file",
+			`--config=${fileURLToPath(new URL("../bunfig.toml", import.meta.url))}`,
+			fileURLToPath(new URL("../bin/pirex.ts", import.meta.url)),
+		];
 
-// Positional parameters: $1 node, $2 pirex, $3 run dir, $4 child ID, $5 launch, $6 exit record, $7 shell|close,
-// $8 workspace. `trap : INT` keeps a stray Ctrl-C (before the worker owns the terminal) from killing the wrapper
-// instead of the worker; a trap with a command is reset in the worker, so the worker still gets SIGINT.
+// Positional parameters: $1 run dir, $2 child ID, $3 launch, $4 exit record, $5 shell|close, $6 workspace, then the
+// Pirex command (PIREX_COMMAND). `trap : INT` keeps a stray Ctrl-C (before the worker owns the terminal) from killing
+// the wrapper instead of the worker; a trap with a command is reset in the worker, so the worker still gets SIGINT.
 const SCRIPT = `trap : INT
-"$1" ${NODE_FLAGS.join(" ")} "$2" worker --run-dir "$3" --child "$4" --launch "$5"
+run=$1 child=$2 launch=$3 record=$4 mode=$5 workspace=$6
+shift 6
+"$@" worker --run-dir "$run" --child "$child" --launch "$launch"
 code=$?
-printf '{"code":%d,"at":"%s","pid":%d}\\n' "$code" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" > "$6.tmp" && mv -f "$6.tmp" "$6"
-if [ "$7" = shell ]; then
-  printf '\\n[pirex] worker exited (code %d). Shell in %s. Re-enter the conversation: %s attach %s --child %s\\n' "$code" "$8" "$2" "$3" "$4"
-  cd "$8" || cd
+printf '{"code":%d,"at":"%s","pid":%d}\\n' "$code" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" > "$record.tmp" && mv -f "$record.tmp" "$record"
+if [ "$mode" = shell ]; then
+  printf '\\n[pirex] worker exited (code %d). Shell in %s. Re-enter the conversation: %s attach %s --child %s\\n' "$code" "$workspace" "$*" "$run" "$child"
+  cd "$workspace" || cd
   trap - INT
   exec "\${SHELL:-/bin/sh}" -l
 fi
@@ -51,13 +68,12 @@ export function workerPaneArgv({
 		"-c",
 		SCRIPT,
 		"pirex-pane",
-		process.execPath,
-		PIREX_BIN,
 		runDir,
 		childId,
 		String(n),
 		exitRecord,
 		closeOnExit ? "close" : "shell",
 		workspace,
+		...PIREX_COMMAND,
 	];
 }

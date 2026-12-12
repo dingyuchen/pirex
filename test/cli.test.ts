@@ -4,20 +4,20 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { arr, obj } from "@earendil-works/pi-schema";
 import { LoggedEventSchema, parseRecord, recordKind, type RunManifest } from "../src/domain.js";
 import { writeJsonAtomic } from "../src/fsutil.js";
 
-const PIREX = fileURLToPath(new URL("../bin/pirex.js", import.meta.url));
+const PIREX = fileURLToPath(new URL("../bin/pirex.ts", import.meta.url));
 /** The part of `inspect --json` this test reads. */
 const InspectEvents = recordKind("inspect view", obj({ events: arr(LoggedEventSchema) }, { open: true }));
 let tmp = "";
-before(() => {
+beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-cli-"));
 });
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 test("a multi-megabyte `inspect --json` reaches a slow reader whole, and the exit code is kept", async () => {
 	const runDir = path.join(tmp, "big-run");
@@ -42,7 +42,7 @@ test("a multi-megabyte `inspect --json` reaches a slow reader whole, and the exi
 	lines.push(JSON.stringify({ type: "final-marker" }));
 	fs.writeFileSync(path.join(runDir, "events.jsonl"), `${lines.join("\n")}\n`);
 
-	// Started without --experimental-ffi: the entry point runs itself again with it, and the output still arrives whole.
+	// Run as `bun bin/pirex.ts`, the way `pirex` starts from a checkout: the output still arrives whole.
 	const child = spawn(process.execPath, [PIREX, "inspect", runDir, "--json", "--no-rex"], { stdio: ["ignore", "pipe", "pipe"] });
 	const chunks: Buffer[] = [];
 	let stderr = "";

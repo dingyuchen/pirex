@@ -1,29 +1,19 @@
 {
   "name": "pirex",
   "version": "0.1.0",
-  "private": true,
   "description": "A coding agent that delegates to Codex, Claude, and ACP agents, each in its own interactive Rex pane.",
   "type": "module",
   "bin": {
-    "pirex": "dist/bin/pirex.js"
+    "pirex": "bin/pirex.ts"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.json && chmod +x dist/bin/pirex.js dist/test/fixtures/*.js",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "clean": "rm -rf dist",
-    "prepare": "npm run build",
-    "prestart": "npm run build",
-    "start": "node --experimental-ffi --no-warnings=ExperimentalWarning dist/bin/pirex.js",
-    "pretest": "npm run build",
-    "test": "node --experimental-ffi --no-warnings=ExperimentalWarning --test --test-concurrency=1 dist/test/*.test.js",
-    "preacceptance": "npm run build",
-    "acceptance": "node --experimental-ffi --no-warnings=ExperimentalWarning dist/test/acceptance.js"
-  },
-  "engines": {
-    "node": ">=26.4.0"
+    "start": "bun bin/pirex.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "bun test",
+    "acceptance": "bun test/acceptance.ts"
   },
   "keywords": [],
-  "author": "",
+  "author": "Ding YuChen",
   "license": "ISC",
   "dependencies": {
     "@agentclientprotocol/sdk": "2.14.0",
@@ -35,7 +25,18 @@
     "string-width": "7.2.0"
   },
   "devDependencies": {
+    "@types/bun": "1.4.5",
     "@types/node": "22.20.8",
     "typescript": "7.0.2"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "LICENSE",
+    "README.md",
+    "docs/reference.md"
+  ],
+  "engines": {
+    "bun": ">=1.4.5"
   }
 }

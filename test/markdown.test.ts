@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { markdown } from "../src/tui-markdown.js";
 
 test("Markdown formats headings, nested styles, lists and literal code", () => {

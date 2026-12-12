@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { writeSync } from "node:fs";
 import path from "node:path";
-import { PIREX_BIN } from "./pane.js";
+import { PIREX_COMMAND } from "./pane.js";
 
 let token: string | undefined;
 export function takeResumeToken(): void {
@@ -18,7 +18,7 @@ export function resumeSequence(secret: string, pid: number, time: number, target
 	if (!/^[A-Za-z0-9_-]{22,64}$/.test(secret)) return "";
 	let body = `pid=${pid}:time=${time}`;
 	if (target) {
-		const args = [PIREX_BIN, "attach", path.resolve(target.runDir)];
+		const args = [...PIREX_COMMAND, "attach", path.resolve(target.runDir)];
 		if (target.childId) args.push("--child", target.childId);
 		if (!path.isAbsolute(target.cwd) || [...args, target.cwd].some(arg => /\p{Cc}/u.test(arg))) return "";
 		body += `:argv=${args.map(base64).join(",")}:cwd=${base64(target.cwd)}`;

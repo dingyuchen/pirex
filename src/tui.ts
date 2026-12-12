@@ -7,7 +7,7 @@
 // Alt-Up selects an inline attachment. Move with arrows, fold with z, reattach with a, return with Esc.
 // Pictures and captions also accept clicks. Replaying a transcript restores numbers and default folds.
 //
-// OpenTUI loads a native library; under Node it needs `--experimental-ffi` (bin/pirex.ts and pane.ts pass it).
+// OpenTUI loads its native library through Bun's FFI; the compiled `pirex` binary embeds it.
 import {
 	BoxRenderable,
 	type CliRenderer,

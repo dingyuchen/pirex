@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { onTestFinished, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { SessionBase } from "../src/agents/types.js";
@@ -27,9 +27,9 @@ class Session extends SessionBase {
 	}
 }
 
-test("stdio display posts to the correct conversation, survives reopening and respects supervised access", async t => {
+test("stdio display posts to the correct conversation, survives reopening and respects supervised access", async () => {
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-display-"));
-	t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+	onTestFinished(() => fs.rmSync(tmp, { recursive: true, force: true }));
 	const workspace = path.join(tmp, "ws");
 	const runDir = path.join(workspace, "run");
 	const childId = "c-0123456789";
@@ -48,7 +48,7 @@ test("stdio display posts to the correct conversation, survives reopening and re
 		const spec = paneMcpServer(runDir, id);
 		const client = new Client({ name: "test", version: "1" });
 		await client.connect(new StdioClientTransport({ command: spec.command, args: [...spec.args] }));
-		t.after(() => client.close());
+		onTestFinished(() => client.close());
 		return client;
 	};
 	const client = await connect();

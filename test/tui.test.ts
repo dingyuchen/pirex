@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, afterEach, before, test } from "node:test";
+import { afterAll, afterEach, beforeAll, test } from "bun:test";
 import { ImageRenderable, type CapturedFrame, type Renderable } from "@opentui/core";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 import { type IncomingMedia, SessionBase } from "../src/agents/types.js";
@@ -97,7 +97,7 @@ function assertRedOverBlue(found: NonNullable<ReturnType<typeof picture>>): void
 let tmp = "";
 let setup: TestRendererSetup | undefined;
 let ui: ChatUI | undefined;
-before(() => {
+beforeAll(() => {
 	process.env["PIREX_IMAGE_PROTOCOL"] = "blocks";
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-tui-"));
 });
@@ -107,7 +107,7 @@ afterEach(async () => {
 	await setup?.dispose().catch(() => {});
 	setup = undefined;
 });
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 async function open(dir: string, { width = 80, height = 40, replay = false, clipboard, models }: { models?: ModelSource; width?: number; height?: number; replay?: boolean; clipboard?: Buffer } = {}) {
 	setup = await createTestRenderer({ width, height });

@@ -1,9 +1,11 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Offline end-to-end acceptance for Pirex: real Rex panes running Pirex's OpenTUI workers, real processes, and the
 // fake ACP agent (test/fixtures/fake-acp-agent.ts, built on the official ACP SDK) as both parent and children. The
 // parent's `delegate` calls go through Pirex's real MCP server.
 //
-//   npm run acceptance [-- --keep]        (builds, then runs node dist/test/acceptance.js)
+//   bun run acceptance [--keep]           (runs test/acceptance.ts from source)
+//   PIREX_ACCEPTANCE_BIN=dist/pirex bun run acceptance
+//                                         (the same scenarios against a compiled binary; the fake agent still runs on Bun)
 //
 // It creates its own Rex session ("pirex-acceptance-<time>"), passes it explicitly to every run, and kills it at the
 // end unless --keep is given. Nothing else in Rex is touched. Child panes are real interactive terminals; some
@@ -20,14 +22,14 @@ import { readTranscript } from "../src/conversation.js";
 import { type ChildResult, type ParentResult, Records } from "../src/domain.js";
 import { errorMessage, readEvents, readRecord, sleep } from "../src/fsutil.js";
 import { childPaths, runPaths } from "../src/layout.js";
-import { NODE_FLAGS } from "../src/pane.js";
+import { PIREX_COMMAND } from "../src/pane.js";
 import * as rex from "../src/rex.js";
 import { encodePng, redOverBlue } from "./fixtures/png.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
 
-const DIST = fileURLToPath(new URL("..", import.meta.url));
-const PIREX = path.join(DIST, "bin", "pirex.js");
-const FAKE = path.join(DIST, "test", "fixtures", "fake-acp-agent.js");
+/** How each scenario starts Pirex: `$PIREX_ACCEPTANCE_BIN` (a compiled binary), else Bun running the sources. */
+const PIREX: readonly string[] = process.env["PIREX_ACCEPTANCE_BIN"] ? [path.resolve(process.env["PIREX_ACCEPTANCE_BIN"])] : PIREX_COMMAND;
+const FAKE = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
 const keep = process.argv.includes("--keep");
 
 const checks: { name: string; ok: boolean }[] = [];
@@ -47,13 +49,28 @@ const env: Record<string, string> = { PIREX_IMAGE_PROTOCOL: "blocks", PIREX_AGEN
 type Exit = { code: number | null; stdout: string; stderr: string };
 
 function pirex(args: string[]): Promise<Exit> & { pid: number | undefined } {
-	const child = spawn(process.execPath, [...NODE_FLAGS, PIREX, ...args], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+	const child = spawn(PIREX[0]!, [...PIREX.slice(1), ...args], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
 	let stdout = "";
 	let stderr = "";
 	child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
 	child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
 	const done = new Promise<Exit>((resolve) => child.on("close", (code) => resolve({ code, stdout, stderr })));
 	return Object.assign(done, { pid: child.pid });
+}
+
+/**
+ * Wait until the interactive parent in `block` has left: its farewell is on screen, or its process has already exited
+ * and Rex has closed the pane (a fast exit can beat the capture).
+ */
+async function parentLeft(session: string, block: string): Promise<void> {
+	await until("the parent to leave", async () => {
+		try {
+			return /Left the parent conversation/.test(await rex.capture(session, block));
+		} catch (error) {
+			if (/not.found/i.test(errorMessage(error))) return true;
+			throw error;
+		}
+	}, 15_000);
 }
 
 async function until<T>(what: string, fn: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 30_000): Promise<T> {
@@ -328,7 +345,7 @@ async function main(): Promise<void> {
 		console.log("7. interactive `pirex` in a pane: the first line is the task, children report back into it");
 		{
 			const ws = workspace();
-			const placed = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), process.execPath, ...NODE_FLAGS, PIREX, "--agent", "fake", "--rex-session", session], {
+			const placed = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...PIREX, "--agent", "fake", "--rex-session", session], {
 				cwd: ws,
 				label: "pirex parent",
 			});
@@ -365,7 +382,7 @@ async function main(): Promise<void> {
 			const clip = path.join(tmp, "clipboard.png");
 			fs.writeFileSync(clip, encodePng(32, 16, () => [0, 255, 0, 255]));
 			const paneEnv = { ...env, PIREX_TEST_HOOKS: JSON.stringify({ clipboardImage: clip }) };
-			const command = (...args: string[]) => ["/usr/bin/env", ...Object.entries(paneEnv).map(([k, v]) => `${k}=${v}`), process.execPath, ...NODE_FLAGS, PIREX, ...args];
+			const command = (...args: string[]) => ["/usr/bin/env", ...Object.entries(paneEnv).map(([k, v]) => `${k}=${v}`), ...PIREX, ...args];
 			const placed = await rex.runInSession(session, command("--agent", "fake", "--rex-session", session), { cwd: ws, label: "pirex parent (attachments)" });
 			const block = placed.blockId;
 			assert.ok(block);
@@ -468,7 +485,7 @@ async function main(): Promise<void> {
 
 			await rex.send(session, block, "/exit");
 			await rex.sendKey(session, block, "enter");
-			await until("the parent to leave", async () => /Left the parent conversation/.test(await rex.capture(session, block)), 15_000);
+			await parentLeft(session, block);
 			const reopened = await rex.runInSession(session, command("attach", runDir), { cwd: ws, label: "pirex attach (attachments)" });
 			const again = reopened.blockId;
 			assert.ok(again);
@@ -539,7 +556,7 @@ async function main(): Promise<void> {
 			const added = await pirex(["agents", "add", "other", "--", process.execPath, FAKE]);
 			assert.equal(added.code, 0, added.stderr);
 			const open = async (...args: string[]) => {
-				const pane = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), process.execPath, ...NODE_FLAGS, PIREX, ...args], { cwd: ws, label: "models" });
+				const pane = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...PIREX, ...args], { cwd: ws, label: "models" });
 				assert.ok(pane.blockId);
 				return pane.blockId;
 			};
@@ -576,7 +593,7 @@ async function main(): Promise<void> {
 				assert.doesNotMatch(JSON.stringify(readPromptLog(ws)[1]), /done: first/);
 			});
 			await enter("/exit");
-			await see("Left the parent conversation");
+			await parentLeft(session, block);
 			block = await open("attach", dir);
 			await see("reopened");
 			await see("other · fake-smart");

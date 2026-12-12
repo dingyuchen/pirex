@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { accountLimits } from "../src/agents/limits.js";
 
 test("Claude unified windows map to labelled percentages in a fixed order", () => {
