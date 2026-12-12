@@ -1,3 +1,5 @@
+import { defaultStateDir } from "./layout.js";
+import { displaySafe } from "./attachments.js";
 import fs from "node:fs";
 import { parseArgs } from "node:util";
 import { AgentRefError } from "./agents/registry.js";
@@ -16,6 +18,7 @@ Usage:
   pirex run [options] <task...>        create a run and drive its parent agent to an answer (batch)
   pirex attach <run> [--child ID]      reopen a run's parent, or one child's conversation, in this terminal
   pirex resume <run> [--continue]      drive a run again (deliver finished children, carry on cut-off work)
+  pirex list [query] [--json]          find saved runs by task, agent or ID (newest first)
   pirex inspect <run> [--json]         show a run, its agents, workers, and results (read-only)
   pirex cancel <run> [--child ID]      ask unfinished children to stop
   pirex agents                         list the agents Pirex can run
@@ -41,7 +44,7 @@ run options:
   --rex-session SESSION    open child panes in this Rex session (ID, label, or a block ID in it); default: a new
                            session "pirex <runId>" (interactive \`pirex\` inside Rex: the session holding your pane)
   --state-dir DIR          where runs live (default: <workspace>/.pirex)
-  --task-file FILE         read the task from FILE
+  --task-file FILE         read the task from FILE (use - for batch stdin)
   --attach FILE            attach a file or image to the task (repeatable; up to 10, each up to 20 MB). Interactive:
                            it waits in the composer until you send the first message
   --max-worker-launches N  launches per child before it is reported missing (default 2)
@@ -54,7 +57,7 @@ Exit codes: 0 answered, 1 error, 2 usage, 3 locked by another Pirex process, 4 r
 /** `parseArgs` defaults must be mutable arrays, so this is typed rather than an `as const` literal. */
 const noStrings: string[] = [];
 
-const COMMANDS = new Set(["run", "attach", "resume", "inspect", "cancel", "agents", "worker", "mcp"]);
+const COMMANDS = new Set(["run", "list", "attach", "resume", "inspect", "cancel", "agents", "worker", "mcp"]);
 
 const common = {
 	"state-dir": { type: "string" },
@@ -96,7 +99,8 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 	const { values, positionals } = parseArgs({ args, allowPositionals: true, options: runOptions });
 	if (values.help) return usage(), 0;
 	const taskFile = values["task-file"];
-	const task = taskFile ? fs.readFileSync(taskFile, "utf8") : positionals.join(" ");
+	if (interactive && taskFile === "-") return usage("stdin tasks require pirex run");
+	const task = taskFile ? fs.readFileSync(taskFile === "-" ? 0 : taskFile, "utf8") : positionals.join(" ");
 	if (!interactive && !task.trim()) return usage("a task is required");
 	if (interactive && !isTerminal()) return usage("plain `pirex` is interactive and needs a terminal; use `pirex run <task>`");
 	const access = values.access;
@@ -180,6 +184,19 @@ async function main(argv: string[]): Promise<number> {
 			const runDir = resolveRunDir(target, { stateDir: values["state-dir"], workspace: values.workspace });
 			console.error(`pirex: resuming ${runDir}`);
 			return printResult(await driveParent(runDir, { continueRun: values.continue }), values.json);
+		}
+		case "list": {
+			const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: common });
+			if (values.help) return usage(), 0;
+			const { listRuns } = await import("./inspect.js");
+			const runs = listRuns(values["state-dir"] ?? defaultStateDir(values.workspace ?? process.cwd()), positionals.join(" "));
+			if (values.json) console.log(JSON.stringify(runs, null, 2));
+			else if (!runs.length) console.log("No matching runs");
+			else for (const run of runs) {
+				const task = displaySafe(run.task?.replace(/\s+/g, " ") || "(no task)", 100);
+				console.log(`${displaySafe(run.runId)}  ${run.status.padEnd(10)}  ${displaySafe(run.agent)}  ${task}`);
+			}
+			return 0;
 		}
 		case "inspect": {
 			const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, "no-rex": { type: "boolean", default: false } } });

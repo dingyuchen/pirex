@@ -81,3 +81,19 @@ test("`pirex agents` lists the built-in agents and registered ACP agents", async
 	assert.equal((await run(["agents", "remove", "gem"])).code, 0);
 	assert.equal((await run(["run", "--agent", "nope", "x"])).code, 2);
 });
+
+test("list searches saved tasks newest first without starting Rex or an agent", async () => {
+	const { execFileSync } = await import("node:child_process");
+	const list = (...args: string[]) => execFileSync(PIREX, ["list", "--state-dir", tmp, ...args], { encoding: "utf8" });
+	assert.deepEqual(JSON.parse(list("--json")), []);
+	for (const id of ["a", "b"]) {
+		const run: RunManifest = {
+			version: 2, runId: id, createdAt: id === "a" ? "2025-01-01" : "2026-01-01", workspace: tmp,
+			task: "Test " + id, agent: "codex", childAgent: null, access: "full",
+			rex: { sessionId: "unused", created: false }, maxWorkerLaunches: null, keepWorkerPanes: false,
+		};
+		writeJsonAtomic(path.join(tmp, "runs", id, "run.json"), run);
+	}
+	assert.deepEqual(JSON.parse(list("test", "--json")).map((r: RunManifest) => r.runId), ["b", "a"]);
+	assert.match(list("test A"), /^a +open +codex +Test a\n$/);
+});

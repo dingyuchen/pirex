@@ -1,4 +1,5 @@
 // `pirex inspect`: a read-only view of a run, its parent, and each child, from the files alone (and Rex, for panes).
+import path from "node:path";
 import fs from "node:fs";
 import { listChildren } from "./children.js";
 import { endsBusy, readTranscript } from "./conversation.js";
@@ -154,4 +155,20 @@ export function formatInspection(view: RunView): string {
 	}
 	lines.push("", `${view.events.length} event(s) in events.jsonl`);
 	return lines.join("\n");
+}
+
+/** Browse saved runs without opening an agent, scanning large transcripts or querying Rex. */
+export function listRuns(stateDir: string, query: string) {
+	const root = path.resolve(stateDir, "runs");
+	if (!fs.existsSync(root)) return [];
+	const needle = query.toLowerCase();
+	return fs.readdirSync(root, { withFileTypes: true }).flatMap(entry => {
+		if (!entry.isDirectory()) return [];
+		const paths = runPaths(path.join(root, entry.name));
+		const run = readRecordLenient(Records.run, paths.manifest);
+		if (!run || ![run.runId, run.agent, run.task ?? ""].some(value => value.toLowerCase().includes(needle))) return [];
+		const { runId, createdAt, agent, task, workspace } = run;
+		const status = readRecordLenient(Records.parentResult, paths.result)?.status ?? "open";
+		return [{ runId, createdAt, agent, task, workspace, status }];
+	}).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
