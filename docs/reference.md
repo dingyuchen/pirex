@@ -49,7 +49,7 @@ Pirex is written in strict TypeScript and compiled ahead of time to `dist/`. Aft
 | `--max-concurrent-children N` | Children that may work at once (default 4, at least 1) |
 | `--close-worker-panes` | Close a child's pane when its worker exits, instead of leaving a shell |
 | `--task-file FILE` | Read a task from a file. Batch runs accept `-` for standard input |
-| `--json` | Print machine-readable output with `run`, `list`, `inspect` or `resume` |
+| `--json` | Print machine-readable output with `run`, `list`, `inspect`, `resume` or `prune` |
 | `--attach FILE` | Attach a file or image to the task (repeatable). Interactive: it waits in the composer until you send the first message. See [Attachments and images](#attachments-and-images) |
 
 What `--access` maps to:
@@ -210,6 +210,7 @@ pirex inspect <run> [--json]     # the run, its child limits, the parent, each c
 pirex resume <run>               # drive the run again, without a UI
 pirex attach <run> [--child ID]  # reopen the parent (or a child) in this terminal
 pirex cancel <run> [--child ID]  # ask unfinished children to stop
+pirex prune [--older-than 30d] [--dry-run] [--json]   # delete finished runs last active before the cutoff
 ```
 
 `<run>` is a run directory, or a run ID under `<state-dir>/runs`.
@@ -217,6 +218,7 @@ pirex cancel <run> [--child ID]  # ask unfinished children to stop
 - `resume` on a finished run, with every child delivered, prints the recorded answer and starts nothing.
 - Otherwise `resume` reopens the parent's agent session and delivers any child results that are waiting. If the parent was cut off mid-turn, Pirex tells it so and asks it to carry on. `--continue` asks a run that ended `failed` to carry on.
 - `cancel` writes `cancel.json` for each unfinished child. Its worker stops the agent, records `cancelled`, and the parent receives that. A child cancelled before it starts records `cancelled_before_start` and runs nothing.
+- `prune` looks at every run under `<state-dir>/runs` (`--state-dir`, or `--workspace` for its default) and deletes each finished run whose last activity is older than `--older-than` (default `30d`; also `s`, `m`, `h`, `w`). Last activity is the newest modification time of the run's and its children's files, so a run you reattached to recently stays. A run is finished when the parent recorded a result, every child's result was delivered, and the parent wasn't cut off mid-turn. A run opened but never given a task counts as finished. Any held parent or worker lock keeps the run. Pirex takes every lock of the run before it deletes it, so nothing can reopen the run during the deletion. The directory is moved to `<state-dir>/.pruning/` and then removed, so `list` never shows a half-deleted run. `--dry-run` lists what would go and changes nothing. Kept runs are reported with a reason (`recent`, `locked`, `unfinished`, `unreadable`, `failed`). Exits 1 if a deletion failed.
 
 ### Exit codes
 
@@ -240,6 +242,7 @@ pirex cancel <run> [--child ID]  # ask unfinished children to stop
   display/                 pending displays for this conversation, removed after recording
   attachments/             Pirex's copies of the parent conversation's attachments, named <sha256 prefix>-<name>
   parent.lock              held by the process driving the parent (+ parent.owner.json)
+  parent.log               the parent agent runtime's diagnostic log, rotated like worker.log
   result.json              the parent's last answer once it is idle and every child is delivered
   events.jsonl             run_created, parent_opened, child_created, worker_launched/relaunched/adopted/missing/
                            refused/started, child_result, result_delivered, delegation_refused, cancel_requested,
@@ -255,11 +258,11 @@ pirex cancel <run> [--child ID]  # ask unfinished children to stop
     result.json            status (done | failed | cancelled), answer, reason, interrupted, images sent back
     delivered.json         present once the parent was sent the result
     cancel.json            present once cancellation was requested
-    worker.log             the worker's diagnostic log
+    worker.log             the worker's diagnostic log; past 5 MiB it moves to worker.log.1 (replacing the previous one)
     launch-<n>.exit.json   how launch n's worker process ended, written by its pane wrapper
 ```
 
-The default `<state-dir>` is `<workspace>/.pirex`. Each agent runtime also keeps its own copy of the conversation: Codex under `~/.codex`, Claude Code under `~/.claude`, and an ACP agent wherever it keeps sessions.
+The default `<state-dir>` is `<workspace>/.pirex`. When a run is created in a git work tree and the state directory is inside it, Pirex adds the directory, anchored at the repository root (for example `/.pirex/`), to the repository's `info/exclude`, shared by linked worktrees. It skips this when git already ignores the directory or the line is already there, and it never edits `.gitignore`. Each agent runtime also keeps its own copy of the conversation: Codex under `~/.codex`, Claude Code under `~/.claude`, and an ACP agent wherever it keeps sessions.
 
 ## Guarantees
 
@@ -313,6 +316,7 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
 - `test/tui.test.ts` runs the interface in OpenTUI's headless renderer and checks pictures cell by cell: half-block glyphs, their truecolor, and aspect-correct sizes. It covers composer chips and their removal, Ctrl-V and pasted paths, pictures in the transcript (sent, from the agent, from a tool), reopening, and resizing.
 - `test/cli.test.ts` covers the entry point: large output reaching a slow reader whole, and the `agents` and `list` commands. `doctor` runs against stand-in `rex`, `codex` and `claude` scripts: everything in place (with the fake ACP agent), a missing `rex`, an unreachable Rex server, ACP agents that exit, hang or are missing, and sign-in failures that fail only for the default agent.
 - `test/doctor.test.ts` checks version parsing, tested ranges and the text report.
+- `test/prune.test.ts` covers run-state hygiene. `prune` deletes old finished runs. It keeps recent, unfinished and cut-off runs, and runs whose parent or worker lock another process holds. `--dry-run` changes nothing. The test also covers the command line, the `info/exclude` entry (added exactly once, in subdirectories, custom state dirs and linked worktrees, skipped when already ignored or outside the repository) and log rotation.
 - `test/acceptance.ts` uses the fake ACP agent as parent and children, real Rex panes, and keystrokes typed into them:
   - model selection, switching providers, and returning to a saved session after reattaching
   - two children working in parallel

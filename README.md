@@ -144,7 +144,14 @@ pirex attach "$run"
 pirex attach "$run" --child "$child"
 ```
 
-Children can finish while the parent is closed. Reattaching delivers pending results. If a worker dies mid-task, the parent can relaunch it and flag partial edits for review. Run history, attachments and results live under `.pirex/` by default. Keep that directory out of version control.
+Children can finish while the parent is closed. Reattaching delivers pending results. If a worker dies mid-task, the parent can relaunch it and flag partial edits for review. Run history, attachments and results live under `.pirex/` by default. In a git repository, the first run adds that directory to `.git/info/exclude` unless git already ignores it; Pirex never edits your `.gitignore`. Old runs stay until you prune them:
+
+```sh
+pirex prune --dry-run            # what would go: finished runs last active over 30 days ago
+pirex prune --older-than 7d      # delete finished runs idle for a week, with their attachments and logs
+```
+
+`prune` deletes only runs whose parent recorded a result and whose children were all delivered, and never a run another Pirex process has open.
 
 ## Use Pirex in scripts
 

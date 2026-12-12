@@ -1,6 +1,7 @@
 import { defaultStateDir } from "./layout.js";
 import { displaySafe } from "./attachments.js";
 import fs from "node:fs";
+import path from "node:path";
 import { parseArgs } from "node:util";
 import { AgentRefError } from "./agents/registry.js";
 import { ACCESS_MODES, type Access } from "./agents/types.js";
@@ -21,6 +22,7 @@ Usage:
   pirex list [query] [--json]          find saved runs by task, agent or ID (newest first)
   pirex inspect <run> [--json]         show a run, its agents, workers, and results (read-only)
   pirex cancel <run> [--child ID]      ask unfinished children to stop
+  pirex prune [--older-than 30d] [--dry-run] [--json]   delete finished runs last active before the cutoff
   pirex agents                         list the agents Pirex can run
   pirex agents add NAME [--env K=V] -- COMMAND [ARGS...]   register an ACP agent (e.g. gemini -- gemini --experimental-acp)
   pirex agents remove NAME             unregister an ACP agent
@@ -61,7 +63,7 @@ Exit codes: 0 answered, 1 error, 2 usage, 3 locked by another Pirex process, 4 r
 /** `parseArgs` defaults must be mutable arrays, so this is typed rather than an `as const` literal. */
 const noStrings: string[] = [];
 
-const COMMANDS = new Set(["run", "list", "attach", "resume", "inspect", "cancel", "agents", "doctor", "worker", "mcp"]);
+const COMMANDS = new Set(["run", "list", "attach", "resume", "inspect", "cancel", "prune", "agents", "doctor", "worker", "mcp"]);
 
 const common = {
 	"state-dir": { type: "string" },
@@ -240,6 +242,22 @@ async function main(argv: string[]): Promise<number> {
 			const requested = cancelChildren(runDir, values.child);
 			console.log(requested.length ? `cancellation requested for ${requested.join(", ")}` : "no unfinished children");
 			return 0;
+		}
+		case "prune": {
+			const { values, positionals } = parseArgs({
+				args: rest,
+				allowPositionals: true,
+				options: { ...common, "older-than": { type: "string" }, "dry-run": { type: "boolean", default: false } },
+			});
+			if (values.help) return usage(), 0;
+			if (positionals.length) return usage("prune takes no <run>; it looks at every run under the state directory");
+			const { DEFAULT_PRUNE_AGE, formatPrune, parseAge, pruneRuns } = await import("./prune.js");
+			const olderThan = values["older-than"] ?? DEFAULT_PRUNE_AGE;
+			if (parseAge(olderThan) === undefined) return usage(`--older-than takes an age such as 30d, 12h or 90m, not "${olderThan}"`);
+			const stateDir = values["state-dir"] ?? defaultStateDir(path.resolve(values.workspace ?? process.cwd()));
+			const report = pruneRuns(stateDir, { olderThan, dryRun: values["dry-run"] });
+			console.log(values.json ? JSON.stringify(report, null, 2) : formatPrune(report));
+			return report.kept.some((run) => run.reason === "failed") ? 1 : 0;
 		}
 		case "attach": {
 			const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, child: { type: "string" } } });
