@@ -3,7 +3,8 @@
 // The runtime (Codex, Claude Code, an ACP agent) keeps the conversation itself. Pirex records what it saw in
 // `transcript.jsonl`: what was sent (the task, typed lines, steers, Pirex's own deliveries) and what came back
 // (messages, tool calls and their results, notices, busy/idle). A pane that reopens the conversation replays it.
-// Live-only detail (tool output as it streams, approval questions) goes to listeners and is not recorded. Each
+// Live-only detail (tool output as it streams, approval questions) goes to listeners; only the tail of each tool's
+// output is kept, on its `tool-done` entry, so another provider can be handed the history (handoff.ts). Each
 // approval question ends with an `approval-settled` event: answered, or withdrawn when the work it belongs to ends
 // (interrupted, failed, or the session closed) before anyone answered.
 //
@@ -16,12 +17,19 @@ import { attachmentsDir, displaySafe, importBytes, importFile, LIMITS } from "./
 import type { AgentSession, ApprovalRequest, IncomingMedia, TurnOutcome } from "./agents/types.js";
 import { type ApprovalOutcome, type Attachment, Records, type TranscriptEntry, type TranscriptKind } from "./domain.js";
 import { appendJsonl, errorMessage } from "./fsutil.js";
+import { capOutput, OUTPUT_CAP, withHandoff } from "./handoff.js";
 
 export type ConversationEvent =
 	| { readonly type: "entry"; readonly entry: TranscriptEntry }
 	| { readonly type: "tool-output"; readonly id: string; readonly text: string }
 	| { readonly type: "approval"; readonly request: ApprovalRequest }
-	| { readonly type: "approval-settled"; readonly request: ApprovalRequest; readonly outcome: ApprovalOutcome };
+	| { readonly type: "approval-settled"; readonly request: ApprovalRequest; readonly outcome: ApprovalOutcome }
+	/** Another agent session took over (/model). */
+	| { readonly type: "session" }
+	| { readonly type: "closed" };
+
+/** Context to put before the next prompt, with how it is recorded (a provider handoff). */
+export type Prelude = { readonly context: string; readonly entry: Omit<TranscriptEntry, "at" | "kind" | "text"> };
 
 export type ConversationListener = (event: ConversationEvent) => void;
 
@@ -73,6 +81,11 @@ export class Conversation {
 	/** Approval questions not yet answered: what listeners were given, and the runtime's own request. */
 	#approvals = new Map<ApprovalRequest, ApprovalRequest>();
 	#off: () => void;
+	/**
+	 * Asked before a prompt starts new work: context owed to this session (a provider handoff), sent inline before the
+	 * prompt and recorded as a `handoff` entry. Steers never carry it.
+	 */
+	prelude: (() => Prelude | undefined) | undefined;
 
 	constructor(session: AgentSession, transcript: string) {
 		this.#session = session;
@@ -90,6 +103,7 @@ export class Conversation {
 		this.#session = session;
 		this.#off = this.#listen(session);
 		void old.close().catch(() => {});
+		this.#emit({ type: "session" });
 	}
 
 	#displays(): void {
@@ -104,6 +118,7 @@ export class Conversation {
 
 	#listen(session: AgentSession): () => void {
 		const displays = new Map<string, string>();
+		const outputs = new Map<string, string>();
 		return session.on((event) => {
 			// Drain before completion so a worker includes displayed images in its result.
 			if (event.type === "tool-done" || event.type === "message" || event.type === "idle") this.#displays();
@@ -132,7 +147,11 @@ export class Conversation {
 						if (!event.ok) this.record({ kind: "notice", level: "warn", text: displaySafe(detail, 300) });
 						break;
 					}
-					this.record({ kind: "tool-done", id: event.id, ok: event.ok, ...(event.detail ? { text: event.detail } : {}) });
+					{
+						const output = outputs.get(event.id);
+						outputs.delete(event.id);
+						this.record({ kind: "tool-done", id: event.id, ok: event.ok, ...(event.detail ? { text: event.detail } : {}), ...(output ? { output } : {}) });
+					}
 					break;
 				case "notice":
 					this.record({ kind: "notice", level: event.level, text: event.text });
@@ -142,6 +161,7 @@ export class Conversation {
 						displays.set(event.id, event.text.slice(0, 300));
 						break;
 					}
+					outputs.set(event.id, capOutput((outputs.get(event.id) ?? "") + event.text, OUTPUT_CAP));
 					this.#emit({ type: "tool-output", id: event.id, text: event.text });
 					break;
 				case "approval":
@@ -155,6 +175,7 @@ export class Conversation {
 					displays.clear();
 					// Nothing is left to do, so nothing still waits for an answer.
 					this.#withdrawApprovals();
+					outputs.clear();
 					const { outcome } = event;
 					this.lastOutcome = outcome;
 					this.record({ kind: "idle", status: outcome.status, ...(outcome.error ? { text: outcome.error } : {}) });
@@ -253,9 +274,12 @@ export class Conversation {
 	 */
 	send(text: string, kind: "task" | "user" | "pirex" = "user", attachments: readonly Attachment[] = [], meta?: { from?: string; agent?: string }): void {
 		if (attachments.length > LIMITS.maxPerMessage) throw new Error(`at most ${LIMITS.maxPerMessage} attachments per message`);
-		const recorded = kind === "user" && this.session.busy ? "steer" : kind;
+		const busy = this.session.busy;
+		const recorded = kind === "user" && busy ? "steer" : kind;
+		const prelude = busy ? undefined : this.prelude?.();
+		if (prelude) this.record({ ...prelude.entry, kind: "handoff", text: prelude.context });
 		this.record({ ...meta, kind: recorded, text, ...(attachments.length ? { attachments: [...attachments] } : {}) });
-		this.session.send(text, attachments);
+		this.session.send(prelude ? withHandoff(prelude.context, text) : text, attachments);
 	}
 
 	/** The outcome of the busy period in progress, or of the next one to end. */
@@ -271,6 +295,7 @@ export class Conversation {
 	async close(): Promise<void> {
 		this.#withdrawApprovals();
 		this.#off();
+		this.#emit({ type: "closed" });
 		await this.session.close();
 	}
 }

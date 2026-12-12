@@ -10,6 +10,7 @@ import { markdown } from "./tui-markdown.js";
 import { ToolGroup, ToolCall } from "./tui-tools.js";
 import { TranscriptAttachment } from "./tui-attachments.js";
 import { agentLabel, attachmentKey, clock, foldedByDefault, gutter, originOf, parseDelivery, speakerOf } from "./tui-layout.js";
+import { handoffSummary } from "./handoff.js";
 import { COLORS, span, type Span, styled } from "./tui-style.js";
 
 type Color = keyof typeof COLORS;
@@ -72,6 +73,32 @@ export class MessageGroup extends BoxRenderable {
 	}
 }
 
+/** A one-line summary that expands, on click, to the full text below it (a provider handoff, exactly as sent). */
+export class Disclosure extends BoxRenderable {
+	readonly #summary: TextRenderable;
+	readonly #details: TextRenderable;
+	readonly #label: readonly Span[];
+
+	constructor(ctx: RenderContext, label: readonly Span[], text: string, expanded = false) {
+		super(ctx, { flexDirection: "column", flexShrink: 0 });
+		this.#label = label;
+		this.#summary = new TextRenderable(ctx, { wrapMode: "word", flexShrink: 0, onMouseDown: () => this.expand(!this.expanded) });
+		this.#details = new TextRenderable(ctx, { content: styled([span(text, "faint")]), wrapMode: "word", flexShrink: 0, paddingLeft: 2 });
+		this.add(this.#summary);
+		this.add(this.#details);
+		this.expand(expanded);
+	}
+
+	get expanded(): boolean {
+		return this.#details.visible;
+	}
+
+	expand(value: boolean): void {
+		this.#details.visible = value;
+		this.#summary.content = styled([span(value ? "▾ " : "▸ ", "dim"), ...this.#label]);
+	}
+}
+
 export type TranscriptOptions = {
 	agent: string;
 	child: boolean;
@@ -83,6 +110,7 @@ export type TranscriptOptions = {
 /** Owns the log's groups, the current group, attachment numbers, the views and which group holds each tool. */
 export class TranscriptView {
 	readonly views: TranscriptAttachment[] = [];
+	readonly handoffs: Disclosure[] = [];
 	readonly numbers = new Map<string, number>();
 	readonly #ctx: RenderContext;
 	readonly #log: ScrollBoxRenderable;
@@ -139,7 +167,8 @@ export class TranscriptView {
 		if (speaker === "hidden") return;
 		const text = entry.text ?? "";
 		if (speaker === "system") {
-			if (entry.kind === "notice") this.system([span(`! ${text}`, entry.level === "error" ? "red" : entry.level === "warn" ? "yellow" : "dim")]);
+			if (entry.kind === "handoff") this.handoff([span("⇄ ", "blue"), span(handoffSummary(entry), "dim")], text);
+			else if (entry.kind === "notice") this.system([span(`! ${text}`, entry.level === "error" ? "red" : entry.level === "warn" ? "yellow" : "dim")]);
 			else if (entry.kind === "idle") this.system([span(`✗ work ${entry.status ?? "failed"}${text ? `: ${clip(text, 300)}` : ""}`, "red")]);
 			else if (text) this.system([span(text, "dim")]);
 			return;
@@ -265,6 +294,16 @@ export class TranscriptView {
 	system(spans: readonly Span[]): void {
 		this.#add(new TextRenderable(this.#ctx, { content: styled(spans), wrapMode: "word", flexShrink: 0 }));
 		this.#current = undefined;
+	}
+
+	/** A collapsed handoff line (full width) that expands to its text. */
+	handoff(label: readonly Span[], text: string, expanded = false): Disclosure {
+		const line = new Disclosure(this.#ctx, label, text, expanded);
+		this.#add(line);
+		this.#current = undefined;
+		this.#batch = undefined;
+		this.handoffs.push(line);
+		return line;
 	}
 
 	/** An approval question, in the agent's group. */

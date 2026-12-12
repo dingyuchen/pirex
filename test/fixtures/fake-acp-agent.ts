@@ -19,6 +19,8 @@
 //     declined or cancelled, it writes nothing and answers `declined: <first line>`.
 //   - Models: sessions offer a `model` config option with `fake-fast` (current at start) and `fake-smart`, set with
 //     `session/set_config_option`; answers end ` [model: ID]` once a model was changed. FAKE_ACP_NO_MODELS=1 offers none.
+//   - A Pirex handoff before the prompt (`[Pirex handoff ...]` ... `User message:`) is read as context: the agent acts
+//     on the user message after it, and its answer ends ` [handoff]`.
 // Sessions can be loaded (any ID): the agent keeps no history of its own.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -143,14 +145,17 @@ const app = agent({ name: "fake-acp-agent" })
 		const session = sessions.get(params.sessionId);
 		if (!session) throw new Error(`unknown session ${params.sessionId}`);
 		session.prompts++;
-		const text = stripInstructions(params.prompt.map((block) => (block.type === "text" ? block.text : "")).join("\n"));
+		const full = stripInstructions(params.prompt.map((block) => (block.type === "text" ? block.text : "")).join("\n"));
+		const handoff = /^\[Pirex handoff[\s\S]*?\n\[End of handoff history\]\n\nUser message:\n/.exec(full);
+		const text = handoff ? full.slice(handoff[0].length) : full;
 		const records = params.prompt.map(describeBlock);
 		fs.mkdirSync(path.join(session.cwd, "pirex-fixture"), { recursive: true });
 		fs.appendFileSync(path.join(session.cwd, "pirex-fixture", "prompts.jsonl"), `${JSON.stringify({ sessionId: params.sessionId, blocks: records })}\n`);
 		const extras = records.filter((record) => record.type !== "text");
 		const got =
 			(extras.length ? ` [got: ${extras.map((record) => `${record.type}${record.mimeType ? ` ${record.mimeType}` : ""}`).join(", ")}]` : "") +
-			(session.modelChanged ? ` [model: ${session.model}]` : "");
+			(session.modelChanged ? ` [model: ${session.model}]` : "") +
+			(handoff ? " [handoff]" : "");
 		const say = (message: string) =>
 			client.notify(methods.client.session.update, {
 				sessionId: params.sessionId,

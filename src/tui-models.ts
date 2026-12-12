@@ -17,6 +17,8 @@ export class ModelPicker {
 	#applying = false;
 	#filter = "";
 	#index = 0;
+	/** `/model PROVIDER --fresh`: switch without handing off the conversation. */
+	#fresh = false;
 
 	constructor(ctx: RenderContext, source: ModelSource, done: (error?: string) => void) {
 		this.#source = source;
@@ -29,13 +31,17 @@ export class ModelPicker {
 
 	get active(): boolean { return this.panel.visible; }
 
-	show(arg = ""): void {
+	show(arg = "", { keepFresh = false }: { keepFresh?: boolean } = {}): void {
 		try {
 			this.panel.visible = true;
 			this.#abort?.abort();
 			this.#catalog = undefined;
 			this.#loading = "";
-			const [name, ...model] = arg.split(":");
+			const words = arg.split(/\s+/).filter(Boolean);
+			this.#fresh = words.includes("--fresh") || (keepFresh && this.#fresh);
+			const unknown = words.find(w => w.startsWith("-") && w !== "--fresh");
+			if (unknown) throw new Error(`Unknown option ${unknown}. Usage: /model [PROVIDER[:MODEL]] [--fresh]`);
+			const [name, ...model] = (words.find(w => !w.startsWith("-")) ?? "").split(":");
 			const providers = this.#source.providers();
 			if (!providers.length) throw new Error("No providers available. See pirex agents");
 			if (!name) this.#list(providers);
@@ -64,7 +70,7 @@ export class ModelPicker {
 		const timeout = setTimeout(() => this.close(provider + " model lookup timed out"), 15000);
 		controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
 		try {
-			const catalog = await this.#source.open(provider, controller.signal);
+			const catalog = await this.#source.open(provider, controller.signal, { fresh: this.#fresh });
 			if (controller.signal.aborted) return;
 			clearTimeout(timeout);
 			this.#loading = "";
@@ -112,7 +118,7 @@ export class ModelPicker {
 		const { name } = key;
 		if (this.#applying) return;
 		if (name === "escape" || (key.ctrl && name === "c")) return this.close();
-		if (name === "left" && (this.#catalog || this.#loading)) return this.show();
+		if (name === "left" && (this.#catalog || this.#loading)) return this.show("", { keepFresh: true });
 		if (this.#loading) return;
 		const rows = this.#matches();
 		if (name === "up" || name === "down") {
@@ -150,7 +156,11 @@ export class ModelPicker {
 		line([span(title, "blue", { bold: true }), span(`  ${rows.length ? this.#index + 1 : 0}/${rows.length}`, "dim"),
 			span(this.#filter ? "  /" + this.#filter : "  type to filter", "dim")]);
 		if (catalog && catalog.context !== "active") {
-			line([span(catalog.context === "new" ? "New session · chat history stays here" : "Resume this provider’s own session", "yellow")]);
+			const how = catalog.context === "new" ? "New session" : "Resumes this provider’s own session";
+			const handoff = !catalog.handoff ? "no handoff (--fresh)"
+				: catalog.handoff === "full_thread_summary" ? "the conversation is handed off with your next message"
+				: "what it missed is handed off with your next message";
+			line([span(`${how} · ${handoff}`, "yellow")]);
 		}
 		if (!rows.length) line([span("No matches · Backspace to edit", "dim")]);
 		for (const [offset, row] of rows.slice(first, first + count).entries()) {

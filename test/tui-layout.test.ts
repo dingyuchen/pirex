@@ -20,7 +20,7 @@ test("terminal palette, geometry, local timestamps and speaker identities", () =
 	assert.equal(agentLabel("claude:opus"), "claude");
 	assert.equal(agentLabel("codex"), "codex");
 	const expected = { task: "you", user: "you", steer: "you", pirex: "pirex", tool: "agent", "tool-done": "agent",
-		media: "agent", message: "agent", reasoning: "agent", busy: "hidden", idle: "hidden", notice: "system" } satisfies Record<TranscriptEntry["kind"], string>;
+		media: "agent", message: "agent", reasoning: "agent", busy: "hidden", idle: "hidden", notice: "system", handoff: "system" } satisfies Record<TranscriptEntry["kind"], string>;
 	for (const kind of Object.keys(expected) as TranscriptEntry["kind"][]) {
 		for (const child of [true, false]) assert.equal(speakerOf({ kind, at }, { child }), child && kind === "task" ? "parent" : expected[kind]);
 	}

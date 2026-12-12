@@ -14,13 +14,15 @@ import { pathToFileURL } from "node:url";
 import { AcpSession } from "../src/agents/acp.js";
 import { ClaudeSession, claudeBin } from "../src/agents/claude.js";
 import { CodexSession } from "../src/agents/codex.js";
-import { parseAgentRef, registerAgent, registeredAgents, resolveAgentRef, unregisterAgent } from "../src/agents/registry.js";
+import { parseAgentRef, registerAgent, registeredAgents, resolveAgentRef, startAgent, unregisterAgent } from "../src/agents/registry.js";
 import type { AgentEvent, AgentSession, TurnOutcome } from "../src/agents/types.js";
 import { importFile } from "../src/attachments.js";
 import { Conversation, readTranscript } from "../src/conversation.js";
-import type { Attachment } from "../src/domain.js";
+import type { Attachment, SessionRecord } from "../src/domain.js";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { parseRecord, recordKind } from "../src/domain.js";
+import { parseRecord, recordKind, Records } from "../src/domain.js";
+import { readRecord, writeJsonAtomic } from "../src/fsutil.js";
+import { paneModels } from "../src/models.js";
 import { lastUserBlocks, startFakeMessagesServer } from "./fixtures/fake-messages-server.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
 import { startFakeResponsesServer } from "./fixtures/fake-responses-server.js";
@@ -394,6 +396,76 @@ test("Claude wire (the installed Claude Code, offline upstream): image and docum
 		assert.equal(Buffer.from(media.media.data.subarray(1, 4)).toString("ascii"), "PNG");
 	} finally {
 		await session.close();
+		process.env = saved;
+		await upstream.close();
+	}
+});
+
+test("Handoff: a pane moves from the fake ACP agent to Codex (offline upstream); the history reaches Codex exactly once, across a restart before the next prompt", { skip: !hasCodex && "codex not installed" }, async () => {
+	const upstream = await startFakeResponsesServer();
+	const saved = { ...process.env };
+	Object.assign(process.env, upstream.codexHome(path.join(tmp, "codex-handoff-home")));
+	process.env["PIREX_AGENTS_FILE"] = path.join(tmp, "handoff-agents.json");
+	registerAgent("fake", fakeAcp);
+	const dir = fs.mkdtempSync(path.join(tmp, "handoff-"));
+	const options = { cwd: dir, access: "full" as const };
+	const sessionFile = path.join(dir, "session.json");
+	const transcript = path.join(dir, "transcript.jsonl");
+	const turn = async (conversation: Conversation, text: string): Promise<TurnOutcome> => {
+		const idle = conversation.nextIdle();
+		conversation.send(text);
+		return idle;
+	};
+	let conversation: Conversation | undefined;
+	try {
+		// The pane starts on the fake ACP agent and does some work there.
+		const acp = await startAgent("fake", options);
+		let record: SessionRecord = { agent: "fake", sessionId: acp.sessionId, model: acp.model ?? null, startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), unused: true };
+		writeJsonAtomic(sessionFile, record);
+		conversation = new Conversation(acp, transcript);
+		let models = paneModels({ conversation, sessionFile, record, options });
+		assert.equal((await turn(conversation, "HANDOFF-ONE create notes.txt")).status, "completed");
+
+		// /model codex: a new Codex thread, owed the whole conversation.
+		const catalog = await models.open("codex", new AbortController().signal);
+		assert.equal(catalog.handoff, "full_thread_summary");
+		assert.equal(await catalog.select(catalog.models.find((m) => m.current) ?? catalog.models[0]!), "applied");
+		assert.equal(conversation.session.agent.split(":")[0], "codex");
+		assert.equal(readRecord(Records.session, sessionFile)?.handoff?.state, "pending");
+		assert.equal(upstream.requests.length, 0, "switching sends nothing");
+
+		// Pirex stops before the next prompt, and reopens the pane as parent.ts and worker.ts do.
+		await conversation.close();
+		conversation = undefined;
+		const earlier = readRecord(Records.session, sessionFile);
+		assert.ok(earlier?.unused && earlier.handoff?.state === "pending");
+		const codex = await startAgent(earlier.agent, options);
+		record = { ...earlier, sessionId: codex.sessionId, model: codex.model ?? null, updatedAt: new Date().toISOString(), unused: true };
+		writeJsonAtomic(sessionFile, record);
+		conversation = new Conversation(codex, transcript);
+		models = paneModels({ conversation, sessionFile, record, options });
+
+		let outcome = await turn(conversation, "HANDOFF-TWO carry on");
+		assert.equal(outcome.status, "completed", outcome.error);
+		const count = (parts: readonly { text?: string }[], needle: string): number => parts.filter((part) => part.text?.includes(needle)).length;
+		let parts = upstream.requests.at(-1)?.userParts ?? [];
+		assert.equal(count(parts, "[Pirex handoff · full_thread_summary]"), 1, JSON.stringify(parts.map((part) => part.text?.slice(0, 80))));
+		const sent = parts.find((part) => part.text?.includes("[Pirex handoff"))?.text ?? "";
+		assert.match(sent, /This conversation moved to you \(codex[^)]*\) from fake/);
+		assert.match(sent, /HANDOFF-ONE create notes\.txt/);
+		assert.match(sent, /done: HANDOFF-ONE create notes\.txt/);
+		assert.match(sent, /User message:\nHANDOFF-TWO carry on/);
+		assert.equal(readRecord(Records.session, sessionFile)?.handoff?.state, "injected");
+
+		// The next turn carries no new handoff; the one in Codex's own history is not repeated.
+		outcome = await turn(conversation, "HANDOFF-THREE and finish");
+		assert.equal(outcome.status, "completed", outcome.error);
+		parts = upstream.requests.at(-1)?.userParts ?? [];
+		assert.equal(count(parts, "[Pirex handoff"), 1, "the handoff appears once, as history");
+		assert.ok(parts.some((part) => part.text?.trim() === "HANDOFF-THREE and finish"));
+		assert.equal(readTranscript(transcript).filter((entry) => entry.kind === "handoff").length, 1);
+	} finally {
+		await conversation?.close();
 		process.env = saved;
 		await upstream.close();
 	}

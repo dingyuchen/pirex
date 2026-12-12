@@ -274,6 +274,8 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		updatedAt: now,
 		unused: !resumed,
 		...(earlier?.previous ? { previous: earlier.previous } : {}),
+		// A handoff owed to this provider is still owed, whichever of its sessions takes the next prompt.
+		...(earlier?.handoff ? { handoff: earlier.handoff } : {}),
 	};
 	writeJsonAtomic(paths.session, record);
 	appendEvent(paths.events, { at: now, type: "parent_opened", pid: process.pid, agent: run.agent, sessionId: session.sessionId, resumed });
@@ -290,7 +292,6 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 	};
 	const models = paneModels({
 		conversation, sessionFile: paths.session, record, options,
-		blocked: () => listChildren(runDir).some(state => !state.delivered),
 		updateRun(agent) {
 			writeJsonAtomic(paths.manifest, { ...run, agent });
 			run.agent = agent;

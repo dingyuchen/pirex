@@ -1,0 +1,275 @@
+// Handing a conversation to another provider: selection order, the budget and byte caps, tool output truncation,
+// naming what was omitted, the transition policy, and (against the fake ACP agent registered under two names) a pane
+// switching providers through /model's model source: the full history once, a delta on switch-back, a switch queued
+// while the pane works, and `--fresh`.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { registerAgent, startAgent } from "../src/agents/registry.js";
+import { Conversation, readTranscript } from "../src/conversation.js";
+import { Records, type SessionRecord, type TranscriptEntry } from "../src/domain.js";
+import { readRecord, writeJsonAtomic } from "../src/fsutil.js";
+import {
+	buildHandoff,
+	capOutput,
+	handoffBudget,
+	handoffItems,
+	handoffSummary,
+	priorityOrder,
+	transitionPolicy,
+	withHandoff,
+} from "../src/handoff.js";
+import { paneModels } from "../src/models.js";
+import { readPromptLog } from "./fixtures/prompt-log.js";
+
+const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.js", import.meta.url));
+let tmp = "";
+const savedEnv = { ...process.env };
+before(() => {
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-handoff-"));
+	process.env["PIREX_AGENTS_FILE"] = path.join(tmp, "agents.json");
+	registerAgent("fake", { command: process.execPath, args: [FAKE_ACP], env: {} });
+	registerAgent("other", { command: process.execPath, args: [FAKE_ACP], env: {} });
+});
+after(() => {
+	process.env = savedEnv;
+	fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+let clock = Date.parse("2026-12-12T10:00:00Z");
+const at = (): string => new Date((clock += 1000)).toISOString();
+const entry = (fields: Omit<TranscriptEntry, "at">): TranscriptEntry => ({ at: at(), ...fields }) as TranscriptEntry;
+
+/** A small conversation: a task, tool calls, messages, a steer, reasoning and an error. */
+function conversation(): TranscriptEntry[] {
+	return [
+		entry({ kind: "task", text: "FIRST-USER build the parser" }),
+		entry({ kind: "busy" }),
+		entry({ kind: "reasoning", agent: "codex", text: "SECRET-REASONING" }),
+		entry({ kind: "tool", agent: "codex", id: "t1", name: "shell", text: "npm test" }),
+		entry({ kind: "tool-done", agent: "codex", id: "t1", ok: false, text: "exit 1", output: "1 failing\n" }),
+		entry({ kind: "message", agent: "codex", text: "MIDDLE-ASSISTANT the tests fail" }),
+		entry({ kind: "idle", status: "completed" }),
+		entry({ kind: "user", text: "MIDDLE-USER fix it" }),
+		entry({ kind: "notice", level: "info", text: "INFO-NOTICE" }),
+		entry({ kind: "tool", agent: "codex", id: "t2", name: "edit", text: "update src/parser.ts" }),
+		entry({ kind: "tool-done", agent: "codex", id: "t2", ok: true, text: "completed" }),
+		entry({ kind: "message", agent: "codex", text: "LAST-ASSISTANT fixed" }),
+		entry({ kind: "idle", status: "interrupted" }),
+		entry({ kind: "user", text: "LAST-USER thanks, now document it" }),
+		entry({ kind: "idle", status: "failed", text: "usage limit reached" }),
+	];
+}
+
+test("handoff items: what is included, excluded, and how tool calls are folded with their results", () => {
+	const items = handoffItems(conversation());
+	assert.deepEqual(
+		items.map((item) => `${item.role}/${item.kind}`),
+		["user/task", "tool/shell", "assistant/message", "user/message", "tool/edit", "assistant/message", "interruption/turn interrupted", "user/message", "error/turn failed"],
+	);
+	const text = buildHandoff(conversation(), { strategy: "full_thread_summary", from: "codex", to: "claude" })?.text ?? "";
+	assert.doesNotMatch(text, /SECRET-REASONING/, "reasoning is not handed off");
+	assert.doesNotMatch(text, /INFO-NOTICE/, "informational notices are not handed off");
+	assert.match(text, /\[Historical tool; shell; codex; [^\]]+\]\ncommand: npm test\nresult: failed \(exit 1\)\noutput:\n1 failing/);
+	assert.match(text, /\[Historical user; task; [^\]]+\]\nFIRST-USER build the parser/);
+	assert.match(text, /\[Historical error; turn failed; [^\]]+\]\nusage limit reached/);
+	assert.match(text, /^\[Pirex handoff · full_thread_summary\] This conversation moved to you \(claude\) from codex\./);
+	assert.match(text, /context, not a new request/);
+	assert.match(text, /\[End of handoff history\]$/);
+	assert.equal(withHandoff("CTX", "hello"), "CTX\n\nUser message:\nhello");
+});
+
+test("selection order: last user, last assistant, first user, latest tool, then the rest newest-first", () => {
+	const items = handoffItems(conversation());
+	const order = priorityOrder(items).map((i) => items[i]?.body.split("\n")[0] ?? "");
+	assert.deepEqual(order.slice(0, 4), ["LAST-USER thanks, now document it", "LAST-ASSISTANT fixed", "FIRST-USER build the parser", "command: update src/parser.ts"]);
+	assert.equal(order[4], "usage limit reached", "then newest first");
+
+	// A budget that holds only a few items keeps the anchors, in their original order, and names the rest.
+	const handoff = buildHandoff(conversation(), { strategy: "full_thread_summary", from: "codex", to: "claude", budget: { tokens: 1024, bytes: 1250 } });
+	assert.ok(handoff);
+	assert.ok(handoff.bytes <= 1250, `${handoff.bytes} bytes`);
+	assert.ok(handoff.omitted > 0);
+	assert.equal(handoff.items + handoff.omitted, items.length);
+	const kept = ["FIRST-USER", "LAST-ASSISTANT", "LAST-USER"].map((marker) => handoff.text.indexOf(marker));
+	assert.ok(kept.every((i) => i >= 0), "the anchors are kept");
+	assert.deepEqual([...kept].sort((a, b) => a - b), kept, "shown in their original order");
+	assert.match(handoff.text, /\[Omitted \d+ items? here: [^\]]*(assistant message|tool shell)/, "omitted items are named where they were");
+	assert.match(handoff.text, new RegExp(`${handoff.items} of ${items.length} items are shown; ${handoff.omitted} (was|were) omitted`));
+});
+
+test("budget: PIREX_HANDOFF_TOKENS is clamped, and bytes never exceed min(64,000, tokens × 4)", () => {
+	assert.deepEqual(handoffBudget({}), { tokens: 16_000, bytes: 64_000 });
+	assert.deepEqual(handoffBudget({ PIREX_HANDOFF_TOKENS: "10" }), { tokens: 1_024, bytes: 4_096 });
+	assert.deepEqual(handoffBudget({ PIREX_HANDOFF_TOKENS: "2000" }), { tokens: 2_000, bytes: 8_000 });
+	assert.deepEqual(handoffBudget({ PIREX_HANDOFF_TOKENS: "1000000" }), { tokens: 64_000, bytes: 64_000 });
+	assert.deepEqual(handoffBudget({ PIREX_HANDOFF_TOKENS: "lots" }), { tokens: 16_000, bytes: 64_000 });
+
+	const long: TranscriptEntry[] = [];
+	for (let i = 0; i < 400; i++) {
+		long.push(entry({ kind: "user", text: `question ${i} ${"q".repeat(300)}` }));
+		long.push(entry({ kind: "message", agent: "codex", text: `answer ${i} ${"a".repeat(300)}` }));
+	}
+	for (const budget of [handoffBudget({}), handoffBudget({ PIREX_HANDOFF_TOKENS: "1024" })]) {
+		const handoff = buildHandoff(long, { strategy: "full_thread_summary", from: "codex", to: "claude", budget });
+		assert.ok(handoff);
+		assert.ok(handoff.bytes <= budget.bytes && handoff.tokens <= budget.tokens, `${handoff.bytes} bytes within ${budget.bytes}`);
+		assert.ok(handoff.bytes > budget.bytes * 0.8, "the budget is used");
+		assert.match(handoff.text, /question 399/);
+		assert.match(handoff.text, /question 0 /, "the first user message is kept");
+		assert.doesNotMatch(handoff.text, /question 200 /);
+	}
+
+	// An anchor larger than the whole budget is cut to its tail rather than dropped.
+	const huge = [entry({ kind: "user", text: `HEAD${"x".repeat(20_000)}TAIL` })];
+	const cut = buildHandoff(huge, { strategy: "full_thread_summary", from: "codex", to: "claude", budget: handoffBudget({ PIREX_HANDOFF_TOKENS: "1024" }) });
+	assert.ok(cut && cut.bytes <= 4_096);
+	assert.match(cut.text, /\[truncated\]\nx+TAIL/);
+	assert.doesNotMatch(cut.text, /HEAD/);
+});
+
+test("tool output is capped at 2,000 characters, keeping the tail after [truncated]", () => {
+	const output = Array.from({ length: 400 }, (_, i) => `line ${i}`).join("\n");
+	const capped = capOutput(output);
+	assert.ok(capped.startsWith("[truncated]\n"));
+	assert.equal(capped.length, "[truncated]\n".length + 2_000);
+	assert.ok(capped.endsWith("line 399"));
+	assert.equal(capOutput(capped), capped, "capping twice changes nothing");
+	assert.equal(capOutput("short"), "short");
+	const text = buildHandoff([entry({ kind: "tool", id: "t", name: "shell", text: "seq 400" }), entry({ kind: "tool-done", id: "t", ok: true, output })], { strategy: "full_thread_summary", from: "codex", to: "claude" })?.text ?? "";
+	assert.match(text, /output:\n\[truncated\]\n/);
+	assert.doesNotMatch(text, /line 0\n/);
+	assert.match(text, /line 399/);
+});
+
+test("delta strategy: only what happened since the provider last saw the conversation", () => {
+	const entries = conversation();
+	const since = 7;
+	const handoff = buildHandoff(entries, { strategy: "delta_since_target_last_seen", since, from: "claude", to: "codex" });
+	assert.ok(handoff);
+	assert.match(handoff.text, /^\[Pirex handoff · delta_since_target_last_seen\] You \(codex\) worked on this conversation earlier\. It then continued with claude/);
+	assert.doesNotMatch(handoff.text, /FIRST-USER|MIDDLE-ASSISTANT/);
+	assert.match(handoff.text, /MIDDLE-USER fix it/);
+	assert.equal(buildHandoff(entries, { strategy: "delta_since_target_last_seen", since: entries.length, from: "claude", to: "codex" }), undefined, "nothing new: no handoff");
+	assert.equal(buildHandoff([], { strategy: "full_thread_summary", from: "a", to: "b" }), undefined);
+	assert.equal(handoffSummary({ from: "codex", items: 23, omitted: 2 }), "handed off from codex · 23 items · 2 omitted");
+	assert.equal(handoffSummary({ from: "codex", items: 1, omitted: 0 }), "handed off from codex · 1 item");
+});
+
+test("transition policy: reuse, switch the model in-session, resume with a delta, or start new with a handoff", () => {
+	assert.deepEqual(transitionPolicy({ sameProvider: true, sameModel: true, resumable: false }), { session: "reuse" });
+	assert.deepEqual(transitionPolicy({ sameProvider: true, sameModel: false, resumable: true }), { session: "switch_model" });
+	assert.deepEqual(transitionPolicy({ sameProvider: false, sameModel: false, resumable: true }), { session: "resume", handoff: "delta_since_target_last_seen" });
+	assert.deepEqual(transitionPolicy({ sameProvider: false, sameModel: false, resumable: false }), { session: "new", handoff: "full_thread_summary" });
+	assert.deepEqual(transitionPolicy({ sameProvider: false, sameModel: false, resumable: true, fresh: true }), { session: "new" });
+});
+
+/** A pane on the fake ACP agent, as parent.ts and worker.ts open one. */
+async function pane(dir: string, agent = "fake") {
+	const options = { cwd: dir, access: "full" as const };
+	const session = await startAgent(agent, options);
+	const record: SessionRecord = { agent, sessionId: session.sessionId, model: session.model ?? null, startedAt: at(), updatedAt: at(), unused: true };
+	const sessionFile = path.join(dir, "session.json");
+	writeJsonAtomic(sessionFile, record);
+	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"));
+	const models = paneModels({ conversation, sessionFile, record, options });
+	const turn = async (text: string) => {
+		const idle = conversation.nextIdle();
+		conversation.send(text);
+		return idle;
+	};
+	const switchTo = async (provider: string, fresh = false) => {
+		const catalog = await models.open(provider, new AbortController().signal, { fresh });
+		return { catalog, result: await catalog.select(catalog.models[0]!) };
+	};
+	return { conversation, models, record, sessionFile, turn, switchTo, saved: () => readRecord(Records.session, sessionFile) };
+}
+
+const promptText = (record: { blocks: readonly { text?: string | undefined }[] }): string => record.blocks.map((block) => block.text ?? "").join("\n");
+
+test("a pane switching providers: the history once, a delta on switch-back, and no handoff with --fresh", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "switch-"));
+	const p = await pane(dir);
+	try {
+		assert.equal((await p.turn("ALPHA write the parser")).text, "done: ALPHA write the parser");
+		const fakeSession = p.conversation.session.sessionId;
+
+		const { catalog } = await p.switchTo("other");
+		assert.equal(catalog.context, "new");
+		assert.equal(catalog.handoff, "full_thread_summary");
+		assert.equal(p.conversation.session.agent.split(":")[0], "other");
+		assert.equal(p.saved()?.handoff?.state, "pending");
+		assert.equal(p.saved()?.previous?.[0]?.sessionId, fakeSession);
+		const preview = p.models.preview?.();
+		assert.match(preview?.handoff?.text ?? "", /ALPHA write the parser/);
+
+		assert.equal((await p.turn("BETA add tests")).text, "done: BETA add tests [model: fake-fast] [handoff]");
+		let prompts = readPromptLog(dir);
+		const first = promptText(prompts.at(-1)!);
+		assert.match(first, /^\[Pirex handoff · full_thread_summary\] This conversation moved to you \(other[^)]*\) from fake/);
+		assert.match(first, /\[Historical user; task|\[Historical user; message/);
+		assert.match(first, /ALPHA write the parser/);
+		assert.match(first, /done: ALPHA write the parser/);
+		assert.match(first, /\n\nUser message:\nBETA add tests$/);
+		assert.equal(p.saved()?.handoff?.state, "injected");
+		assert.equal(p.saved()?.unused, false);
+		const handoffs = readTranscript(path.join(dir, "transcript.jsonl")).filter((e) => e.kind === "handoff");
+		assert.equal(handoffs.length, 1);
+		assert.equal(withHandoff(handoffs[0]?.text ?? "", "BETA add tests"), first, "the transcript keeps exactly what was sent");
+		assert.equal(handoffs[0]?.from, "fake");
+
+		await p.turn("GAMMA no handoff now");
+		prompts = readPromptLog(dir);
+		assert.equal(promptText(prompts.at(-1)!), "GAMMA no handoff now", "the handoff goes once");
+
+		// Back to the first provider: its session is resumed and gets only what it missed.
+		const back = await p.switchTo("fake");
+		assert.equal(back.catalog.context, "resumed");
+		assert.equal(back.catalog.handoff, "delta_since_target_last_seen");
+		assert.equal(p.conversation.session.sessionId, fakeSession);
+		await p.turn("DELTA wrap up");
+		const delta = promptText(readPromptLog(dir).at(-1)!);
+		assert.match(delta, /^\[Pirex handoff · delta_since_target_last_seen\] You \(fake[^)]*\) worked on this conversation earlier/);
+		assert.match(delta, /BETA add tests/);
+		assert.match(delta, /GAMMA no handoff now/);
+		assert.doesNotMatch(delta, /ALPHA write the parser/, "what it saw is not sent again");
+		assert.doesNotMatch(delta, /\n\[Pirex handoff · full_thread_summary\]/, "earlier handoffs are not handed off");
+
+		// --fresh: a new session with no history.
+		const fresh = await p.switchTo("other", true);
+		assert.equal(fresh.catalog.context, "new");
+		assert.equal(fresh.catalog.handoff, undefined);
+		assert.equal(p.saved()?.handoff, undefined);
+		await p.turn("EPSILON clean slate");
+		assert.equal(promptText(readPromptLog(dir).at(-1)!), "EPSILON clean slate");
+	} finally {
+		await p.conversation.close();
+	}
+});
+
+test("a switch chosen while the pane works is queued and applies when the work ends", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "queued-"));
+	const p = await pane(dir);
+	try {
+		const idle = p.conversation.nextIdle();
+		p.conversation.send("SLOW work [slow:1500]");
+		const { result } = await p.switchTo("other");
+		assert.equal(result, "queued");
+		assert.equal(p.conversation.session.agent.split(":")[0], "fake", "no switch mid-turn");
+		await idle;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		assert.equal(p.conversation.session.agent.split(":")[0], "other", "applied once the work ended");
+		await p.turn("NEXT go on");
+		const sent = promptText(readPromptLog(dir).at(-1)!);
+		assert.match(sent, /SLOW work/);
+		assert.match(sent, /User message:\nNEXT go on$/);
+		const notices = readTranscript(path.join(dir, "transcript.jsonl")).filter((e) => e.kind === "notice").map((e) => e.text);
+		assert.ok(notices.some((text) => text?.startsWith("Switch to other") && text.includes("queued")));
+		assert.ok(notices.some((text) => text?.startsWith("Model changed to other")));
+	} finally {
+		await p.conversation.close();
+	}
+});
