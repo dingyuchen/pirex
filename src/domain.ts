@@ -252,7 +252,7 @@ export type TranscriptEntry = Static<typeof TranscriptEntrySchema>;
 export const LaunchExitSchema = obj({ code: int(), at: str(), pid: int() }, open);
 export type LaunchExit = Static<typeof LaunchExitSchema>;
 
-export const LOCK_ROLES = ["parent", "worker", "supervisor"] as const;
+export const LOCK_ROLES = ["parent", "worker", "supervisor", "prune"] as const;
 export type LockRole = (typeof LOCK_ROLES)[number];
 
 /** `<base>.owner.json`: who holds a writer lock. Informational; never decides ownership. */
