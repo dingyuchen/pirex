@@ -18,6 +18,7 @@
 //     result.json            the child's recorded result, written atomically by its worker
 //     delivered.json         present once the parent was told the result
 //     cancel.json            present when cancellation was requested
+//     approval.json          present while the child's agent waits for the person to answer an approval request
 //     worker.log             the worker's diagnostic log (its Rex pane shows the live conversation)
 //     launch-<n>.exit.json   how launch n's worker process ended, written by its pane wrapper; the pane itself goes on
 //                            as a shell, so the pane's process state says nothing about the worker
@@ -48,6 +49,7 @@ export type ChildPaths = {
 	readonly result: string;
 	readonly delivered: string;
 	readonly cancel: string;
+	readonly approval: string;
 	readonly log: string;
 	readonly launchExit: (n: number) => string;
 };
@@ -75,6 +77,7 @@ export const childPaths = (runDir: string, childId: string): ChildPaths => {
 		result: path.join(dir, "result.json"),
 		delivered: path.join(dir, "delivered.json"),
 		cancel: path.join(dir, "cancel.json"),
+		approval: path.join(dir, "approval.json"),
 		log: path.join(dir, "worker.log"),
 		launchExit: (n) => path.join(dir, `launch-${n}.exit.json`),
 	};

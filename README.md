@@ -45,7 +45,7 @@ npm link
 pirex agents
 ```
 
-From the project you want to edit, run `pirex --access supervised`. Answer approval requests with **y** or **n** in the pane that asked. Plain `pirex` defaults to **full access**, which lets agents act without asking. All panes in a run share the workspace, so give parallel workers separate files or tasks.
+From the project you want to edit, run `pirex --access supervised`. Answer approval requests with **y** or **n** in the pane that asked. When a child asks, the parent's header shows `⚠ <child> needs approval` and Rex marks the child's tab. Plain `pirex` defaults to **full access**, which lets agents act without asking. All panes in a run share the workspace, so give parallel workers separate files or tasks.
 
 ## One interface, official harnesses
 
@@ -99,7 +99,7 @@ The header shows child progress and the percentage used in each account window w
 | `/find TEXT` | The latest 20 matches across messages, tool names and attachment names |
 | ↑ / ↓ | Recall your previous prompts, including after reopening a run |
 | PageUp / PageDown or mouse wheel | Scroll back through the transcript |
-| `/status` | Run, workspace, session and child details |
+| `/status` | Run, workspace, session and child details, including approvals children wait on |
 | `/cancel` | Interrupt work in this pane |
 | Ctrl-C | Clear the input |
 | `/exit` or Ctrl-D on empty input | Leave the conversation. Finish or cancel a pending delegated task first |

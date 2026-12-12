@@ -10,7 +10,7 @@
 // scenarios type into them (`rex send`, `rex send-key`) and read them back (`rex capture`, as text, or as VT with
 // colors to check the pictures' truecolor half-block cells).
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -588,6 +588,75 @@ async function main(): Promise<void> {
 				assert.equal(parentResult(dir)?.answer, "done: second [model: fake-smart]");
 			});
 			await enter("/exit");
+		}
+
+		console.log("11. supervised: a child's approval request shows in the parent's header and /status until the child's pane answers it");
+		{
+			const ws = workspace();
+			const placed = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), process.execPath, ...NODE_FLAGS, PIREX, "--agent", "fake", "--access", "supervised", "--rex-session", session], {
+				cwd: ws,
+				label: "pirex parent (supervised)",
+			});
+			const block = placed.blockId;
+			assert.ok(block);
+			const enter = async (target: string, line: string) => {
+				await rex.send(session, target, line);
+				await rex.sendKey(session, target, "enter");
+			};
+			await until("the parent's UI", async () => /Describe the work/.test(await rex.capture(session, block)));
+			await enter(block, "delegate: write the config [ask]");
+			const runDir = runDirOf(ws);
+			const id = await until("the child", () => children(runDir)[0]);
+			const approvalFile = childPaths(runDir, id).approval;
+			const pending = await until("approval.json", () => readRecord(Records.approval, approvalFile));
+			const header = await until("the parent's header", async () => {
+				const text = await rex.capture(session, block);
+				return text.includes(`⚠ ${id} needs approval`) && text;
+			});
+			await enter(block, "/status");
+			const status = await until("/status", async () => {
+				const text = await rex.capture(session, block);
+				// Lines wrap at spaces and after hyphens: compare without whitespace.
+				return /needsapprovalsince\d\d:\d\d:writepirex-fixture\/write-the-config\.txt\[edit\];answeryorninitspane/.test(text.replace(/\s+/g, "")) && text;
+			}, 10_000).catch(() => "");
+			const childBlock = await until("the child's pane", () => blockOf(runDir, id));
+			const childScreen = await rex.capture(session, childBlock);
+			const programStatus = await new Promise<string>((resolve) =>
+				execFile(process.env["PIREX_REX_BIN"] || "rex", ["block", "call", "-s", session, "-b", childBlock, "program_status"], (_error, stdout) => resolve(stdout)),
+			);
+			check("the request is recorded, and the parent shows it while the child still waits", () => {
+				assert.equal(pending.requests[0]?.summary, "write pirex-fixture/write-the-config.txt");
+				assert.equal(pending.requests[0]?.tool, "edit");
+				assert.equal(childResult(runDir, id), undefined, "the child has not answered yet");
+				assert.ok(!fs.existsSync(path.join(ws, "pirex-fixture", "write-the-config.txt")), "nothing written before the answer");
+				assert.ok(header);
+				assert.match(header.replace(/\s+/g, ""), new RegExp(`${id}needsapproval:writepirex-fixture/write-the-config\\.txt\\.Answeryorninitspane`), "the supervisor's note");
+				assert.ok(status, "/status lists the request");
+				assert.match(childScreen, /allow write pirex-fixture\/write-the-config\.txt/);
+				assert.ok(readEvents(runPaths(runDir).events).some((event) => event.type === "approval_requested" && event["childId"] === id));
+			});
+			check("the child's pane tells Rex it is blocked on a permission", () => {
+				assert.match(programStatus, /"state":\s*"blocked"/, programStatus);
+				assert.match(programStatus, /permission/, programStatus);
+			});
+			await enter(childBlock, "y");
+			const after = await until("the child's result in the parent, and the header cleared", async () => {
+				const text = await rex.capture(session, block);
+				return /parent saw: done: write the config/.test(text) && !text.includes(`⚠ ${id} needs approval`) && text;
+			}, 20_000).catch(() => "");
+			const programStatusAfter = await new Promise<string>((resolve) =>
+				execFile(process.env["PIREX_REX_BIN"] || "rex", ["block", "call", "-s", session, "-b", childBlock, "program_status"], (_error, stdout) => resolve(stdout)),
+			);
+			check("answering clears it: no approval.json, no header warning, an approval_answered event, and the work goes on", () => {
+				assert.ok(after, "the header cleared once the result arrived");
+				assert.equal(fs.existsSync(approvalFile), false);
+				assert.ok(readEvents(runPaths(runDir).events).some((event) => event.type === "approval_answered" && event["outcome"] === "allowed"));
+				assert.equal(childResult(runDir, id)?.status, "done");
+				assert.equal(fixture(ws, "write-the-config"), "write the config [ask]\n");
+				assert.doesNotMatch(programStatusAfter, /blocked/, programStatusAfter);
+			});
+			await enter(childBlock, "/exit");
+			await enter(block, "/exit");
 		}
 	} finally {
 		if (!keep) {

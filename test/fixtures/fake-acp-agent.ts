@@ -15,6 +15,8 @@
 //     MIME type, byte count, SHA-256, URI), and an answer to a prompt with attachments ends `[got: image/png, ...]`.
 //     The parent forwards every attached file (`file://` URIs) with each `delegate` call.
 //   - `[reply-image]` in a task: the tool call's content and the answer each include a picture (an image block).
+//   - `[ask]` in a task: before writing, ask the client for permission (`session/request_permission`, kind `edit`);
+//     declined or cancelled, it writes nothing and answers `declined: <first line>`.
 //   - Models: sessions offer a `model` config option with `fake-fast` (current at start) and `fake-smart`, set with
 //     `session/set_config_option`; answers end ` [model: ID]` once a model was changed. FAKE_ACP_NO_MODELS=1 offers none.
 // Sessions can be loaded (any ID): the agent keeps no history of its own.
@@ -206,6 +208,24 @@ const app = agent({ name: "fake-acp-agent" })
 			sessionId: params.sessionId,
 			update: { sessionUpdate: "tool_call", toolCallId: "write", title: `write ${path.relative(session.cwd, file)}`, kind: "edit", status: "in_progress" },
 		});
+		if (text.includes("[ask]")) {
+			const answer = await client.request(methods.client.session.requestPermission, {
+				sessionId: params.sessionId,
+				toolCall: { toolCallId: "write", title: `write ${path.relative(session.cwd, file)}`, kind: "edit" },
+				options: [
+					{ optionId: "allow", name: "Allow", kind: "allow_once" },
+					{ optionId: "reject", name: "Reject", kind: "reject_once" },
+				],
+			});
+			if (answer.outcome.outcome !== "selected" || answer.outcome.optionId !== "allow") {
+				await client.notify(methods.client.session.update, {
+					sessionId: params.sessionId,
+					update: { sessionUpdate: "tool_call_update", toolCallId: "write", status: "failed" },
+				});
+				await say(`declined: ${firstLine.replace("[ask]", "").trim()}${got}`);
+				return { stopReason: "end_turn" };
+			}
+		}
 		for (let waited = 0; waited < slow; waited += 200) {
 			if (!(await sleep(200, cancel.signal))) {
 				await client.notify(methods.client.session.update, {
@@ -230,7 +250,7 @@ const app = agent({ name: "fake-acp-agent" })
 				],
 			},
 		});
-		await say(`done: ${firstLine.replace(/\[slow:\d+\]/g, "").replace("[reply-image]", "").trim()}${got}`);
+		await say(`done: ${firstLine.replace(/\[slow:\d+\]/g, "").replace("[reply-image]", "").replace("[ask]", "").trim()}${got}`);
 		if (pictures) await sayImage();
 		return { stopReason: "end_turn" };
 	});
