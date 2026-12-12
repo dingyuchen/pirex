@@ -143,6 +143,7 @@ export class AcpSession extends SessionBase {
 	#sessionId = "";
 	#model: string | undefined;
 	/** The model catalog from the last session response or config update. */
+	#thought: { id: string; levels: string[]; current: string } | undefined;
 	#catalog: ReturnType<typeof acpModelCatalog> = { models: [] };
 	#options: StartOptions;
 	/** Prompts waiting to be sent, as blocks. */
@@ -246,11 +247,29 @@ export class AcpSession extends SessionBase {
 		if (!this.#sessionId) throw new Error(`${this.agent} returned no session ID`);
 		this.#setCatalog(response);
 		if (o.model && o.model !== this.#model) await this.#selectModel(o.model);
+		if (o.effort) await this.#setEffort(o.effort);
 	}
 
 	#setCatalog(response: unknown): void {
+		const options = obj(response)["configOptions"];
+		const thought = Array.isArray(options) && options.map(obj).find(o => o["category"] === "thought_level" && o["type"] === "select");
+		this.#thought = undefined;
+		if (thought && Array.isArray(thought["options"])) {
+			const id = str(thought["id"]);
+			const current = str(thought["currentValue"]);
+			const levels = thought["options"].map(obj).flatMap(o => Array.isArray(o["options"]) ? o["options"].map(obj) : [o])
+				.flatMap(o => str(o["value"]) || []);
+			if (id && current && levels.includes(current)) this.#thought = { id, levels, current };
+		}
 		this.#catalog = acpModelCatalog(response);
 		if (this.#catalog.current) this.#model = this.#catalog.current;
+	}
+
+	async #setEffort(value: string): Promise<void> {
+		if (this.#thought?.current === value) return;
+		if (!this.#thought?.levels.includes(value)) throw new Error(`Unsupported effort "${value}"`);
+		const response = await this.#rpc.request("session/set_config_option", { sessionId: this.#sessionId, configId: this.#thought.id, value });
+		this.#setCatalog(response);
 	}
 
 	async #selectModel(id: string): Promise<void> {
@@ -267,17 +286,30 @@ export class AcpSession extends SessionBase {
 
 	/** The models this agent offers (empty when it publishes no catalog), marking the current one. */
 	async listModels(): Promise<ModelChoice[]> {
-		return this.#catalog.models.map(({ id, label }) => (id === this.#model ? { id, label, current: true } : { id, label }));
+		const models = this.#catalog.models;
+		const thought = this.#thought;
+		const rows = !models.length && thought ? [{ id: "", label: this.#model || "Provider default" }] : models;
+		return rows.map(({ id, label }) => ({
+			id, label, ...(!id || id === this.#model ? { current: true } : {}),
+			...(thought ? { efforts: thought.levels, effort: thought.current, explicitEffort: true } : {}),
+		}));
 	}
 
 	/** Switch the session to model `id`; refused while the agent works. On success the agent ref becomes `provider:id`. */
-	async setModel(id: string): Promise<void> {
+	async setModel(id: string, effort?: string): Promise<void> {
 		if (this.closed) throw new Error(`the ${this.agent} session is closed`);
 		if (this.busy || this.#prompting) throw new Error(`${this.agent} is working; change the model when it is idle`);
 		const { models } = this.#catalog;
 		if (models.length && !models.some((m) => m.id === id)) throw new Error(`${this.agent} has no model "${id}" (known: ${models.map((m) => m.id).join(", ")})`);
-		await this.#selectModel(id);
-		this.agent = `${this.agent.split(":")[0]}:${id}`;
+		const before = this.#model;
+		if (id) await this.#selectModel(id);
+		try {
+			if (effort) await this.#setEffort(effort);
+		} catch (error) {
+			if (before && id && id !== before) await this.#selectModel(before);
+			throw error;
+		}
+		if (id) this.agent = `${this.agent.split(":")[0]}:${id}`;
 	}
 
 	/** What this agent accepts in prompts (from `initialize`). */

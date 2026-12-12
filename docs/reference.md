@@ -43,7 +43,7 @@ CI (`.github/workflows/ci.yml`) type-checks, runs the unit tests on Linux and ma
 
 | Option | Meaning |
 | --- | --- |
-| `--agent AGENT` | Parent agent: `codex`, `claude`, or a registered ACP agent, optionally `:MODEL`. Default: `$PIREX_AGENT`, else `codex` when installed, else `claude` |
+| `--agent AGENT` | Parent agent: `codex`, `claude`, or a registered ACP agent, optionally `:MODEL`. Default: `$PIREX_AGENT`, then the last parent `/model` selection, else `codex` when installed, else `claude` |
 | `--child-agent AGENT` | Default agent for children (default: the parent's). The parent may pick another agent per delegation |
 | `--access full\|supervised` | `full` (default): agents act without asking. `supervised`: anything an agent's own policy would ask about is put to you in its pane, and you answer `y` or `n` |
 | `--workspace DIR` | Workspace shared by all agents (default: the current directory) |
@@ -179,6 +179,10 @@ Registered agents are kept in `$PIREX_AGENTS_FILE`, else `$XDG_CONFIG_HOME/pirex
 
 An agent reference is `NAME` or `NAME:MODEL`. For Codex and Claude the model goes to the runtime: `codex:gpt-5.5`, `claude:claude-haiku-5-5`. The interactive `/model` menu starts with the providers available to `pirex agents`. An executable being present does not guarantee a login or access to every model. Opening a provider starts its harness to discover models without sending a prompt. Cancelling closes the preview.
 
+Use ↑/↓ or Ctrl+P/N to move through suggestions, providers, models and prompt history. For models that offer effort, use ←/→ or Ctrl+B/F to cycle levels. Enter applies the selection, Tab returns to providers, and Esc cancels.
+
+Pirex saves the last applied parent choice in `model.json` beside the agents file. New runs use that provider, model and effort unless you specify `--agent` or `PIREX_AGENT`. Resumed sessions keep their own choices.
+
 | Provider | Model list | Selection |
 | --- | --- | --- |
 | Claude Code (`claude` or `claudecode` in the picker) | SDK `supportedModels()` | SDK `setModel()` |
@@ -258,7 +262,7 @@ pirex doctor [--json] [--timeout SECONDS] [--workspace DIR] [--state-dir DIR]
 | --- | --- |
 | `runtime`, `opentui` | Bun 1.4.5 or later, embedded in the release binary, and OpenTUI's native library loads |
 | `rex`, `rex server` | `$PIREX_REX_BIN` or `rex` on `PATH`; `rex server status --json` answers. The Rex version is compared with the tested range |
-| `default agent` | What a run uses without `--agent`: `$PIREX_AGENT`, else Codex when installed, else Claude |
+| `default agent` | What a run uses without `--agent`: `$PIREX_AGENT`, then the last parent `/model` selection, else Codex when installed, else Claude |
 | `codex`, `codex login` | `codex --version` against the tested range; `codex login status` |
 | `claude`, `claude login` | `claude --version` against the tested range and `claude auth status --json`. Doctor checks `PIREX_CLAUDE_BIN` or `claude` on `PATH`, with an SDK-bundled fallback when running Pirex from source. |
 | `acp NAME` | Each registered ACP agent is started and must answer `initialize` within the timeout (default 10 s), then is stopped. No session is opened |

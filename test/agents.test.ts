@@ -19,7 +19,7 @@ import { classifyFailure } from "../src/agents/failures.js";
 import { JsonRpcError } from "../src/agents/jsonrpc.js";
 import { exhaustedReset } from "../src/agents/limits.js";
 import { deliveryText, parseDelivery } from "../src/parent.js";
-import { parseAgentRef, registerAgent, registeredAgents, resolveAgentRef, startAgent, unregisterAgent } from "../src/agents/registry.js";
+import { defaultModel, parseAgentRef, registerAgent, registeredAgents, resolveAgentRef, startAgent, unregisterAgent } from "../src/agents/registry.js";
 import type { AgentEvent, AgentSession, TurnOutcome } from "../src/agents/types.js";
 import { importFile } from "../src/attachments.js";
 import { Conversation, endsBusy, readTranscript, RECOVERY, type RecoveryEvent, USAGE_RESUME_PROMPT } from "../src/conversation.js";
@@ -95,6 +95,43 @@ test("agent references and the ACP registry", () => {
 	}
 });
 
+test("a confirmed parent choice restores the model and effort on a new session", async () => {
+	const saved = { ...process.env };
+	const cwd = fs.mkdtempSync(path.join(tmp, "model-default-"));
+	const options = { cwd, access: "full" as const };
+	process.env["PIREX_AGENTS_FILE"] = path.join(cwd, "agents.json");
+	delete process.env["PIREX_AGENT"];
+	let conversation: Conversation | undefined;
+	try {
+		registerAgent("fake", { ...fakeAcp, env: { FAKE_ACP_EFFORT: "1" } });
+		const session = await startAgent("fake", options);
+		conversation = new Conversation(session, path.join(cwd, "transcript.jsonl"));
+		const record: SessionRecord = { agent: "fake", sessionId: session.sessionId, model: session.model ?? null, startedAt: "", updatedAt: "" };
+		const source = paneModels({ conversation, record, options, sessionFile: path.join(cwd, "session.json"), updateRun() {} });
+		const catalog = await source.open("fake", new AbortController().signal);
+		const smart = catalog.models.find(m => m.id === "fake-smart")!;
+		assert.deepEqual(smart.efforts, ["low", "high"]);
+		await catalog.select(smart, "low");
+		const reopened = await source.open("fake", new AbortController().signal);
+		await reopened.select(reopened.models.find(m => m.current)!, "high");
+		assert.equal(record.effort, "high");
+		const preference = defaultModel();
+		assert.deepEqual(preference, { agent: "fake:fake-smart", effort: "high" });
+		const next = await startAgent(preference.agent, { ...options, effort: preference.effort });
+		try {
+			assert.equal(next.model, "fake-smart");
+			assert.equal((await next.listModels?.())?.find(m => m.current)?.effort, "high");
+		} finally {
+			await next.close();
+		}
+		process.env["PIREX_AGENT"] = "codex";
+		assert.deepEqual(defaultModel(), { agent: "codex" });
+	} finally {
+		await conversation?.close();
+		process.env = saved;
+	}
+});
+
 test("ACP: a task runs to its outcome, with tool activity", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "acp-"));
 	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full", instructions: "be brief" });
@@ -158,15 +195,22 @@ test.skipIf(!hasCodex)("Codex app-server (the installed CLI, offline upstream): 
 		try {
 			assert.ok(threadId);
 			assert.equal(session.model, upstream.model);
-			assert.ok((await session.listModels()).length);
-			await session.setModel("pirex-second-model");
+			const choice = (await session.listModels()).find(m => m.defaultEffort && m.defaultEffort !== "high" && m.efforts?.includes("high"));
+			assert.ok(choice);
+			await session.setModel(choice.id, "high");
 			const { idle } = collect(session);
 			const done = idle();
 			session.send("Say hello from the app-server test");
 			const outcome = await done;
 			assert.equal(outcome.status, "completed", outcome.error);
 			assert.match(outcome.text, /handled: Say hello from the app-server test/);
-			assert.equal(upstream.requests.at(-1)?.model, "pirex-second-model");
+			assert.equal(upstream.requests.at(-1)?.model, choice.id);
+			assert.equal(upstream.requests.at(-1)?.effort, "high");
+			await session.setModel(choice.id);
+			const reset = idle();
+			session.send("Use the default effort");
+			await reset;
+			assert.equal(upstream.requests.at(-1)?.effort, choice.defaultEffort);
 		} finally {
 			await session.close();
 		}
@@ -383,7 +427,8 @@ test.skipIf(!hasClaude)("Claude wire (the installed Claude Code, offline upstrea
 		const choices = await session.listModels();
 		const sonnet = choices.find(m => m.id === "sonnet");
 		assert.ok(sonnet);
-		await session.setModel(sonnet.id);
+		assert.ok(sonnet.efforts?.includes("high"));
+		await session.setModel(sonnet.id, "high");
 		assert.equal(session.agent, "claude:sonnet");
 
 		// Claude reads an image with its Read tool: the tool result's image comes back as media of that tool call.
@@ -394,6 +439,7 @@ test.skipIf(!hasClaude)("Claude wire (the installed Claude Code, offline upstrea
 		outcome = await done;
 		assert.equal(outcome.status, "completed", outcome.error);
 		assert.match(JSON.stringify(upstream.requests.at(-1)?.body), /"model":"claude-sonnet/);
+		assert.match(JSON.stringify(upstream.requests.at(-1)?.body), /"effort":"high"/);
 		const tool = events.find((event) => event.type === "tool" && event.name === "Read");
 		const media = events.find((event) => event.type === "media");
 		assert.ok(tool && tool.type === "tool");

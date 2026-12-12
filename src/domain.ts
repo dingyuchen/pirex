@@ -90,6 +90,7 @@ export const RunManifestSchema = obj(
 		taskAttachments: opt(arr(AttachmentSchema)),
 		/** The parent's agent reference (`codex`, `claude:claude-opus-5-5`, a registered ACP agent, ...). */
 		agent: str(),
+		effort: opt(str()),
 		/** The default agent for children; null means the parent's. */
 		childAgent: nullable(str()),
 		access: oneOf(ACCESS_MODES),
@@ -137,11 +138,11 @@ export const SessionRecordSchema = obj(
 	{
 		/** The record's version (migrate.ts); absent in records written before records carried one. */
 		version: opt(int()),
-		agent: str(), sessionId: str(), model: nullable(str()), startedAt: str(), updatedAt: str(),
+		agent: str(), sessionId: str(), effort: opt(str()), model: nullable(str()), startedAt: str(), updatedAt: str(),
 		/** Other providers have their own native conversations. Never pass an ID to a different harness. */
 		unused: opt(bool()),
 		/** `seen`: how many transcript entries that session had seen when the pane switched away from it. */
-		previous: opt(arr(obj({ agent: str(), sessionId: str(), startedAt: str(), seen: opt(int()) }, open))),
+		previous: opt(arr(obj({ agent: str(), effort: opt(str()), sessionId: str(), startedAt: str(), seen: opt(int()) }, open))),
 		handoff: opt(PendingHandoffSchema),
 	},
 	open,

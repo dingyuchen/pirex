@@ -9,7 +9,7 @@
 // child's result has been delivered.
 import fs from "node:fs";
 import path from "node:path";
-import { defaultAgentRef, listAgents, resolveAgentRef, startAgent } from "./agents/registry.js";
+import { defaultModel, listAgents, resolveAgentRef, startAgent } from "./agents/registry.js";
 import type { Access, AgentSession, FailureKind, TurnOutcome } from "./agents/types.js";
 import { approvalBadge, pendingApprovals } from "./approvals.js";
 import { importFile } from "./attachments.js";
@@ -77,7 +77,7 @@ export type CreateRunOptions = {
 export async function createRun(options: CreateRunOptions): Promise<string> {
 	const workspace = path.resolve(options.workspace ?? process.cwd());
 	if (!fs.statSync(workspace, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Workspace ${workspace} is not a directory`);
-	const agent = options.agent ? resolveAgentRef(options.agent) : defaultAgentRef();
+	const { agent, effort } = options.agent ? { agent: resolveAgentRef(options.agent), effort: undefined } : defaultModel();
 	const childAgent = options.childAgent ? resolveAgentRef(options.childAgent) : null;
 
 	const runId = newRunId();
@@ -111,6 +111,7 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 		task: options.task ?? null,
 		...(taskAttachments.length ? { taskAttachments } : {}),
 		agent,
+		...(effort ? { effort } : {}),
 		childAgent,
 		access: options.access ?? "full",
 		rex: { sessionId, created },
@@ -260,8 +261,9 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		throw error;
 	}
 	const replay = readTranscript(paths.transcript);
+	const effort = earlier ? earlier.effort : run.effort;
 	const options = {
-		cwd: run.workspace,
+		cwd: run.workspace, effort,
 		instructions: parentInstructions(run),
 		access: run.access,
 		mcpServers: [paneMcpServer(runDir)],
@@ -292,6 +294,7 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		agent,
 		sessionId: session.sessionId,
 		model: session.model ?? null,
+		...(effort ? { effort } : {}),
 		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
 		updatedAt: now,
 		unused: !resumed,
@@ -299,11 +302,13 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		...(handoff ? { handoff } : {}),
 	};
 	writeJsonAtomic(paths.session, record);
-	const updateRun = (agent: string): void => {
-		writeJsonAtomic(paths.manifest, { ...run, agent });
+	const updateRun = (agent: string, effort?: string): void => {
+		writeJsonAtomic(paths.manifest, { ...run, agent, effort });
 		run.agent = agent;
+		if (effort) run.effort = effort;
+		else delete run.effort;
 	};
-	if (run.agent !== agent) updateRun(agent);
+	if (run.agent !== agent || run.effort !== effort) updateRun(agent, effort);
 	appendEvent(paths.events, { at: now, type: "parent_opened", pid: process.pid, agent, sessionId: session.sessionId, resumed });
 	const conversation = new Conversation(session, paths.transcript, {
 		waitFile: paths.usageWait,

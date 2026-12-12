@@ -79,7 +79,9 @@ The parent gets an MCP `delegate` tool. Each child opens in an unfocused Rex tab
 
 ### Switch models from the conversation
 
-Type **`/model`** in any pane. Choose Codex, Claude Code or a registered ACP provider, then select a model from its live list. Type to filter either list, use ↑ / ↓ and Enter, or click a row. ← returns to the providers and Esc cancels.
+Type **`/model`** in any pane. Choose Codex, Claude Code or a registered ACP provider, then select a model from its live list. Type to filter either list, move with ↑ / ↓ or Ctrl-P / Ctrl-N, and adjust effort with ← / → or Ctrl-B / Ctrl-F when available. Press Enter or click a row to select it. Tab returns to providers and Esc cancels.
+
+New runs remember the last model and effort you selected in a parent pane. `--agent` and `PIREX_AGENT` take precedence.
 
 ```text
 Model · claude  2/4  type to filter
@@ -87,7 +89,7 @@ Model · claude  2/4  type to filter
 ›   Opus 5.5               claude-opus-5-5
     Sonnet 5.5             claude-sonnet-5-5
     Haiku 5.5              claude-haiku-5-5
-↑↓ move · Enter select · ← back · Esc close
+↑↓ move · Enter select · Tab back · Esc close
 ```
 
 Use `/model codex` to go straight to a provider or `/model claude:opus` to pick a specific model. The selection persists when you reopen the pane. Models from the same provider share a session.

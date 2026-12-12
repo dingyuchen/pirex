@@ -14,6 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
 	type CanUseTool,
+	type EffortLevel,
 	type McpServerConfig,
 	type Options,
 	type PermissionResult,
@@ -140,6 +141,7 @@ export class ClaudeSession extends SessionBase {
 	agent: string;
 	readonly steering = "native" as const;
 	readonly sessionId: string;
+	#effort: string | undefined;
 	#model: string | undefined;
 	#input = new InputQueue();
 	#query: Query;
@@ -159,6 +161,7 @@ export class ClaudeSession extends SessionBase {
 		this.agent = agent;
 		this.sessionId = options.resume ?? randomUUID();
 		this.#model = options.model;
+		this.#effort = options.effort;
 		const mcpServers: Record<string, McpServerConfig> = {};
 		for (const server of options.mcpServers ?? []) {
 			mcpServers[server.name] = { type: "stdio", command: server.command, args: [...server.args], env: { ...server.env } };
@@ -166,6 +169,7 @@ export class ClaudeSession extends SessionBase {
 		const executable = claudeBin();
 		const sdkOptions: Options = {
 			cwd: options.cwd,
+			...(options.effort ? { effort: options.effort as EffortLevel } : {}),
 			...(options.model ? { model: options.model } : {}),
 			...(options.resume ? { resume: options.resume } : { sessionId: this.sessionId }),
 			...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
@@ -198,6 +202,7 @@ export class ClaudeSession extends SessionBase {
 		const choices = models.map(m => ({
 			id: m.value,
 			label: m.displayName,
+			...(m.supportedEffortLevels?.length ? { efforts: m.supportedEffortLevels } : {}),
 			...(m.resolvedModel ? { resolved: m.resolvedModel } : {}),
 			current: exact ? m.value === active : m.value !== "default" && m.resolvedModel === active,
 		}));
@@ -205,9 +210,18 @@ export class ClaudeSession extends SessionBase {
 		return choices;
 	}
 
-	async setModel(id: string): Promise<void> {
+	async setModel(id: string, effort?: string): Promise<void> {
 		if (this.busy || this.closed) throw new Error("Claude Code is not idle");
 		await this.#query.setModel(id === "default" ? undefined : id);
+		if (effort !== this.#effort) {
+			try {
+				await this.#query.applyFlagSettings({ effortLevel: (effort as EffortLevel | undefined) ?? null });
+			} catch (error) {
+				await this.#query.setModel(this.agent.split(":").slice(1).join(":") || undefined);
+				throw error;
+			}
+		}
+		this.#effort = effort;
 		this.#model = id;
 		this.agent = id === "default" ? "claude" : "claude:" + id;
 	}

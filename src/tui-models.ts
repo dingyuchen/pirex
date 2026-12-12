@@ -1,4 +1,5 @@
-import { BoxRenderable, type KeyEvent, type RenderContext, TextRenderable } from "@opentui/core";
+import { BoxRenderable, type RenderContext, TextRenderable } from "@opentui/core";
+import type { Shortcut } from "./tui-keys.js";
 import type { ModelChoice } from "./agents/types.js";
 import { displaySafe } from "./attachments.js";
 import { errorMessage } from "./fsutil.js";
@@ -17,6 +18,7 @@ export class ModelPicker {
 	#applying = false;
 	#filter = "";
 	#index = 0;
+	#efforts = new Map<ModelChoice, string | undefined>();
 	/** `/model PROVIDER --fresh`: switch without handing off the conversation. */
 	#fresh = false;
 
@@ -58,6 +60,7 @@ export class ModelPicker {
 
 	#list(rows: ModelChoice[]): void {
 		this.#rows = rows;
+		this.#efforts.clear();
 		this.#filter = "";
 		this.#index = Math.max(0, rows.findIndex(r => r.current));
 		this.draw();
@@ -92,7 +95,7 @@ export class ModelPicker {
 		this.#loading = "Selecting " + row.label + "…";
 		this.draw();
 		try {
-			await this.#catalog.select(row);
+			await this.#catalog.select(row, this.#effort(row));
 			this.close();
 		} catch (error) {
 			this.close(errorMessage(error));
@@ -114,15 +117,28 @@ export class ModelPicker {
 		return this.#rows.filter(row => [row.id, row.label, row.resolved].some(s => s?.toLowerCase().includes(q)));
 	}
 
-	key(key: KeyEvent): void {
+	#effort(row: ModelChoice): string | undefined {
+		return this.#efforts.has(row) ? this.#efforts.get(row) : row.effort;
+	}
+
+	key(key: Shortcut): void {
 		const { name } = key;
 		if (this.#applying) return;
 		if (name === "escape" || (key.ctrl && name === "c")) return this.close();
-		if (name === "left" && (this.#catalog || this.#loading)) return this.show("", { keepFresh: true });
+		if ((name === "tab" && this.#catalog) || (name === "left" && this.#loading)) return this.show("", { keepFresh: true });
 		if (this.#loading) return;
 		const rows = this.#matches();
 		if (name === "up" || name === "down") {
 			if (rows.length) this.#index = (this.#index + rows.length + (name === "up" ? -1 : 1)) % rows.length;
+		} else if (this.#catalog && (name === "left" || name === "right")) {
+			const row = rows[this.#index];
+			if (!row?.efforts?.length) {
+				if (name === "left") this.show("", { keepFresh: true });
+				return;
+			}
+			const levels: readonly (string | undefined)[] = row.explicitEffort ? row.efforts : [undefined, ...row.efforts];
+			const index = levels.indexOf(this.#effort(row));
+			this.#efforts.set(row, levels[(index + levels.length + (name === "left" ? -1 : 1)) % levels.length]);
 		} else if (name === "return" || name === "enter" || name === "right") {
 			const row = rows[this.#index];
 			if (row) void this.#pick(row);
@@ -169,9 +185,10 @@ export class ModelPicker {
 			line([
 				span(selected ? "› " : "  ", "blue"), span(row.current ? "✓ " : "  ", "green"),
 				span(displaySafe(row.label), selected ? "blue" : "text", { bold: selected }),
+				span(selected && row.efforts?.length ? "  ← " + displaySafe(this.#effort(row) ?? (row.defaultEffort ? `default (${row.defaultEffort})` : "default")) + " →" : "", "yellow"),
 				span(detail && row.label !== detail ? "  " + displaySafe(detail) : "", "dim"),
 			], () => { void this.#pick(row); });
 		}
-		line([span("↑↓ move · Enter select · " + (catalog ? "← back · " : "") + "Esc close", "dim")]);
+		line([span("↑↓ move · Enter select · " + (catalog ? "Tab back · " : "") + "Esc close", "dim")]);
 	}
 }

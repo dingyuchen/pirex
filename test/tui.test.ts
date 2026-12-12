@@ -333,9 +333,9 @@ test("edge bars, grouping, header, status and prompt history survive resizing", 
 	await type("/status");
 	await frame(() => text().includes("test details"), "header details");
 	await t.mockInput.typeText("draft");
-	t.mockInput.pressKey("ARROW_UP");
+	t.mockInput.pressKey("p", { ctrl: true });
 	await frame(() => /│ again/.test(text()), "previous message");
-	t.mockInput.pressKey("ARROW_DOWN");
+	t.mockInput.pressKey("n", { ctrl: true });
 	await frame(() => /│ draft/.test(text()), "restored draft");
 });
 
@@ -486,8 +486,8 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 		open: async (provider, _signal, options) => {
 			opened.push({ provider, fresh: options?.fresh === true });
 			return {
-				provider, context: "new", handoff: options?.fresh ? undefined : "full_thread_summary", models: [{ id: "quick", label: "Quick" }, { id: "large", label: "Large" }],
-				select: async choice => { chosen.push(provider + ":" + choice.id); return "applied"; },
+				provider, context: "new", handoff: options?.fresh ? undefined : "full_thread_summary", models: [{ id: "quick", label: "Quick" }, { id: "large", label: "Large", efforts: ["low", "high"] }],
+				select: async (choice, effort) => { chosen.push(provider + ":" + choice.id + (effort ? ":" + effort : "")); return "applied"; },
 			};
 		},
 	};
@@ -498,6 +498,16 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 	t.mockInput.pressEnter();
 	await frame(() => text().includes("Model · claude"), "model list");
 	assert.match(text(), /New session · the conversation is handed off/);
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("← default →"), "Ctrl-N moves to Large");
+	t.mockInput.pressKey("ARROW_RIGHT");
+	await frame(() => text().includes("← low →"), "right changes effort");
+	t.mockInput.pressKey("b", { ctrl: true });
+	await frame(() => text().includes("← default →"), "Ctrl-B resets effort");
+	t.mockInput.pressKey("ARROW_LEFT");
+	await frame(() => text().includes("← high →"), "left wraps effort");
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => !text().includes("← high →"), "Ctrl-P moves to Quick");
 	await t.mockInput.typeText("larg");
 	await frame(() => text().includes("Large") && !text().includes("Quick"), "filtered models");
 	t.mockInput.pressEnter();
@@ -510,7 +520,7 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 	await frame(() => chosen.length === 2, "direct pick");
 	await type("/model fake:invalid");
 	await frame(() => text().includes("does not offer"), "unknown model");
-	assert.deepEqual(chosen, ["claude:large", "fake:quick"]);
+	assert.deepEqual(chosen, ["claude:large:high", "fake:quick"]);
 	await type("/model claude --fresh");
 	await frame(() => text().includes("no handoff (--fresh)"), "fresh");
 	t.mockInput.pressEscape();

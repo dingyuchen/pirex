@@ -130,11 +130,27 @@ export function resolveAgentRef(ref: string): string {
 	return formatAgentRef(parsed);
 }
 
-/** The default agent: $PIREX_AGENT, else Codex when its CLI is installed, else Claude. */
-export function defaultAgentRef(): string {
+const preferenceKind = recordKind("model preference", obj({ agent: str(), effort: opt(str()) }));
+const preferenceFile = () => path.join(path.dirname(agentsFile()), "model.json");
+
+export function saveModelPreference(agent: string, effort?: string): void {
+	writeJsonAtomic(preferenceFile(), { agent, effort });
+}
+
+export function defaultModel(): { agent: string; effort?: string | undefined } {
 	const explicit = process.env["PIREX_AGENT"];
-	if (explicit) return resolveAgentRef(explicit);
-	return findExecutable(codexBin()) ? "codex" : "claude";
+	if (explicit) return { agent: resolveAgentRef(explicit) };
+	try {
+		const saved = readRecord(preferenceKind, preferenceFile());
+		if (saved && listAgents().some(a => a.available && a.name === parseAgentRef(saved.agent).name)) return saved;
+	} catch {
+		// A damaged preference should not prevent startup.
+	}
+	return { agent: findExecutable(codexBin()) ? "codex" : "claude" };
+}
+
+export function defaultAgentRef(): string {
+	return defaultModel().agent;
 }
 
 /** Start a session with the agent `ref` refers to. */

@@ -13,7 +13,7 @@ import path from "node:path";
 export type FakePart = { type: string; text?: string; imageUrl?: string };
 
 /** One request the server answered. */
-export type FakeRequest = { url: string; model: unknown; userParts: FakePart[] };
+export type FakeRequest = { url: string; model: unknown; effort: unknown; userParts: FakePart[] };
 
 export type FakeResponsesServer = {
 	port: number;
@@ -108,7 +108,7 @@ export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
 				return;
 			}
 			const body = parseBody(raw);
-			requests.push({ url, model: field(body, "model"), userParts: userParts(body) });
+			requests.push({ url, model: field(body, "model"), effort: field(field(body, "reasoning"), "effort"), userParts: userParts(body) });
 			const last = lastUserText(body);
 			const quoted = last.slice(0, 80);
 			const id = `resp_${requests.length}`;

@@ -188,6 +188,7 @@ export async function runWorker({
 	let session: AgentSession;
 	let resumed = false;
 	const startOptions = {
+		effort: earlier?.effort,
 		cwd: child.workspace,
 		instructions: WORKER_INSTRUCTIONS,
 		mcpServers: [paneMcpServer(runDir, childId)],
@@ -219,6 +220,7 @@ export async function runWorker({
 		agent: agentRef,
 		sessionId: session.sessionId,
 		model: session.model ?? null,
+		...(earlier?.effort ? { effort: earlier.effort } : {}),
 		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
 		updatedAt: now,
 		unused: Boolean(recorded) && !resumed,

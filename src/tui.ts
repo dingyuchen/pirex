@@ -29,6 +29,7 @@ import { errorMessage } from "./fsutil.js";
 import { effectiveProtocol, type ClipboardImage, readClipboardImage, Thumbnails } from "./images.js";
 import { registerResume, type ResumeTarget } from "./resume.js";
 import type { ModelSource } from "./models.js";
+import { shortcut, type Shortcut } from "./tui-keys.js";
 import { ModelPicker } from "./tui-models.js";
 import { findEntries, gitReview } from "./review.js";
 import { homedir } from "node:os";
@@ -228,12 +229,13 @@ export class ChatUI {
 			void this.#submit(value.trim());
 		});
 		this.#renderer.keyInput.on("keypress", (key: KeyEvent) => {
+			const binding = shortcut(key);
 			if (this.#picker?.active) {
 				key.preventDefault();
-				this.#picker.key(key);
-			} else if (this.#selected < 0 && this.#suggestionKey(key)) {
+				this.#picker.key(binding);
+			} else if (this.#selected < 0 && this.#suggestionKey(binding)) {
 				key.preventDefault();
-			} else if (this.#navigation(key)) {
+			} else if (this.#navigation(binding)) {
 				key.preventDefault();
 			} else if (key.ctrl && key.name === "c") {
 				this.#historyIndex = this.#history.length;
@@ -302,7 +304,7 @@ export class ChatUI {
 		}
 	}
 
-	#navigation(key: KeyEvent): boolean {
+	#navigation(key: Shortcut): boolean {
 		const { name } = key;
 		if (this.#selected >= 0 || (key.meta && name === "up" && this.views.length)) {
 			const view = this.views[this.#selected];
@@ -346,11 +348,10 @@ export class ChatUI {
 	}
 
 	/** Keys for the open suggestion list. Returns whether `key` was one. */
-	#suggestionKey(key: KeyEvent): boolean {
+	#suggestionKey(key: Shortcut): boolean {
 		if (!this.#suggestions.open || key.meta || key.shift) return false;
 		const { name } = key;
 		if ((name === "up" || name === "down") && !key.ctrl) this.#suggestions.move(name === "up" ? -1 : 1);
-		else if (key.ctrl && (name === "p" || name === "n")) this.#suggestions.move(name === "p" ? -1 : 1);
 		else if (name === "tab" && !key.ctrl) this.#acceptSuggestion(this.#suggestions.index, "tab");
 		else if ((name === "return" || name === "enter") && !key.ctrl) return this.#acceptSuggestion(this.#suggestions.index, "enter");
 		else if (name === "escape") {

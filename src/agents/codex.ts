@@ -102,6 +102,8 @@ export class CodexSession extends SessionBase {
 	readonly steering = "native" as const;
 	#rpc: JsonRpcProcess;
 	#threadId = "";
+	#effort: string | undefined;
+	#defaultEfforts = new Map<string, string>();
 	#model: string | undefined;
 	#turnId: string | undefined;
 	#starting: Promise<void> | undefined;
@@ -118,6 +120,7 @@ export class CodexSession extends SessionBase {
 		super();
 		this.agent = agent;
 		this.#options = options;
+		this.#effort = options.effort;
 		this.#rpc = new JsonRpcProcess(codexBin(), ["app-server"], {
 			cwd: options.cwd,
 			handlers: {
@@ -168,7 +171,12 @@ export class CodexSession extends SessionBase {
 			for (const row of page["data"].map(obj)) {
 				const id = str(row["model"]) || str(row["id"]);
 				if (!id || row["hidden"] === true) continue;
-				choices.set(id, { id, label: str(row["displayName"]) || id, current: id === this.model });
+				const defaultEffort = str(row["defaultReasoningEffort"]);
+				if (defaultEffort) this.#defaultEfforts.set(id, defaultEffort);
+				const supported = row["supportedReasoningEfforts"];
+				const efforts = Array.isArray(supported) ? supported.flatMap(item => str(obj(item)["reasoningEffort"]) || []) : [];
+				choices.set(id, { id, label: str(row["displayName"]) || id, current: id === this.model,
+					...(defaultEffort ? { defaultEffort } : {}), ...(efforts.length ? { efforts } : {}) });
 			}
 			cursor = str(page["nextCursor"]);
 			if (!cursor || cursors.has(cursor)) break;
@@ -181,9 +189,11 @@ export class CodexSession extends SessionBase {
 		return [...choices.values()];
 	}
 
-	async setModel(id: string): Promise<void> {
+	async setModel(id: string, effort?: string): Promise<void> {
 		if (this.busy || this.closed) throw new Error("Codex is not idle");
 		this.#model = id;
+		// Codex retains the last turn's effort when turn/start omits it, including across model changes.
+		this.#effort = effort ?? this.#defaultEfforts.get(id);
 		this.agent = "codex:" + id;
 	}
 
@@ -236,7 +246,7 @@ export class CodexSession extends SessionBase {
 
 	#startTurn(items: Obj[]): void {
 		this.#starting = this.#rpc
-			.request("turn/start", { threadId: this.#threadId, input: items, model: this.#model })
+			.request("turn/start", { threadId: this.#threadId, input: items, model: this.#model, effort: this.#effort })
 			.then((response) => {
 				const turn = obj(obj(response)["turn"]);
 				this.#turnId = str(turn["id"]) ?? this.#turnId;

@@ -36,7 +36,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { encodePng } from "./png.js";
 
 type McpServer = { name: string; command: string; args: string[]; env: { name: string; value: string }[] };
-type Session = { cwd: string; mcpServers: McpServer[]; cancel?: AbortController; prompts: number; model: string; modelChanged?: boolean };
+type Session = { cwd: string; mcpServers: McpServer[]; cancel?: AbortController; prompts: number; model: string; effort?: string; modelChanged?: boolean };
 const sessions = new Map<string, Session>();
 
 const slug = (text: string): string =>
@@ -55,7 +55,9 @@ const MODELS = process.env["FAKE_ACP_NO_MODELS"] === "1" ? [] : [
 	{ value: "fake-smart", name: "Fake Smart" },
 ];
 const configOptions = (session: Session) =>
-	MODELS.length ? [{ id: "model", name: "Model", category: "model", type: "select" as const, currentValue: session.model, options: MODELS }] : [];
+	MODELS.length ? [{ id: "model", name: "Model", category: "model", type: "select" as const, currentValue: session.model, options: MODELS },
+		...(process.env["FAKE_ACP_EFFORT"] ? [{ id: "thinking", name: "Thinking", category: "thought_level", type: "select" as const,
+			currentValue: session.effort ?? "low", options: ["low", "high"].map(value => ({ value, name: value })) }] : [])] : [];
 const newSession = (cwd: string, mcpServers: unknown): Session => ({ cwd, mcpServers: mcpServers as McpServer[], prompts: 0, model: MODELS[0]?.value ?? "" });
 
 /** A record of one prompt block, without its payload. */
@@ -136,6 +138,10 @@ const app = agent({ name: "fake-acp-agent" })
 	.onRequest(methods.agent.session.setConfigOption, ({ params }) => {
 		const session = sessions.get(params.sessionId);
 		if (!session) throw new Error(`unknown session ${params.sessionId}`);
+		if (params.configId === "thinking") {
+			session.effort = String(params.value);
+			return { configOptions: configOptions(session) };
+		}
 		if (params.configId !== "model" || !MODELS.some((m) => m.value === params.value)) throw new Error(`bad config ${params.configId}=${String(params.value)}`);
 		session.model = String(params.value);
 		session.modelChanged = true;
