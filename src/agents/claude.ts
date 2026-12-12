@@ -23,7 +23,7 @@ import {
 import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
 import { errorMessage } from "../fsutil.js";
-import { oneLine, SessionBase, type StartOptions } from "./types.js";
+import { oneLine, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
 
 /** A user message's content, as the SDK takes it. */
 export type ClaudeContent = SDKUserMessage["message"]["content"];
@@ -120,7 +120,7 @@ const resultText = (content: unknown): string =>
 	typeof content === "string" ? content : blocks(content).map((b) => (typeof b["text"] === "string" ? b["text"] : "")).join("");
 
 export class ClaudeSession extends SessionBase {
-	readonly agent: string;
+	agent: string;
 	readonly steering = "native" as const;
 	readonly sessionId: string;
 	#model: string | undefined;
@@ -167,6 +167,27 @@ export class ClaudeSession extends SessionBase {
 
 	get model(): string | undefined {
 		return this.#model;
+	}
+
+	async listModels(): Promise<ModelChoice[]> {
+		const models = await this.#query.supportedModels();
+		const active = this.agent.split(":").slice(1).join(":") || this.model || "default";
+		const exact = models.some(m => m.value === active);
+		const choices = models.map(m => ({
+			id: m.value,
+			label: m.displayName,
+			...(m.resolvedModel ? { resolved: m.resolvedModel } : {}),
+			current: exact ? m.value === active : m.value !== "default" && m.resolvedModel === active,
+		}));
+		if (!choices.some(m => m.current)) choices.unshift({ id: active, label: active, current: true });
+		return choices;
+	}
+
+	async setModel(id: string): Promise<void> {
+		if (this.busy || this.closed) throw new Error("Claude Code is not idle");
+		await this.#query.setModel(id === "default" ? undefined : id);
+		this.#model = id;
+		this.agent = id === "default" ? "claude" : "claude:" + id;
 	}
 
 	static start(agent: string, options: StartOptions): Promise<ClaudeSession> {

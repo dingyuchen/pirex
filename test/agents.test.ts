@@ -150,12 +150,15 @@ test("Codex app-server (the installed CLI, offline upstream): turns, and reopeni
 		try {
 			assert.ok(threadId);
 			assert.equal(session.model, upstream.model);
+			assert.ok((await session.listModels()).length);
+			await session.setModel("pirex-second-model");
 			const { idle } = collect(session);
 			const done = idle();
 			session.send("Say hello from the app-server test");
 			const outcome = await done;
 			assert.equal(outcome.status, "completed", outcome.error);
 			assert.match(outcome.text, /handled: Say hello from the app-server test/);
+			assert.equal(upstream.requests.at(-1)?.model, "pirex-second-model");
 		} finally {
 			await session.close();
 		}
@@ -369,6 +372,12 @@ test("Claude wire (the installed Claude Code, offline upstream): image and docum
 		const sentImages = upstream.requests.flatMap((request) => lastUserBlocks(request.body)).filter((block) => JSON.stringify(block).includes(second.toString("base64")));
 		assert.equal(sentImages.length >= 1, true, "the steered image went upstream");
 
+		const choices = await session.listModels();
+		const sonnet = choices.find(m => m.id === "sonnet");
+		assert.ok(sonnet);
+		await session.setModel(sonnet.id);
+		assert.equal(session.agent, "claude:sonnet");
+
 		// Claude reads an image with its Read tool: the tool result's image comes back as media of that tool call.
 		const picture = path.join(cwd, "diagram.png");
 		fs.writeFileSync(picture, encodePng(12, 6, () => [255, 128, 0, 255]));
@@ -376,6 +385,7 @@ test("Claude wire (the installed Claude Code, offline upstream): image and docum
 		session.send(`[read-image ${picture}]`);
 		outcome = await done;
 		assert.equal(outcome.status, "completed", outcome.error);
+		assert.match(JSON.stringify(upstream.requests.at(-1)?.body), /"model":"claude-sonnet/);
 		const tool = events.find((event) => event.type === "tool" && event.name === "Read");
 		const media = events.find((event) => event.type === "media");
 		assert.ok(tool && tool.type === "tool");

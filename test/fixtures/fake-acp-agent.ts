@@ -15,6 +15,8 @@
 //     MIME type, byte count, SHA-256, URI), and an answer to a prompt with attachments ends `[got: image/png, ...]`.
 //     The parent forwards every attached file (`file://` URIs) with each `delegate` call.
 //   - `[reply-image]` in a task: the tool call's content and the answer each include a picture (an image block).
+//   - Models: sessions offer a `model` config option with `fake-fast` (current at start) and `fake-smart`, set with
+//     `session/set_config_option`; answers end ` [model: ID]` once a model was changed. FAKE_ACP_NO_MODELS=1 offers none.
 // Sessions can be loaded (any ID): the agent keeps no history of its own.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -27,7 +29,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { encodePng } from "./png.js";
 
 type McpServer = { name: string; command: string; args: string[]; env: { name: string; value: string }[] };
-type Session = { cwd: string; mcpServers: McpServer[]; cancel?: AbortController; prompts: number };
+type Session = { cwd: string; mcpServers: McpServer[]; cancel?: AbortController; prompts: number; model: string; modelChanged?: boolean };
 const sessions = new Map<string, Session>();
 
 const slug = (text: string): string =>
@@ -41,6 +43,13 @@ const slug = (text: string): string =>
 const stripInstructions = (text: string): string => text.replace(/<instructions>[\s\S]*?<\/instructions>\s*/g, "").trim();
 
 const plain = process.env["FAKE_ACP_PLAIN"] === "1";
+const MODELS = process.env["FAKE_ACP_NO_MODELS"] === "1" ? [] : [
+	{ value: "fake-fast", name: "Fake Fast" },
+	{ value: "fake-smart", name: "Fake Smart" },
+];
+const configOptions = (session: Session) =>
+	MODELS.length ? [{ id: "model", name: "Model", category: "model", type: "select" as const, currentValue: session.model, options: MODELS }] : [];
+const newSession = (cwd: string, mcpServers: unknown): Session => ({ cwd, mcpServers: mcpServers as McpServer[], prompts: 0, model: MODELS[0]?.value ?? "" });
 
 /** A record of one prompt block, without its payload. */
 type BlockRecord = { type: string; mimeType?: string; bytes?: number; sha256?: string; uri?: string; name?: string; text?: string };
@@ -111,11 +120,22 @@ const app = agent({ name: "fake-acp-agent" })
 	}))
 	.onRequest(methods.agent.session.new, ({ params }) => {
 		const sessionId = randomUUID();
-		sessions.set(sessionId, { cwd: params.cwd, mcpServers: params.mcpServers as McpServer[], prompts: 0 });
-		return { sessionId };
+		const session = newSession(params.cwd, params.mcpServers);
+		sessions.set(sessionId, session);
+		return { sessionId, configOptions: configOptions(session) };
 	})
 	.onRequest(methods.agent.session.load, ({ params }) => {
-		sessions.set(params.sessionId, { cwd: params.cwd, mcpServers: params.mcpServers as McpServer[], prompts: 0 });
+		const session = newSession(params.cwd, params.mcpServers);
+		sessions.set(params.sessionId, session);
+		return { configOptions: configOptions(session) };
+	})
+	.onRequest(methods.agent.session.setConfigOption, ({ params }) => {
+		const session = sessions.get(params.sessionId);
+		if (!session) throw new Error(`unknown session ${params.sessionId}`);
+		if (params.configId !== "model" || !MODELS.some((m) => m.value === params.value)) throw new Error(`bad config ${params.configId}=${String(params.value)}`);
+		session.model = String(params.value);
+		session.modelChanged = true;
+		return { configOptions: configOptions(session) };
 	})
 	.onNotification(methods.agent.session.cancel, ({ params }) => {
 		sessions.get(params.sessionId)?.cancel?.abort();
@@ -129,7 +149,9 @@ const app = agent({ name: "fake-acp-agent" })
 		fs.mkdirSync(path.join(session.cwd, "pirex-fixture"), { recursive: true });
 		fs.appendFileSync(path.join(session.cwd, "pirex-fixture", "prompts.jsonl"), `${JSON.stringify({ sessionId: params.sessionId, blocks: records })}\n`);
 		const extras = records.filter((record) => record.type !== "text");
-		const got = extras.length ? ` [got: ${extras.map((record) => `${record.type}${record.mimeType ? ` ${record.mimeType}` : ""}`).join(", ")}]` : "";
+		const got =
+			(extras.length ? ` [got: ${extras.map((record) => `${record.type}${record.mimeType ? ` ${record.mimeType}` : ""}`).join(", ")}]` : "") +
+			(session.modelChanged ? ` [model: ${session.model}]` : "");
 		const say = (message: string) =>
 			client.notify(methods.client.session.update, {
 				sessionId: params.sessionId,

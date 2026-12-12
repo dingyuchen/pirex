@@ -105,7 +105,7 @@ export function listAgents(): AgentInfo[] {
 	const list: AgentInfo[] = [
 		{ name: "codex", kind: "codex app-server", command: `${codexBin()} app-server`, available: Boolean(findExecutable(codexBin())) },
 		// Without a `claude` on PATH the SDK runs the Claude Code it bundles, which still needs a login.
-		{ name: "claude", kind: "Claude Agent SDK", command: claude ?? "(bundled Claude Code)", available: true },
+		{ name: "claude", kind: "Claude Agent SDK", command: claude ?? "(bundled Claude Code)", available: !claude || Boolean(findExecutable(claude)) },
 	];
 	for (const [name, command] of registeredAgents()) {
 		list.push({ name, kind: "ACP", command: [command.command, ...command.args].join(" "), available: Boolean(findExecutable(command.command)) });

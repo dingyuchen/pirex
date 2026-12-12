@@ -9,7 +9,7 @@ import { accountLimits } from "./limits.js";
 import { decodeBase64, inlineText, textWithNotes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
 import { JsonRpcProcess } from "./jsonrpc.js";
-import { type McpServerSpec, oneLine, SessionBase, type StartOptions } from "./types.js";
+import { type McpServerSpec, oneLine, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
 
 const CLIENT = { name: "pirex", title: "Pirex", version: "0.2.0" };
 
@@ -85,7 +85,7 @@ function itemResult(item: Obj): { ok: boolean; detail?: string | undefined } {
 }
 
 export class CodexSession extends SessionBase {
-	readonly agent: string;
+	agent: string;
 	readonly steering = "native" as const;
 	#rpc: JsonRpcProcess;
 	#threadId = "";
@@ -130,13 +130,47 @@ export class CodexSession extends SessionBase {
 
 	static async start(agent: string, options: StartOptions): Promise<CodexSession> {
 		const session = new CodexSession(agent, options);
+		const abort = () => { void session.close(); };
+		options.signal?.addEventListener("abort", abort, { once: true });
 		try {
+			options.signal?.throwIfAborted();
 			await session.#init();
 		} catch (error) {
 			await session.close();
 			throw error;
+		} finally {
+			options.signal?.removeEventListener("abort", abort);
 		}
 		return session;
+	}
+
+	async listModels(): Promise<ModelChoice[]> {
+		const choices = new Map<string, ModelChoice>();
+		const cursors = new Set<string>();
+		let cursor: string | undefined;
+		do {
+			const page = obj(await this.#rpc.request("model/list", { cursor, includeHidden: false }));
+			if (!Array.isArray(page["data"])) throw new Error("Invalid Codex model list");
+			for (const row of page["data"].map(obj)) {
+				const id = str(row["model"]) || str(row["id"]);
+				if (!id || row["hidden"] === true) continue;
+				choices.set(id, { id, label: str(row["displayName"]) || id, current: id === this.model });
+			}
+			cursor = str(page["nextCursor"]);
+			if (!cursor || cursors.has(cursor)) break;
+			cursors.add(cursor);
+		} while (true);
+		// A custom configured model can be usable even when absent from the public catalog.
+		if (this.model && !choices.has(this.model)) {
+			choices.set(this.model, { id: this.model, label: this.model, current: true });
+		}
+		return [...choices.values()];
+	}
+
+	async setModel(id: string): Promise<void> {
+		if (this.busy || this.closed) throw new Error("Codex is not idle");
+		this.#model = id;
+		this.agent = "codex:" + id;
 	}
 
 	async #init(): Promise<void> {
@@ -188,7 +222,7 @@ export class CodexSession extends SessionBase {
 
 	#startTurn(items: Obj[]): void {
 		this.#starting = this.#rpc
-			.request("turn/start", { threadId: this.#threadId, input: items })
+			.request("turn/start", { threadId: this.#threadId, input: items, model: this.#model })
 			.then((response) => {
 				const turn = obj(obj(response)["turn"]);
 				this.#turnId = str(turn["id"]) ?? this.#turnId;

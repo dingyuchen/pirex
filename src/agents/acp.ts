@@ -14,7 +14,7 @@ import type { ContentBlock } from "@agentclientprotocol/sdk";
 import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
 import { JsonRpcProcess } from "./jsonrpc.js";
-import { oneLine, SessionBase, type StartOptions } from "./types.js";
+import { type ModelChoice, oneLine, SessionBase, type StartOptions } from "./types.js";
 
 /** What an ACP agent said it accepts in prompts, beyond text and resource links. */
 export type AcpPromptCapabilities = { readonly image: boolean; readonly embeddedContext: boolean };
@@ -85,12 +85,41 @@ function imageBytes(value: unknown): Buffer | null | undefined {
 	return undefined;
 }
 
+/**
+ * The models an ACP session offers: a `select` config option of category `model` (its ID is `configId`), else the
+ * older unstable `models` state, else none.
+ */
+export function acpModelCatalog(response: unknown): { configId?: string; models: ModelChoice[]; current?: string } {
+	const r = obj(response);
+	const option = (Array.isArray(r["configOptions"]) ? r["configOptions"] : []).map(obj).find((o) => o["category"] === "model" && o["type"] === "select");
+	if (option) {
+		const current = str(option["currentValue"]);
+		const flat = (Array.isArray(option["options"]) ? option["options"] : []).map(obj).flatMap((o) => (Array.isArray(o["options"]) ? o["options"].map(obj) : [o]));
+		const models = flat.flatMap((o) => {
+			const id = str(o["value"]);
+			return id ? [{ id, label: str(o["name"]) ?? id, ...(id === current ? { current: true } : {}) }] : [];
+		});
+		const configId = str(option["id"]);
+		return { ...(configId ? { configId } : {}), models, ...(current ? { current } : {}) };
+	}
+	const legacy = obj(r["models"]);
+	const current = str(legacy["currentModelId"]);
+	const models = (Array.isArray(legacy["availableModels"]) ? legacy["availableModels"] : []).map(obj).flatMap((m) => {
+		const id = str(m["modelId"]);
+		return id ? [{ id, label: str(m["name"]) ?? id, ...(id === current ? { current: true } : {}) }] : [];
+	});
+	return { models, ...(current ? { current } : {}) };
+}
+
 export class AcpSession extends SessionBase {
-	readonly agent: string;
+	/** The agent ref; becomes `provider:model` after `setModel`. */
+	agent: string;
 	readonly steering = "queued" as const;
 	#rpc: JsonRpcProcess;
 	#sessionId = "";
 	#model: string | undefined;
+	/** The model catalog from the last session response or config update. */
+	#catalog: ReturnType<typeof acpModelCatalog> = { models: [] };
 	#options: StartOptions;
 	/** Prompts waiting to be sent, as blocks. */
 	#queue: ContentBlock[][] = [];
@@ -138,11 +167,16 @@ export class AcpSession extends SessionBase {
 
 	static async start(agent: string, command: AcpCommand, options: StartOptions): Promise<AcpSession> {
 		const session = new AcpSession(agent, command, options);
+		const abort = () => { void session.close(); };
+		options.signal?.addEventListener("abort", abort, { once: true });
 		try {
+			options.signal?.throwIfAborted();
 			await session.#init();
 		} catch (error) {
 			await session.close();
 			throw error;
+		} finally {
+			options.signal?.removeEventListener("abort", abort);
 		}
 		return session;
 	}
@@ -184,12 +218,40 @@ export class AcpSession extends SessionBase {
 			this.#sessionId = str(response["sessionId"]) ?? "";
 		}
 		if (!this.#sessionId) throw new Error(`${this.agent} returned no session ID`);
-		this.#model = str(obj(response["models"])["currentModelId"]);
-		if (o.model && o.model !== this.#model) {
-			// Model selection is an unstable part of ACP; agents that lack it refuse the request.
-			await this.#rpc.request("session/set_model", { sessionId: this.#sessionId, modelId: o.model });
-			this.#model = o.model;
+		this.#setCatalog(response);
+		if (o.model && o.model !== this.#model) await this.#selectModel(o.model);
+	}
+
+	#setCatalog(response: unknown): void {
+		this.#catalog = acpModelCatalog(response);
+		if (this.#catalog.current) this.#model = this.#catalog.current;
+	}
+
+	async #selectModel(id: string): Promise<void> {
+		const { configId } = this.#catalog;
+		if (configId) {
+			const response = await this.#rpc.request("session/set_config_option", { sessionId: this.#sessionId, configId, value: id });
+			if (Array.isArray(obj(response)["configOptions"])) this.#setCatalog(response);
+		} else {
+			// The older, unstable model selection; agents that lack it refuse the request.
+			await this.#rpc.request("session/set_model", { sessionId: this.#sessionId, modelId: id });
 		}
+		this.#model = id;
+	}
+
+	/** The models this agent offers (empty when it publishes no catalog), marking the current one. */
+	async listModels(): Promise<ModelChoice[]> {
+		return this.#catalog.models.map(({ id, label }) => (id === this.#model ? { id, label, current: true } : { id, label }));
+	}
+
+	/** Switch the session to model `id`; refused while the agent works. On success the agent ref becomes `provider:id`. */
+	async setModel(id: string): Promise<void> {
+		if (this.closed) throw new Error(`the ${this.agent} session is closed`);
+		if (this.busy || this.#prompting) throw new Error(`${this.agent} is working; change the model when it is idle`);
+		const { models } = this.#catalog;
+		if (models.length && !models.some((m) => m.id === id)) throw new Error(`${this.agent} has no model "${id}" (known: ${models.map((m) => m.id).join(", ")})`);
+		await this.#selectModel(id);
+		this.agent = `${this.agent.split(":")[0]}:${id}`;
 	}
 
 	/** What this agent accepts in prompts (from `initialize`). */
@@ -277,6 +339,9 @@ export class AcpSession extends SessionBase {
 			}
 			case "tool_call_update":
 				this.#toolProgress(str(update["toolCallId"]) ?? "", update);
+				break;
+			case "config_option_update":
+				this.#setCatalog(update);
 				break;
 			case "plan": {
 				const entries = Array.isArray(update["entries"]) ? update["entries"] : [];

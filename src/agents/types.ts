@@ -68,9 +68,14 @@ export type AgentEvent =
 
 export type AgentListener = (event: AgentEvent) => void;
 
+/** One model offered by the running harness. Some harnesses offer aliases for a resolved model ID. */
+export type ModelChoice = { id: string; label: string; current?: boolean; resolved?: string };
+
 /** One live conversation with an agent. */
 export interface AgentSession {
 	readonly limits?: readonly Limit[];
+	listModels?(): Promise<ModelChoice[]>;
+	setModel?(id: string): Promise<void>;
 	/** The agent reference as Pirex writes it (`codex`, `claude:claude-opus-5-5`, `gemini`, ...). */
 	readonly agent: string;
 	/** The runtime's own ID for this conversation: what `resume` needs to reopen it. */
@@ -94,6 +99,8 @@ export interface AgentSession {
 
 /** What every runtime is started with. */
 export type StartOptions = {
+	/** Cancels startup while browsing another provider. */
+	readonly signal?: AbortSignal;
 	readonly cwd: string;
 	readonly model?: string | undefined;
 	/** Extra instructions for this agent's role (Pirex's parent or worker instructions). */
