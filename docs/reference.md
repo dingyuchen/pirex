@@ -304,6 +304,7 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
 
 ## Testing
 
+- `test/tui-commands.test.ts` checks the slash-command table behind `/help`, the parser and the suggestions, the fuzzy scorer's ranking, and argument and path completion.
 - `test/tui-layout.test.ts` checks speaker selection, child delivery parsing, palette choices and signed OSC 7577 commands.
 - `test/review.test.ts` checks staged and unstaged changes in a temporary Git repository and local transcript search.
 - `test/limits.test.ts` checks the account windows reported by Claude and Codex.
@@ -313,7 +314,7 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
   - Claude: the installed Claude Code, through the Agent SDK, against a local stand-in for the Messages API (`test/fixtures/fake-messages-server.ts`), with a throwaway `CLAUDE_CONFIG_DIR` and a dummy key. On the wire: the image and document blocks Claude Code sent upstream, and an image sent with a mid-turn steer. It also checks that the Read tool's image comes back as that tool's media.
   - Claude, live: with `PIREX_LIVE=1`, your Claude Code login, covering a turn with a steer sent mid-turn.
 - `test/attachments.test.ts` covers the boundaries: type sniffing, header sizes, the stored copies, size limits, non-regular files, unsafe names, and pasted paths.
-- `test/tui.test.ts` runs the interface in OpenTUI's headless renderer and checks pictures cell by cell: half-block glyphs, their truecolor, and aspect-correct sizes. It covers composer chips and their removal, Ctrl-V and pasted paths, pictures in the transcript (sent, from the agent, from a tool), reopening, and resizing.
+- `test/tui.test.ts` runs the interface in OpenTUI's headless renderer and checks pictures cell by cell: half-block glyphs, their truecolor, and aspect-correct sizes. It covers slash-command suggestions (ranking, highlights, keyboard navigation, Tab and Enter, Esc, and leaving history recall, the model picker and approvals alone), composer chips and their removal, Ctrl-V and pasted paths, pictures in the transcript (sent, from the agent, from a tool), reopening, and resizing.
 - `test/cli.test.ts` covers the entry point: large output reaching a slow reader whole, and the `agents` and `list` commands. `doctor` runs against stand-in `rex`, `codex` and `claude` scripts: everything in place (with the fake ACP agent), a missing `rex`, an unreachable Rex server, ACP agents that exit, hang or are missing, and sign-in failures that fail only for the default agent.
 - `test/doctor.test.ts` checks version parsing, tested ranges and the text report.
 - `test/prune.test.ts` covers run-state hygiene. `prune` deletes old finished runs. It keeps recent, unfinished and cut-off runs, and runs whose parent or worker lock another process holds. `--dry-run` changes nothing. The test also covers the command line, the `info/exclude` entry (added exactly once, in subdirectories, custom state dirs and linked worktrees, skipped when already ignored or outside the repository) and log rotation.

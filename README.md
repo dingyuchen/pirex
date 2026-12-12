@@ -94,6 +94,7 @@ The header shows child progress and the percentage used in each account window w
 
 | In any pane | What you get |
 | --- | --- |
+| `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-P / Ctrl-N move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, `/model` providers, attachment numbers and `/attach` file paths |
 | `/model` | Browse available providers and their models |
 | `/tools` | Toggle all details. Use `/tools collapse` for summaries, `/tools list` for individual calls or `/tools expand` for full details |
 | `/changes` | Current Git branch, changed paths and untracked files |
@@ -104,7 +105,7 @@ The header shows child progress and the percentage used in each account window w
 | `/status` | Run, workspace, session and child details, with children started and working against the run’s limits |
 | `/cancel` | Interrupt work in this pane |
 | Ctrl-C | Clear the input |
-| `/exit` or Ctrl-D on empty input | Leave the conversation. Finish or cancel a pending delegated task first |
+| `/exit` (or `/quit`), or Ctrl-D on empty input | Leave the conversation. Finish or cancel a pending delegated task first |
 | `/help` | See the commands and shortcuts |
 
 Git review and search run locally. Their output stays out of the model conversation.

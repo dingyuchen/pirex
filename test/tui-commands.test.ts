@@ -1,0 +1,122 @@
+// The composer's command table, fuzzy scorer and suggestions, without a renderer.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { COMMANDS, complete, findCommand, fuzzyMatch, helpLines, lastWord, quotePath, rank, suggest, usage } from "../src/tui-commands.js";
+
+const names = (query: string): string[] => rank(query, COMMANDS, c => c.name).map(({ item }) => item.name);
+
+test("the scorer matches subsequences and prefers prefixes, word starts and contiguous runs", () => {
+	assert.equal(fuzzyMatch("chg", "changes")?.positions.join(), "0,1,4");
+	assert.equal(fuzzyMatch("xyz", "changes"), undefined);
+	assert.equal(fuzzyMatch("changesx", "changes"), undefined, "longer than the target");
+	assert.deepEqual(fuzzyMatch("", "anything"), { score: 0, positions: [] });
+	assert.equal(fuzzyMatch("CH", "changes")?.positions.join(), "0,1", "case-insensitive");
+	const score = (q: string, t: string) => fuzzyMatch(q, t)?.score ?? -Infinity;
+	assert.ok(score("fo", "fold") > score("fo", "unfold"), "prefix beats a later run");
+	assert.ok(score("ds", "diff-staged") > score("ds", "doodads"), "word start beats a mid-word letter");
+	assert.ok(score("ab", "abxx") > score("ab", "axbx"), "contiguous beats gapped");
+	assert.ok(score("ab", "ab") > score("ab", "abc"), "exact beats a longer target");
+	assert.ok(score("ab", "abc") > score("ab", "abcdef"), "shorter wins ties");
+	assert.ok(score("fb", "foo_bar") > score("fb", "fooxbar"), "underscore starts a word");
+	assert.ok(score("fb", "fooBar") > score("fb", "foobar"), "camel case starts a word");
+	assert.equal(fuzzyMatch("ab", "xa_ab")?.positions.join(), "3,4", "the best alignment, not the first");
+});
+
+test("commands rank by fuzzy match: /chg → /changes, /uf → /unfold", () => {
+	assert.equal(names("chg")[0], "changes");
+	assert.equal(names("uf")[0], "unfold");
+	assert.deepEqual(names("fo"), ["fold", "unfold"]);
+	assert.equal(names("f")[0], "fold", "prefix matches first, in table order");
+	assert.deepEqual(names("f").slice(0, 2).sort(), ["find", "fold"]);
+	assert.deepEqual(names("d").slice(0, 2), ["diff", "detach"], "the shorter of two prefixes first");
+	assert.equal(names("di")[0], "diff");
+	assert.equal(names("exit")[0], "exit");
+	assert.equal(names("").length, COMMANDS.length, "an empty query offers everything, in table order");
+	assert.equal(names("")[0], "model");
+	assert.deepEqual(names("zzz"), []);
+});
+
+test("one table drives help, usage and lookup", () => {
+	const help = helpLines();
+	for (const command of COMMANDS) assert.ok(help.some(line => line.startsWith("/" + command.name)), command.name);
+	assert.ok(help.some(line => line.includes("/diff [--staged]") && line.includes("staged edits")));
+	assert.ok(help.some(line => line.startsWith("↑↓")));
+	assert.ok(help.some(line => line.includes("/quit")), "aliases are listed");
+	assert.equal(findCommand("quit")?.name, "exit");
+	assert.equal(findCommand("nope"), undefined);
+	assert.equal(usage("tools"), "usage: /tools [list|expand|collapse]");
+	assert.equal(usage("find"), "usage: /find TEXT");
+	assert.equal(usage("status"), "usage: /status");
+});
+
+test("arguments complete from fixed words, providers, attachment numbers and paths", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-commands-"));
+	try {
+		fs.writeFileSync(path.join(dir, "shot.png"), "");
+		fs.writeFileSync(path.join(dir, "notes.md"), "");
+		fs.writeFileSync(path.join(dir, ".hidden"), "");
+		fs.mkdirSync(path.join(dir, "design drafts"));
+		fs.writeFileSync(path.join(dir, "design drafts", "v1.png"), "");
+		const sources = {
+			cwd: dir,
+			providers: () => [{ id: "codex", label: "Codex", current: true }, { id: "claude", label: "Claude Code" }],
+			transcript: () => [{ number: 1, name: "shot.png" }, { number: 2, name: "notes.md" }],
+			tray: () => [{ number: 3, name: "a.png" }],
+		};
+		const labels = (line: string) => suggest(line, sources)?.items.map(i => i.label);
+
+		assert.deepEqual(labels("/tools "), ["collapse", "list", "expand"]);
+		assert.deepEqual(labels("/tools ex"), ["expand"]);
+		assert.equal(labels("/tools list "), undefined, "one argument only");
+		assert.deepEqual(labels("/fold "), ["all", "1", "2"]);
+		assert.deepEqual(labels("/diff --"), ["--staged"]);
+		assert.deepEqual(labels("/detach "), ["all", "1", "#3"]);
+		assert.deepEqual(labels("/model cl"), ["claude"], "providers come from the source, no harness started");
+		assert.equal(suggest("/model ", sources)?.items[0]?.description, "Codex (current)");
+		assert.equal(labels("/find foo"), undefined, "free text has no suggestions");
+		assert.equal(labels("/nope x"), undefined);
+		assert.equal(labels("hello /tools"), undefined, "only at the start of the composer");
+		assert.deepEqual(labels("/changes"), ["/changes"]);
+
+		assert.deepEqual(labels("/attach "), ["design drafts/", "notes.md", "shot.png"], "hidden files stay hidden");
+		assert.equal(labels("/attach .")?.[0], ".hidden", "a leading dot shows hidden files");
+		assert.deepEqual(labels("/attach sh"), ["shot.png"]);
+		assert.deepEqual(labels("/attach shot.png no"), ["notes.md"], "several paths");
+		assert.deepEqual(labels("/attach #"), ["#1", "#2"], "transcript numbers");
+		assert.deepEqual(labels('/attach "design drafts/'), ["v1.png"], "inside an open quote");
+		assert.deepEqual(labels("/attach missing/"), undefined);
+
+		const line = "/attach de";
+		const found = suggest(line, sources)!;
+		const dirItem = found.items[0]!;
+		assert.equal(dirItem.partial, true);
+		const next = complete(line, found, dirItem);
+		assert.equal(next, '/attach "design drafts/', "a directory keeps its quote open to continue");
+		const inner = suggest(next, sources)!;
+		assert.equal(complete(next, inner, inner.items[0]!), '/attach "design drafts/v1.png" ');
+
+		const cmd = suggest("/chg", sources)!;
+		assert.equal(cmd.kind, "command");
+		assert.equal(cmd.items[0]?.label, "/changes");
+		assert.deepEqual(cmd.items[0]?.positions, [1, 2, 5], "positions in the label, after the slash");
+		assert.equal(complete("/chg", cmd, cmd.items[0]!), "/changes", "no space when it takes no arguments");
+		const tools = suggest("/to", sources)!;
+		assert.equal(complete("/to", tools, tools.items[0]!), "/tools ");
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("the last word and path quoting follow the /attach parser", () => {
+	assert.deepEqual(lastWord(" a b"), { start: 3, raw: "b", word: "b", before: 1 });
+	assert.deepEqual(lastWord(" a "), { start: 3, raw: "", word: "", before: 1 });
+	assert.deepEqual(lastWord(' "a b'), { start: 1, raw: '"a b', word: "a b", before: 0 });
+	assert.deepEqual(lastWord(" a\\ b"), { start: 1, raw: "a\\ b", word: "a b", before: 0 });
+	assert.equal(quotePath("plain.png"), "plain.png");
+	assert.equal(quotePath("a b.png"), '"a b.png"');
+	assert.equal(quotePath("a b/", true), '"a b/');
+	assert.equal(quotePath('say "hi".png'), 'say\\ \\"hi\\".png');
+});
