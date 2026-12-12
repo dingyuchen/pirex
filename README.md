@@ -84,12 +84,19 @@ Type **`/model`** in any pane. Choose Codex, Claude Code or a registered ACP pro
 New runs remember the last model and effort you selected in a parent pane. `--agent` and `PIREX_AGENT` take precedence.
 
 ```text
-Model · claude  2/4  type to filter
-  ✓ Default (recommended)  claude-opus-5-5
-›   Opus 5.5               claude-opus-5-5
-    Sonnet 5.5             claude-sonnet-5-5
-    Haiku 5.5              claude-haiku-5-5
-↑↓ move · Enter select · Tab back · Esc close
+Switch Model · claude  2/4
+  Search: ▏
+          ────────────────────
+  Default (recommended)    (current)
+> Opus 5.5
+  Sonnet 5.5
+  Haiku 5.5
+
+  Effort  ◀     ●───────────●──────────●──────────○    ▶
+             default      low      medium      high
+             Balance speed and reasoning depth
+
+Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  tab Back  esc Close
 ```
 
 Use `/model codex` to go straight to a provider or `/model claude:opus` to pick a specific model. The selection persists when you reopen the pane. Models from the same provider share a session.

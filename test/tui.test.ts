@@ -478,6 +478,26 @@ test("scrollback remains accessible without a scrollbar", async () => {
 	await frame(() => text().includes("row 29"), "page down");
 });
 
+test("the effort track scrolls with the selected level in a narrow pane", async () => {
+	const models: ModelSource = {
+		providers: () => [{ id: "fake", label: "Fake" }],
+		open: async provider => ({
+			provider, context: "active", handoff: undefined,
+			models: [{ id: "smart", label: "Smart", current: true, efforts: ["minimal", "low", "medium", "high", "xhigh", "max"] }],
+			select: async () => "applied",
+		}),
+	};
+	const { t, frame, type, text } = await open(fs.mkdtempSync(path.join(tmp, "effort-")), { models, width: 42 });
+	await type("/model fake");
+	await frame(() => /default +minimal/.test(text()) && !text().includes("xhigh"), "first stops visible");
+	t.mockInput.pressKey("ARROW_LEFT");
+	await frame(() => /high +xhigh +max/.test(text()) && !text().includes("minimal"), "last stops visible");
+	assert.match(text(), /Extended reasoning/);
+	t.mockInput.pressKey("f", { ctrl: true });
+	await frame(() => /default +minimal/.test(text()), "Ctrl-F wraps to the first stop");
+	t.mockInput.pressEscape();
+});
+
 test("model picker filters providers and models, cancels, handles direct picks, --fresh, and opens during busy turns", async () => {
 	const chosen: string[] = [];
 	const opened: { provider: string; fresh: boolean }[] = [];
@@ -499,13 +519,13 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 	await frame(() => text().includes("Model · claude"), "model list");
 	assert.match(text(), /New session · the conversation is handed off/);
 	t.mockInput.pressKey("n", { ctrl: true });
-	await frame(() => /Effort +← default →/.test(text()), "Ctrl-N shows effort below a long model label");
+	await frame(() => /Effort +◀ +●─+○─+○ +▶/.test(text()) && /default +low +high/.test(text()), "Ctrl-N shows effort below a long model label");
 	t.mockInput.pressKey("ARROW_RIGHT");
-	await frame(() => text().includes("← low →"), "right changes effort");
+	await frame(() => /●─+●─+○/.test(text()), "right changes effort");
 	t.mockInput.pressKey("b", { ctrl: true });
-	await frame(() => text().includes("← default →"), "Ctrl-B resets effort");
+	await frame(() => /●─+○─+○/.test(text()), "Ctrl-B resets effort");
 	t.mockInput.pressKey("ARROW_LEFT");
-	await frame(() => text().includes("← high →"), "left wraps effort");
+	await frame(() => /●─+●─+●/.test(text()), "left wraps effort");
 	t.mockInput.pressKey("p", { ctrl: true });
 	await frame(() => /Effort +Unavailable/.test(text()), "Ctrl-P moves to Quick");
 	await t.mockInput.typeText("larg");
@@ -680,7 +700,7 @@ test("slash suggestions leave the model picker and approvals alone", async () =>
 	t.mockInput.pressEnter();
 	await frame(() => /Provider .*1\/2/.test(text()) && !open_(), "Enter runs /model; the picker replaces the list");
 	t.mockInput.pressKey("ARROW_DOWN");
-	await frame(() => /› +Claude Code/.test(text()), "↓ moves in the picker");
+	await frame(() => /> +Claude Code/.test(text()), "↓ moves in the picker");
 	t.mockInput.pressEscape();
 	await frame(() => !text().includes("Provider"), "picker closed");
 

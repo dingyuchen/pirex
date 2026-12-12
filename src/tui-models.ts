@@ -1,10 +1,70 @@
 import { BoxRenderable, type RenderContext, TextRenderable } from "@opentui/core";
+import stringWidth from "string-width";
 import type { Shortcut } from "./tui-keys.js";
 import type { ModelChoice } from "./agents/types.js";
 import { displaySafe } from "./attachments.js";
 import { errorMessage } from "./fsutil.js";
 import type { Catalog, ModelSource } from "./models.js";
 import { COLORS, span, styled, type Span } from "./tui-style.js";
+
+function effortLevels(row: ModelChoice): readonly (string | undefined)[] {
+	const levels = row.efforts ?? [];
+	return row.explicitEffort ? levels : [undefined, ...levels];
+}
+
+function effortHint(row: ModelChoice, level: string | undefined): string {
+	switch (level) {
+		case undefined: return row.defaultEffort ? `Model default (${displaySafe(row.defaultEffort)})` : "Use the model’s default effort";
+		case "none": return "No extra reasoning";
+		case "minimal": return "Quick responses for simple requests";
+		case "low": return "Light reasoning for straightforward tasks";
+		case "medium": return "Balance speed and reasoning depth";
+		case "high": return "Deeper reasoning for complex tasks";
+		case "xhigh": return "Extra reasoning for difficult problems";
+		case "max": return "Extended reasoning for demanding tasks";
+		case "ultra": return "More time for complex reasoning";
+		default: return displaySafe(level);
+	}
+}
+
+/** Center each stop over its label, tightening the spacing before falling back to one value. */
+function effortBar(row: ModelChoice, value: string | undefined, width: number): Span[][] {
+	const levels = effortLevels(row);
+	const index = levels.indexOf(value);
+	const labels = levels.map(level => displaySafe(level ?? "default"));
+	const sizes = labels.map(label => stringWidth(label));
+	const available = width - 16;
+	let first = 0;
+	let last = levels.length - 1;
+	let total = sizes.reduce((a, b) => a + b, 0);
+	// Keep the active stop in view even for long provider-specific lists.
+	while (first < last && total + (last - first) * 2 > available) {
+		total -= index - first > last - index ? sizes[first++]! : sizes[last--]!;
+	}
+	const gap = Math.min(6, Math.floor((available - total) / Math.max(1, last - first)));
+	const header = [span("  Effort  "), span("◀  ", "blue")];
+	const end = span("  ▶", "blue");
+	if (gap < 1 || index < 0 || (first === last && levels.length > 1)) {
+		return [[span("Effort "), span("◀ ", "blue"), span(displaySafe(value ?? "default"), "red", { bold: true }), span(" ▶", "blue")]];
+	}
+	const track = [...header];
+	const names = [span(" ".repeat(13))];
+	let tail = 0;
+	for (let i = first; i <= last; i++) {
+		const half = Math.floor(sizes[i]! / 2);
+		const filled = i <= index;
+		if (i > first) {
+			track.push(span("─".repeat(tail + gap + half), filled ? "red" : "dim"));
+			names.push(span(" ".repeat(gap)));
+		} else track.push(span(" ".repeat(half)));
+		track.push(span(filled ? "●" : "○", filled ? "red" : "dim"));
+		names.push(span(labels[i]!, i === index ? "red" : "dim", { bold: i === index }));
+		tail = sizes[i]! - half - 1;
+	}
+	track.push(span(" ".repeat(tail)), end);
+	const hint = effortHint(row, value);
+	return [track, names, [span((width >= 13 + stringWidth(hint) ? " ".repeat(13) : "  ") + hint, "dim")]];
+}
 
 /** A keyboard and mouse menu above the composer. Only the selected provider is started. */
 export class ModelPicker {
@@ -136,7 +196,7 @@ export class ModelPicker {
 				if (name === "left") this.show("", { keepFresh: true });
 				return;
 			}
-			const levels: readonly (string | undefined)[] = row.explicitEffort ? row.efforts : [undefined, ...row.efforts];
+			const levels = effortLevels(row);
 			const index = levels.indexOf(this.#effort(row));
 			this.#efforts.set(row, levels[(index + levels.length + (name === "left" ? -1 : 1)) % levels.length]);
 		} else if (name === "return" || name === "enter" || name === "right") {
@@ -166,11 +226,15 @@ export class ModelPicker {
 		}
 		const catalog = this.#catalog;
 		const rows = this.#matches();
-		const count = Math.min(8, Math.max(2, (panel.ctx.terminalHeight ?? 24) - (catalog ? 14 : 13)));
+		const width = (panel.ctx.terminalWidth ?? 80) - 1;
+		const height = panel.ctx.terminalHeight ?? 24;
+		const roomy = height >= 28;
+		const count = Math.min(8, Math.max(2, height - (catalog ? 17 : 14) - (roomy ? 3 : 0)));
 		const first = Math.max(0, Math.min(rows.length - count, this.#index - Math.floor(count / 2)));
-		const title = catalog ? "Model · " + catalog.provider : "Provider";
-		line([span(title, "blue", { bold: true }), span(`  ${rows.length ? this.#index + 1 : 0}/${rows.length}`, "dim"),
-			span(this.#filter ? "  /" + this.#filter : "  type to filter", "dim")]);
+		const title = catalog ? "Switch Model · " + catalog.provider : "Switch Provider";
+		line([span(title, "text", { bold: true }), span(`  ${rows.length ? this.#index + 1 : 0}/${rows.length}`, "dim")]);
+		line([span("  Search: "), span(this.#filter), span("▏", "blue")]);
+		if (roomy) line([span("          ────────────────────", "dim")]);
 		if (catalog && catalog.context !== "active") {
 			const how = catalog.context === "new" ? "New session" : "Resumes this provider’s own session";
 			const handoff = !catalog.handoff ? "no handoff (--fresh)"
@@ -181,22 +245,29 @@ export class ModelPicker {
 		if (!rows.length) line([span("No matches · Backspace to edit", "dim")]);
 		for (const [offset, row] of rows.slice(first, first + count).entries()) {
 			const selected = first + offset === this.#index;
-			const detail = row.resolved ?? row.id;
 			line([
-				span(selected ? "› " : "  ", "blue"), span(row.current ? "✓ " : "  ", "green"),
+				span(selected ? "> " : "  ", "blue"),
 				span(displaySafe(row.label), selected ? "blue" : "text", { bold: selected }),
-				span(detail && row.label !== detail ? "  " + displaySafe(detail) : "", "dim"),
+				span(row.current ? "    (current)" : "", "dim"),
 			], () => { void this.#pick(row); });
 		}
 		const row = rows[this.#index];
 		if (catalog && row) {
 			if (row.efforts?.length) {
-				const level = this.#effort(row) ?? (row.defaultEffort ? `default (${row.defaultEffort})` : "default");
-				line([span("Effort  ", "blue", { bold: true }), span(`← ${displaySafe(level)} →`, "yellow", { bold: true })]);
+				if (roomy) line([span(" ")]);
+				for (const parts of effortBar(row, this.#effort(row), width)) line(parts);
 			} else {
 				line([span("Effort  ", "dim"), span("Unavailable for this model", "dim")]);
 			}
 		}
-		line([span("↑↓ move · Enter select · " + (catalog ? "Tab back · " : "") + "Esc close", "dim")]);
+		if (roomy) line([span(" ")]);
+		const hints = width >= 78 ? [span("Keyboard: ", "text", { bold: true })] : [];
+		const key = (name: string, action: string) => hints.push(span(name, "blue"), span(" " + action + "  ", "dim"));
+		key("↑/↓", width >= 65 ? "Navigate" : "Move");
+		if (catalog && row?.efforts?.length) key("←/→", "Effort");
+		key("enter", "Select");
+		if (catalog && width >= 65) key("tab", "Back");
+		key("esc", "Close");
+		line(hints);
 	}
 }
