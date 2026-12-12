@@ -4,6 +4,7 @@
 //   run.json                 run manifest: workspace, Rex session, parent and child agents, access, task
 //   session.json             the parent agent's own conversation (runtime session ID), for resume and attach
 //   transcript.jsonl         the parent conversation as Pirex saw it
+//   attachments/             Pirex's copies of what the parent conversation's messages carried (attachments.ts)
 //   parent.lock              held by the process driving the parent (plus parent.owner.json)
 //   result.json              the parent's answer once its work, every delegation included, has ended
 //   events.jsonl             append-only log of delegations, launches, deliveries, and recoveries
@@ -11,6 +12,7 @@
 //     child.json             spawn record: agent, task, launches
 //     session.json           the child agent's own conversation, reopened by a relaunched worker or `attach`
 //     transcript.jsonl       the child conversation as Pirex saw it
+//     attachments/           Pirex's copies of the task's attachments and of the images the agent sent back
 //     started.json           present once a worker sent the delegated task to the agent
 //     worker.lock            held by the child's worker (plus worker.owner.json)
 //     result.json            the child's recorded result, written atomically by its worker

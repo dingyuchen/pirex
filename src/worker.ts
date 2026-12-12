@@ -11,13 +11,14 @@
 import fs from "node:fs";
 import { startAgent } from "./agents/registry.js";
 import type { AgentSession, TurnOutcome } from "./agents/types.js";
-import { Conversation, endsBusy, readTranscript } from "./conversation.js";
+import { LIMITS } from "./attachments.js";
+import { Conversation, endsBusy, mediaSince, readTranscript } from "./conversation.js";
 import { type ChildManifest, type ChildResult, Records, type SessionRecord, type TranscriptEntry } from "./domain.js";
 import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { testHooks } from "./testhooks.js";
-import { ChatUI, span } from "./tui.js";
+import { ChatUI, type Span, span } from "./tui.js";
 
 export const WORKER_INSTRUCTIONS =
 	"You are a coding agent working on a task that Pirex, a coordinating agent, delegated to you. Do the task in the " +
@@ -46,14 +47,20 @@ function fenced(manifest: ChildManifest, n: number): string | undefined {
 	return undefined;
 }
 
+/** Where the delegated task (or its latest continuation) was sent in `entries`; -1 when it was not. */
+function taskSentAt(entries: readonly TranscriptEntry[]): number {
+	let sentAt = -1;
+	for (let i = 0; i < entries.length; i++) if (entries[i]?.kind === "task" || entries[i]?.kind === "pirex") sentAt = i;
+	return sentAt;
+}
+
 /**
  * The outcome an earlier worker saw but did not record: the transcript has the task's work ending (an `idle` after the
  * last task or continuation was sent). Undefined when the work was cut off.
  */
 function recordedOutcome(entries: readonly TranscriptEntry[]): TurnOutcome | undefined {
 	if (endsBusy(entries)) return undefined;
-	let sentAt = -1;
-	for (let i = 0; i < entries.length; i++) if (entries[i]?.kind === "task" || entries[i]?.kind === "pirex") sentAt = i;
+	const sentAt = taskSentAt(entries);
 	if (sentAt < 0) return undefined;
 	let text = "";
 	for (let i = sentAt + 1; i < entries.length; i++) {
@@ -145,7 +152,7 @@ export async function runWorker({
 	const task = child.task;
 	const agentRef = child.agent;
 
-	const writeResult = (fields: Pick<ChildResult, "status" | "answer" | "reason" | "interrupted">, model: string | null): void => {
+	const writeResult = (fields: Pick<ChildResult, "status" | "answer" | "reason" | "interrupted" | "attachments">, model: string | null): void => {
 		const result: ChildResult = { childId, agent: agentRef, model, finishedAt: new Date().toISOString(), launch, ...fields };
 		writeJsonAtomic(paths.result, result);
 		appendEvent(events, { at: result.finishedAt, type: "child_result", childId, status: result.status });
@@ -225,22 +232,35 @@ export async function runWorker({
 	// The delegated task: send it (or continue it after a cut-off worker), and record its outcome when the work ends.
 	let pending = false;
 	let initial: Promise<void> = Promise.resolve();
+	let resultLine: Span[] | undefined;
 	if (!recorded) {
 		const seen = started ? recordedOutcome(replay) : undefined;
+		// Images the agent sends back while it works on the task go to the parent with the result: those already in
+		// the transcript since the task was sent (an earlier launch), and those recorded from here on.
+		const earlierMedia = mediaSince(replay, taskSentAt(replay) + 1);
 		const record = (outcome: TurnOutcome, interrupted: boolean): void => {
 			pending = false;
 			clearInterval(cancelTimer);
 			const status = cancelRequested() && outcome.status !== "completed" ? "cancelled" : outcome.status === "completed" ? "done" : "failed";
+			const attachments = [...earlierMedia, ...mediaSince(conversation.recorded, 0)].slice(-LIMITS.maxResultImages);
 			writeResult(
-				{ status, answer: outcome.text, reason: status === "done" ? null : (outcome.error ?? outcome.status), interrupted },
+				{
+					status,
+					answer: outcome.text,
+					reason: status === "done" ? null : (outcome.error ?? outcome.status),
+					interrupted,
+					...(attachments.length ? { attachments } : {}),
+				},
 				session.model ?? null,
 			);
 			log(`delegated task ${status}${outcome.text ? `: ${outcome.text}` : ""}`, { show: false });
-			ui?.line([
+			resultLine = [
 				span(status === "done" ? "✔ " : "! ", status === "done" ? "green" : "yellow", { bold: true }),
 				span(`delegated task ${status}; result sent to the parent. `, status === "done" ? "green" : "yellow"),
 				span("Keep talking to this agent, or /exit for a shell.", "dim"),
-			]);
+			];
+			// A task can end before the pane's UI is up; the UI then shows this line once it opens.
+			ui?.line(resultLine);
 		};
 		if (seen) {
 			log("the task's work ended before the last worker stopped; recording that outcome", { show: true });
@@ -248,10 +268,12 @@ export async function runWorker({
 		} else {
 			pending = true;
 			const outcome = conversation.nextIdle();
-			if (started) conversation.send(continuationPrompt(task), "pirex");
+			// The task's attachments go again with a continuation, in case the agent's session could not be reopened.
+			const attachments = child.attachments ?? [];
+			if (started) conversation.send(continuationPrompt(task), "pirex", attachments);
 			else {
 				writeJsonAtomic(paths.started, { at: new Date().toISOString(), launch, sessionId: session.sessionId });
-				conversation.send(task, "task");
+				conversation.send(task, "task", attachments);
 			}
 			initial = outcome.then((result) => record(result, Boolean(started)));
 			cancelTimer = setInterval(() => {
@@ -280,6 +302,7 @@ export async function runWorker({
 			],
 			conversation,
 			replay,
+			cwd: child.workspace,
 			taskLabel: "task (from parent)",
 			intro: recorded
 				? `The delegated task already has its result (${recorded.status}). Type to keep talking to this agent; /exit for a shell.`
@@ -301,6 +324,7 @@ export async function runWorker({
 				];
 			},
 		});
+		if (resultLine) ui.line(resultLine);
 		await ui.run();
 	} catch (error) {
 		log(`worker UI error: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`, { show: false });

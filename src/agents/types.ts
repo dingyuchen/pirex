@@ -6,6 +6,11 @@
 // busy. A session is *busy* from the first `send` until the agent has nothing left to do, steers and queued input
 // included; the `idle` event that ends a busy period carries its outcome: how the last turn ended and the agent's last
 // message. That outcome is what a delegated task returns to its parent.
+//
+// Input may carry attachments (attachments.ts): each runtime sends them in its own typed form (Codex `localImage`
+// items, Claude image and document blocks, ACP image and resource blocks) and says where Pirex keeps each one in the
+// text. Images the agent sends back arrive as `media` events; the conversation stores them.
+import type { Attachment } from "../domain.js";
 
 /**
  * How much an agent may do without asking.
@@ -41,6 +46,11 @@ export type ApprovalRequest = {
 	respond(allow: boolean): void;
 };
 
+/** An image (or file) an agent sent back: its bytes, or a file the runtime saved it to. */
+export type IncomingMedia =
+	| { readonly data: Uint8Array; readonly name?: string | undefined }
+	| { readonly path: string; readonly name?: string | undefined };
+
 /** What a session reports while it works. Tool IDs are the runtime's own and only need to be unique per session. */
 export type AgentEvent =
 	| { readonly type: "busy" }
@@ -50,6 +60,8 @@ export type AgentEvent =
 	| { readonly type: "tool-output"; readonly id: string; readonly text: string }
 	| { readonly type: "tool-done"; readonly id: string; readonly ok: boolean; readonly detail?: string | undefined }
 	| { readonly type: "approval"; readonly request: ApprovalRequest }
+	/** An image the agent (or, with `toolId`, one of its tool calls) sent back. */
+	| { readonly type: "media"; readonly media: IncomingMedia; readonly toolId?: string | undefined }
 	| { readonly type: "notice"; readonly level: "info" | "warn" | "error"; readonly text: string }
 	| { readonly type: "idle"; readonly outcome: TurnOutcome };
 
@@ -69,8 +81,8 @@ export interface AgentSession {
 	 * `queued`: it runs as the next turn of the same busy period (ACP has no steering).
 	 */
 	readonly steering: "native" | "queued";
-	/** Start work, or steer the work in progress. */
-	send(text: string): void;
+	/** Start work, or steer the work in progress, with any attachments (stored copies; see attachments.ts). */
+	send(text: string, attachments?: readonly Attachment[]): void;
 	/** Stop the work in progress; queued input is dropped. Resolves once the runtime has been told. */
 	interrupt(): Promise<void>;
 	/** End the session and its process. */
@@ -110,7 +122,7 @@ export abstract class SessionBase implements AgentSession {
 		return this.#busy;
 	}
 
-	abstract send(text: string): void;
+	abstract send(text: string, attachments?: readonly Attachment[]): void;
 	abstract interrupt(): Promise<void>;
 	abstract close(): Promise<void>;
 

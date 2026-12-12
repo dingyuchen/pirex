@@ -42,12 +42,17 @@ run options:
                            session "pirex <runId>" (interactive \`pirex\` inside Rex: the session holding your pane)
   --state-dir DIR          where runs live (default: <workspace>/.pirex)
   --task-file FILE         read the task from FILE
+  --attach FILE            attach a file or image to the task (repeatable; up to 10, each up to 20 MB). Interactive:
+                           it waits in the composer until you send the first message
   --max-worker-launches N  launches per child before it is reported missing (default 2)
   --close-worker-panes     close a child's pane when its worker exits, instead of leaving a shell in it
   --json                   (run) print the result as JSON
 
 Exit codes: 0 answered, 1 error, 2 usage, 3 locked by another Pirex process, 4 run ended without an answer,
 5 (worker) its launch was given up or replaced by the parent, so it ran nothing.`;
+
+/** `parseArgs` defaults must be mutable arrays, so this is typed rather than an `as const` literal. */
+const noStrings: string[] = [];
 
 const COMMANDS = new Set(["run", "attach", "resume", "inspect", "cancel", "agents", "worker", "mcp"]);
 
@@ -71,9 +76,6 @@ function printResult(result: ParentResult, json: boolean): number {
 	return result.status === "done" ? 0 : 4;
 }
 
-/** `parseArgs` defaults must be mutable arrays, so this is typed rather than an `as const` literal. */
-const noStrings: string[] = [];
-
 const runOptions = {
 	...common,
 	agent: { type: "string" },
@@ -81,6 +83,7 @@ const runOptions = {
 	access: { type: "string" },
 	"rex-session": { type: "string" },
 	"task-file": { type: "string" },
+	attach: { type: "string", multiple: true, default: noStrings },
 	"max-worker-launches": { type: "string" },
 	"close-worker-panes": { type: "boolean", default: false },
 } as const;
@@ -111,8 +114,10 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 		sessionOfCaller: interactive,
 		maxWorkerLaunches: maxWorkerLaunches ? Number(maxWorkerLaunches) : undefined,
 		keepWorkerPanes: !values["close-worker-panes"],
+		// Interactive: the files go in the composer instead, with the first message.
+		attachments: interactive ? [] : values.attach,
 	});
-	if (interactive) return interactiveParent(runDir, { task: task.trim() || undefined });
+	if (interactive) return interactiveParent(runDir, { task: task.trim() || undefined, attach: values.attach });
 	console.error(`pirex: run ${runDir}`);
 	return printResult(await driveParent(runDir), values.json);
 }

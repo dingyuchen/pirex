@@ -36,6 +36,37 @@ export const JsonValueSchema: Schema<JsonValue> = recursive<JsonValue>("pirex:js
 	union([nul(), bool(), num(), str(), arr(self), map(self)]),
 );
 
+// ── attachments ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export const ATTACHMENT_KINDS = ["image", "file"] as const;
+export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
+
+/**
+ * A file or image attached to a message: by the person (composer, `--attach`), by the parent (`delegate`), or sent
+ * back by an agent. Pirex keeps its own copy (`path`, under the conversation's `attachments/` directory), so the
+ * transcript shows it again when the conversation reopens, whatever happened to the original.
+ */
+export const AttachmentSchema = obj(
+	{
+		kind: oneOf(ATTACHMENT_KINDS),
+		/** A display name, sanitized (no directories, no control characters). */
+		name: str(),
+		/** Pirex's stored copy (absolute). */
+		path: str(),
+		/** Sniffed from the content, not taken from the name. */
+		mime: str(),
+		bytes: int(),
+		sha256: str(),
+		/** Images only: their size in pixels, read from the header. */
+		width: opt(int()),
+		height: opt(int()),
+		/** Where it came from: the original path, `clipboard`, `agent`, or a tool. */
+		source: opt(str()),
+	},
+	open,
+);
+export type Attachment = Static<typeof AttachmentSchema>;
+
 // ── run.json ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export const RunManifestSchema = obj(
@@ -46,6 +77,8 @@ export const RunManifestSchema = obj(
 		workspace: str(),
 		/** Null until an interactive run's first message. */
 		task: nullable(str()),
+		/** Files attached to the task (`--attach`, or the first message typed with attachments). */
+		taskAttachments: opt(arr(AttachmentSchema)),
 		/** The parent's agent reference (`codex`, `claude:claude-opus-5-5`, a registered ACP agent, ...). */
 		agent: str(),
 		/** The default agent for children; null means the parent's. */
@@ -98,6 +131,8 @@ export const ChildManifestSchema = obj(
 		/** The child's agent reference. */
 		agent: str(),
 		task: str(),
+		/** Files the parent attached to the task, copied into the child's directory. */
+		attachments: opt(arr(AttachmentSchema)),
 		createdAt: str(),
 		launches: arr(LaunchSchema),
 	},
@@ -126,6 +161,8 @@ export const ChildResultSchema = obj(
 		 * workspace and finish it: changes from the cut-off attempt may be partial.
 		 */
 		interrupted: bool(),
+		/** Images the agent sent back while it worked on the task (bounded); delivered to the parent with the result. */
+		attachments: opt(arr(AttachmentSchema)),
 	},
 	open,
 );
@@ -175,13 +212,17 @@ export const TRANSCRIPT_KINDS = [
 	"reasoning",
 	"tool",
 	"tool-done",
+	"media",
 	"notice",
 	"busy",
 	"idle",
 ] as const;
 export type TranscriptKind = (typeof TRANSCRIPT_KINDS)[number];
 
-/** One line of a conversation as Pirex saw it; panes replay it when they reopen the conversation. */
+/**
+ * One line of a conversation as Pirex saw it; panes replay it when they reopen the conversation. What was sent (task,
+ * user, steer, pirex) carries its attachments; `media` is an image or file an agent (or one of its tools, `id`) sent.
+ */
 export const TranscriptEntrySchema = obj(
 	{
 		at: str(),
@@ -192,6 +233,7 @@ export const TranscriptEntrySchema = obj(
 		ok: opt(bool()),
 		status: opt(str()),
 		level: opt(str()),
+		attachments: opt(arr(AttachmentSchema)),
 	},
 	open,
 );
@@ -238,6 +280,7 @@ export const TestHooksSchema = obj(
 		crashAfterPlacement: opt(bool()),
 		holdWorkerUntil: opt(str()),
 		workerEnv: opt(map(str())),
+		clipboardImage: opt(str()),
 	},
 	open,
 );

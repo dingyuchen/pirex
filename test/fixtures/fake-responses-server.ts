@@ -1,13 +1,17 @@
 // A local stand-in for the OpenAI Responses API, enough for the real Codex (`codex app-server`) to complete turns
 // offline.
 // Every request is answered with one assistant message that quotes the start of the last user input, so a test can
-// see that the prompt travelled through the real CLI. Requests are recorded in `requests`.
+// see that the prompt travelled through the real CLI. Requests are recorded in `requests`, with the content parts of
+// every user message (so a test can see the images Codex sent). `[slow:MS]` in the last user input delays the answer.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
+/** A content part of a user message: its type, and its text or image URL. */
+export type FakePart = { type: string; text?: string; imageUrl?: string };
+
 /** One request the server answered. */
-export type FakeRequest = { url: string; model: unknown };
+export type FakeRequest = { url: string; model: unknown; userParts: FakePart[] };
 
 export type FakeResponsesServer = {
 	port: number;
@@ -46,6 +50,23 @@ function lastUserText(body: unknown): string {
 	return "";
 }
 
+/** Every content part of every user message in the request. */
+function userParts(body: unknown): FakePart[] {
+	return list(field(body, "input")).flatMap((item) =>
+		field(item, "role") !== "user"
+			? []
+			: list(field(item, "content")).map((part) => {
+					const text = field(part, "text");
+					const imageUrl = field(part, "image_url");
+					return {
+						type: String(field(part, "type")),
+						...(typeof text === "string" ? { text } : {}),
+						...(typeof imageUrl === "string" ? { imageUrl } : {}),
+					};
+				}),
+	);
+}
+
 function parseBody(raw: string): unknown {
 	try {
 		return JSON.parse(raw);
@@ -66,36 +87,41 @@ export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
 				return;
 			}
 			const body = parseBody(raw);
-			requests.push({ url, model: field(body, "model") });
-			const quoted = lastUserText(body).slice(0, 80);
+			requests.push({ url, model: field(body, "model"), userParts: userParts(body) });
+			const last = lastUserText(body);
+			const quoted = last.slice(0, 80);
 			const id = `resp_${requests.length}`;
-			res.writeHead(200, { "content-type": "text/event-stream" });
-			const send = (event: { type: string; [field: string]: unknown }) =>
-				res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-			send({ type: "response.created", response: { id } });
-			send({
-				type: "response.output_item.done",
-				item: {
-					type: "message",
-					role: "assistant",
-					id: `msg_${requests.length}`,
-					content: [{ type: "output_text", text: `real codex (offline upstream) handled: ${quoted}` }],
-				},
-			});
-			send({
-				type: "response.completed",
-				response: {
-					id,
-					usage: {
-						input_tokens: 10,
-						input_tokens_details: { cached_tokens: 0 },
-						output_tokens: 5,
-						output_tokens_details: { reasoning_tokens: 0 },
-						total_tokens: 15,
+			const delay = Number(/\[slow:(\d+)\]/.exec(last)?.[1] ?? 0);
+			const answer = (): void => {
+				res.writeHead(200, { "content-type": "text/event-stream" });
+				const send = (event: { type: string; [field: string]: unknown }) =>
+					res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+				send({ type: "response.created", response: { id } });
+				send({
+					type: "response.output_item.done",
+					item: {
+						type: "message",
+						role: "assistant",
+						id: `msg_${requests.length}`,
+						content: [{ type: "output_text", text: `real codex (offline upstream) handled: ${quoted}` }],
 					},
-				},
-			});
-			res.end();
+				});
+				send({
+					type: "response.completed",
+					response: {
+						id,
+						usage: {
+							input_tokens: 10,
+							input_tokens_details: { cached_tokens: 0 },
+							output_tokens: 5,
+							output_tokens_details: { reasoning_tokens: 0 },
+							total_tokens: 15,
+						},
+					},
+				});
+				res.end();
+			};
+			setTimeout(answer, delay);
 		});
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

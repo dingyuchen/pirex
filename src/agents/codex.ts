@@ -1,6 +1,12 @@
 // Codex through its app-server (`codex app-server`): JSON-RPC over stdio, the same interface Codex's own rich clients
 // use. Codex keeps the thread (under ~/.codex), signs in with your `codex login`, and reads your config.toml; Pirex
 // only starts threads and turns, steers them (`turn/steer`), interrupts them, and answers approval requests.
+//
+// Attachments: an image goes as a `localImage` input item (Codex reads Pirex's stored copy and sends it to the model),
+// a small text file as a text item holding its content, anything else by the path in the attachment note. Images the
+// agent looks at (`imageView` items) or generates (`imageGeneration`) come back as media.
+import { decodeBase64, inlineText, textWithNotes } from "../attachments.js";
+import type { Attachment } from "../domain.js";
 import { JsonRpcProcess } from "./jsonrpc.js";
 import { type McpServerSpec, oneLine, SessionBase, type StartOptions } from "./types.js";
 
@@ -44,6 +50,10 @@ function describeItem(item: Obj): { name: string; detail: string } | undefined {
 			return { name: str(item["tool"]) ?? "tool", detail: oneLine(item["arguments"]) };
 		case "webSearch":
 			return { name: "web search", detail: oneLine(item["query"]) };
+		case "imageView":
+			return { name: "view image", detail: oneLine(item["path"]) };
+		case "imageGeneration":
+			return { name: "generate image", detail: oneLine(item["revisedPrompt"] ?? "") };
 		case "collabAgentToolCall":
 			return { name: `agent ${str(item["tool"]) ?? ""}`.trim(), detail: oneLine(item["prompt"] ?? "") };
 		default:
@@ -81,7 +91,8 @@ export class CodexSession extends SessionBase {
 	#model: string | undefined;
 	#turnId: string | undefined;
 	#starting: Promise<void> | undefined;
-	#queue: string[] = [];
+	/** Input items waiting for the next turn of this busy period. */
+	#queue: Obj[] = [];
 	#interrupted = false;
 	#lastStatus: "completed" | "interrupted" | "failed" = "completed";
 	#lastError: string | undefined;
@@ -153,29 +164,30 @@ export class CodexSession extends SessionBase {
 		if (!this.#threadId) throw new Error("Codex app-server returned no thread ID");
 	}
 
-	send(text: string): void {
+	send(text: string, attachments: readonly Attachment[] = []): void {
 		if (this.closed) throw new Error("the Codex session is closed");
+		const items = codexInput(text, attachments);
 		if (this.#turnId === undefined && this.#starting === undefined) {
 			this.#interrupted = false;
 			this.begin();
-			this.#startTurn([text]);
+			this.#startTurn(items);
 		} else if (this.#turnId !== undefined) {
 			const turnId = this.#turnId;
 			this.#rpc
-				.request("turn/steer", { threadId: this.#threadId, input: [input(text)], expectedTurnId: turnId })
+				.request("turn/steer", { threadId: this.#threadId, input: items, expectedTurnId: turnId })
 				.catch(() => {
 					// The turn ended before the steer arrived: run it as the next turn of this busy period.
-					this.#queue.push(text);
+					this.#queue.push(...items);
 					this.#drain();
 				});
 		} else {
-			this.#queue.push(text); // a turn is starting; it goes next
+			this.#queue.push(...items); // a turn is starting; it goes next
 		}
 	}
 
-	#startTurn(texts: string[]): void {
+	#startTurn(items: Obj[]): void {
 		this.#starting = this.#rpc
-			.request("turn/start", { threadId: this.#threadId, input: texts.map(input) })
+			.request("turn/start", { threadId: this.#threadId, input: items })
 			.then((response) => {
 				const turn = obj(obj(response)["turn"]);
 				this.#turnId = str(turn["id"]) ?? this.#turnId;
@@ -197,8 +209,7 @@ export class CodexSession extends SessionBase {
 	#drain(): void {
 		if (this.#turnId !== undefined || this.#starting !== undefined) return;
 		if (this.#queue.length && !this.#interrupted) {
-			const texts = this.#queue.splice(0);
-			this.#startTurn(texts);
+			this.#startTurn(this.#queue.splice(0));
 			return;
 		}
 		this.#queue = [];
@@ -240,6 +251,7 @@ export class CodexSession extends SessionBase {
 					const summary = Array.isArray(item["summary"]) ? item["summary"].filter((s) => typeof s === "string").join(" ") : "";
 					if (summary.trim()) this.emit({ type: "reasoning", text: oneLine(summary, 400) });
 				} else if (describeItem(item)) {
+					this.#itemMedia(item, id);
 					const { ok, detail } = itemResult(item);
 					this.emit({ type: "tool-done", id, ok, detail });
 				}
@@ -260,6 +272,17 @@ export class CodexSession extends SessionBase {
 			}
 			default:
 				break;
+		}
+	}
+
+	/** The image an `imageView` or `imageGeneration` item shows, as media of that tool call. */
+	#itemMedia(item: Obj, id: string): void {
+		const savedPath = str(item["savedPath"]);
+		if (item["type"] === "imageView" && str(item["path"])) this.emit({ type: "media", media: { path: str(item["path"]) ?? "" }, toolId: id });
+		else if (item["type"] === "imageGeneration" && savedPath) this.emit({ type: "media", media: { path: savedPath }, toolId: id });
+		else if (item["type"] === "imageGeneration" && str(item["result"])) {
+			const data = decodeBase64(str(item["result"]) ?? "");
+			if (data) this.emit({ type: "media", media: { data, name: "generated-image" }, toolId: id });
 		}
 	}
 
@@ -317,4 +340,21 @@ export class CodexSession extends SessionBase {
 	}
 }
 
-const input = (text: string): Obj => ({ type: "text", text, text_elements: [] });
+const textItem = (text: string): Obj => ({ type: "text", text, text_elements: [] });
+
+/**
+ * The `UserInput` items for a message (turn/start and turn/steer take the same): the text with a note per attachment,
+ * then each image as a `localImage` (Pirex's stored copy), and each small text file's content as a text item.
+ */
+export function codexInput(text: string, attachments: readonly Attachment[] = []): Obj[] {
+	const items: Obj[] = [textItem(textWithNotes(text, attachments))];
+	for (const attachment of attachments) {
+		if (attachment.kind === "image") {
+			items.push({ type: "localImage", path: attachment.path });
+			continue;
+		}
+		const content = inlineText(attachment);
+		if (content !== undefined) items.push(textItem(`<attachment name=${JSON.stringify(attachment.name)} path=${JSON.stringify(attachment.path)}>\n${content}\n</attachment>`));
+	}
+	return items;
+}

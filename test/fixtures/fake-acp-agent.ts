@@ -10,14 +10,21 @@
 //   - Anything else is a task: report a tool call, write `pirex-fixture/<slug>.txt` in the session's cwd (appending
 //     one line per prompt), and answer `done: <first line>`. `[slow:MS]` waits MS first, in steps, so a test can steer,
 //     cancel, or kill it mid-task; cancellation answers with stopReason `cancelled`.
+//   - Attachments: it accepts images and embedded resources (not with FAKE_ACP_PLAIN=1, which leaves it with ACP's
+//     baseline of text and resource links). Every prompt's blocks are appended to `pirex-fixture/prompts.jsonl` (type,
+//     MIME type, byte count, SHA-256, URI), and an answer to a prompt with attachments ends `[got: image/png, ...]`.
+//     The parent forwards every attached file (`file://` URIs) with each `delegate` call.
+//   - `[reply-image]` in a task: the tool call's content and the answer each include a picture (an image block).
 // Sessions can be loaded (any ID): the agent keeps no history of its own.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
-import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk";
+import { fileURLToPath } from "node:url";
+import { agent, type ContentBlock, methods, ndJsonStream } from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { encodePng } from "./png.js";
 
 type McpServer = { name: string; command: string; args: string[]; env: { name: string; value: string }[] };
 type Session = { cwd: string; mcpServers: McpServer[]; cancel?: AbortController; prompts: number };
@@ -33,7 +40,39 @@ const slug = (text: string): string =>
 
 const stripInstructions = (text: string): string => text.replace(/<instructions>[\s\S]*?<\/instructions>\s*/g, "").trim();
 
-async function callDelegate(session: Session, task: string, agentRef: string | undefined): Promise<string> {
+const plain = process.env["FAKE_ACP_PLAIN"] === "1";
+
+/** A record of one prompt block, without its payload. */
+type BlockRecord = { type: string; mimeType?: string; bytes?: number; sha256?: string; uri?: string; name?: string; text?: string };
+
+function describeBlock(block: ContentBlock): BlockRecord {
+	const digest = (data: Buffer) => ({ bytes: data.length, sha256: createHash("sha256").update(data).digest("hex") });
+	switch (block.type) {
+		case "text":
+			return { type: "text", text: block.text };
+		case "image":
+			return { type: "image", mimeType: block.mimeType, ...digest(Buffer.from(block.data, "base64")), ...(block.uri ? { uri: block.uri } : {}) };
+		case "resource": {
+			const { resource } = block;
+			const data = "text" in resource ? Buffer.from(resource.text, "utf8") : Buffer.from(resource.blob, "base64");
+			return { type: "text" in resource ? "resource:text" : "resource:blob", uri: resource.uri, ...(resource.mimeType ? { mimeType: resource.mimeType } : {}), ...digest(data) };
+		}
+		case "resource_link":
+			return { type: "resource_link", uri: block.uri, name: block.name, ...(block.mimeType ? { mimeType: block.mimeType } : {}), ...(block.size ? { bytes: block.size } : {}) };
+		default:
+			return { type: block.type };
+	}
+}
+
+/** The local files a prompt's blocks point at (`file://` URIs). */
+const attachedFiles = (records: readonly BlockRecord[]): string[] => [
+	...new Set(records.flatMap((record) => (record.uri?.startsWith("file://") ? [fileURLToPath(record.uri)] : []))),
+];
+
+/** A small picture: a horizontal gradient from green to magenta. */
+const replyImage = (): string => encodePng(8, 4, (x) => [Math.round((x / 7) * 255), 200 - x * 20, Math.round((x / 7) * 255), 255]).toString("base64");
+
+async function callDelegate(session: Session, task: string, agentRef: string | undefined, attachments: readonly string[] = []): Promise<string> {
 	const server = session.mcpServers.find((s) => s.name === "pirex");
 	if (!server) return "no pirex MCP server";
 	const env: Record<string, string> = {};
@@ -43,7 +82,10 @@ async function callDelegate(session: Session, task: string, agentRef: string | u
 	const client = new Client({ name: "fake-acp-agent", version: "1.0.0" });
 	await client.connect(transport);
 	try {
-		const result = await client.callTool({ name: "delegate", arguments: agentRef ? { task, agent: agentRef } : { task } });
+		const result = await client.callTool({
+			name: "delegate",
+			arguments: { task, ...(agentRef ? { agent: agentRef } : {}), ...(attachments.length ? { attachments: [...attachments] } : {}) },
+		});
 		const content = Array.isArray(result.content) ? result.content : [];
 		return content.map((block: { text?: unknown }) => (typeof block.text === "string" ? block.text : "")).join("");
 	} finally {
@@ -64,7 +106,7 @@ const sleep = (ms: number, signal: AbortSignal): Promise<boolean> =>
 const app = agent({ name: "fake-acp-agent" })
 	.onRequest(methods.agent.initialize, () => ({
 		protocolVersion: 1,
-		agentCapabilities: { loadSession: true },
+		agentCapabilities: { loadSession: true, promptCapabilities: { image: !plain, embeddedContext: !plain } },
 		agentInfo: { name: "fake-acp-agent", version: "1.0.0" },
 	}))
 	.onRequest(methods.agent.session.new, ({ params }) => {
@@ -82,11 +124,21 @@ const app = agent({ name: "fake-acp-agent" })
 		const session = sessions.get(params.sessionId);
 		if (!session) throw new Error(`unknown session ${params.sessionId}`);
 		session.prompts++;
-		const text = stripInstructions(params.prompt.map((block) => ("text" in block && typeof block.text === "string" ? block.text : "")).join("\n"));
+		const text = stripInstructions(params.prompt.map((block) => (block.type === "text" ? block.text : "")).join("\n"));
+		const records = params.prompt.map(describeBlock);
+		fs.mkdirSync(path.join(session.cwd, "pirex-fixture"), { recursive: true });
+		fs.appendFileSync(path.join(session.cwd, "pirex-fixture", "prompts.jsonl"), `${JSON.stringify({ sessionId: params.sessionId, blocks: records })}\n`);
+		const extras = records.filter((record) => record.type !== "text");
+		const got = extras.length ? ` [got: ${extras.map((record) => `${record.type}${record.mimeType ? ` ${record.mimeType}` : ""}`).join(", ")}]` : "";
 		const say = (message: string) =>
 			client.notify(methods.client.session.update, {
 				sessionId: params.sessionId,
 				update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: message } },
+			});
+		const sayImage = () =>
+			client.notify(methods.client.session.update, {
+				sessionId: params.sessionId,
+				update: { sessionUpdate: "agent_message_chunk", content: { type: "image", mimeType: "image/png", data: replyImage() } },
 			});
 		const cancel = new AbortController();
 		session.cancel = cancel;
@@ -99,18 +151,18 @@ const app = agent({ name: "fake-acp-agent" })
 					sessionId: params.sessionId,
 					update: { sessionUpdate: "tool_call", toolCallId: id, title: `delegate ${match[2]}`, kind: "other", status: "in_progress" },
 				});
-				const reply = await callDelegate(session, match[2] ?? "", match[1]);
+				const reply = await callDelegate(session, match[2] ?? "", match[1], attachedFiles(records));
 				await client.notify(methods.client.session.update, {
 					sessionId: params.sessionId,
 					update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", content: [{ type: "content", content: { type: "text", text: reply } }] },
 				});
 			}
-			await say(`delegated ${delegations.length} task(s)`);
+			await say(`delegated ${delegations.length} task(s)${got}`);
 			return { stopReason: "end_turn" };
 		}
 		if (text.startsWith("[Pirex]")) {
 			const final = /Its final message:\n(.*)/.exec(text)?.[1] ?? /Ended (\w+)/.exec(text)?.[0] ?? "no final message";
-			await say(`parent saw: ${final}`);
+			await say(`parent saw: ${final}${got}`);
 			return { stopReason: "end_turn" };
 		}
 
@@ -132,11 +184,21 @@ const app = agent({ name: "fake-acp-agent" })
 		}
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.appendFileSync(file, `${firstLine.trim()}\n`);
+		const pictures = text.includes("[reply-image]");
 		await client.notify(methods.client.session.update, {
 			sessionId: params.sessionId,
-			update: { sessionUpdate: "tool_call_update", toolCallId: "write", status: "completed", content: [{ type: "content", content: { type: "text", text: `wrote ${file}` } }] },
+			update: {
+				sessionUpdate: "tool_call_update",
+				toolCallId: "write",
+				status: "completed",
+				content: [
+					{ type: "content", content: { type: "text", text: `wrote ${file}` } },
+					...(pictures ? [{ type: "content" as const, content: { type: "image" as const, mimeType: "image/png", data: replyImage() } }] : []),
+				],
+			},
 		});
-		await say(`done: ${firstLine.replace(/\[slow:\d+\]/g, "").trim()}`);
+		await say(`done: ${firstLine.replace(/\[slow:\d+\]/g, "").replace("[reply-image]", "").trim()}${got}`);
+		if (pictures) await sayImage();
 		return { stopReason: "end_turn" };
 	});
 

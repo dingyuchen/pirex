@@ -4,8 +4,49 @@
 // session updates, and answers permission requests. The agent signs in however it already does.
 //
 // ACP has no steering: input sent while the agent works is queued and sent as the next prompt of the same busy period.
+//
+// Attachments follow the agent's `promptCapabilities`: an image is an `image` block when the agent accepts images, a
+// file an embedded `resource` (text, or a base64 blob) when it accepts embedded context, and otherwise a
+// `resource_link` to Pirex's stored copy, which every ACP agent must accept. Image blocks the agent sends back, in its
+// messages or in tool call content, come back as media.
+import { pathToFileURL } from "node:url";
+import type { ContentBlock } from "@agentclientprotocol/sdk";
+import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
+import type { Attachment } from "../domain.js";
 import { JsonRpcProcess } from "./jsonrpc.js";
 import { oneLine, SessionBase, type StartOptions } from "./types.js";
+
+/** What an ACP agent said it accepts in prompts, beyond text and resource links. */
+export type AcpPromptCapabilities = { readonly image: boolean; readonly embeddedContext: boolean };
+
+/** Largest file embedded as a base64 resource blob; larger ones go as links. */
+const ACP_MAX_BLOB_BYTES = 5 * 1024 * 1024;
+
+/** The prompt blocks for a message: its text (with a note per attachment), then a block per attachment. */
+export function acpPrompt(text: string, attachments: readonly Attachment[], capabilities: AcpPromptCapabilities): ContentBlock[] {
+	const prompt: ContentBlock[] = [{ type: "text", text: textWithNotes(text, attachments) }];
+	for (const attachment of attachments) {
+		const uri = pathToFileURL(attachment.path).href;
+		const { mime, name } = attachment;
+		if (attachment.kind === "image" && isImageMime(mime) && capabilities.image) {
+			prompt.push({ type: "image", mimeType: mime, data: readAttachment(attachment).toString("base64"), uri });
+			continue;
+		}
+		if (capabilities.embeddedContext) {
+			const text = inlineText(attachment);
+			if (text !== undefined) {
+				prompt.push({ type: "resource", resource: { uri, mimeType: mime, text } });
+				continue;
+			}
+			if (attachment.bytes <= ACP_MAX_BLOB_BYTES) {
+				prompt.push({ type: "resource", resource: { uri, mimeType: mime, blob: readAttachment(attachment).toString("base64") } });
+				continue;
+			}
+		}
+		prompt.push({ type: "resource_link", uri, name, mimeType: mime, size: attachment.bytes });
+	}
+	return prompt;
+}
 
 /** How to start a registered ACP agent. */
 export type AcpCommand = {
@@ -30,6 +71,20 @@ function contentText(value: unknown): string {
 	return "";
 }
 
+/**
+ * The bytes of an ACP image block (or of an embedded image resource): undefined when `value` is not one, null when it
+ * is one too large to decode.
+ */
+function imageBytes(value: unknown): Buffer | null | undefined {
+	const block = obj(value);
+	if (block["type"] === "image") return decodeBase64(str(block["data"]) ?? "") ?? null;
+	const resource = obj(block["resource"]);
+	if (block["type"] === "resource" && isImageMime(str(resource["mimeType"]) ?? "") && str(resource["blob"])) {
+		return decodeBase64(str(resource["blob"]) ?? "") ?? null;
+	}
+	return undefined;
+}
+
 export class AcpSession extends SessionBase {
 	readonly agent: string;
 	readonly steering = "queued" as const;
@@ -37,7 +92,9 @@ export class AcpSession extends SessionBase {
 	#sessionId = "";
 	#model: string | undefined;
 	#options: StartOptions;
-	#queue: string[] = [];
+	/** Prompts waiting to be sent, as blocks. */
+	#queue: ContentBlock[][] = [];
+	#capabilities: AcpPromptCapabilities = { image: false, embeddedContext: false };
 	#prompting = false;
 	#interrupted = false;
 	#failure: string | undefined;
@@ -100,6 +157,8 @@ export class AcpSession extends SessionBase {
 			}),
 		);
 		const capabilities = obj(init["agentCapabilities"]);
+		const prompt = obj(capabilities["promptCapabilities"]);
+		this.#capabilities = { image: prompt["image"] === true, embeddedContext: prompt["embeddedContext"] === true };
 		const mcpServers = (o.mcpServers ?? []).map((server) => ({
 			name: server.name,
 			command: server.command,
@@ -133,29 +192,34 @@ export class AcpSession extends SessionBase {
 		}
 	}
 
-	send(text: string): void {
+	/** What this agent accepts in prompts (from `initialize`). */
+	get promptCapabilities(): AcpPromptCapabilities {
+		return this.#capabilities;
+	}
+
+	send(text: string, attachments: readonly Attachment[] = []): void {
 		if (this.closed) throw new Error(`the ${this.agent} session is closed`);
+		const prompt = acpPrompt(text, attachments, this.#capabilities);
 		if (this.#prompting) {
-			this.#queue.push(text);
+			this.#queue.push(prompt);
 			return;
 		}
 		this.#interrupted = false;
 		this.#failure = undefined;
 		this.begin();
-		void this.#prompt(text);
+		void this.#prompt(prompt);
 	}
 
-	async #prompt(text: string): Promise<void> {
+	async #prompt(blocks: ContentBlock[]): Promise<void> {
 		this.#prompting = true;
-		let body = text;
-		if (this.#instructionsPending && this.#options.instructions) {
-			body = `<instructions>\n${this.#options.instructions}\n</instructions>\n\n${text}`;
+		let prompt = blocks;
+		const [first, ...rest] = blocks;
+		if (this.#instructionsPending && this.#options.instructions && first?.type === "text") {
+			prompt = [{ ...first, text: `<instructions>\n${this.#options.instructions}\n</instructions>\n\n${first.text}` }, ...rest];
 			this.#instructionsPending = false;
 		}
 		try {
-			const response = obj(
-				await this.#rpc.request("session/prompt", { sessionId: this.#sessionId, prompt: [{ type: "text", text: body }] }),
-			);
+			const response = obj(await this.#rpc.request("session/prompt", { sessionId: this.#sessionId, prompt }));
 			const stop = str(response["stopReason"]);
 			if (stop === "cancelled") this.#interrupted = true;
 			else if (stop === "refusal") this.#failure = "the agent refused";
@@ -168,7 +232,7 @@ export class AcpSession extends SessionBase {
 		this.#prompting = false;
 		if (this.closed) return;
 		if (this.#queue.length && !this.#interrupted) {
-			void this.#prompt(this.#queue.splice(0).join("\n\n"));
+			void this.#prompt(this.#queue.splice(0).flat());
 			return;
 		}
 		this.#queue = [];
@@ -186,9 +250,16 @@ export class AcpSession extends SessionBase {
 		if (this.#loading || str(params["sessionId"]) !== this.#sessionId) return;
 		const update = obj(params["update"]);
 		switch (update["sessionUpdate"]) {
-			case "agent_message_chunk":
-				this.#text += contentText(update["content"]);
+			case "agent_message_chunk": {
+				const image = imageBytes(update["content"]);
+				if (image === undefined) this.#text += contentText(update["content"]);
+				else {
+					// Keep the order: the text so far, then the image.
+					this.#flushText();
+					this.#media(image, undefined);
+				}
 				break;
+			}
 			case "agent_thought_chunk": {
 				const thought = contentText(update["content"]).trim();
 				if (thought) this.emit({ type: "reasoning", text: oneLine(thought, 400) });
@@ -218,13 +289,23 @@ export class AcpSession extends SessionBase {
 		}
 	}
 
+	#media(image: Buffer | null, toolId: string | undefined): void {
+		if (image) this.emit({ type: "media", media: { data: image, name: toolId === undefined ? "agent-image" : "tool-image" }, toolId });
+		else this.emit({ type: "notice", level: "warn", text: `an image from ${this.agent} was too large to keep` });
+	}
+
 	#toolProgress(id: string, update: Obj): void {
 		const tool = this.#tools.get(id);
 		if (!tool) return;
 		const content = Array.isArray(update["content"]) ? update["content"] : [];
 		const text = content.map(contentText).filter(Boolean).join("\n");
-		if (text && content.length > tool.shown) {
-			this.emit({ type: "tool-output", id, text: `${text}\n` });
+		if (content.length > tool.shown) {
+			if (text) this.emit({ type: "tool-output", id, text: `${text}\n` });
+			// Content is replaced on each update, so only items not seen before are new.
+			for (const item of content.slice(tool.shown)) {
+				const image = imageBytes(obj(item)["type"] === "content" ? obj(item)["content"] : undefined);
+				if (image !== undefined) this.#media(image, id);
+			}
 			tool.shown = content.length;
 		}
 		const status = str(update["status"]);

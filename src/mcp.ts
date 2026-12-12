@@ -43,6 +43,13 @@ export async function serveMcp(runDir: string): Promise<number> {
 								`Optional agent for this task, NAME or NAME:MODEL (available: ${agents.join(", ")}). ` +
 								`Default: ${run.childAgent ?? run.agent}.`,
 						},
+						attachments: {
+							type: "array",
+							items: { type: "string" },
+							description:
+								"Optional files for the child, sent with the task (images as images): paths, absolute or relative to the " +
+								"workspace, such as the paths Pirex gave for the user's attachments. At most 10, each up to 20 MB.",
+						},
 					},
 					required: ["task"],
 				},
@@ -72,14 +79,20 @@ export async function serveMcp(runDir: string): Promise<number> {
 				const given = [args["task"], args["prompt"]].find((value) => typeof value === "string" && value.trim());
 				const task = typeof given === "string" ? given.trim() : "";
 				const agent = typeof args["agent"] === "string" ? args["agent"] : undefined;
+				const givenAttachments = args["attachments"];
+				const attachments = Array.isArray(givenAttachments) ? givenAttachments.filter((value): value is string => typeof value === "string" && value.trim() !== "") : [];
+				if (givenAttachments !== undefined && (!Array.isArray(givenAttachments) || attachments.length !== givenAttachments.length)) {
+					return text("delegate's `attachments` is a list of file paths. Nothing was started.", true);
+				}
 				if (!task) {
 					const keys = Object.keys(args).join(", ") || "none";
 					return text(`delegate needs \`task\`: the complete, self-contained instruction for the child (got: ${keys}). Nothing was started.`, true);
 				}
 				try {
-					const child = createChild(runDir, run, { task, agent });
+					const child = createChild(runDir, run, { task, agent, attachments });
+					const files = child.attachments?.length ? ` with ${child.attachments.length} attachment${child.attachments.length === 1 ? "" : "s"}` : "";
 					return text(
-						`Delegated to ${child.childId} (${child.agent}). It opens in its own pane and works there; its result will ` +
+						`Delegated to ${child.childId} (${child.agent})${files}. It opens in its own pane and works there; its result will ` +
 							"arrive as a message from Pirex when it finishes. Don't wait or poll for it: carry on, or end your turn.",
 					);
 				} catch (error) {

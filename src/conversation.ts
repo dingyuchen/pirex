@@ -4,10 +4,15 @@
 // `transcript.jsonl`: what was sent (the task, typed lines, steers, Pirex's own deliveries) and what came back
 // (messages, tool calls and their results, notices, busy/idle). A pane that reopens the conversation replays it.
 // Live-only detail (tool output as it streams, approval questions) goes to listeners and is not recorded.
+//
+// Attachments live in `attachments/` beside the transcript: what is sent with a message is imported there first (so
+// the transcript refers to Pirex's own copy), and images an agent sends back are stored there as they arrive.
 import fs from "node:fs";
-import type { AgentSession, ApprovalRequest, TurnOutcome } from "./agents/types.js";
-import { Records, type TranscriptEntry, type TranscriptKind } from "./domain.js";
-import { appendJsonl } from "./fsutil.js";
+import path from "node:path";
+import { displaySafe, importBytes, importFile, LIMITS } from "./attachments.js";
+import type { AgentSession, ApprovalRequest, IncomingMedia, TurnOutcome } from "./agents/types.js";
+import { type Attachment, Records, type TranscriptEntry, type TranscriptKind } from "./domain.js";
+import { appendJsonl, errorMessage } from "./fsutil.js";
 
 export type ConversationEvent =
 	| { readonly type: "entry"; readonly entry: TranscriptEntry }
@@ -45,9 +50,20 @@ export function endsBusy(entries: readonly TranscriptEntry[]): boolean {
 	return false;
 }
 
+/** Where a conversation whose transcript is `transcript` keeps its attachments. */
+export const attachmentsDir = (transcript: string): string => path.join(path.dirname(transcript), "attachments");
+
+/** The attachments of the media an agent sent back since entry `from` of `entries` (images first, at most `max`). */
+export function mediaSince(entries: readonly TranscriptEntry[], from: number, max: number = LIMITS.maxResultImages): Attachment[] {
+	const found = entries.slice(Math.max(0, from)).flatMap((entry) => (entry.kind === "media" ? (entry.attachments ?? []) : []));
+	return found.filter((attachment) => attachment.kind === "image").slice(-max);
+}
+
 export class Conversation {
 	readonly session: AgentSession;
 	readonly transcript: string;
+	/** Where this conversation's attachments are stored. */
+	readonly attachments: string;
 	#listeners = new Set<ConversationListener>();
 	#recorded: TranscriptEntry[] = [];
 	#idleWaiters: ((outcome: TurnOutcome) => void)[] = [];
@@ -56,6 +72,7 @@ export class Conversation {
 	constructor(session: AgentSession, transcript: string) {
 		this.session = session;
 		this.transcript = transcript;
+		this.attachments = attachmentsDir(transcript);
 		this.#off = session.on((event) => {
 			switch (event.type) {
 				case "busy":
@@ -81,6 +98,9 @@ export class Conversation {
 					break;
 				case "approval":
 					this.#emit({ type: "approval", request: event.request });
+					break;
+				case "media":
+					this.#media(event.media, event.toolId);
 					break;
 				case "idle": {
 					const { outcome } = event;
@@ -114,6 +134,30 @@ export class Conversation {
 		}
 	}
 
+	/** Keep an image an agent sent back, and record it. */
+	#media(media: IncomingMedia, toolId: string | undefined): void {
+		const from = toolId === undefined ? "agent" : "tool";
+		try {
+			const attachment =
+				"data" in media
+					? importBytes(media.data, this.attachments, { name: media.name ?? `${from}-image`, source: from })
+					: importFile(media.path, this.attachments, { source: media.path });
+			this.record({ kind: "media", attachments: [attachment], ...(toolId === undefined ? {} : { id: toolId }) });
+		} catch (error) {
+			this.record({ kind: "notice", level: "warn", text: `an image from the ${from} was not kept: ${displaySafe(errorMessage(error), 200)}` });
+		}
+	}
+
+	/** Copy the file `spec` names into this conversation's attachments (see attachments.ts for the limits). */
+	attach(spec: string, { cwd, source }: { cwd?: string; source?: string } = {}): Attachment {
+		return importFile(spec, this.attachments, { ...(cwd ? { cwd } : {}), ...(source ? { source } : {}) });
+	}
+
+	/** Keep bytes (a clipboard screenshot) as an attachment of this conversation. */
+	attachBytes(bytes: Uint8Array, name: string, source: string): Attachment {
+		return importBytes(bytes, this.attachments, { name, source });
+	}
+
 	/** Append an entry to the transcript and show it. */
 	record(fields: Omit<TranscriptEntry, "at"> & { kind: TranscriptKind }): void {
 		const entry = { at: new Date().toISOString(), ...fields } as TranscriptEntry;
@@ -128,10 +172,11 @@ export class Conversation {
 	 * Send `text` as `kind`: the delegated task, a line the person typed, or a message from Pirex itself (a child's
 	 * result). Sent while the agent works, it steers the work; a typed line is then recorded as a steer.
 	 */
-	send(text: string, kind: "task" | "user" | "pirex" = "user"): void {
+	send(text: string, kind: "task" | "user" | "pirex" = "user", attachments: readonly Attachment[] = []): void {
+		if (attachments.length > LIMITS.maxPerMessage) throw new Error(`at most ${LIMITS.maxPerMessage} attachments per message`);
 		const recorded = kind === "user" && this.session.busy ? "steer" : kind;
-		this.record({ kind: recorded, text });
-		this.session.send(text);
+		this.record({ kind: recorded, text, ...(attachments.length ? { attachments: [...attachments] } : {}) });
+		this.session.send(text, attachments);
 	}
 
 	/** The outcome of the busy period in progress, or of the next one to end. */

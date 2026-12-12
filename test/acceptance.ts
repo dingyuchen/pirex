@@ -7,19 +7,23 @@
 //
 // It creates its own Rex session ("pirex-acceptance-<time>"), passes it explicitly to every run, and kills it at the
 // end unless --keep is given. Nothing else in Rex is touched. Child panes are real interactive terminals; some
-// scenarios type into them (`rex send`, `rex send-key`) and read them back (`rex capture`).
+// scenarios type into them (`rex send`, `rex send-key`) and read them back (`rex capture`, as text, or as VT with
+// colors to check the pictures' truecolor half-block cells).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { readTranscript } from "../src/conversation.js";
 import { type ChildResult, type ParentResult, Records } from "../src/domain.js";
 import { errorMessage, readEvents, readRecord, sleep } from "../src/fsutil.js";
 import { childPaths, runPaths } from "../src/layout.js";
 import { NODE_FLAGS } from "../src/pane.js";
 import * as rex from "../src/rex.js";
+import { encodePng, redOverBlue } from "./fixtures/png.js";
+import { readPromptLog } from "./fixtures/prompt-log.js";
 
 const DIST = fileURLToPath(new URL("..", import.meta.url));
 const PIREX = path.join(DIST, "bin", "pirex.js");
@@ -60,6 +64,55 @@ async function until<T>(what: string, fn: () => T | undefined | false | Promise<
 		if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);
 		await sleep(200);
 	}
+}
+
+/** The picture cells of a VT capture: each half-block glyph with the colors of its upper and lower half. */
+function vtPictureCells(vt: string): { top: number[]; bottom: number[] }[] {
+	let fg: number[] = [];
+	let bg: number[] = [];
+	const cells: { top: number[]; bottom: number[] }[] = [];
+	for (const token of vt.match(/\u001b\[[0-9;:]*m|[\s\S]/gu) ?? []) {
+		if (token.startsWith("\u001b[")) {
+			const params = token.slice(2, -1).split(/[;:]/).map(Number);
+			for (let i = 0; i < params.length; i++) {
+				const p = params[i] ?? 0;
+				if (p === 0) (fg = []), (bg = []);
+				else if (p === 39) fg = [];
+				else if (p === 49) bg = [];
+				else if ((p === 38 || p === 48) && params[i + 1] === 2) {
+					const rgb = params.slice(i + 2, i + 5);
+					if (p === 38) fg = rgb;
+					else bg = rgb;
+					i += 4;
+				}
+			}
+		} else if (token === "▄") cells.push({ top: bg, bottom: fg });
+		else if (token === "▀") cells.push({ top: fg, bottom: bg });
+		else if (token === "█") cells.push({ top: fg, bottom: fg });
+	}
+	return cells;
+}
+const red = ([r = 0, g = 0, b = 0]: number[]): boolean => r > 200 && g < 60 && b < 60;
+const blue = ([r = 0, g = 0, b = 0]: number[]): boolean => b > 200 && r < 60 && g < 60;
+/** Whether a VT capture shows a red-over-blue picture: truecolor half-blocks with red upper and blue lower halves. */
+const showsRedOverBlue = (vt: string): boolean => {
+	const cells = vtPictureCells(vt);
+	return cells.some((cell) => red(cell.top)) && cells.some((cell) => blue(cell.bottom));
+};
+
+/** Every page of a pane's conversation, from the top (PageUp/PageDown scroll Pirex's transcript), as text and as VT. */
+async function scrollThrough(session: string, block: string): Promise<{ text: string; vt: string }> {
+	await rex.sendKey(session, block, ...Array.from({ length: 10 }, () => "pageup"));
+	await sleep(300);
+	let text = "";
+	let vt = "";
+	for (let page = 0; page < 8; page++) {
+		text += await rex.capture(session, block);
+		vt += await rex.capture(session, block, { format: "vt" });
+		await rex.sendKey(session, block, "pagedown");
+		await sleep(200);
+	}
+	return { text, vt };
 }
 
 let workspaceCount = 0;
@@ -278,6 +331,181 @@ async function main(): Promise<void> {
 			check("the run's task and result are recorded", () => {
 				assert.equal(readRecord(Records.run, runPaths(runDir).manifest)?.task, "delegate: create zeta");
 				assert.equal(parentResult(runDir)?.answer, "parent saw: done: create zeta");
+			});
+			await rex.send(session, block, "/exit");
+			await rex.sendKey(session, block, "enter");
+		}
+
+		console.log("8. attachments: files and a pasted screenshot go from the parent's composer to the parent, on to a child, and pictures come back; reopening shows them");
+		{
+			const ws = workspace();
+			const shot = redOverBlue(64, 32);
+			fs.writeFileSync(path.join(ws, "shot.png"), shot);
+			fs.writeFileSync(path.join(ws, "notes.md"), "# Notes\nthe header is off by 2px\n");
+			const clip = path.join(tmp, "clipboard.png");
+			fs.writeFileSync(clip, encodePng(32, 16, () => [0, 255, 0, 255]));
+			const paneEnv = { ...env, PIREX_TEST_HOOKS: JSON.stringify({ clipboardImage: clip }) };
+			const command = (...args: string[]) => ["/usr/bin/env", ...Object.entries(paneEnv).map(([k, v]) => `${k}=${v}`), process.execPath, ...NODE_FLAGS, PIREX, ...args];
+			const placed = await rex.runInSession(session, command("--agent", "fake", "--rex-session", session), { cwd: ws, label: "pirex parent (attachments)" });
+			const block = placed.blockId;
+			assert.ok(block);
+			await until("the parent's UI", async () => /Describe the work/.test(await rex.capture(session, block)));
+
+			await rex.send(session, block, "/attach shot.png notes.md");
+			await rex.sendKey(session, block, "enter");
+			const tray = await until("the composer's chips", async () => {
+				const text = await rex.capture(session, block);
+				return /╭─ 2 ─/.test(text) && text;
+			});
+			const trayVt = await rex.capture(session, block, { format: "vt" });
+			check("/attach puts chips in the composer: a numbered preview of the picture, and the file's type", () => {
+				assert.match(tray, /╭─ 1 ─/);
+				assert.match(tray, /shot\.png/);
+				assert.match(tray, /64×32 · /);
+				assert.match(tray, /notes\.md/);
+				assert.match(tray, /text\/markdown/);
+				assert.match(tray, /\+ 2 attachments/);
+				assert.ok(showsRedOverBlue(trayVt), "the chip's preview is drawn in truecolor half-blocks");
+			});
+			await rex.sendKey(session, block, "ctrl+v");
+			const pasted = await until("the clipboard chip", async () => {
+				const text = await rex.capture(session, block);
+				return /╭─ 3 ─/.test(text) && text;
+			}, 10_000).catch(() => "");
+			check("Ctrl-V attaches the clipboard's screenshot", () => assert.match(pasted, /screenshot-\d{8}-/));
+			await rex.sendKey(session, block, "backspace");
+			const removed = await until("the clipboard chip removed", async () => {
+				const text = await rex.capture(session, block);
+				return !/╭─ 3 ─/.test(text) && /╭─ 2 ─/.test(text) && text;
+			}, 10_000).catch(() => "");
+			check("Backspace on an empty line removes the last chip", () => assert.doesNotMatch(removed, /screenshot-/));
+
+			await rex.send(session, block, "delegate: inspect the screenshot [reply-image]");
+			await rex.sendKey(session, block, "enter");
+			const runDir = runDirOf(ws);
+			const screen = await until("the child's result in the parent", async () => {
+				const text = await rex.capture(session, block);
+				return /parent saw: done: inspect the screenshot/.test(text) && text;
+			}, 45_000);
+			const [id] = children(runDir);
+			assert.ok(id);
+			const parentEntries = readTranscript(runPaths(runDir).transcript);
+			const task = parentEntries.find((entry) => entry.kind === "task");
+			const child = readRecord(Records.child, childPaths(runDir, id).manifest);
+			const result = childResult(runDir, id);
+			const sha = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex");
+			check("the task went to the parent with both attachments (not the removed screenshot)", () => {
+				assert.equal(task?.text, "delegate: inspect the screenshot [reply-image]");
+				assert.deepEqual(task?.attachments?.map((a) => a.name), ["shot.png", "notes.md"]);
+				assert.deepEqual(readRecord(Records.run, runPaths(runDir).manifest)?.taskAttachments?.map((a) => a.name), ["shot.png", "notes.md"]);
+			});
+			const childSession = readRecord(Records.session, childPaths(runDir, id).session)?.sessionId;
+			const received = readPromptLog(ws);
+			check("the parent delegated them: the child agent received the picture as an image block and the notes as a resource", () => {
+				assert.deepEqual(child?.attachments?.map((a) => a.name), ["shot.png", "notes.md"]);
+				const childPrompt = received.find((record) => record.sessionId === childSession);
+				assert.ok(childPrompt, "the child's prompt was recorded");
+				assert.ok(childPrompt.blocks.some((b) => b.type === "image" && b.sha256 === sha(shot)));
+				assert.ok(childPrompt.blocks.some((b) => b.type === "resource:text" && b.mimeType === "text/markdown"));
+			});
+			check("the child's images came back with its result and were delivered to the parent with them", () => {
+				assert.equal(result?.status, "done");
+				assert.equal(result?.attachments?.length, 2);
+				const delivery = parentEntries.find((entry) => entry.kind === "pirex");
+				assert.deepEqual(delivery?.attachments?.map((a) => a.sha256), result?.attachments?.map((a) => a.sha256));
+				assert.match(delivery?.text ?? "", /It sent back 2 images, attached to this message\./);
+				assert.equal(readRecord(Records.parentResult, runPaths(runDir).result)?.answer ?? parentEntries.findLast((e) => e.kind === "message")?.text, "parent saw: done: inspect the screenshot [got: image image/png, resource:text text/markdown] [got: image image/png, image image/png]");
+			});
+			const parentVt = await rex.capture(session, block, { format: "vt" });
+			check("the parent pane shows the delivery with the child's pictures", () => {
+				assert.match(screen, /It sent back 2 images, attached to this message\./);
+				assert.match(screen, /▣ tool-image\.png · 8×4/);
+				assert.match(screen, /▣ agent-image\.png · 8×4/);
+				// The fake agent's pictures: a gradient whose left column is (0, 200, 0).
+				assert.ok(vtPictureCells(parentVt).some((cell) => cell.top.join() === "0,200,0"), "drawn in truecolor half-blocks");
+			});
+			const childBlock = blockOf(runDir, id);
+			assert.ok(childBlock);
+			const childScreen = await until("the child's pane", async () => {
+				const text = await rex.capture(session, childBlock);
+				return /delegated task done/.test(text) && text;
+			});
+			// The pane follows the end of the conversation and is too short to show all of it (the task's picture alone is
+			// 16 rows high): page through it from the top.
+			const pages = await scrollThrough(session, childBlock);
+			check("the child pane shows the task's picture and file, and the pictures its agent and its tool sent back", () => {
+				assert.match(childScreen, /● the agent sent:/);
+				assert.match(pages.text, /task \(from parent\) ▸ inspect the screenshot/);
+				assert.match(pages.text, /▣ shot\.png · 64×32/);
+				assert.match(pages.text, /▤ notes\.md · text\/markdown/);
+				assert.match(pages.text, /│ the tool returned:/);
+				assert.match(pages.text, /▣ tool-image\.png · 8×4/);
+				assert.match(pages.text, /▣ agent-image\.png · 8×4/);
+				assert.ok(showsRedOverBlue(pages.vt), "the screenshot is drawn in truecolor half-blocks in the child's pane");
+			});
+
+			await rex.send(session, block, "/exit");
+			await rex.sendKey(session, block, "enter");
+			await until("the parent to leave", async () => /Left the parent conversation/.test(await rex.capture(session, block)), 15_000);
+			const reopened = await rex.runInSession(session, command("attach", runDir), { cwd: ws, label: "pirex attach (attachments)" });
+			const again = reopened.blockId;
+			assert.ok(again);
+			const reopenedScreen = await until("the reopened conversation", async () => {
+				const text = await rex.capture(session, again);
+				return /reopened/.test(text) && /parent saw: done: inspect/.test(text) && text;
+			});
+			// Scroll back to the top of the transcript: the task and its picture.
+			await rex.sendKey(session, again, "pageup", "pageup", "pageup", "pageup", "pageup", "pageup");
+			const top = await until("the task's picture", async () => {
+				const vt = await rex.capture(session, again, { format: "vt" });
+				return showsRedOverBlue(vt) && vt;
+			}, 10_000).catch(() => "");
+			check("`pirex attach` reopens the conversation with its pictures", () => {
+				assert.match(reopenedScreen, /▣ agent-image\.png|▣ tool-image\.png/);
+				assert.ok(top, "the screenshot is drawn again, in truecolor half-blocks");
+			});
+			await rex.send(session, again, "/exit");
+			await rex.sendKey(session, again, "enter");
+		}
+
+		console.log("9. `pirex run --attach`: the task's file reaches the parent and the child; a working child's pane steers with an attachment");
+		{
+			const ws = workspace();
+			fs.writeFileSync(path.join(ws, "shot.png"), redOverBlue(64, 32));
+			const second = encodePng(20, 10, () => [255, 255, 0, 255]);
+			fs.writeFileSync(path.join(ws, "second.png"), second);
+			const missing = await run(ws, "--attach", path.join(ws, "nope.png"), "anything");
+			check("a missing attachment stops the run before anything starts", () => {
+				assert.equal(missing.code, 1);
+				assert.match(missing.stderr, /no such file/);
+				const runs = path.join(ws, ".pirex", "runs");
+				assert.ok(!fs.existsSync(runs) || fs.readdirSync(runs).length === 0, "no run directory is left behind");
+			});
+			const running = run(ws, "--attach", path.join(ws, "shot.png"), "delegate: build the gallery [slow:4000]");
+			const runDir = await until("the run", () => (fs.existsSync(path.join(ws, ".pirex", "runs")) && fs.readdirSync(path.join(ws, ".pirex", "runs")).length > 0 ? runDirOf(ws) : undefined));
+			const id = await until("the child", () => children(runDir)[0]);
+			const block = await until("the child's pane", () => blockOf(runDir, id));
+			await until("the task to start", () => fs.existsSync(childPaths(runDir, id).started));
+			await until("the pane's UI", async () => /queued|message/.test(await rex.capture(session, block)));
+			await rex.send(session, block, "/attach second.png");
+			await rex.sendKey(session, block, "enter");
+			await until("the chip", async () => /╭─ 1 ─/.test(await rex.capture(session, block)), 10_000);
+			await rex.send(session, block, "also add captions");
+			await rex.sendKey(session, block, "enter");
+			const exit = await running;
+			const sha = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex");
+			const steer = readTranscript(childPaths(runDir, id).transcript).find((entry) => entry.kind === "steer");
+			check("the run's task carries the file; the parent passed it to the child", () => {
+				assert.equal(exit.code, 0, exit.stderr);
+				assert.deepEqual(readRecord(Records.run, runPaths(runDir).manifest)?.taskAttachments?.map((a) => a.name), ["shot.png"]);
+				assert.ok(readTranscript(runPaths(runDir).transcript).some((entry) => entry.kind === "message" && entry.text === "delegated 1 task(s) [got: image image/png]"));
+				assert.deepEqual(readRecord(Records.child, childPaths(runDir, id).manifest)?.attachments?.map((a) => a.name), ["shot.png"]);
+			});
+			check("the steer typed while the child worked carried its attachment to the agent, and the parent saw the outcome", () => {
+				assert.equal(steer?.text, "also add captions");
+				assert.equal(steer?.attachments?.[0]?.sha256, sha(second));
+				assert.equal(childResult(runDir, id)?.answer, "done: also add captions [got: image image/png]");
+				assert.match(exit.stdout, /parent saw: done: also add captions \[got: image image\/png\]/);
 			});
 			await rex.send(session, block, "/exit");
 			await rex.sendKey(session, block, "enter");

@@ -2,6 +2,10 @@
 // while Claude works joins the running turn. The SDK runs Claude Code itself (your installed `claude` when it is on
 // PATH), which signs in with your Claude Code login and loads your settings and CLAUDE.md files as the CLI would.
 // Claude Code keeps the session; Pirex reopens it with `resume`.
+//
+// Attachments go as Messages API content blocks: an image as an `image` block (base64; PNG, JPEG, GIF or WebP up to
+// 5 MB, the API's limit), a PDF or small text file as a `document` block, anything else by the path in the attachment
+// note. Image blocks in Claude's replies and in tool results (the Read tool on an image) come back as media.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,8 +19,41 @@ import {
 	type SDKMessage,
 	type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
+import type { Attachment } from "../domain.js";
 import { errorMessage } from "../fsutil.js";
 import { oneLine, SessionBase, type StartOptions } from "./types.js";
+
+/** A user message's content, as the SDK takes it. */
+export type ClaudeContent = SDKUserMessage["message"]["content"];
+type ClaudeBlock = Exclude<ClaudeContent, string>[number];
+
+/** The Messages API's limit for one base64 image. */
+const CLAUDE_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/** The Messages API's limit for one PDF document. */
+const CLAUDE_MAX_PDF_BYTES = 32 * 1024 * 1024;
+
+/**
+ * The content of a user message: plain text when nothing is attached; otherwise a text block (with a note per
+ * attachment), then an image block per image and a document block per PDF or small text file.
+ */
+export function claudeContent(text: string, attachments: readonly Attachment[] = []): ClaudeContent {
+	if (!attachments.length) return text;
+	const content: ClaudeBlock[] = [{ type: "text", text: textWithNotes(text, attachments) }];
+	for (const attachment of attachments) {
+		const { mime } = attachment;
+		if (attachment.kind === "image" && isImageMime(mime) && attachment.bytes <= CLAUDE_MAX_IMAGE_BYTES) {
+			content.push({ type: "image", source: { type: "base64", media_type: mime, data: readAttachment(attachment).toString("base64") } });
+		} else if (mime === "application/pdf" && attachment.bytes <= CLAUDE_MAX_PDF_BYTES) {
+			const data = readAttachment(attachment).toString("base64");
+			content.push({ type: "document", title: attachment.name, source: { type: "base64", media_type: "application/pdf", data } });
+		} else {
+			const data = inlineText(attachment);
+			if (data !== undefined) content.push({ type: "document", title: attachment.name, source: { type: "text", media_type: "text/plain", data } });
+		}
+	}
+	return content;
+}
 
 /** `$PIREX_CLAUDE_BIN`, else `claude` on PATH, else undefined (the SDK's bundled Claude Code). */
 export function claudeBin(): string | undefined {
@@ -151,8 +188,9 @@ export class ClaudeSession extends SessionBase {
 			});
 		});
 
-	send(text: string): void {
+	send(text: string, attachments: readonly Attachment[] = []): void {
 		if (this.closed) throw new Error("the Claude session is closed");
+		const content = claudeContent(text, attachments);
 		const steer = this.busy;
 		if (!steer) {
 			this.#interrupted = false;
@@ -162,7 +200,7 @@ export class ClaudeSession extends SessionBase {
 		this.#sent++;
 		this.#input.push({
 			type: "user",
-			message: { role: "user", content: text },
+			message: { role: "user", content },
 			parent_tool_use_id: null,
 			// Input sent while Claude works joins the running turn after its current tool round.
 			...(steer ? { priority: "next" as const } : {}),
@@ -198,6 +236,8 @@ export class ClaudeSession extends SessionBase {
 						this.emit({ type: "reasoning", text: oneLine(block["thinking"], 400) });
 					} else if (block.type === "tool_use") {
 						this.emit({ type: "tool", id: String(block["id"]), name: String(block["name"]), detail: describeInput(block["input"]) });
+					} else if (block.type === "image") {
+						this.#image(block, undefined);
 					}
 				}
 				break;
@@ -210,6 +250,8 @@ export class ClaudeSession extends SessionBase {
 				}
 				for (const block of blocks(message.message.content)) {
 					if (block.type !== "tool_result") continue;
+					const toolId = String(block["tool_use_id"]);
+					for (const part of blocks(block["content"])) if (part.type === "image") this.#image(part, toolId);
 					const text = resultText(block["content"]).trim();
 					this.emit({
 						type: "tool-done",
@@ -233,6 +275,15 @@ export class ClaudeSession extends SessionBase {
 			default:
 				break;
 		}
+	}
+
+	/** A base64 image block from Claude or a tool result, as media. */
+	#image(block: Block, toolId: string | undefined): void {
+		const source = block["source"];
+		if (typeof source !== "object" || source === null || !("data" in source) || typeof source.data !== "string") return;
+		const data = decodeBase64(source.data);
+		if (data) this.emit({ type: "media", media: { data, name: toolId === undefined ? "claude-image" : "tool-image" }, toolId });
+		else this.emit({ type: "notice", level: "warn", text: "an image from Claude was too large to keep" });
 	}
 
 	#end(): void {

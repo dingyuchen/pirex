@@ -44,8 +44,8 @@ Nothing else needs configuring. If `codex` and `claude` work in your terminal, P
 git clone https://github.com/dingyuchen/pirex.git
 cd pirex
 npm install            # also builds dist/ (the `prepare` script)
-npm test               # agent adapters (fake ACP agent, the real Codex app-server against a local fake API) and CLI
-npm run acceptance     # offline end-to-end runs in real Rex panes (~30 s)
+npm test               # agent adapters (fake ACP agent; the real Codex and Claude Code against local fake APIs), attachments, UI, CLI
+npm run acceptance     # offline end-to-end runs in real Rex panes (~90 s)
 npm link               # optional: puts `pirex` on PATH; otherwise use `npm start --` or `node dist/bin/pirex.js`
 ```
 
@@ -95,6 +95,7 @@ pirex run --json --task-file task.md
 | `--state-dir DIR` | Where runs live (default: `<workspace>/.pirex`) |
 | `--max-worker-launches N` | Launches per child before it is reported missing (default 2) |
 | `--close-worker-panes` | Close a child's pane when its worker exits, instead of leaving a shell |
+| `--attach FILE` | Attach a file or image to the task (repeatable). Interactive: it waits in the composer until you send the first message. See [Attachments and images](#attachments-and-images) |
 
 What `--access` maps to:
 
@@ -111,8 +112,8 @@ Pirex's own MCP tools never need approval.
 Every child opens in a new, unfocused Rex tab labelled `pirex <childId>`. The delegated task starts at once. The pane shows:
 
 - a header: the child ID, its agent and model, its run, the workspace and the task
-- the transcript: the task (`task (from parent) ▸`), the agent's messages (`●`), each tool call (`⚙`) with its output as it streams (`│`), and each result (`✓`/`✗`)
-- a status line (working or idle) and the input box
+- the transcript: the task (`task (from parent) ▸`), the agent's messages (`●`), each tool call (`⚙`) with its output as it streams (`│`), each result (`✓`/`✗`), and pictures (the task's attachments, and images the agent or its tools send back)
+- a status line (working or idle), the attachments waiting to be sent, and the input box
 
 | Input | Effect |
 | --- | --- |
@@ -122,9 +123,83 @@ Every child opens in a new, unfocused Rex tab labelled `pirex <childId>`. The de
 | `/cancel` | Stops the work. On the delegated task, the parent receives `cancelled` |
 | `/status` | Shows the child, its agent session, and whether the parent is still waiting |
 | `/exit`, or Ctrl-D on an empty line | Leaves; the pane becomes your login shell in the workspace. Refused while the parent is still waiting for the task |
+| `/attach PATH…`, a pasted or dragged-in path | Attaches files or images to the next line (see [Attachments and images](#attachments-and-images)) |
+| Ctrl-V, `/paste` | Attaches the screenshot on the clipboard |
+| `/detach [N]`, Backspace on an empty line, a click on a chip | Removes an attachment before it is sent |
+| PageUp / PageDown, mouse wheel | Scrolls the transcript |
 | Ctrl-C | Clears the line |
 
 The parent receives the task's result as soon as the work ends, not when you leave the pane. After that, the child stays at its prompt. Further turns are yours and don't change what the parent received. `pirex attach <run> --child <childId>` reopens a child's conversation from any terminal.
+
+## Attachments and images
+
+Any Pirex conversation, the parent's or a child's, takes files and images with a message, shows pictures in its transcript, and shows them again when it reopens.
+
+### Attaching
+
+| How | What |
+| --- | --- |
+| `/attach PATH…` | Files or images, relative to the workspace. Quote paths with spaces, or escape the spaces |
+| Paste or drag in file paths | A paste made only of paths to existing files (as terminals paste dragged files, quoted or with escaped spaces, or `file://` URLs) attaches them. Any other paste is typed as text |
+| Ctrl-V, `/paste` | The screenshot on the system clipboard |
+| `--attach FILE` | On `pirex run`, attaches to the task. On plain `pirex`, puts the file in the composer |
+| `delegate`'s `attachments` | The parent passes files to a child. Pirex tells the parent where it saved each of the user's attachments, so the parent can pass those paths on. Under `--access supervised`, only files in the workspace or the run's own directory can be passed (`delegate` never asks for approval) |
+
+Attachments wait in the composer's tray above the input box. Each one is a numbered chip: a preview of the picture (or the file's type) and its name, size and dimensions. A click on a chip, `/detach N`, or Backspace on an empty line removes one; `/detach` alone removes all. Enter sends them with the line, or on their own. Sent while the agent works, they go with the steer (Codex `turn/steer`, Claude mid-turn input) or with the queued prompt (ACP).
+
+Images come back too. Pirex keeps and shows them:
+
+- ACP image blocks, in the agent's messages and in tool call content
+- Claude image blocks, in Claude's replies and in tool results (for example, the Read tool on a PNG)
+- Codex `imageView` items (an image the agent looked at) and `imageGeneration` items
+
+A child's result carries the images its agent sent back while it worked on the task (up to 4) to the parent. They arrive attached to the result's message.
+
+### What each agent receives
+
+Every message with attachments also lists them in its text: kind, name, type, size, and the path of Pirex's copy. So an agent that cannot take an attachment's type can still open the file.
+
+| Attachment | Codex (`codex app-server`) | Claude (Agent SDK) | ACP agent |
+| --- | --- | --- | --- |
+| PNG, JPEG, GIF, WebP | `localImage` input item (Pirex's copy) | `image` block, base64, up to 5 MB (larger: the path only) | `image` block if the agent's `promptCapabilities.image`, else `resource_link` |
+| Text file up to 256 KiB | text input item with the content | `document` block, text source | embedded `resource` (text) if `embeddedContext`, else `resource_link` |
+| PDF | the path only | `document` block, base64, up to 32 MB | embedded `resource` (blob) up to 5 MB if `embeddedContext`, else `resource_link` |
+| Anything else | the path only | the path only | embedded `resource` (blob) up to 5 MB if `embeddedContext`, else `resource_link` |
+
+Steering uses the same forms. Codex's `turn/steer` takes the same items, Claude's mid-turn input the same blocks, and ACP's queued prompt the same blocks.
+
+### How pictures are drawn
+
+Pirex decodes images with OpenTUI's native decoder: PNG, JPEG, GIF (first frame) and WebP. It draws them as truecolor half-block cells (`▄`): each cell shows two pixels, the upper one as the background and the lower one as the foreground. This works in any truecolor terminal, Rex included. Pictures scroll and clip like text.
+
+- **Aspect-correct.** A picture keeps its shape. Pirex uses the cell's height-to-width ratio from the terminal's reported pixel size, or 2 when the terminal reports none.
+- **Size.** At most 64×16 cells in the transcript and 18×4 in a composer chip. Never larger than the picture's natural size (one pixel per half-cell). Pictures are sized again when the terminal is resized.
+- **Inline graphics.** `PIREX_IMAGE_PROTOCOL=auto` lets OpenTUI use the kitty graphics protocol or sixel where the terminal supports them; `kitty`, `sixel` and `blocks` force one. The default is `blocks`. Inline graphics are not tested in Rex.
+- **Fallbacks.** HEIC, TIFF, BMP, SVG and other image types attach as files, without a preview. An image that fails to decode shows `(no preview: …)` and is still sent. Pictures need a truecolor terminal to look right.
+
+### Limits and safety
+
+| Limit | Value |
+| --- | --- |
+| Size of one attachment | 20 MiB, checked on the opened file before it is read |
+| Attachments per message (or per `delegate`) | 10 |
+| Pixels of an image Pirex treats as an image and decodes | 50 million, by its header. Larger ones attach as files and are never decoded |
+| Text sent inline | 256 KiB per file |
+| Decoded thumbnails | at most 128 px on the longer side (512 px with kitty or sixel); at most 64 kept, shared by every view of the same content |
+| Images a child's result carries to the parent | 4 |
+
+- **Only regular files.** Symlinks are followed. Directories, devices, FIFOs and sockets are refused, without blocking on them.
+- **Types are sniffed from the content** (magic numbers, UTF-8 validity), never taken from the file name.
+- **Pirex keeps its own copy** of every attachment before using it: in the conversation's `attachments/` directory (mode 0700, files 0600), named by content hash. What was recorded is what was sent, and reopening shows it even if the original is gone. Attaching the same content twice stores it once. These copies stay with the run; deleting the run deletes them.
+- **Names are reduced** to a base name without control or bidi characters before they are stored or shown, so a file name cannot move the cursor or recolor the terminal.
+- **Images from agents** are size-checked before their base64 is decoded. Oversized ones are dropped with a warning.
+
+### Clipboard
+
+Ctrl-V reads the system clipboard through OpenTUI's native host clipboard (the macOS pasteboard; Wayland or X11 on Linux). It reads PNG, JPEG, GIF or WebP, up to the limits above. Pirex's tests inject the clipboard's content (the `clipboardImage` test hook); the native read itself is OpenTUI's, and only its "no image on the clipboard" answer was checked on macOS.
+
+- **A terminal's own paste** (Cmd-V) carries only text. When the clipboard holds just an image, many terminals paste nothing; Pirex then reads the clipboard itself, as for Ctrl-V.
+- **Over SSH**, or on a system without a readable clipboard, Pirex says so. Use `/attach PATH` instead.
 
 ## Agents
 
@@ -181,21 +256,24 @@ pirex cancel <run> [--child ID]  # ask unfinished children to stop
 
 ```text
 <state-dir>/runs/<runId>/
-  run.json                 workspace, Rex session, parent and child agents, access, task, limits
+  run.json                 workspace, Rex session, parent and child agents, access, task (and its attachments), limits
   session.json             the parent agent's own session ID (and model), for resume and attach
-  transcript.jsonl         the parent conversation as Pirex saw it; panes replay it when they reopen
+  transcript.jsonl         the parent conversation as Pirex saw it; panes replay it when they reopen. Entries carry
+                           their attachments; `media` entries are images an agent or a tool sent back
+  attachments/             Pirex's copies of the parent conversation's attachments, named <sha256 prefix>-<name>
   parent.lock              held by the process driving the parent (+ parent.owner.json)
   result.json              the parent's last answer once it is idle and every child is delivered
   events.jsonl             run_created, parent_opened, child_created, worker_launched/relaunched/adopted/missing/
                            refused/started, child_result, result_delivered, delegation_refused, cancel_requested,
                            parent_settled
   children/<childId>/
-    child.json             agent, task, every launch {n, at, label, placement, windowId, blockId, ended}
+    child.json             agent, task (and its attachments), every launch {n, at, label, placement, windowId, blockId, ended}
     session.json           the child agent's session ID, reopened by a relaunched worker or `attach`
     transcript.jsonl       the child conversation as Pirex saw it
+    attachments/           Pirex's copies of the child conversation's attachments (the task's, and images sent back)
     started.json           present once a worker sent the task to the agent
     worker.lock            held by the child's worker (+ worker.owner.json)
-    result.json            status (done | failed | cancelled), answer, reason, interrupted
+    result.json            status (done | failed | cancelled), answer, reason, interrupted, images sent back
     delivered.json         present once the parent was sent the result
     cancel.json            present once cancellation was requested
     worker.log             the worker's diagnostic log
@@ -244,10 +322,13 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
 
 ## Testing
 
-- `test/agents.test.ts` drives each runtime for real:
-  - ACP: the SDK-built fake agent (`test/fixtures/fake-acp-agent.ts`), covering a task with tool activity, input queued while busy, and interrupts.
-  - Codex: the installed Codex app-server against a local stand-in for the Responses API (`test/fixtures/fake-responses-server.ts`), with a throwaway `CODEX_HOME`. It covers turns and reopening a thread.
-  - Claude: with `PIREX_LIVE=1`, your Claude Code login, covering a turn with a steer sent mid-turn.
+- `test/agents.test.ts` drives each runtime for real, and checks attachments on the wire:
+  - ACP: the SDK-built fake agent (`test/fixtures/fake-acp-agent.ts`), covering a task with tool activity, input queued while busy, and interrupts. On the wire: the blocks the agent received, with full and with baseline prompt capabilities; an image queued with a steer; and images the agent sends back, stored and recorded.
+  - Codex: the installed Codex app-server against a local stand-in for the Responses API (`test/fixtures/fake-responses-server.ts`), with a throwaway `CODEX_HOME`. It covers turns and reopening a thread. On the wire: the `input_image` and text Codex sent upstream, and an image sent with a steer.
+  - Claude: the installed Claude Code, through the Agent SDK, against a local stand-in for the Messages API (`test/fixtures/fake-messages-server.ts`), with a throwaway `CLAUDE_CONFIG_DIR` and a dummy key. On the wire: the image and document blocks Claude Code sent upstream, and an image sent with a mid-turn steer. It also checks that the Read tool's image comes back as that tool's media.
+  - Claude, live: with `PIREX_LIVE=1`, your Claude Code login, covering a turn with a steer sent mid-turn.
+- `test/attachments.test.ts` covers the boundaries: type sniffing, header sizes, the stored copies, size limits, non-regular files, unsafe names, and pasted paths.
+- `test/tui.test.ts` runs the interface in OpenTUI's headless renderer and checks pictures cell by cell: half-block glyphs, their truecolor, and aspect-correct sizes. It covers composer chips and their removal, Ctrl-V and pasted paths, pictures in the transcript (sent, from the agent, from a tool), reopening, and resizing.
 - `test/cli.test.ts` covers the entry point: large output reaching a slow reader whole, and the `agents` command.
 - `test/acceptance.ts` uses the fake ACP agent as parent and children, real Rex panes, and keystrokes typed into them:
   - two children working in parallel
@@ -257,3 +338,5 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
   - a parent killed while a child works, then resumed
   - an unknown agent refused
   - the interactive parent in a pane
+  - attachments in panes: `/attach`, Ctrl-V and Backspace in the parent's composer; the task's picture and file passed on to a child; the child's pictures delivered back. Pictures are checked as truecolor half-blocks in `rex capture --format vt`; `pirex attach` reopens with them
+  - `pirex run --attach`, a refused missing attachment, and a working child steered with an attachment from its pane

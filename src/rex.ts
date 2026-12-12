@@ -143,8 +143,9 @@ export type Block = Static<typeof BlockSchema>;
 export const listBlocks = async (sessionId: string): Promise<Block[]> =>
 	(await json(obj({ blocks: opt(arr(BlockSchema)) }, open), ["block", "ls", "-s", sessionId, "--json"])).blocks ?? [];
 
-export const capture = (sessionId: string, blockId: string): Promise<string> =>
-	rex(["capture", "-s", sessionId, "-b", blockId, "--trim"]);
+/** A block's screen and scrollback: plain text, or (`vt`) with its terminal control sequences (colors included). */
+export const capture = (sessionId: string, blockId: string, { format = "text" }: { format?: "text" | "vt" } = {}): Promise<string> =>
+	rex(["capture", "-s", sessionId, "-b", blockId, "--trim", ...(format === "text" ? [] : ["--format", format])]);
 
 /** Type `text` into a block exactly as given (no Enter). */
 export const send = (sessionId: string, blockId: string, text: string): Promise<string> =>

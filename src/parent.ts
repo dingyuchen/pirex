@@ -11,9 +11,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { defaultAgentRef, listAgents, resolveAgentRef, startAgent } from "./agents/registry.js";
 import type { Access, AgentSession, McpServerSpec, TurnOutcome } from "./agents/types.js";
+import { importFile } from "./attachments.js";
 import { listChildren } from "./children.js";
-import { Conversation, endsBusy, readTranscript } from "./conversation.js";
-import { type Delivery, type ParentResult, Records, type RunManifest, type SessionRecord } from "./domain.js";
+import { attachmentsDir, Conversation, endsBusy, readTranscript } from "./conversation.js";
+import { type Attachment, type Delivery, type ParentResult, Records, type RunManifest, type SessionRecord } from "./domain.js";
 import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, defaultStateDir, newRunId, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock } from "./lock.js";
@@ -35,7 +36,9 @@ export function parentInstructions(run: RunManifest): string {
 		"Split larger requests into independent tasks and delegate them together so they run in parallel; give each task " +
 		"everything the child needs, since it cannot see this conversation. Don't delegate conflicting edits at the same " +
 		"time. Do small things yourself when delegating would be slower. After delegating, end your turn rather than " +
-		"waiting or polling. When results arrive, check them, delegate follow-ups if needed, and finally summarize for the " +
+		"waiting or polling. Files the user attaches arrive with a note giving the path where Pirex saved each; to give a " +
+		"child an attached file, pass those paths in `delegate`'s `attachments`. When results arrive (with any images a " +
+		"child sent back attached), check them, delegate follow-ups if needed, and finally summarize for the " +
 		`user, including failures. Children default to the ${run.childAgent ?? run.agent} agent; you may choose another per ` +
 		`task (NAME or NAME:MODEL; available: ${agents}). Tools \`children\` and \`cancel_child\` list and stop children.`
 	);
@@ -63,6 +66,8 @@ export type CreateRunOptions = {
 	sessionOfCaller?: boolean;
 	maxWorkerLaunches?: number | undefined;
 	keepWorkerPanes?: boolean;
+	/** Files to attach to the task (paths relative to the current directory), copied into the run. */
+	attachments?: readonly string[] | undefined;
 };
 
 /** Create a run: check the agents, pick the explicit Rex session, write the manifest. Returns the run directory. */
@@ -75,6 +80,15 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 	const runId = newRunId();
 	const stateDir = path.resolve(options.stateDir ?? defaultStateDir(workspace));
 	const runDir = path.join(stateDir, "runs", runId);
+
+	// Attachments first: a missing or oversized file stops the run before anything else is created.
+	let taskAttachments: Attachment[] = [];
+	try {
+		taskAttachments = (options.attachments ?? []).map((spec) => importFile(spec, attachmentsDir(runPaths(runDir).transcript)));
+	} catch (error) {
+		fs.rmSync(runDir, { recursive: true, force: true });
+		throw error;
+	}
 
 	let sessionId: string;
 	let created = false;
@@ -92,6 +106,7 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 		createdAt: new Date().toISOString(),
 		workspace,
 		task: options.task ?? null,
+		...(taskAttachments.length ? { taskAttachments } : {}),
 		agent,
 		childAgent,
 		access: options.access ?? "full",
@@ -120,6 +135,8 @@ export function deliveryText(task: string, agent: string, childId: string, resul
 	if (result.interrupted) {
 		lines.push("Warning: its worker stopped mid-task and the agent continued afterwards; check the workspace for partial changes.");
 	}
+	const images = result.attachments?.length ?? 0;
+	if (images) lines.push(`It sent back ${images} image${images === 1 ? "" : "s"}, attached to this message.`);
 	lines.push(result.answer ? `Its final message:\n${result.answer}` : "It gave no final message.");
 	return lines.join("\n");
 }
@@ -170,7 +187,9 @@ class ChildSupervisor {
 				options: this.#options,
 			});
 			if (this.#abort.signal.aborted) return;
-			this.#conversation.send(deliveryText(task, agent, childId, result), "pirex");
+			// Images the child's agent sent back go with its result, as attachments of the message.
+			const images = result.status === "worker_missing" ? [] : (result.attachments ?? []);
+			this.#conversation.send(deliveryText(task, agent, childId, result), "pirex", images);
 			const at = new Date().toISOString();
 			writeJsonAtomic(childPaths(this.#runDir, childId).delivered, { at, status: result.status });
 			appendEvent(runPaths(this.#runDir).events, { at, type: "result_delivered", childId, status: result.status });
@@ -291,11 +310,12 @@ const restartPrompt = (task: string): string =>
 	`results will still arrive. Check where things stand and carry on with the user's request:\n\n${task}`;
 
 /** What the parent should be sent when its conversation is (re)opened, if anything. */
-function openingMessage(parent: OpenParent): { text: string; kind: "task" | "pirex" } | undefined {
+function openingMessage(parent: OpenParent): { text: string; kind: "task" | "pirex"; attachments: readonly Attachment[] } | undefined {
 	const task = parent.run.task;
 	if (!task) return undefined;
-	if (!parent.replay.some((entry) => entry.kind === "task")) return { text: task, kind: "task" };
-	if (endsBusy(parent.replay)) return { text: restartPrompt(task), kind: "pirex" };
+	const attachments = parent.run.taskAttachments ?? [];
+	if (!parent.replay.some((entry) => entry.kind === "task")) return { text: task, kind: "task", attachments };
+	if (endsBusy(parent.replay)) return { text: restartPrompt(task), kind: "pirex", attachments };
 	return undefined;
 }
 
@@ -334,7 +354,7 @@ export async function driveParent(
 	});
 	try {
 		const opening = openingMessage(parent);
-		if (opening) parent.conversation.send(opening.text, opening.kind);
+		if (opening) parent.conversation.send(opening.text, opening.kind, opening.attachments);
 		else if (continueRun && recorded && recorded.status !== "done") parent.conversation.send("[Pirex] Continue the user's request.", "pirex");
 		await quiescent(parent);
 		return writeParentResult(runDir, parent.run, parent.lastOutcome() ?? lastOutcomeFromTranscript(runDir));
@@ -369,7 +389,7 @@ function lastOutcomeFromTranscript(runDir: string): TurnOutcome | undefined {
  */
 export async function interactiveParent(
 	runDir: string,
-	{ task, supervisorOptions }: { task?: string | undefined; supervisorOptions?: SupervisorOptions } = {},
+	{ task, attach = [], supervisorOptions }: { task?: string | undefined; attach?: readonly string[]; supervisorOptions?: SupervisorOptions } = {},
 ): Promise<number> {
 	const paths = runPaths(runDir);
 	let ui: ChatUI | undefined;
@@ -379,12 +399,15 @@ export async function interactiveParent(
 	const { run, conversation } = parent;
 	let watching = true;
 	try {
-		const record = (text: string): void => {
+		const record = (typed: string, attachments: readonly Attachment[]): void => {
+			const text = typed || "(see the attached files)";
 			const manifest = requireRecord(Records.run, paths.manifest);
 			manifest.task = text;
+			if (attachments.length) manifest.taskAttachments = [...attachments];
 			writeJsonAtomic(paths.manifest, manifest);
 			run.task = text;
-			conversation.send(text, "task");
+			if (attachments.length) run.taskAttachments = [...attachments];
+			conversation.send(text, "task", attachments);
 		};
 		ui = await ChatUI.open({
 			header: [
@@ -400,19 +423,27 @@ export async function interactiveParent(
 			],
 			conversation,
 			replay: parent.replay,
-			intro: run.task ? undefined : "Describe the work. Pirex delegates parts of it to child agents in their own panes. /help for commands.",
-			intercept: (text) => {
+			cwd: run.workspace,
+			intro: run.task
+				? undefined
+				: "Describe the work. Pirex delegates parts of it to child agents in their own panes. Attach files with /attach PATH or Ctrl-V (a screenshot). /help for commands.",
+			intercept: (text, attachments) => {
 				if (run.task) return false;
-				record(text);
+				record(text, attachments);
 				return true;
 			},
 			status: () => [`run ${run.runId}: ${runDir}`, ...listChildren(runDir).map((state) => `child ${state.child.childId}: ${state.result?.status ?? "working"}${state.delivered ? ", delivered" : ""}`)],
 		});
 		for (const line of early) ui.note(line);
-		if (task && !run.task) record(task);
-		else {
+		// `pirex --attach FILE`: the files wait in the composer's tray, and go with the task when it is given.
+		for (const spec of attach) ui.attachFile(path.resolve(spec));
+		if (task && !run.task) {
+			const attachments = [...ui.pending];
+			for (let i = attachments.length - 1; i >= 0; i--) ui.detach(i);
+			record(task, attachments);
+		} else {
 			const opening = openingMessage(parent);
-			if (opening) conversation.send(opening.text, opening.kind);
+			if (opening) conversation.send(opening.text, opening.kind, opening.attachments);
 		}
 		void (async () => {
 			while (watching) {
