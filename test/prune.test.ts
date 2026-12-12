@@ -4,21 +4,21 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, test } from "bun:test";
 import type { ChildManifest, ChildResult, ParentResult, RunManifest } from "../src/domain.js";
 import { appendLog, writeJsonAtomic } from "../src/fsutil.js";
 import { excludeStateDir } from "../src/git-exclude.js";
 import { childPaths, runPaths } from "../src/layout.js";
 import { parseAge, pruneRuns } from "../src/prune.js";
+import { PIREX_COMMAND } from "../src/pane.js";
 
-const PIREX = fileURLToPath(new URL("../bin/pirex.js", import.meta.url));
+const [pirex, ...pirexArgs] = PIREX_COMMAND;
 const DAY = 86_400_000;
 let tmp = "";
-before(() => {
+beforeAll(() => {
 	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pirex-prune-")));
 });
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 let counter = 0;
 const fresh = (name: string): string => {
@@ -137,9 +137,8 @@ test("prune never touches a run whose parent or worker lock is held", async () =
 	const holder = spawn(
 		process.execPath,
 		[
-			"--input-type=module",
 			"-e",
-			`import { acquireStoreLock } from ${JSON.stringify(new URL("../src/lock.js", import.meta.url).href)};
+			`import { acquireStoreLock } from ${JSON.stringify(new URL("../src/lock.ts", import.meta.url).href)};
 			 globalThis.locks = [
 			   acquireStoreLock(process.argv[1], { role: "parent" }),
 			   acquireStoreLock(process.argv[2], { role: "worker" }),
@@ -178,13 +177,13 @@ test("prune never touches a run whose parent or worker lock is held", async () =
 test("`pirex prune` on the command line: --json, --dry-run, and a bad --older-than", () => {
 	const state = fresh("state");
 	makeRun(state, "r-done");
-	const run = (...args: string[]): string => execFileSync(PIREX, ["prune", "--state-dir", state, ...args], { encoding: "utf8" });
+	const run = (...args: string[]): string => execFileSync(pirex, [...pirexArgs, "prune", "--state-dir", state, ...args], { encoding: "utf8" });
 	assert.match(run("--dry-run"), /^Would delete 1 run \([\d.]+ KB\) last active before .*\n {2}r-done {2}/);
 	const report = JSON.parse(run("--json", "--older-than", "1w")) as { deleted: { runId: string }[]; dryRun: boolean };
 	assert.equal(report.dryRun, false);
 	assert.deepEqual(report.deleted.map((r) => r.runId), ["r-done"]);
 	assert.match(run(), /^No finished runs last active before/);
-	assert.throws(() => execFileSync(PIREX, ["prune", "--state-dir", state, "--older-than", "soon"], { stdio: "pipe" }), (error: { status: number }) => error.status === 2);
+	assert.throws(() => execFileSync(pirex, [...pirexArgs, "prune", "--state-dir", state, "--older-than", "soon"], { stdio: "pipe" }), (error: { status: number }) => error.status === 2);
 });
 
 const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });

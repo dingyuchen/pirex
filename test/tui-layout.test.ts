@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { createHash } from "node:crypto";
 import { agentLabel, attachmentKey, clock, foldedByDefault, gutter, originOf, speakerOf } from "../src/tui-layout.js";
 import { deliveryText, parseDelivery } from "../src/parent.js";
 import type { Attachment, ChildResult, TranscriptEntry } from "../src/domain.js";
 import { resumeSequence } from "../src/resume.js";
-import { PIREX_BIN } from "../src/pane.js";
+import { PIREX_COMMAND } from "../src/pane.js";
 import { COLORS } from "../src/tui-style.js";
 
 const at = "2026-11-02T04:05:00Z";
@@ -51,7 +51,7 @@ test("OSC 7577 authenticates parent, child and clear reports without disclosing 
 	const token = "a".repeat(32);
 	for (const childId of ["", "c-1"]) {
 		const target = { cwd: "/tmp/a b", runDir: "/tmp/r:1", childId };
-		const argv = [PIREX_BIN, "attach", target.runDir, ...(childId ? ["--child", childId] : [])];
+		const argv = [...PIREX_COMMAND, "attach", target.runDir, ...(childId ? ["--child", childId] : [])];
 		const body = "pid=42:time=100:argv=" + argv.map(a => Buffer.from(a).toString("base64")).join(",") + ":cwd=L3RtcC9hIGI=";
 		const mac = createHash("sha256").update(body + ":" + token).digest("hex");
 		assert.equal(resumeSequence(token, 42, 100, target), "\x1b]7577;" + body + ":mac=" + mac + "\x1b\\");

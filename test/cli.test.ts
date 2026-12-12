@@ -4,20 +4,21 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { arr, obj } from "@earendil-works/pi-schema";
 import { LoggedEventSchema, parseRecord, recordKind, type RunManifest } from "../src/domain.js";
 import { writeJsonAtomic } from "../src/fsutil.js";
+import { PIREX_COMMAND } from "../src/pane.js";
 
-const PIREX = fileURLToPath(new URL("../bin/pirex.js", import.meta.url));
+const [pirex, ...pirexArgs] = PIREX_COMMAND;
 /** The part of `inspect --json` this test reads. */
 const InspectEvents = recordKind("inspect view", obj({ events: arr(LoggedEventSchema) }, { open: true }));
 let tmp = "";
-before(() => {
+beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-cli-"));
 });
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 test("a multi-megabyte `inspect --json` reaches a slow reader whole, and the exit code is kept", async () => {
 	const runDir = path.join(tmp, "big-run");
@@ -42,8 +43,8 @@ test("a multi-megabyte `inspect --json` reaches a slow reader whole, and the exi
 	lines.push(JSON.stringify({ type: "final-marker" }));
 	fs.writeFileSync(path.join(runDir, "events.jsonl"), `${lines.join("\n")}\n`);
 
-	// Started without --experimental-ffi: the entry point runs itself again with it, and the output still arrives whole.
-	const child = spawn(process.execPath, [PIREX, "inspect", runDir, "--json", "--no-rex"], { stdio: ["ignore", "pipe", "pipe"] });
+	// Run as `bun bin/pirex.ts`, the way `pirex` starts from a checkout: the output still arrives whole.
+	const child = spawn(pirex, [...pirexArgs, "inspect", runDir, "--json", "--no-rex"], { stdio: ["ignore", "pipe", "pipe"] });
 	const chunks: Buffer[] = [];
 	let stderr = "";
 	child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
@@ -66,7 +67,7 @@ test("`pirex agents` lists the built-in agents and registered ACP agents", async
 	const agentsFile = path.join(tmp, "agents.json");
 	const run = (args: string[]) =>
 		new Promise<{ code: number | null; stdout: string }>((resolve) => {
-			const child = spawn(process.execPath, [PIREX, ...args], { env: { ...process.env, PIREX_AGENTS_FILE: agentsFile } });
+			const child = spawn(pirex, [...pirexArgs, ...args], { env: { ...process.env, PIREX_AGENTS_FILE: agentsFile } });
 			let stdout = "";
 			child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
 			child.on("close", (code) => resolve({ code, stdout }));
@@ -84,7 +85,7 @@ test("`pirex agents` lists the built-in agents and registered ACP agents", async
 
 test("list searches saved tasks newest first without starting Rex or an agent", async () => {
 	const { execFileSync } = await import("node:child_process");
-	const list = (...args: string[]) => execFileSync(PIREX, ["list", "--state-dir", tmp, ...args], { encoding: "utf8" });
+	const list = (...args: string[]) => execFileSync(pirex, [...pirexArgs, "list", "--state-dir", tmp, ...args], { encoding: "utf8" });
 	assert.deepEqual(JSON.parse(list("--json")), []);
 	for (const id of ["a", "b"]) {
 		const run: RunManifest = {
@@ -127,17 +128,22 @@ function doctorSetup(name: string): { dir: string; env: NodeJS.ProcessEnv } {
 }
 
 function runDoctor(env: NodeJS.ProcessEnv, args: string[]): Promise<{ code: number | null; stdout: string; checks: DoctorCheck[] }> {
-	return new Promise((resolve) => {
-		const child = spawn(process.execPath, [PIREX, "doctor", ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
+	return new Promise((resolve, reject) => {
+		const child = spawn(pirex, [...pirexArgs, "doctor", ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
 		let stdout = "";
 		let stderr = "";
 		child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
 		child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
+		child.on("error", reject);
 		child.on("close", (code) => {
-			const json = args.includes("--json");
-			const checks = json && stdout ? (JSON.parse(stdout) as { checks: DoctorCheck[] }).checks : [];
-			if (json && !stdout) assert.fail(`no output; stderr: ${stderr}`);
-			resolve({ code, stdout, checks });
+			try {
+				const json = args.includes("--json");
+				if (json) assert.ok(stdout, `no output; stderr: ${stderr}`);
+				const checks = json ? (JSON.parse(stdout) as { checks: DoctorCheck[] }).checks : [];
+				resolve({ code, stdout, checks });
+			} catch (error) {
+				reject(error);
+			}
 		});
 	});
 }
@@ -150,7 +156,7 @@ const named = (checks: DoctorCheck[], name: string): DoctorCheck => {
 
 test("`pirex doctor` passes when everything is in place, and starts each registered ACP agent", async () => {
 	const { dir, env } = doctorSetup("doctor-ok");
-	const fakeAcp = fileURLToPath(new URL("./fixtures/fake-acp-agent.js", import.meta.url));
+	const fakeAcp = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
 	fs.writeFileSync(path.join(dir, "agents.json"), JSON.stringify({ agents: { fake: { command: process.execPath, args: [fakeAcp] } } }));
 	const workspace = path.join(dir, "ws");
 	fs.mkdirSync(workspace);
@@ -167,7 +173,7 @@ test("`pirex doctor` passes when everything is in place, and starts each registe
 	// The text report: a line per check, and the summary.
 	const text = await runDoctor(env, ["--workspace", workspace]);
 	assert.equal(text.code, 0);
-	assert.match(text.stdout, /^✓ runtime +Node\.js /m);
+	assert.match(text.stdout, /^✓ runtime +Bun /m);
 	assert.match(text.stdout, /^✓ acp fake +/m);
 	assert.match(text.stdout, /Everything Pirex needs is in place\n$/);
 });

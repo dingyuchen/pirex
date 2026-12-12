@@ -3,15 +3,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, test } from "node:test";
+import { afterAll, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { AcpSession, acpModelCatalog } from "../src/agents/acp.js";
 import type { TurnOutcome } from "../src/agents/types.js";
 
-const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.js", import.meta.url));
+const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
 const fake = (env: Record<string, string> = {}) => ({ command: process.execPath, args: [FAKE_ACP], env });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-acp-models-"));
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const cwd = () => fs.mkdtempSync(path.join(tmp, "session-"));
 
 function run(session: AcpSession, text: string): Promise<TurnOutcome> {

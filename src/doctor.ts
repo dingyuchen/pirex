@@ -12,11 +12,12 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { displaySafe } from "./attachments.js";
 import { PROTOCOL_VERSION, type AcpCommand } from "./agents/acp.js";
-import { claudeBin } from "./agents/claude.js";
+import { claudeBin, claudeUnavailable } from "./agents/claude.js";
 import { codexBin } from "./agents/codex.js";
 import { JsonRpcError, JsonRpcProcess } from "./agents/jsonrpc.js";
 import { agentsFile, defaultAgentRef, findExecutable, parseAgentRef, registeredAgents } from "./agents/registry.js";
 import { errorMessage } from "./fsutil.js";
+import { COMPILED } from "./pane.js";
 import { REX_BIN } from "./rex.js";
 
 /**
@@ -24,7 +25,7 @@ import { REX_BIN } from "./rex.js";
  * the runtime minimum is a hard requirement (`engines` in package.json).
  */
 export const TESTED_VERSIONS = {
-	node: { min: "26.4.0" },
+	bun: { min: "1.4.5" },
 	rex: { min: "1.0.0", below: "2.0.0" },
 	codex: { min: "0.175.0", below: "0.200.0" },
 	claude: { min: "2.1.341", below: "3.0.0" },
@@ -112,21 +113,19 @@ function parseJson(text: string): Obj | undefined {
 async function runtimeChecks(): Promise<Check[]> {
 	const checks: Check[] = [];
 	const bun = process.versions["bun"];
-	if (bun) checks.push(ok("runtime", `Bun ${bun}`));
-	else {
-		const node = process.versions.node;
-		const { min } = TESTED_VERSIONS.node;
-		if (compareVersions(node, min) < 0) checks.push(check("runtime", "fail", `Node.js ${node}; Pirex needs ${min} or later`, `install Node.js ${min} or later`));
-		else if (!process.execArgv.includes("--experimental-ffi")) {
-			checks.push(check("runtime", "fail", `Node.js ${node} without FFI`, "run Pirex through its `pirex` command, which turns on --experimental-ffi"));
-		} else checks.push(ok("runtime", `Node.js ${node} with FFI`));
-	}
+	const { min } = TESTED_VERSIONS.bun;
+	const version = parseVersion(bun ?? "");
+	const fixRuntime = COMPILED ? "download a newer Pirex release" : `install Bun ${min} or later`;
+	if (!version) checks.push(check("runtime", "fail", "could not detect the Bun version", fixRuntime));
+	else if (compareVersions(version, min) < 0) checks.push(check("runtime", "fail", `Bun ${bun} is below the required version ${min}`, fixRuntime));
+	else checks.push(ok("runtime", `Bun ${bun}${COMPILED ? " (embedded)" : ""}`));
 	try {
 		const { resolveRenderLib } = await import("@opentui/core");
 		resolveRenderLib();
 		checks.push(ok("opentui", "native library loaded"));
 	} catch (error) {
-		checks.push(check("opentui", "fail", `native library did not load: ${displaySafe(errorMessage(error), 160)}`, "reinstall Pirex's dependencies on this machine (`npm ci`)"));
+		const fix = COMPILED ? "download the Pirex binary for this operating system and architecture" : "reinstall Pirex's dependencies with `bun install`";
+		checks.push(check("opentui", "fail", `native library did not load: ${displaySafe(errorMessage(error), 160)}`, fix));
 	}
 	return checks;
 }
@@ -185,7 +184,7 @@ async function codexChecks(severity: CheckStatus, timeoutMs: number): Promise<Ch
 }
 
 /** The Claude Code the Agent SDK bundles for this platform, when installed. */
-export function bundledClaudeBin(): string | undefined {
+function bundledClaudeBin(): string | undefined {
 	const require = createRequire(import.meta.url);
 	const exe = process.platform === "win32" ? "claude.exe" : "claude";
 	for (const suffix of ["", "-musl"]) {
@@ -199,9 +198,11 @@ export function bundledClaudeBin(): string | undefined {
 }
 
 async function claudeChecks(severity: CheckStatus, timeoutMs: number): Promise<Check[]> {
+	const fixInstall = "install Claude Code on PATH or set PIREX_CLAUDE_BIN, then sign in";
+	const unavailable = claudeUnavailable();
+	if (unavailable) return [check("claude", severity, unavailable, fixInstall)];
 	const explicit = claudeBin();
-	const bin = explicit ?? bundledClaudeBin();
-	const fixInstall = "install Claude Code (`npm install -g @anthropic-ai/claude-code`) or set PIREX_CLAUDE_BIN, then sign in";
+	const bin = explicit ?? (COMPILED ? undefined : bundledClaudeBin());
 	if (!bin) return [check("claude", severity, "no `claude` on PATH, and the Agent SDK's bundled Claude Code is missing", fixInstall)];
 	const where = findExecutable(bin);
 	if (!where) return [check("claude", severity, `${displaySafe(bin, 200)} not found (${process.env["PIREX_CLAUDE_BIN"] ? "PIREX_CLAUDE_BIN" : "PATH"})`, fixInstall)];

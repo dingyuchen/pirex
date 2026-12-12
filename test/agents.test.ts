@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
@@ -34,13 +34,13 @@ import { readPromptLog } from "./fixtures/prompt-log.js";
 import { startFakeResponsesServer } from "./fixtures/fake-responses-server.js";
 import { encodePng, redOverBlue } from "./fixtures/png.js";
 
-const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.js", import.meta.url));
+const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
 const fakeAcp = { command: process.execPath, args: [FAKE_ACP], env: {} };
 let tmp = "";
-before(() => {
+beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-agents-"));
 });
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const sha = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex");
 
@@ -147,7 +147,7 @@ const hasCodex = (() => {
 	}
 })();
 
-test("Codex app-server (the installed CLI, offline upstream): turns, and reopening the thread", { skip: !hasCodex && "codex not installed" }, async () => {
+test.skipIf(!hasCodex)("Codex app-server (the installed CLI, offline upstream): turns, and reopening the thread", async () => {
 	const upstream = await startFakeResponsesServer();
 	const saved = { ...process.env };
 	Object.assign(process.env, upstream.codexHome(path.join(tmp, "codex-home")));
@@ -187,7 +187,7 @@ test("Codex app-server (the installed CLI, offline upstream): turns, and reopeni
 	}
 });
 
-test("Claude (live, your Claude Code login): a turn and a mid-turn steer", { skip: process.env["PIREX_LIVE"] !== "1" && "set PIREX_LIVE=1" }, async () => {
+test.skipIf(process.env["PIREX_LIVE"] !== "1")("Claude (live, your Claude Code login): a turn and a mid-turn steer", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "claude-"));
 	const session = await ClaudeSession.start("claude:claude-haiku-5-5", { cwd, access: "full", model: "claude-haiku-5-5" });
 	try {
@@ -289,7 +289,7 @@ test("ACP: an image sent while busy is queued with its prompt; images the agent 
 	}
 });
 
-test("Codex wire (the installed CLI, offline upstream): images as input_image, text files inline, steering with an image", { skip: !hasCodex && "codex not installed" }, async () => {
+test.skipIf(!hasCodex)("Codex wire (the installed CLI, offline upstream): images as input_image, text files inline, steering with an image", async () => {
 	const upstream = await startFakeResponsesServer();
 	const saved = { ...process.env };
 	Object.assign(process.env, upstream.codexHome(path.join(tmp, "codex-media-home")));
@@ -340,7 +340,7 @@ test("Codex wire (the installed CLI, offline upstream): images as input_image, t
 
 const hasClaude = claudeBin() !== undefined;
 
-test("Claude wire (the installed Claude Code, offline upstream): image and document blocks, a steer with an image, a tool's image back", { skip: !hasClaude && "claude not installed" }, async () => {
+test.skipIf(!hasClaude)("Claude wire (the installed Claude Code, offline upstream): image and document blocks, a steer with an image, a tool's image back", async () => {
 	const upstream = await startFakeMessagesServer();
 	const saved = { ...process.env };
 	delete process.env["ANTHROPIC_AUTH_TOKEN"];
@@ -479,7 +479,7 @@ test("ACP: a usage limit, a missing sign-in, and an overloaded provider each fai
 	}
 });
 
-test("Codex (the installed CLI, offline upstream): 429 with a reset, 401 and 503 fail with their kind", { skip: !hasCodex && "codex not installed" }, async () => {
+test.skipIf(!hasCodex)("Codex (the installed CLI, offline upstream): 429 with a reset, 401 and 503 fail with their kind", async () => {
 	const upstream = await startFakeResponsesServer();
 	const saved = { ...process.env };
 	Object.assign(process.env, upstream.codexHome(path.join(tmp, "codex-fail-home")));
@@ -502,7 +502,7 @@ test("Codex (the installed CLI, offline upstream): 429 with a reset, 401 and 503
 	}
 });
 
-test("Handoff: a pane moves from the fake ACP agent to Codex (offline upstream); the history reaches Codex exactly once, across a restart before the next prompt", { skip: !hasCodex && "codex not installed" }, async () => {
+test.skipIf(!hasCodex)("Handoff: a pane moves from the fake ACP agent to Codex (offline upstream); the history reaches Codex exactly once, across a restart before the next prompt", async () => {
 	const upstream = await startFakeResponsesServer();
 	const saved = { ...process.env };
 	Object.assign(process.env, upstream.codexHome(path.join(tmp, "codex-handoff-home")));
@@ -572,7 +572,7 @@ test("Handoff: a pane moves from the fake ACP agent to Codex (offline upstream);
 	}
 });
 
-test("Claude (the installed Claude Code, offline upstream): 429 with a reset, 401, 529 and 503 fail with their kind", { skip: !hasClaude && "claude not installed" }, async () => {
+test.skipIf(!hasClaude)("Claude (the installed Claude Code, offline upstream): 429 with a reset, 401, 529 and 503 fail with their kind", async () => {
 	const upstream = await startFakeMessagesServer();
 	const saved = { ...process.env };
 	delete process.env["ANTHROPIC_AUTH_TOKEN"];
@@ -737,7 +737,7 @@ test("recovery: /resume carries on early, /cancel ends the wait with the usage-l
 	}
 });
 
-test("Codex (the installed CLI, offline upstream): a usage limit with a near reset resumes the same thread by itself", { skip: !hasCodex && "codex not installed" }, async () => {
+test.skipIf(!hasCodex)("Codex (the installed CLI, offline upstream): a usage limit with a near reset resumes the same thread by itself", async () => {
 	const upstream = await startFakeResponsesServer();
 	const saved = { ...process.env };
 	Object.assign(process.env, upstream.codexHome(path.join(tmp, "codex-wait-home")));
@@ -761,7 +761,7 @@ test("Codex (the installed CLI, offline upstream): a usage limit with a near res
 	}
 });
 
-test("Claude (the installed Claude Code, offline upstream): a usage limit with a near reset resumes the same session by itself", { skip: !hasClaude && "claude not installed" }, async () => {
+test.skipIf(!hasClaude)("Claude (the installed Claude Code, offline upstream): a usage limit with a near reset resumes the same session by itself", async () => {
 	const upstream = await startFakeMessagesServer();
 	const saved = { ...process.env };
 	delete process.env["ANTHROPIC_AUTH_TOKEN"];

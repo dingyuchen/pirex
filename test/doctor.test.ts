@@ -1,6 +1,6 @@
 // The pieces of `pirex doctor` that need no processes: version ranges and the text report.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { compareVersions, formatReport, outsideRange, parseVersion, TESTED_VERSIONS } from "../src/doctor.js";
 
 test("versions are compared numerically and placed against a tested range", () => {
@@ -27,7 +27,7 @@ test("the report lines up its checks, gives a fix for each problem, and counts t
 	const text = formatReport({
 		ok: false,
 		checks: [
-			{ name: "runtime", status: "ok", detail: "Node.js 26.14.0 with FFI" },
+			{ name: "runtime", status: "ok", detail: "Bun 1.4.5" },
 			{ name: "rex server", status: "fail", detail: "not reachable", fix: "start Rex" },
 			{ name: "git", status: "warn", detail: ".pirex/ is not ignored", fix: "exclude it" },
 		],
@@ -35,7 +35,7 @@ test("the report lines up its checks, gives a fix for each problem, and counts t
 	assert.equal(
 		text,
 		[
-			"✓ runtime     Node.js 26.14.0 with FFI",
+			"✓ runtime     Bun 1.4.5",
 			"✗ rex server  not reachable",
 			"              fix: start Rex",
 			"⚠ git         .pirex/ is not ignored",

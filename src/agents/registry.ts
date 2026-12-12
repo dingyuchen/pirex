@@ -14,7 +14,7 @@ import { arr, map, obj, opt, str } from "@earendil-works/pi-schema";
 import { recordKind } from "../domain.js";
 import { readRecord, writeJsonAtomic } from "../fsutil.js";
 import { type AcpCommand, AcpSession } from "./acp.js";
-import { ClaudeSession, claudeBin } from "./claude.js";
+import { ClaudeSession, claudeBin, claudeUnavailable } from "./claude.js";
 import { CodexSession, codexBin } from "./codex.js";
 import type { AgentSession, StartOptions } from "./types.js";
 
@@ -102,10 +102,17 @@ export type AgentInfo = { name: string; kind: "codex app-server" | "Claude Agent
 
 export function listAgents(): AgentInfo[] {
 	const claude = claudeBin();
+	const unbundled = claudeUnavailable() !== undefined;
 	const list: AgentInfo[] = [
 		{ name: "codex", kind: "codex app-server", command: `${codexBin()} app-server`, available: Boolean(findExecutable(codexBin())) },
-		// Without a `claude` on PATH the SDK runs the Claude Code it bundles, which still needs a login.
-		{ name: "claude", kind: "Claude Agent SDK", command: claude ?? "(bundled Claude Code)", available: !claude || Boolean(findExecutable(claude)) },
+		// Without a `claude` on PATH the SDK runs the Claude Code it bundles (which still needs a login), except in the
+		// compiled binary, which cannot reach it.
+		{
+			name: "claude",
+			kind: "Claude Agent SDK",
+			command: claude ?? (unbundled ? "(not found: put claude on PATH or set PIREX_CLAUDE_BIN)" : "(bundled Claude Code)"),
+			available: claude ? Boolean(findExecutable(claude)) : !unbundled,
+		},
 	];
 	for (const [name, command] of registeredAgents()) {
 		list.push({ name, kind: "ACP", command: [command.command, ...command.args].join(" "), available: Boolean(findExecutable(command.command)) });

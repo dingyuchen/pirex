@@ -509,7 +509,8 @@ export class Conversation {
 
 	#sendNow(text: string, kind: "task" | "user" | "pirex", attachments: readonly Attachment[], meta?: { from?: string; agent?: string; name?: string }): void {
 		const busy = this.session.busy;
-		if (!busy) this.beforePrompt?.();
+		// A retry or resume belongs to the original provider, even with a switch queued.
+		if (!busy && meta?.name !== RECOVERY) this.beforePrompt?.();
 		const recorded = kind === "user" && busy ? "steer" : kind;
 		const prelude = busy ? undefined : this.prelude?.();
 		this.record({ ...meta, kind: recorded, text, ...(attachments.length ? { attachments: [...attachments] } : {}) });

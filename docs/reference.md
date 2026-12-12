@@ -4,35 +4,40 @@
 
 ## Requirements
 
-- Node.js 26.4 or later (tested with 26.14). The OpenTUI interface uses Node's FFI. The `pirex` command turns on `--experimental-ffi` itself.
+- The `pirex` binary from a release, which embeds Bun and OpenTUI's native library. Or, to run from source, [Bun](https://bun.sh) 1.4.5 or later (tested with 1.4.5).
 - A running Rex server (tested with Rex 1.0.1). The `rex` CLI must be on `PATH`, or set in `PIREX_REX_BIN`.
 - At least one signed-in agent:
   - Codex CLI (tested with `codex-cli 0.175.0`). Sign in with `codex login`.
-  - Claude Code (tested with 2.1.341). Sign in with `claude`, then `/login`. Without a `claude` on `PATH`, the SDK uses the Claude Code it bundles.
+  - Claude Code (tested with 2.1.341). Sign in with `claude`, then `/login`. The `pirex` binary needs `claude` on `PATH`, or its path in `PIREX_CLAUDE_BIN`. From source, without a `claude` on `PATH`, the SDK uses the Claude Code it bundles.
   - Any ACP agent you register (see [Agents](#agents)).
 
 Nothing else needs configuring. If `codex` and `claude` work in your terminal, Pirex works. Run `pirex doctor` to check all of this at once (see [Doctor](#doctor)).
 
 ## Setup
 
+The release binary needs no setup: put `pirex` on your `PATH`. From source:
+
 ```sh
 git clone https://github.com/dingyuchen/pirex.git
 cd pirex
-npm install            # also builds dist/ (the `prepare` script)
-npm test               # agent adapters (fake ACP agent; the real Codex and Claude Code against local fake APIs), attachments, UI, CLI
-npm run acceptance     # offline end-to-end runs in real Rex panes (~90 s)
-npm link               # optional: puts `pirex` on PATH; otherwise use `npm start --` or `node dist/bin/pirex.js`
+bun install
+bun test               # agent adapters (fake ACP agent; the real Codex and Claude Code against local fake APIs), attachments, UI, CLI
+bun run acceptance     # offline end-to-end runs in real Rex panes (~90 s)
+bun link               # optional: puts `pirex` on PATH; otherwise use `bun start` or `bun bin/pirex.ts`
 ```
 
-Pirex is written in strict TypeScript and compiled ahead of time to `dist/`. After editing a source file, run `npm run build` before running `pirex` again.
+Pirex is written in strict TypeScript, which Bun runs directly: edits take effect the next time `pirex` starts. Pirex re-launches itself for worker panes and its MCP server: the binary runs itself (`process.execPath`), and a checkout runs `bun bin/pirex.ts`. Neither reads a `.env` or `bunfig.toml` from the workspace.
 
 | Script | What it does |
 | --- | --- |
-| `npm run build` | Cleans `dist/`, compiles `bin/`, `src/` and `test/` with `tsc` |
-| `npm run typecheck` | Type-checks without emitting |
-| `npm start -- [options] [task]` | Builds, then runs `pirex` |
-| `npm test` | Unit tests. With `PIREX_LIVE=1`, also a live Claude test that uses your login |
-| `npm run acceptance [-- --keep]` | End-to-end scenarios in their own Rex session, killed at the end unless `--keep` |
+| `bun run typecheck` | Type-checks with `tsc` without emitting |
+| `bun start [options] [task]` | Runs `pirex` from source |
+| `bun test` | Unit tests. Codex and Claude tests skip when their CLI is not installed. With `PIREX_LIVE=1`, also a live Claude test that uses your login |
+| `bun run acceptance [--keep]` | End-to-end scenarios in their own Rex session, killed at the end unless `--keep`. With `PIREX_ACCEPTANCE_BIN=dist/pirex`, against a compiled binary |
+| `bun run build` | Compiles `dist/pirex` for this machine with `bun build --compile` (`scripts/build.ts`) |
+| `bun run build:all` | Compiles `dist/pirex-<os>-<arch>` for darwin-arm64, darwin-x64, linux-x64 and linux-arm64. OpenTUI's native package for another platform is downloaded and checked against `bun.lock` |
+
+CI (`.github/workflows/ci.yml`) type-checks, runs the unit tests on Linux and macOS, and builds the binary on every push and pull request. A `v*` tag also builds every target and publishes them as a GitHub release. The acceptance tests need Rex, so `.github/workflows/acceptance.yml` runs them only when started by hand, on a runner with a Rex server.
 
 ## Run options
 
@@ -251,11 +256,11 @@ pirex doctor [--json] [--timeout SECONDS] [--workspace DIR] [--state-dir DIR]
 
 | Check | How |
 | --- | --- |
-| `runtime`, `opentui` | Node.js 26.4 or later with FFI on (or Bun), and OpenTUI's native library loads |
+| `runtime`, `opentui` | Bun 1.4.5 or later, embedded in the release binary, and OpenTUI's native library loads |
 | `rex`, `rex server` | `$PIREX_REX_BIN` or `rex` on `PATH`; `rex server status --json` answers. The Rex version is compared with the tested range |
 | `default agent` | What a run uses without `--agent`: `$PIREX_AGENT`, else Codex when installed, else Claude |
 | `codex`, `codex login` | `codex --version` against the tested range; `codex login status` |
-| `claude`, `claude login` | `claude --version` against the tested range (the SDK's bundled Claude Code when there is no `claude`); `claude auth status --json` |
+| `claude`, `claude login` | `claude --version` against the tested range and `claude auth status --json`. Doctor checks `PIREX_CLAUDE_BIN` or `claude` on `PATH`, with an SDK-bundled fallback when running Pirex from source. |
 | `acp NAME` | Each registered ACP agent is started and must answer `initialize` within the timeout (default 10 s), then is stopped. No session is opened |
 | `images` | The image protocol Pirex would draw with: `$PIREX_IMAGE_PROTOCOL`, kitty graphics in Rex, else OpenTUI's detection |
 | `git` | When the state directory is inside a git repository, that git ignores it (`git check-ignore`) |
@@ -400,6 +405,7 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
 - `test/cli.test.ts` covers the entry point: large output reaching a slow reader whole, and the `agents` and `list` commands. `doctor` runs against stand-in `rex`, `codex` and `claude` scripts: everything in place (with the fake ACP agent), a missing `rex`, an unreachable Rex server, ACP agents that exit, hang or are missing, and sign-in failures that fail only for the default agent.
 - `test/doctor.test.ts` checks version parsing, tested ranges and the text report.
 - `test/prune.test.ts` covers run-state hygiene. `prune` deletes old finished runs. It keeps recent, unfinished and cut-off runs, and runs whose parent or worker lock another process holds. `--dry-run` changes nothing. The test also covers the command line, the `info/exclude` entry (added exactly once, in subdirectories, custom state dirs and linked worktrees, skipped when already ignored or outside the repository) and log rotation.
+- `test/lock.test.ts` checks the writer locks across processes: a held lock is seen and refused, survives a garbage collection in its holder, and is released by the kernel when the holder is killed with SIGKILL.
 - `test/acceptance.ts` uses the fake ACP agent as parent and children, real Rex panes, and keystrokes typed into them:
   - model selection, switching providers with a `/handoff` preview and the handoff line, and returning to a saved session after reattaching, which receives only the delta
   - two children working in parallel

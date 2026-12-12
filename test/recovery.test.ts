@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { registerAgent } from "../src/agents/registry.js";
 import { describeChild, listChildren } from "../src/children.js";
@@ -18,15 +18,15 @@ import { driveParent } from "../src/parent.js";
 import { runWorker } from "../src/worker.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
 
-const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.js", import.meta.url));
+const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
 let tmp = "";
-before(() => {
+beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-recovery-"));
 	process.env["PIREX_AGENTS_FILE"] = path.join(tmp, "agents.json");
 	process.env["PIREX_TEST_HOOKS"] = JSON.stringify({ usageJitterMs: 0 });
 	registerAgent("fake", { command: process.execPath, args: [FAKE_ACP], env: {} });
 });
-after(() => {
+afterAll(() => {
 	delete process.env["PIREX_AGENTS_FILE"];
 	delete process.env["PIREX_TEST_HOOKS"];
 	fs.rmSync(tmp, { recursive: true, force: true });

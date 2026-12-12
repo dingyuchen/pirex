@@ -35,13 +35,23 @@ pirex  claude · claude-opus-5-5  ~/app                   ✓ 1 done  5h 16%  7d
 
 ## Get started
 
-Use Node.js 26.4+, a running Rex server with `rex` on your path, and a signed-in coding agent. Pirex uses the credentials and settings of each harness.
+You need a running Rex server with `rex` on your path and a signed-in coding agent. Pirex uses the credentials and settings of each harness.
+
+Download `pirex` for macOS or Linux (arm64 or x64) from the [releases](https://github.com/dingyuchen/pirex/releases). It is a single binary with nothing else to install:
+
+```sh
+tar -xzf pirex-darwin-arm64.tar.gz
+mv pirex-darwin-arm64/pirex ~/.local/bin/
+pirex doctor
+```
+
+The binary runs Claude Code through the `claude` on your path (or `PIREX_CLAUDE_BIN`). To run from source instead, use [Bun](https://bun.sh) 1.4.5+:
 
 ```sh
 git clone https://github.com/dingyuchen/pirex.git
 cd pirex
-npm install
-npm link
+bun install
+bun link
 pirex doctor
 ```
 
@@ -173,4 +183,4 @@ pirex cancel "$run" --child "$child"
 
 Batch runs send progress to stderr and the final answer or JSON result to stdout. The parent waits for delegated results before returning.
 
-See the [reference](docs/reference.md) for access policies, agent configuration, recovery guarantees, exit codes and the test suite. To check a checkout, run `npm run typecheck`, `npm test` and `npm run acceptance`.
+See the [reference](docs/reference.md) for access policies, agent configuration, recovery guarantees, exit codes and the test suite. To check a checkout, run `bun run typecheck`, `bun test` and `bun run acceptance`.

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "bun:test";
 import { approvalBadge, pendingApprovals, readApprovalState, trackApprovals } from "../src/approvals.js";
 import { type ApprovalRequest, SessionBase } from "../src/agents/types.js";
 import { Conversation } from "../src/conversation.js";
@@ -42,10 +42,10 @@ class AskingSession extends SessionBase {
 }
 
 let tmp = "";
-before(() => {
+beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-approvals-"));
 });
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 let runs = 0;
 /** A run with one child on disk, as `createRun` and `delegate` would leave them. */

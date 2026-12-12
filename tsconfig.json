@@ -1,17 +1,13 @@
 {
-  // Pirex is compiled ahead of time to dist/ (bin, src, test). `npm run build` emits it; `npm run typecheck` checks
-  // without emitting. Strict throughout, plus the checks strict mode leaves out.
+  // Bun runs the TypeScript sources directly; `bun run typecheck` checks them without emitting, and `bun run build`
+  // compiles the single `pirex` binary. Strict throughout, plus the checks strict mode leaves out.
   "compilerOptions": {
     "target": "es2023",
     "lib": ["es2023"],
     "module": "nodenext",
     "moduleResolution": "nodenext",
-    "types": ["node"],
-
-    "rootDir": ".",
-    "outDir": "dist",
-    "sourceMap": true,
-    "newLine": "lf",
+    "types": ["bun"],
+    "noEmit": true,
 
     "strict": true,
     "noUncheckedIndexedAccess": true,
@@ -33,5 +29,5 @@
     // that fail their own consistency checks. Every type they export is still used, and Pirex's code is fully checked.
     "skipLibCheck": true
   },
-  "include": ["bin/**/*.ts", "src/**/*.ts", "test/**/*.ts"]
+  "include": ["bin/**/*.ts", "src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
 }

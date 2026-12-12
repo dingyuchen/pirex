@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { registerAgent, startAgent } from "../src/agents/registry.js";
 import { Conversation, readTranscript } from "../src/conversation.js";
@@ -26,16 +26,16 @@ import { paneModels } from "../src/models.js";
 import { currentVersion, readVersioned, VERSIONED } from "../src/migrate.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
 
-const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.js", import.meta.url));
+const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
 let tmp = "";
 const savedEnv = { ...process.env };
-before(() => {
+beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-handoff-"));
 	process.env["PIREX_AGENTS_FILE"] = path.join(tmp, "agents.json");
 	registerAgent("fake", { command: process.execPath, args: [FAKE_ACP], env: {} });
 	registerAgent("other", { command: process.execPath, args: [FAKE_ACP], env: {} });
 });
-after(() => {
+afterAll(() => {
 	process.env = savedEnv;
 	fs.rmSync(tmp, { recursive: true, force: true });
 });
@@ -283,6 +283,23 @@ test("a switch chosen while the pane works is queued and applies when the work e
 		const notices = readTranscript(path.join(dir, "transcript.jsonl")).filter((e) => e.kind === "notice").map((e) => e.text);
 		assert.ok(notices.some((text) => text?.startsWith("Switch to other") && text.includes("queued")));
 		assert.ok(notices.some((text) => text?.startsWith("Model changed to other")));
+	} finally {
+		await p.conversation.close();
+	}
+});
+
+test("a queued switch waits for usage recovery on the original provider", async () => {
+	const p = await pane(fs.mkdtempSync(path.join(tmp, "queued-recovery-")));
+	const original = p.conversation.session;
+	try {
+		const done = p.turn("work [fail:usage_limit:3600]");
+		for (let i = 0; i < 200 && !p.conversation.usageWait; i++) await new Promise(resolve => setTimeout(resolve, 10));
+		assert.ok(p.conversation.usageWait);
+		assert.equal((await p.switchTo("other")).result, "queued");
+		assert.equal(p.conversation.resumeNow(), true);
+		assert.equal(p.conversation.session, original);
+		assert.equal((await done).status, "completed");
+		assert.equal(p.conversation.session.agent.split(":")[0], "other");
 	} finally {
 		await p.conversation.close();
 	}

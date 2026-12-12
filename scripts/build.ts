@@ -1,0 +1,143 @@
+#!/usr/bin/env bun
+// Build the single-file `pirex` binary with `bun build --compile`.
+//
+//   bun run build                         this machine's platform: dist/pirex
+//   bun run build -- --target linux-x64   one target (repeatable): dist/pirex-linux-x64
+//   bun run build:all                     every release target: dist/pirex-<os>-<arch>
+//
+// The binary embeds Bun, Pirex and its dependencies, and OpenTUI's native library for the target, so it needs nothing
+// else installed except Rex and the agent CLIs. It reads no `.env`, `bunfig.toml`, `tsconfig.json` or `package.json`
+// from the directory it runs in.
+//
+// `bun install` only fetches OpenTUI's native package for the host. For another target, this script downloads that
+// package from the npm registry, checks it against the integrity hash in bun.lock, and unpacks it under
+// dist/.opentui/, without touching node_modules.
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { BunPlugin } from "bun";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const DIST = path.join(ROOT, "dist");
+const TARGETS = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"] as const;
+type Target = (typeof TARGETS)[number];
+const HOST = `${process.platform}-${process.arch}`;
+
+function usage(message: string): never {
+	console.error(`build: ${message}\nusage: bun scripts/build.ts [--all | --target ${TARGETS.join("|")} ...]`);
+	process.exit(2);
+}
+
+function parseArgs(argv: readonly string[]): { targets: Target[]; host: boolean } {
+	const targets: Target[] = [];
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i];
+		if (arg === "--all") targets.push(...TARGETS);
+		else if (arg === "--target") {
+			const value = argv[++i];
+			if (!(TARGETS as readonly string[]).includes(value ?? "")) usage(`unknown target ${JSON.stringify(value ?? "")}`);
+			targets.push(value as Target);
+		} else usage(`unknown argument ${JSON.stringify(arg)}`);
+	}
+	if (targets.length) return { targets: [...new Set(targets)], host: false };
+	if (!(TARGETS as readonly string[]).includes(HOST)) usage(`no release target for this machine (${HOST}); pass --target`);
+	return { targets: [HOST as Target], host: true };
+}
+
+/** The version and integrity hash bun.lock records for `pkg`. */
+function lockedPackage(pkg: string): { version: string; integrity: string } {
+	const lock = fs.readFileSync(path.join(ROOT, "bun.lock"), "utf8");
+	const escaped = pkg.replace(/[/@-]/g, "\\$&");
+	const match = new RegExp(`"${escaped}": \\["${escaped}@([^"]+)", "[^"]*", \\{[^}]*\\}, "(sha512-[^"]+)"\\]`).exec(lock);
+	if (!match) throw new Error(`${pkg} is not in bun.lock`);
+	return { version: match[1]!, integrity: match[2]! };
+}
+
+/** A directory holding OpenTUI's native package for `target`: node_modules when installed, else a verified download. */
+async function opentuiPackage(target: Target): Promise<string> {
+	const pkg = `@opentui/core-${target}`;
+	const { version, integrity } = lockedPackage(pkg);
+	const installed = path.join(ROOT, "node_modules", pkg);
+	const installedVersion = (() => {
+		try {
+			return (JSON.parse(fs.readFileSync(path.join(installed, "package.json"), "utf8")) as { version?: string }).version;
+		} catch {
+			return undefined;
+		}
+	})();
+	if (installedVersion === version) return installed;
+
+	const staged = path.join(DIST, ".opentui", `core-${target}-${version}`);
+	if (fs.existsSync(path.join(staged, "package.json"))) return staged;
+	const url = `https://registry.npmjs.org/${pkg}/-/core-${target}-${version}.tgz`;
+	console.log(`fetching ${pkg}@${version}`);
+	const response = await fetch(url);
+	if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+	const tarball = new Uint8Array(await response.arrayBuffer());
+	const digest = `sha512-${createHash("sha512").update(tarball).digest("base64")}`;
+	if (digest !== integrity) throw new Error(`${pkg}@${version}: integrity mismatch (expected ${integrity}, got ${digest})`);
+	const archive = `${staged}.tgz`;
+	fs.mkdirSync(staged, { recursive: true });
+	fs.writeFileSync(archive, tarball);
+	const untar = Bun.spawnSync(["tar", "-xzf", archive, "-C", staged, "--strip-components=1"], { stderr: "inherit" });
+	fs.rmSync(archive, { force: true });
+	if (untar.exitCode !== 0) {
+		fs.rmSync(staged, { recursive: true, force: true });
+		throw new Error(`could not unpack ${pkg}@${version}`);
+	}
+	return staged;
+}
+
+/**
+ * Resolve OpenTUI's platform packages for `target`: its own package to `dir`, and the musl variant of a Linux target to
+ * a module that explains it is not included (OpenTUI only loads it when OPENTUI_LIBC=musl). Bun drops the branches
+ * for other platforms when compiling for `target`.
+ */
+function opentuiPlugin(target: Target, dir: string): BunPlugin {
+	return {
+		name: "pirex-opentui-platform",
+		setup(build) {
+			build.onResolve({ filter: /^@opentui\/core-(darwin|linux|win32)-/ }, (args) => {
+				if (args.path === `@opentui/core-${target}`) return { path: path.join(dir, "index.bun.js") };
+				return { path: args.path, namespace: "pirex-missing-platform" };
+			});
+			build.onLoad({ filter: /.*/, namespace: "pirex-missing-platform" }, (args) => ({
+				contents: `throw new Error(${JSON.stringify(`This pirex binary was built for ${target} and does not include ${args.path}`)});`,
+				loader: "js",
+			}));
+		},
+	};
+}
+
+async function compile(target: Target, outfile: string): Promise<void> {
+	const dir = await opentuiPackage(target);
+	const result = await Bun.build({
+		entrypoints: [path.join(ROOT, "bin", "pirex.ts")],
+		compile: {
+			target: `bun-${target}`,
+			outfile,
+			autoloadDotenv: false,
+			autoloadBunfig: false,
+			autoloadTsconfig: false,
+			autoloadPackageJson: false,
+		},
+		// Unminified, so stack traces from the binary stay readable without a separate source map.
+		plugins: [opentuiPlugin(target, dir)],
+	});
+	if (!result.success) {
+		for (const log of result.logs) console.error(log);
+		throw new Error(`build for ${target} failed`);
+	}
+	const size = fs.statSync(outfile).size;
+	console.log(`${path.relative(ROOT, outfile)}  ${target}  ${(size / 1024 / 1024).toFixed(1)} MiB`);
+}
+
+const { targets, host } = parseArgs(process.argv.slice(2));
+fs.mkdirSync(DIST, { recursive: true });
+try {
+	for (const target of targets) await compile(target, path.join(DIST, host ? "pirex" : `pirex-${target}`));
+} catch (error) {
+	console.error(`build: ${error instanceof Error ? error.message : String(error)}`);
+	process.exit(1);
+}
