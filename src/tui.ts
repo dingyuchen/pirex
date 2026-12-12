@@ -74,6 +74,7 @@ export type ChatOptions = {
 
 const HELP = [
 	"Enter        send: steers the running work, or starts the next turn when idle",
+	"/tools       toggle all details, or /tools list|expand|collapse. Click a group, then a call.",
 	"/attach PATH attach files or images (quote paths with spaces); pasting or dragging in paths works too",
 	"/paste       attach the screenshot on the clipboard (also Ctrl-V)",
 	"/detach [N|#N|all]  remove by tray position or displayed number, or clear the tray",
@@ -514,6 +515,11 @@ export class ChatUI {
 		const o = this.#options;
 		const rest = line.slice(1 + name.length).trim();
 		switch (name) {
+			case "tools":
+				if (!rest) this.#transcript.tools();
+				else if (rest === "expand" || rest === "list" || rest === "collapse") this.#transcript.tools(rest);
+				else this.note("usage: /tools [list|expand|collapse]", "yellow");
+				break;
 			case "help":
 				for (const help of HELP) this.note(help);
 				break;

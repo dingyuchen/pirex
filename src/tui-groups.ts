@@ -6,7 +6,7 @@
 import { BoxRenderable, type BorderCharacters, type RenderContext, type Renderable, type ScrollBoxRenderable, TextRenderable } from "@opentui/core";
 import type { Attachment, TranscriptEntry } from "./domain.js";
 import type { Thumbnails } from "./images.js";
-import { ToolCall } from "./tui-tools.js";
+import { ToolGroup, ToolCall } from "./tui-tools.js";
 import { TranscriptAttachment } from "./tui-attachments.js";
 import { agentLabel, attachmentKey, clock, foldedByDefault, gutter, originOf, parseDelivery, speakerOf } from "./tui-layout.js";
 import { COLORS, span, type Span, styled } from "./tui-style.js";
@@ -87,7 +87,10 @@ export class TranscriptView {
 	readonly #log: ScrollBoxRenderable;
 	readonly #opts: TranscriptOptions;
 	readonly #groups: MessageGroup[] = [];
+	readonly #tools: ToolGroup[] = [];
+	#batch: ToolGroup | undefined;
 	readonly #running = new Map<string, ToolCall>();
+	#toolMode: "collapse" | "list" | "expand" = "collapse";
 	#current: MessageGroup | undefined;
 	#width: number;
 	#selected = -1;
@@ -111,6 +114,7 @@ export class TranscriptView {
 
 	#group(key: string, right: boolean, color: Color, header: readonly Span[]): MessageGroup {
 		if (this.#current?.key === key) return this.#current;
+		this.#batch = undefined;
 		const group = new MessageGroup(this.#ctx, { key, right, color, header, gutter: gutter(this.#width), first: this.#empty });
 		this.#add(group);
 		this.#groups.push(group);
@@ -128,6 +132,7 @@ export class TranscriptView {
 		if (entry.kind === "idle") {
 			for (const call of this.#running.values()) call.finish(false, "No result before the turn ended");
 			this.#running.clear();
+			this.#batch = undefined;
 		}
 		const speaker = speakerOf(entry, { child: this.#opts.child });
 		if (speaker === "hidden") return;
@@ -138,6 +143,13 @@ export class TranscriptView {
 			else if (text) this.system([span(text, "dim")]);
 			return;
 		}
+		if (entry.kind === "media" && entry.id) {
+			const call = this.#running.get(entry.id);
+			if (call) {
+				for (const attachment of entry.attachments ?? []) this.#attachment(call, attachment, entry, 2);
+				return;
+			}
+		}
 		if (entry.kind === "tool-done" && entry.id) {
 			const call = this.#running.get(entry.id);
 			if (call) {
@@ -146,6 +158,7 @@ export class TranscriptView {
 				if (!entry.attachments?.length) return;
 			}
 		}
+		if (entry.kind !== "tool") this.#batch = undefined;
 		const time = clock(entry.at);
 		let group: MessageGroup;
 		let indent = 0;
@@ -195,8 +208,12 @@ export class TranscriptView {
 						group.text([span(`∴ ${clip(text, 300)}`, "faint", { italic: true })]);
 						break;
 					case "tool": {
-						const call = new ToolCall(this.#ctx, entry.name ?? "tool", clip(text, 400), false);
-						group.add(call);
+						if (!this.#batch) {
+							this.#batch = new ToolGroup(this.#ctx, this.#toolMode !== "collapse");
+							this.#tools.push(this.#batch);
+							group.add(this.#batch);
+						}
+						const call = this.#batch.start(entry.name ?? "tool", clip(text, 400), this.#toolMode === "expand");
 						if (entry.id) this.#running.set(entry.id, call);
 						break;
 					}
@@ -215,7 +232,7 @@ export class TranscriptView {
 		for (const attachment of entry.attachments ?? []) this.#attachment(group, attachment, entry, indent);
 	}
 
-	#attachment(group: MessageGroup, attachment: Attachment, entry: TranscriptEntry, indent: number): void {
+	#attachment(group: MessageGroup | ToolCall, attachment: Attachment, entry: TranscriptEntry, indent: number): void {
 		const key = attachmentKey(attachment);
 		let number = this.numbers.get(key);
 		if (number === undefined) {
@@ -226,14 +243,15 @@ export class TranscriptView {
 			attachment,
 			number,
 			origin: originOf(attachment, entry),
-			right: group.rightAligned,
+			right: group instanceof MessageGroup && group.rightAligned,
 			indent,
 			folded: foldedByDefault(entry),
 			width: this.#inner,
 			thumbnails: this.#opts.thumbnails,
 			attach: () => this.#opts.attach(attachment),
 		});
-		group.add(view);
+		if (group instanceof ToolCall) group.addMedia(view);
+		else group.add(view);
 		this.views.push(view);
 	}
 
@@ -249,6 +267,7 @@ export class TranscriptView {
 
 	/** An approval question, in the agent's group. */
 	approval(spans: readonly Span[]): void {
+		this.#batch = undefined;
 		this.#agentGroup(new Date().toISOString()).text(spans);
 	}
 
@@ -257,6 +276,11 @@ export class TranscriptView {
 		const call = this.#running.get(id);
 		if (call) call.output(line);
 		else this.#agentGroup(new Date().toISOString()).text([span(`│ ${line}`, "faint")]);
+	}
+
+	tools(mode: "collapse" | "list" | "expand" = this.#toolMode === "expand" ? "collapse" : "expand"): void {
+		this.#toolMode = mode;
+		for (const group of this.#tools) group.expandAll(mode);
 	}
 
 	/** Apply a new transcript inner width: gutters on every group, pictures refit. */
@@ -272,6 +296,7 @@ export class TranscriptView {
 		let found = false;
 		for (const view of this.views) {
 			if (n !== undefined && view.number !== n) continue;
+			if (!folded && view.parent instanceof ToolCall) view.parent.revealMedia();
 			view.setFolded(folded);
 			found = true;
 		}
@@ -284,6 +309,7 @@ export class TranscriptView {
 		this.#selected = index >= 0 && index < this.views.length ? index : -1;
 		const view = this.views[this.#selected];
 		if (!view) return;
+		if (view.parent instanceof ToolCall) view.parent.revealMedia();
 		view.setSelected(true);
 		this.#log.scrollChildIntoView(view);
 	}

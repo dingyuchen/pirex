@@ -408,6 +408,40 @@ test("live images renumber the tray, and usage reports stay local", async () => 
 	assert.deepEqual(session.sent, []);
 });
 
+test("tool rows collapse arguments, output and results without hiding status or stealing input", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "tools-"));
+	const { t, conversation, type, text, frame } = await open(dir);
+	conversation.record({ kind: "tool", name: "Read", id: "a", text: "source.ts" });
+	conversation.record({ kind: "tool", name: "Bash", id: "b", text: "npm run build" });
+	conversation.record({ kind: "tool-done", id: "a", ok: true, text: "file contents" });
+	conversation.record({ kind: "tool-done", id: "b", ok: false, text: "compiler failed" });
+	for (let i = 0; i < 5; i++) {
+		conversation.record({ kind: "tool", name: "Edit" + i, id: "e" + i });
+		conversation.record({ kind: "tool-done", id: "e" + i, ok: true });
+	}
+	const initial = await frame(() => text().includes("▸ ✗ 7 tool calls · 1 failed"), "one summary");
+	assert.doesNotMatch(text(), /Read|Bash|Edit/);
+	assert.doesNotMatch(text(), /source.ts|npm run|compiler failed|file contents/);
+	const arrow = cells(initial).find(c => c.ch === "▸")!;
+	await t.mockMouse.click(arrow.x, arrow.y);
+	const list = await frame(() => text().includes("▸ ✗ Bash"), "individual rows");
+	assert.equal(text().split("\n").filter(line => line.includes("▸")).length, 7);
+	assert.match(text(), /▾ 7 ▸ ✓ Read/);
+	assert.doesNotMatch(text(), /source.ts|npm run|compiler failed|file contents/);
+	const read = cells(list).find(c => c.ch === "▸")!;
+	await t.mockMouse.click(read.x, read.y);
+	await frame(() => text().includes("source.ts") && text().includes("file contents"), "expanded call");
+	assert.doesNotMatch(text(), /compiler failed/);
+	await t.mockMouse.click(arrow.x, arrow.y);
+	await frame(() => text().includes("7 tool calls") && !text().includes("source.ts"), "closed list");
+	await type("/tools expand");
+	await frame(() => text().includes("compiler failed"), "all tools");
+	await type("/tools list");
+	await frame(() => text().includes("▸ ✗ Bash") && !text().includes("compiler failed"), "list without details");
+	await type("/tools collapse");
+	await frame(() => text().includes("7 tool calls") && !text().includes("source.ts"), "collapsed again");
+});
+
 test("scrollback remains accessible without a scrollbar", async () => {
 	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "scroll-")), { height: 15, width: 50 });
 	for (let i = 0; i < 30; i++) conversation.record({ kind: "message", text: "row " + i });
