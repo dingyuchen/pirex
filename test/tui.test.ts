@@ -492,7 +492,7 @@ test("the effort track scrolls with the selected level in a narrow pane", async 
 	await frame(() => /default +minimal/.test(text()) && !text().includes("xhigh"), "first stops visible");
 	t.mockInput.pressKey("ARROW_LEFT");
 	await frame(() => /high +xhigh +max/.test(text()) && !text().includes("minimal"), "last stops visible");
-	assert.match(text(), /Extended reasoning/);
+	assert.doesNotMatch(text(), /Extended reasoning/);
 	t.mockInput.pressKey("f", { ctrl: true });
 	await frame(() => /default +minimal/.test(text()), "Ctrl-F wraps to the first stop");
 	t.mockInput.pressEscape();

@@ -12,21 +12,6 @@ function effortLevels(row: ModelChoice): readonly (string | undefined)[] {
 	return row.explicitEffort ? levels : [undefined, ...levels];
 }
 
-function effortHint(row: ModelChoice, level: string | undefined): string {
-	switch (level) {
-		case undefined: return row.defaultEffort ? `Model default (${displaySafe(row.defaultEffort)})` : "Use the model’s default effort";
-		case "none": return "No extra reasoning";
-		case "minimal": return "Quick responses for simple requests";
-		case "low": return "Light reasoning for straightforward tasks";
-		case "medium": return "Balance speed and reasoning depth";
-		case "high": return "Deeper reasoning for complex tasks";
-		case "xhigh": return "Extra reasoning for difficult problems";
-		case "max": return "Extended reasoning for demanding tasks";
-		case "ultra": return "More time for complex reasoning";
-		default: return displaySafe(level);
-	}
-}
-
 /** Center each stop over its label, tightening the spacing before falling back to one value. */
 function effortBar(row: ModelChoice, value: string | undefined, width: number): Span[][] {
 	const levels = effortLevels(row);
@@ -62,8 +47,7 @@ function effortBar(row: ModelChoice, value: string | undefined, width: number): 
 		tail = sizes[i]! - half - 1;
 	}
 	track.push(span(" ".repeat(tail)), end);
-	const hint = effortHint(row, value);
-	return [track, names, [span((width >= 13 + stringWidth(hint) ? " ".repeat(13) : "  ") + hint, "dim")]];
+	return [track, names];
 }
 
 /** A keyboard and mouse menu above the composer. Only the selected provider is started. */
@@ -229,7 +213,7 @@ export class ModelPicker {
 		const width = (panel.ctx.terminalWidth ?? 80) - 1;
 		const height = panel.ctx.terminalHeight ?? 24;
 		const roomy = height >= 28;
-		const count = Math.min(8, Math.max(2, height - (catalog ? 17 : 14) - (roomy ? 3 : 0)));
+		const count = Math.min(8, Math.max(2, height - (catalog ? 16 : 14) - (roomy ? 3 : 0)));
 		const first = Math.max(0, Math.min(rows.length - count, this.#index - Math.floor(count / 2)));
 		const title = catalog ? "Switch Model · " + catalog.provider : "Switch Provider";
 		line([span(title, "text", { bold: true }), span(`  ${rows.length ? this.#index + 1 : 0}/${rows.length}`, "dim")]);

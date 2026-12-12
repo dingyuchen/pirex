@@ -94,7 +94,6 @@ Switch Model · claude  2/4
 
   Effort  ◀     ●───────────●──────────●──────────○    ▶
              default      low      medium      high
-             Balance speed and reasoning depth
 
 Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  tab Back  esc Close
 ```
