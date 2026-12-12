@@ -18,6 +18,7 @@ import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonA
 import { childPaths, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { testHooks } from "./testhooks.js";
+import { paneModels } from "./models.js";
 import { ChatUI, chatTitle, type Span, span } from "./tui.js";
 
 export const WORKER_INSTRUCTIONS =
@@ -150,7 +151,8 @@ export async function runWorker({
 		return 0;
 	}
 	const task = child.task;
-	const agentRef = child.agent;
+	const earlier = readRecord(Records.session, paths.session);
+	const agentRef = recorded && earlier ? earlier.agent : child.agent;
 
 	const writeResult = (fields: Pick<ChildResult, "status" | "answer" | "reason" | "interrupted" | "attachments">, model: string | null): void => {
 		const result: ChildResult = { childId, agent: agentRef, model, finishedAt: new Date().toISOString(), launch, ...fields };
@@ -168,7 +170,6 @@ export async function runWorker({
 	}
 
 	// The agent: the earlier session when there is one (a relaunch, or `attach`), else a new one.
-	const earlier = readRecord(Records.session, paths.session);
 	const replay = readTranscript(paths.transcript);
 	let session: AgentSession;
 	let resumed = false;
@@ -179,7 +180,7 @@ export async function runWorker({
 		log: (line: string) => log(line, { show: false }),
 	};
 	try {
-		if (earlier) {
+		if (earlier && !earlier.unused) {
 			try {
 				session = await startAgent(agentRef, { ...startOptions, resume: earlier.sessionId });
 				resumed = true;
@@ -203,6 +204,8 @@ export async function runWorker({
 		model: session.model ?? null,
 		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
 		updatedAt: now,
+		unused: Boolean(recorded) && !resumed,
+		...(earlier?.previous ? { previous: earlier.previous } : {}),
 	};
 	writeJsonAtomic(paths.session, sessionRecord);
 	appendEvent(events, { at: now, type: "worker_started", childId, pid: process.pid, launch, interactive, sessionId: session.sessionId, resumed });
@@ -294,6 +297,7 @@ export async function runWorker({
 	try {
 		ui = await ChatUI.open({
 			resume: { runDir, cwd: child.workspace, childId },
+			models: paneModels({ conversation, sessionFile: paths.session, record: sessionRecord, options: startOptions, blocked: () => pending }),
 			header: { left: chatTitle(agentRef, session.model, child.workspace), right: () => [span(`child ${childId} · launch ${launch}`, "dim")] },
 			details: () => [
 				[span("Pirex child ", "text", { bold: true }), span(childId, "cyan", { bold: true }), span(`  launch ${launch}`, "faint")],

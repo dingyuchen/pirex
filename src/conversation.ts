@@ -60,7 +60,9 @@ export function mediaSince(entries: readonly TranscriptEntry[], from: number, ma
 }
 
 export class Conversation {
-	readonly session: AgentSession;
+	#session: AgentSession;
+	lastOutcome: TurnOutcome | undefined;
+	get session(): AgentSession { return this.#session; }
 	readonly transcript: string;
 	/** Where this conversation's attachments are stored. */
 	readonly attachments: string;
@@ -70,10 +72,23 @@ export class Conversation {
 	#off: () => void;
 
 	constructor(session: AgentSession, transcript: string) {
-		this.session = session;
+		this.#session = session;
 		this.transcript = transcript;
 		this.attachments = attachmentsDir(transcript);
-		this.#off = session.on((event) => {
+		this.#off = this.#listen(session);
+	}
+
+	/** Keep the UI, idle waiters and child supervisor subscribed across provider changes. */
+	replaceSession(session: AgentSession): void {
+		const old = this.#session;
+		this.#off();
+		this.#session = session;
+		this.#off = this.#listen(session);
+		void old.close().catch(() => {});
+	}
+
+	#listen(session: AgentSession): () => void {
+		return session.on((event) => {
 			switch (event.type) {
 				case "busy":
 					this.record({ kind: "busy" });
@@ -104,6 +119,7 @@ export class Conversation {
 					break;
 				case "idle": {
 					const { outcome } = event;
+					this.lastOutcome = outcome;
 					this.record({ kind: "idle", status: outcome.status, ...(outcome.error ? { text: outcome.error } : {}) });
 					for (const waiter of this.#idleWaiters.splice(0)) waiter(outcome);
 					break;

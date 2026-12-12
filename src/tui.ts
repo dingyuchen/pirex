@@ -27,6 +27,8 @@ import type { Attachment, TranscriptEntry } from "./domain.js";
 import { errorMessage } from "./fsutil.js";
 import { effectiveProtocol, type ClipboardImage, readClipboardImage, Thumbnails } from "./images.js";
 import { registerResume, type ResumeTarget } from "./resume.js";
+import type { ModelSource } from "./models.js";
+import { ModelPicker } from "./tui-models.js";
 import { findEntries, gitReview } from "./review.js";
 import { homedir } from "node:os";
 import { agentLabel, attachmentKey } from "./tui-layout.js";
@@ -53,6 +55,7 @@ export const attachmentCaption = (attachment: Attachment): Span[] => [
 export type ChatOptions = {
 	header: { left: readonly Span[]; right?: () => readonly Span[] };
 	resume?: ResumeTarget;
+	models?: ModelSource;
 	details?: readonly (readonly Span[])[] | (() => readonly (readonly Span[])[]);
 	conversation: Conversation;
 	/** Earlier entries of this conversation, shown before anything new. */
@@ -77,6 +80,7 @@ export type ChatOptions = {
 
 const HELP = [
 	"Enter        send: steers the running work, or starts the next turn when idle",
+	"/model       choose a provider and model, or /model PROVIDER:MODEL",
 	"/tools       toggle all details, or /tools list|expand|collapse. Click a group, then a call.",
 	"/attach PATH attach files or images (quote paths with spaces); pasting or dragging in paths works too",
 	"/paste       attach the screenshot on the clipboard (also Ctrl-V)",
@@ -116,6 +120,7 @@ export class ChatUI {
 	#trayNumbers: number[] = [];
 	#transcript: TranscriptView;
 	#selected = -1;
+	#picker?: ModelPicker;
 	#left: TextRenderable;
 	#right: TextRenderable;
 	#rule: TextRenderable;
@@ -190,6 +195,18 @@ export class ChatUI {
 		root.add(this.#log);
 		root.add(status);
 		root.add(this.#tray);
+		if (options.models) {
+			this.#picker = new ModelPicker(r, options.models, error => {
+				if (renderer.isDestroyed) return;
+				if (error) this.note(displaySafe(error, 300), "yellow");
+				const session = options.conversation.session;
+				this.#transcript.setAgent(session.agent);
+				this.#left.content = styled(chatTitle(session.agent, session.model, options.cwd ?? process.cwd()));
+				this.refresh();
+				this.#input.focus();
+			});
+			root.add(this.#picker.panel);
+		}
 		root.add(this.#inputBox);
 		renderer.root.add(root);
 		this.#closed = new Promise<void>((resolve) => renderer.once("destroy", () => resolve()));
@@ -223,7 +240,10 @@ export class ChatUI {
 			void this.#submit(value.trim());
 		});
 		this.#renderer.keyInput.on("keypress", (key: KeyEvent) => {
-			if (this.#navigation(key)) {
+			if (this.#picker?.active) {
+				key.preventDefault();
+				this.#picker.key(key);
+			} else if (this.#navigation(key)) {
 				key.preventDefault();
 			} else if (key.ctrl && key.name === "c") {
 				this.#historyIndex = this.#history.length;
@@ -246,9 +266,10 @@ export class ChatUI {
 				this.#log.scrollBy(key.name === "pageup" ? -page : page);
 			}
 		});
-		this.#renderer.keyInput.on("paste", (event: PasteEvent) => this.#paste(event));
+		this.#renderer.keyInput.on("paste", (event: PasteEvent) => this.#picker?.active ? event.preventDefault() : this.#paste(event));
 		this.#renderer.on("resize", () => {
 			this.#transcript.relayout(this.#renderer.width - 2);
+			this.#picker?.draw();
 			this.refresh();
 			this.#drawRule();
 		});
@@ -461,6 +482,7 @@ export class ChatUI {
 	}
 
 	#ask(request: ApprovalRequest): void {
+		this.#picker?.close();
 		this.#approvals.push(request);
 		this.#transcript.approval([span("? ", "yellow", { bold: true }), span(`allow ${request.title}`, "yellow"), span(request.detail ? `  (${request.detail})` : "", "dim")]);
 		this.refresh();
@@ -525,6 +547,11 @@ export class ChatUI {
 		const o = this.#options;
 		const rest = line.slice(1 + name.length).trim();
 		switch (name) {
+			case "model":
+				if (o.conversation.busy) this.note("Wait for this turn to finish before switching models", "yellow");
+				else if (this.#picker) this.#picker.show(rest);
+				else this.note("Model selection is unavailable in this pane", "yellow");
+				break;
 			case "tools":
 				if (!rest) this.#transcript.tools();
 				else if (rest === "expand" || rest === "list" || rest === "collapse") this.#transcript.tools(rest);
@@ -641,6 +668,7 @@ export class ChatUI {
 	/** Give the terminal back. Idempotent. */
 	close(): void {
 		clearInterval(this.#timer);
+		this.#picker?.close();
 		this.#offConversation();
 		for (const approval of this.#approvals.splice(0)) approval.respond(false);
 		this.#renderer.destroy();

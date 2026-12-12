@@ -23,6 +23,7 @@ import { NODE_FLAGS, PIREX_BIN } from "./pane.js";
 import * as rex from "./rex.js";
 import { type SupervisorOptions, superviseChild } from "./supervise.js";
 export { parseDelivery } from "./tui-layout.js";
+import { paneModels, type ModelSource } from "./models.js";
 import { ChatUI, chatTitle, span } from "./tui.js";
 
 export function parentInstructions(run: RunManifest): string {
@@ -40,7 +41,7 @@ export function parentInstructions(run: RunManifest): string {
 		"waiting or polling. Files the user attaches arrive with a note giving the path where Pirex saved each; to give a " +
 		"child an attached file, pass those paths in `delegate`'s `attachments`. When results arrive (with any images a " +
 		"child sent back attached), check them, delegate follow-ups if needed, and finally summarize for the " +
-		`user, including failures. Children default to the ${run.childAgent ?? run.agent} agent; you may choose another per ` +
+		`user, including failures. Omit agent for the default child agent, or choose a specific agent per ` +
 		`task (NAME or NAME:MODEL; available: ${agents}). Tools \`children\` and \`cancel_child\` list and stop children.`
 	);
 }
@@ -212,6 +213,7 @@ class ChildSupervisor {
 
 /** The parent conversation, open under the run's lock, with its children supervised. */
 type OpenParent = {
+	models: ModelSource;
 	run: RunManifest;
 	conversation: Conversation;
 	supervisor: ChildSupervisor;
@@ -239,7 +241,7 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 	let session: AgentSession;
 	let resumed = false;
 	try {
-		if (earlier) {
+		if (earlier && !earlier.unused) {
 			try {
 				session = await startAgent(run.agent, { ...options, resume: earlier.sessionId });
 				resumed = true;
@@ -259,13 +261,11 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		model: session.model ?? null,
 		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
 		updatedAt: now,
+		unused: !resumed,
+		...(earlier?.previous ? { previous: earlier.previous } : {}),
 	};
 	writeJsonAtomic(paths.session, record);
 	appendEvent(paths.events, { at: now, type: "parent_opened", pid: process.pid, agent: run.agent, sessionId: session.sessionId, resumed });
-	let last: TurnOutcome | undefined;
-	session.on((event) => {
-		if (event.type === "idle") last = event.outcome;
-	});
 	const conversation = new Conversation(session, paths.transcript);
 	const supervisor = new ChildSupervisor(runDir, run, conversation, log, supervisorOptions);
 
@@ -277,7 +277,15 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		await conversation.close().catch(() => {});
 		lock.release();
 	};
-	return { run, conversation, supervisor, replay, resumed, lastOutcome: () => last, close };
+	const models = paneModels({
+		conversation, sessionFile: paths.session, record, options,
+		blocked: () => listChildren(runDir).some(state => !state.delivered),
+		updateRun(agent) {
+			writeJsonAtomic(paths.manifest, { ...run, agent });
+			run.agent = agent;
+		},
+	});
+	return { run, conversation, models, supervisor, replay, resumed, lastOutcome: () => conversation.lastOutcome, close };
 }
 
 /** Resolve once the parent is idle and every child's result has been delivered. */
@@ -412,6 +420,7 @@ export async function interactiveParent(
 		};
 		ui = await ChatUI.open({
 			resume: { runDir, cwd: run.workspace },
+			models: parent.models,
 			header: {
 				left: chatTitle(run.agent, conversation.session.model, run.workspace),
 				right: () => {
@@ -468,7 +477,7 @@ export async function interactiveParent(
 			while (watching) {
 				await quiescent(parent);
 				if (!watching) return;
-				if (run.task) writeParentResult(runDir, run, parent.lastOutcome());
+				if (run.task && parent.lastOutcome()) writeParentResult(runDir, run, parent.lastOutcome());
 				await conversation.nextIdle();
 			}
 		})();

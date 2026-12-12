@@ -513,6 +513,63 @@ async function main(): Promise<void> {
 			await rex.send(session, block, "/exit");
 			await rex.sendKey(session, block, "enter");
 		}
+
+		console.log("10. /model changes a running pane, with separate provider history and persistent selection");
+		{
+			const ws = workspace();
+			const added = await pirex(["agents", "add", "other", "--", process.execPath, FAKE]);
+			assert.equal(added.code, 0, added.stderr);
+			const open = async (...args: string[]) => {
+				const pane = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), process.execPath, ...NODE_FLAGS, PIREX, ...args], { cwd: ws, label: "models" });
+				assert.ok(pane.blockId);
+				return pane.blockId;
+			};
+			let block = await open("--agent", "fake", "--rex-session", session);
+			const see = (needle: string) => until(needle, async () => (await rex.capture(session, block)).includes(needle));
+			const enter = async (line: string) => {
+				await rex.send(session, block, line);
+				await rex.sendKey(session, block, "enter");
+			};
+			await see("Describe the work");
+			const dir = runDirOf(ws);
+			const saved = () => readRecord(Records.session, runPaths(dir).session);
+			const first = saved()?.sessionId;
+			await enter("/model");
+			await see("Provider ");
+			await rex.sendKey(session, block, "enter");
+			await see("Fake Smart");
+			await rex.sendKey(session, block, "down", "enter");
+			await see("fake · fake-smart");
+			await enter("first");
+			await see("done: first [model: fake-smart]");
+			check("the next turn uses the selection in the original native session", () => {
+				assert.equal(saved()?.sessionId, first);
+				assert.equal(saved()?.agent, "fake:fake-smart");
+			});
+			await enter("/model other:fake-smart");
+			await see("other · fake-smart");
+			await enter("second");
+			await see("done: second [model: fake-smart]");
+			await until("the second answer", () => parentResult(dir)?.answer === "done: second [model: fake-smart]");
+			check("switching providers starts a separate session and sends no transcript", () => {
+				assert.notEqual(saved()?.sessionId, first);
+				assert.equal(readPromptLog(ws).length, 2);
+				assert.doesNotMatch(JSON.stringify(readPromptLog(ws)[1]), /done: first/);
+			});
+			await enter("/exit");
+			await see("Left the parent conversation");
+			block = await open("attach", dir);
+			await see("reopened");
+			await see("other · fake-smart");
+			await enter("/model fake:fake-smart");
+			await see("resumed provider session");
+			check("attach preserves the model and the original provider can be resumed", () => {
+				assert.equal(saved()?.sessionId, first);
+				assert.equal(readRecord(Records.run, runPaths(dir).manifest)?.agent, "fake:fake-smart");
+				assert.equal(parentResult(dir)?.answer, "done: second [model: fake-smart]");
+			});
+			await enter("/exit");
+		}
 	} finally {
 		if (!keep) {
 			await rex.killSession(session).catch(() => {});

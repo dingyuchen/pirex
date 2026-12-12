@@ -19,7 +19,7 @@ export const MCP_SERVER_NAME = "pirex";
 const text = (value: string, isError = false) => ({ content: [{ type: "text" as const, text: value }], isError });
 
 export async function serveMcp(runDir: string): Promise<number> {
-	const run = requireRecord(Records.run, runPaths(runDir).manifest);
+	const manifest = runPaths(runDir).manifest;
 	const agents = listAgents()
 		.filter((agent) => agent.available)
 		.map((agent) => agent.name);
@@ -41,7 +41,7 @@ export async function serveMcp(runDir: string): Promise<number> {
 							type: "string",
 							description:
 								`Optional agent for this task, NAME or NAME:MODEL (available: ${agents.join(", ")}). ` +
-								`Default: ${run.childAgent ?? run.agent}.`,
+								"Omit to use the run’s current child agent.",
 						},
 						attachments: {
 							type: "array",
@@ -89,7 +89,7 @@ export async function serveMcp(runDir: string): Promise<number> {
 					return text(`delegate needs \`task\`: the complete, self-contained instruction for the child (got: ${keys}). Nothing was started.`, true);
 				}
 				try {
-					const child = createChild(runDir, run, { task, agent, attachments });
+					const child = createChild(runDir, requireRecord(Records.run, manifest), { task, agent, attachments });
 					const files = child.attachments?.length ? ` with ${child.attachments.length} attachment${child.attachments.length === 1 ? "" : "s"}` : "";
 					return text(
 						`Delegated to ${child.childId} (${child.agent})${files}. It opens in its own pane and works there; its result will ` +

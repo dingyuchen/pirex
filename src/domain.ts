@@ -97,7 +97,12 @@ export type RunManifest = Static<typeof RunManifestSchema>;
 
 /** The agent runtime's own conversation: what `resume`, `attach`, and a relaunched worker reopen. */
 export const SessionRecordSchema = obj(
-	{ agent: str(), sessionId: str(), model: nullable(str()), startedAt: str(), updatedAt: str() },
+	{
+		agent: str(), sessionId: str(), model: nullable(str()), startedAt: str(), updatedAt: str(),
+		/** Other providers have their own native conversations. Never pass an ID to a different harness. */
+		unused: opt(bool()),
+		previous: opt(arr(obj({ agent: str(), sessionId: str(), startedAt: str() }, open))),
+	},
 	open,
 );
 export type SessionRecord = Static<typeof SessionRecordSchema>;

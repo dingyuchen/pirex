@@ -12,6 +12,7 @@ import { type IncomingMedia, SessionBase } from "../src/agents/types.js";
 import { Conversation, readTranscript } from "../src/conversation.js";
 import type { Attachment } from "../src/domain.js";
 import { cellAspect, fitCells } from "../src/images.js";
+import type { ModelSource } from "../src/models.js";
 import { ChatUI, span } from "../src/tui.js";
 import { encodePng, redOverBlue } from "./fixtures/png.js";
 
@@ -100,7 +101,7 @@ afterEach(async () => {
 });
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-async function open(dir: string, { width = 80, height = 40, replay = false, clipboard }: { width?: number; height?: number; replay?: boolean; clipboard?: Buffer } = {}) {
+async function open(dir: string, { width = 80, height = 40, replay = false, clipboard, models }: { models?: ModelSource; width?: number; height?: number; replay?: boolean; clipboard?: Buffer } = {}) {
 	setup = await createTestRenderer({ width, height });
 	const session = new FakeSession();
 	const transcript = path.join(dir, "transcript.jsonl");
@@ -110,6 +111,7 @@ async function open(dir: string, { width = 80, height = 40, replay = false, clip
 			header: { left: [span("pirex  fake")], right: () => [span("✓ 1 done")] }, details: [[span("test details")]],
 			conversation,
 			cwd: dir,
+			...(models ? { models } : {}),
 			...(replay ? { replay: readTranscript(transcript) } : {}),
 			...(clipboard ? { clipboard: () => Promise.resolve({ bytes: clipboard, mime: "image/png" }) } : {}),
 		},
@@ -454,6 +456,41 @@ test("scrollback remains accessible without a scrollbar", async () => {
 	await frame(() => !text().includes("row 29"), "page up");
 	t.mockInput.pressKey("\x1b[6~");
 	await frame(() => text().includes("row 29"), "page down");
+});
+
+test("model picker filters providers and models, cancels, handles direct picks and guards busy turns", async () => {
+	const chosen: string[] = [];
+	const models: ModelSource = {
+		providers: () => [{ id: "fake", label: "Fake", current: true }, { id: "claude", label: "Claude Code" }],
+		open: async (provider) => ({
+			provider, context: "new", models: [{ id: "quick", label: "Quick" }, { id: "large", label: "Large" }],
+			select: async choice => { chosen.push(provider + ":" + choice.id); },
+		}),
+	};
+	const { t, frame, type, text, session } = await open(fs.mkdtempSync(path.join(tmp, "model-")), { models, width: 50 });
+	await type("/model");
+	await frame(() => /Provider .*1\/2/.test(text()), "available providers");
+	t.mockInput.pressKey("ARROW_DOWN");
+	t.mockInput.pressEnter();
+	await frame(() => text().includes("Model · claude"), "model list");
+	await t.mockInput.typeText("larg");
+	await frame(() => text().includes("Large") && !text().includes("Quick"), "filtered models");
+	t.mockInput.pressEnter();
+	await frame(() => !text().includes("Model ·"), "picked");
+	await type("/model fake");
+	await frame(() => text().includes("Quick"), "direct provider");
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("Quick"), "cancelled");
+	await type("/model fake:quick");
+	await frame(() => chosen.length === 2, "direct pick");
+	await type("/model fake:invalid");
+	await frame(() => text().includes("does not offer"), "unknown model");
+	assert.deepEqual(chosen, ["claude:large", "fake:quick"]);
+	assert.deepEqual(session.sent, []);
+	await type("work");
+	await type("/model");
+	await frame(() => text().includes("Wait for this turn"), "busy");
+	assert.equal(session.sent.length, 1);
 });
 
 test("Rex uses Kitty for the tray and the transcript, keeping the remove button outside the image", async () => {
