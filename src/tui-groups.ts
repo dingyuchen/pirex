@@ -177,6 +177,10 @@ export class TranscriptView {
 		return Math.max(1, this.#width - gutter(this.#width) - 2);
 	}
 
+	#widthFor(container: Renderable | null | undefined): number {
+		return container instanceof ToolCall ? Math.max(1, this.#inner - container.ancestorIndent) : this.#inner;
+	}
+
 	#add(renderable: Renderable): void {
 		this.#log.content.add(renderable);
 		this.#empty = false;
@@ -409,7 +413,7 @@ export class TranscriptView {
 			right: group instanceof MessageGroup && group.rightAligned,
 			indent,
 			folded: foldedByDefault(entry),
-			width: this.#inner,
+			width: this.#widthFor(group),
 			thumbnails: this.#opts.thumbnails,
 			attach: () => this.#opts.attach(attachment),
 		});
@@ -504,7 +508,7 @@ export class TranscriptView {
 		for (const group of this.#groups) group.setGutter(g);
 		for (const [line, cells] of this.#singleLines) line.textAlign = cells <= this.#inner ? "right" : "left";
 		for (const work of this.#workGroups) work.refit(this.#inner);
-		for (const view of this.views) view.refit(this.#inner);
+		for (const view of this.views) view.refit(this.#widthFor(view.parent));
 	}
 
 	/** Show a view hidden in a closed tool list or child reply (the person went to it). */
@@ -540,6 +544,7 @@ export class TranscriptView {
 
 	/** If the selected item just became hidden, move selection to its nearest visible container (or clear it). */
 	#reconcileSelection(): void {
+		for (const view of this.views) if (view.parent instanceof ToolCall) view.refit(this.#widthFor(view.parent));
 		if (!this.#selected) return;
 		if (!this.#selected.canSelect()) {
 			let fallback: Selectable | undefined;

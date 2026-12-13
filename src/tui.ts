@@ -182,6 +182,7 @@ export class ChatUI {
 		updateProtocol();
 		renderer.on("capabilities", () => {
 			updateProtocol();
+			this.#transcript.relayout(this.#renderer.width - 2);
 			if (this.#pending.length) this.#renderTray();
 		});
 		status.add(protocol);

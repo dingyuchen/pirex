@@ -6,12 +6,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
-import { ImageRenderable, type CapturedFrame, type Renderable } from "@opentui/core";
+import { ImageRenderable, NativeImage, type CapturedFrame, type Renderable } from "@opentui/core";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 import { type IncomingMedia, SessionBase } from "../src/agents/types.js";
 import { Conversation, readTranscript } from "../src/conversation.js";
 import type { Attachment } from "../src/domain.js";
-import { cellAspect, fitCells } from "../src/images.js";
+import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "../src/images.js";
 import type { ModelSource } from "../src/models.js";
 import { ChatUI, COLORS, span } from "../src/tui.js";
 import { encodePng, redOverBlue } from "./fixtures/png.js";
@@ -197,8 +197,10 @@ test("composer: /attach shows a chip with a real preview; Enter sends it; the tr
 	assert.deepEqual(ui.pending, [], "the tray empties once sent");
 	const shown = picture(screen);
 	assert.ok(shown);
-	assert.deepEqual({ cols: shown.cols, rows: shown.rows }, { cols: 32, rows: 8 });
+	assert.deepEqual({ cols: shown.cols, rows: shown.rows }, { cols: 64, rows: 16 });
 	assertRedOverBlue(shown);
+	const captionRow = screen.lines.findIndex((l) => l.spans.map((s) => s.text).join("").includes("▣ #1 shot.png"));
+	assert.ok(captionRow >= shown.y + shown.rows, "caption sits below the picture");
 	assert.match(text(), /^ +what is wrong here\? ▕/m);
 	assert.match(text(), /▣ #1 shot\.png/);
 	assert.match(text(), /64×32 · \d+ B/);
@@ -274,26 +276,82 @@ test("an image the agent sends back is shown; reopening shows every picture agai
 	}
 	// Reopen: a new terminal, the same transcript.
 	const { t, frame, text } = await open(dir, { replay: true, height: 60 });
-	let screen = await frame((f) => (picture(f)?.rows ?? 0) > 8 + 1, "both pictures again");
+	let screen = await frame((f) => (picture(f)?.rows ?? 0) > 16 + 1, "both pictures again");
 	assert.match(text(), /draw it smaller/);
 	assert.match(text(), /▣ #2/);
 	assert.match(text(), /── reopened ──/);
-	// The sent picture (32×8 cells) and the agent's (16×8 pixels: its natural 16×4 cells) under it.
+	// The sent picture (64×32 pixels: its natural 64×16 cells) and the agent's (16×8 pixels: 16×4 cells) under it.
 	const sent = picture(screen, 0, screen.rows);
 	assert.ok(sent);
 
 	const rowsOf = (from: number, to: number) => picture(screen, from, to);
-	const first = rowsOf(0, sent.y + 8);
-	const second = rowsOf(sent.y + 8, screen.rows);
-	assert.deepEqual(first && { cols: first.cols, rows: first.rows }, { cols: 32, rows: 8 });
+	const first = rowsOf(0, sent.y + 16);
+	const second = rowsOf(sent.y + 16, screen.rows);
+	assert.deepEqual(first && { cols: first.cols, rows: first.rows }, { cols: 64, rows: 16 });
 	assert.deepEqual(second && { cols: second.cols, rows: second.rows }, { cols: 16, rows: 4 }, "the agent's 16×8 image at its natural size");
 	if (first) assertRedOverBlue(first);
 	if (second) assertRedOverBlue(second);
 
-	// A narrower terminal refits the picture next to its caption.
+	// A narrower terminal refits the picture to 100% of the group's inner width (48 - 2 gutter - 2 bar/pad = 44).
 	t.resize(50, 60);
-	screen = await frame(f => picture(f, 0, sent.y + 4)?.cols === 18, "refitted picture");
-	assert.equal(picture(screen, 0, sent.y + 5)?.rows, 5);
+	screen = await frame(f => picture(f, 0, sent.y + 12)?.cols === 44, "refitted picture");
+	assert.equal(picture(screen, 0, sent.y + 12)?.rows, 11);
+});
+
+test("inline transcript images span 100% of group inner width, refit on resize, stack captions below, keep tiny images natural and bound extreme portraits", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "full-width-"));
+	// Width 100: transcript width 98, gutter 6 (since 98 < 100), inner = 98 - 6 - 2 = 90.
+	const { t, conversation, ui, frame, text } = await open(dir, { width: 100, height: 80 });
+	const wide = conversation.attachBytes(redOverBlue(320, 180), "wide.png", "agent");
+	const square = conversation.attachBytes(redOverBlue(300, 300), "square.png", "agent");
+	const tiny = conversation.attachBytes(redOverBlue(8, 4), "tiny.png", "agent");
+	const tall = conversation.attachBytes(redOverBlue(100, 2000), "tall.png", "agent");
+	const imagesOf = (node: Renderable): ImageRenderable[] =>
+		node instanceof ImageRenderable ? [node] : node.getChildren().flatMap(imagesOf);
+
+	// 1. Wide 16:9 image (right-aligned user message): fills 100% of inner width (90 cols) with stacked right-aligned caption.
+	conversation.record({ kind: "user", text: "compare", attachments: [wide] });
+	let screen = await frame((f) => picture(f)?.cols === 90, "full-width user image");
+	const widePic = picture(screen)!;
+	assert.deepEqual({ cols: widePic.cols, rows: widePic.rows }, { cols: 90, rows: 25 });
+	assertRedOverBlue(widePic);
+	const lines = text().split("\n");
+	const userCaptionY = lines.findIndex((l) => l.includes("▣ #1 wide.png"));
+	assert.ok(userCaptionY >= widePic.y + widePic.rows, "user caption stacks below the image");
+	assert.match(lines[userCaptionY] ?? "", /▣ #1 wide\.png ▕/, "user caption stays right-aligned");
+
+	// Resize wider (width 140 → transcript 138, gutter 12, inner 124) and narrower (width 60 → transcript 58, gutter 2, inner 54).
+	t.resize(140, 80);
+	screen = await frame((f) => picture(f)?.cols === 124, "widened to 100% inner width");
+	assert.equal(picture(screen)?.rows, 35, "16:9 aspect ratio preserved when widened");
+
+	t.resize(60, 80);
+	screen = await frame((f) => picture(f)?.cols === 54, "narrowed to 100% inner width");
+	assert.equal(picture(screen)?.rows, 15, "16:9 aspect ratio preserved when narrowed");
+
+	// 2. Square 1:1, tiny 8×4, and extreme tall portrait 1:20 (left-aligned agent messages) at width 100 (inner 90).
+	t.resize(100, 120);
+	conversation.record({ kind: "media", attachments: [square, tiny, tall] });
+	await frame(() => ui.views.length === 4 && text().includes("tall.png"), "all four attachments");
+
+	const [wideImg, squareImg, tinyImg, tallImg] = ui.views.map((v) => imagesOf(v)[0]!);
+	assert.deepEqual({ w: wideImg!.width, h: wideImg!.height }, { w: 90, h: 25 }, "16:9 spans 100% width");
+	assert.deepEqual({ w: squareImg!.width, h: squareImg!.height }, { w: 90, h: 45 }, "1:1 square spans 100% width without shrinking to 8 rows");
+	assert.deepEqual({ w: tinyImg!.width, h: tinyImg!.height }, { w: 8, h: 2 }, "tiny 8×4 image does not upscale");
+	assert.ok(Number(tallImg!.height) <= 120 && Number(tallImg!.height) <= Math.ceil((90 / 2) * 1.5), "extreme tall portrait is bounded");
+	assert.ok(Number(tallImg!.width) < 90 && Number(tallImg!.width) >= 1, "extreme tall portrait preserves aspect ratio");
+
+	// 3. Wide tool attachment inside a multi-tool WorkGroup fits cleanly inside the group without overflowing.
+	conversation.record({ kind: "tool", id: "t1", name: "Shot" });
+	conversation.record({ kind: "tool", id: "t2", name: "Check" });
+	conversation.record({ kind: "media", id: "t1", attachments: [wide] });
+	conversation.record({ kind: "tool-done", id: "t1", ok: true });
+	conversation.record({ kind: "tool-done", id: "t2", ok: true });
+	await frame(() => ui.views.length === 5, "tool attachment added");
+	const toolImg = imagesOf(ui.views[4]!)[0]!;
+	// inner = 90, WorkGroup.body paddingLeft = 2, ToolGroup gutter ("▾ 2 ") = 4, attachment indent = 2 → 82 cols.
+	assert.equal(toolImg.width, 82);
+	assert.equal(toolImg.height, 23);
 });
 
 test("an image from a tool call is shown under the tool; an undecodable image says so", async () => {
@@ -1025,7 +1083,31 @@ test("Rex uses Kitty for the tray and the transcript, keeping the remove button 
 		assert.equal(cells(screen).find(c => c.y === thumb.y && c.x === thumb.x + thumb.width)?.ch, "×");
 		await type("send");
 		await frame(() => ui.views.length === 1, "kitty picture");
-		assert.equal(images(ui.views[0]!)[0]?.effectiveProtocol, "kitty");
+		const transcriptImg = images(ui.views[0]!)[0]!;
+		assert.equal(transcriptImg.effectiveProtocol, "kitty");
+		// Width 80 → transcript 78, gutter 6, inner = 70: full-width inline picture, while tray chip stayed compact (≤10×3).
+		assert.equal(thumb.width, 10);
+		assert.equal(thumb.height, 3);
+		assert.equal(transcriptImg.width, 70);
+		assert.equal(transcriptImg.height, 18);
+
+		// Kitty keeps high-resolution thumbnails sharp (up to thumbnailMax() = 2048px) while capping oversized images.
+		assert.equal(thumbnailMax(), 2048);
+		const thumbs = new Thumbnails();
+		try {
+			const hdPng = redOverBlue(1200, 16);
+			const hugePng = redOverBlue(2400, 16);
+			const hdPath = path.join(dir, "hd.png");
+			const hugePath = path.join(dir, "huge.png");
+			fs.writeFileSync(hdPath, hdPng);
+			fs.writeFileSync(hugePath, hugePng);
+			const hd = thumbs.get({ name: "hd.png", path: hdPath, sha256: "hd", kind: "image", mime: "image/png", bytes: hdPng.length, width: 1200, height: 16 });
+			const huge = thumbs.get({ name: "huge.png", path: hugePath, sha256: "huge", kind: "image", mime: "image/png", bytes: hugePng.length, width: 2400, height: 16 });
+			assert.ok(hd instanceof NativeImage && hd.width === 1200 && hd.height === 16, "1200px image stays full resolution on Kitty");
+			assert.ok(huge instanceof NativeImage && huge.width === 2048, "images over 2048px are downscaled to 2048px");
+		} finally {
+			thumbs.dispose();
+		}
 	} finally {
 		process.env = old;
 	}

@@ -8,12 +8,10 @@ import type { Attachment } from "./domain.js";
 import { cellAspect, effectiveProtocol, fitCells, imageProtocol, type Thumbnails } from "./images.js";
 import { COLORS, highlight, isVisible, type Selectable, span, styled } from "./tui-style.js";
 
-/** Largest inline picture, and the tray thumbnail, in cells. */
-const PICTURE = { cols: 40, rows: 8 } as const;
+/** Tallest inline picture in cells, guarding extreme tall portraits from spanning hundreds of rows. */
+const MAX_PICTURE_ROWS = 120;
+/** Tray thumbnail, in cells. */
 const CHIP_IMAGE = { cols: 10, rows: 3 } as const;
-/** Width taken beside the picture by the caption column (and its gap). */
-const CAPTION_COLS = 26;
-const MIN_PICTURE_COLS = 12;
 
 const dims = (attachment: Attachment): string =>
 	attachment.width && attachment.height ? `${attachment.width}×${attachment.height}` : "";
@@ -31,7 +29,7 @@ export type TranscriptAttachmentOptions = {
 	number: number;
 	/** `pasted`, `from tool`, `from agent`, `from <childId>`, a file name, or "". */
 	origin: string;
-	/** Your side: caption left of the picture, aligned right. */
+	/** Your side: picture and caption aligned right. */
 	right: boolean;
 	/** Cells before the view (for a tool's media). */
 	indent: number;
@@ -49,7 +47,6 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 	readonly number: number;
 	readonly name: string;
 	#ctx: RenderContext;
-	#right: boolean;
 	#indent: number;
 	#folded: boolean;
 	#selected = false;
@@ -78,7 +75,6 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 		this.attachment = attachment;
 		this.number = number;
 		this.name = `#${number}`;
-		this.#right = right;
 		this.#indent = indent;
 		this.#folded = false;
 		const name = displaySafe(attachment.name, 48);
@@ -100,17 +96,18 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 
 		this.#folded = folded;
 		this.#source = { width: attachment.width ?? thumbnail.width, height: attachment.height ?? thumbnail.height };
-		this.#expanded = new BoxRenderable(ctx, { flexShrink: 0 });
+		const edge = right ? "flex-end" : "flex-start";
+		this.#expanded = new BoxRenderable(ctx, { flexDirection: "column", alignItems: edge, flexShrink: 0 });
 		this.#image = new ImageRenderable(ctx, {
 			source: thumbnail,
 			width: 1,
 			height: 1,
 			protocol: imageProtocol(),
-			fit: "fit",
+			fit: "fill",
 			flexShrink: 0,
 			onMouseDown: () => this.setFolded(true),
 		});
-		this.#caption = new BoxRenderable(ctx, { flexDirection: "column", flexShrink: 0 });
+		this.#caption = new BoxRenderable(ctx, { flexDirection: "column", alignItems: edge, flexShrink: 0 });
 		this.#nameText = `▣ #${number} ${name}`;
 		this.#nameContent = styled([span(`▣ #${number} `, "cyan"), span(name, "text")]);
 		this.#nameLine = new TextRenderable(ctx, { content: this.#nameContent, maxWidth: "100%", textAlign: right ? "right" : "left", wrapMode: "none", flexShrink: 0 });
@@ -168,26 +165,12 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 		this.maxWidth = width;
 		if (!this.#expanded || !this.#image || !this.#caption || !this.#source) return;
 		const inner = Math.max(1, width - this.#indent);
-		const narrow = inner - CAPTION_COLS < MIN_PICTURE_COLS;
-		const maxCols = Math.max(1, Math.min(PICTURE.cols, narrow ? inner : inner - CAPTION_COLS));
-		const { cols, rows } = fitCells(this.#source.width, this.#source.height, maxCols, PICTURE.rows, cellAspect(this.#ctx));
-		this.#caption.maxWidth = narrow ? inner : inner - cols - 2;
+		const aspect = cellAspect(this.#ctx);
+		const maxRows = Math.min(MAX_PICTURE_ROWS, Math.max(1, Math.ceil((inner / aspect) * 1.5)));
+		const { cols, rows } = fitCells(this.#source.width, this.#source.height, inner, maxRows, aspect);
+		this.#caption.maxWidth = inner;
 		this.#image.width = cols;
 		this.#image.height = rows;
-		const edge = this.#right ? "flex-end" : "flex-start";
-		if (narrow) {
-			this.#expanded.flexDirection = "column";
-			this.#expanded.alignItems = edge;
-			this.#caption.alignItems = edge;
-			this.#caption.marginLeft = 0;
-			this.#caption.marginRight = 0;
-		} else {
-			this.#expanded.flexDirection = this.#right ? "row-reverse" : "row";
-			this.#expanded.alignItems = "flex-end";
-			this.#caption.alignItems = edge;
-			this.#caption.marginLeft = this.#right ? 0 : 2;
-			this.#caption.marginRight = this.#right ? 2 : 0;
-		}
 	}
 
 	setFolded(value: boolean): void {

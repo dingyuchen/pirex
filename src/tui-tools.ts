@@ -56,6 +56,8 @@ export class ToolCall extends BoxRenderable implements Selectable {
 	}
 
 	get expanded(): boolean { return this.#details.visible; }
+	/** Extra horizontal indent from the surrounding WorkGroup body and open ToolGroup gutter. */
+	get ancestorIndent(): number { return 2 + this.#group.gutter; }
 	canSelect(): boolean { return isVisible(this); }
 
 	toggle(): void {
@@ -110,6 +112,7 @@ export class ToolGroup extends BoxRenderable implements Selectable {
 
 	get name(): string { return `${this.#calls.length} tool calls`; }
 	get multiple(): boolean { return this.#calls.length > 1; }
+	get gutter(): number { return this.multiple ? ("▾ " + this.#calls.length).length + 1 : 0; }
 	get open(): boolean { return this.#open; }
 	canSelect(): boolean { return this.multiple && isVisible(this.#summary); }
 	get scrollTarget(): Renderable { return this.#summary; }

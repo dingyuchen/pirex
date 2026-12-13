@@ -73,12 +73,12 @@ export function fitCells(width: number, height: number, maxCols: number, maxRows
 }
 
 /**
- * The longer side of a kept thumbnail, in pixels: enough for the largest picture Pirex draws (40×8 cells are 40×16
- * half-block pixels; kitty and sixel draw real pixels, so they keep more).
+ * The longer side of a kept thumbnail, in pixels: enough for full-width inline pictures (half-blocks need at most a few
+ * hundred pixels; kitty and sixel draw real pixels on high-DPI terminals, so they keep up to 2048).
  */
-export const thumbnailMax = (): number => (imageProtocol() === "blocks" ? 128 : 512);
+export const thumbnailMax = (): number => (imageProtocol() === "blocks" ? 512 : 2048);
 /** How many decoded thumbnails are kept. */
-export const CACHE_MAX = 64;
+export const CACHE_MAX = 32;
 
 /** Decoded, size-bounded thumbnails by content hash. Least recently used ones are released first. */
 export class Thumbnails {
