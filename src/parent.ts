@@ -34,6 +34,7 @@ import {
 } from "./domain.js";
 import { appendEvent, appendLog, errorMessage, sleep, writeJsonAtomic } from "./fsutil.js";
 import { excludeStateDir } from "./git-exclude.js";
+import { hunkDiffLauncher } from "./hunk-launch.js";
 import { type ThreadHistory, workspaceThreads } from "./history.js";
 import { childPaths, defaultStateDir, inboxFiles, isChildId, newRunId, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock } from "./lock.js";
@@ -806,6 +807,7 @@ async function parentPane(
 			replay: parent.replay,
 			history,
 			cwd: run.workspace,
+			diff: hunkDiffLauncher({ rexSessionId: run.rex.sessionId, cwd: run.workspace, inbox: paths.inbox }),
 			intro: run.task
 				? undefined
 				: "Describe the work. Pirex delegates parts of it to child agents in their own panes. Attach files with /attach PATH or Ctrl-V (a screenshot). /help for commands.",

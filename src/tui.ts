@@ -40,6 +40,7 @@ import { QuestionList } from "./tui-questions.js";
 import { ModelPicker } from "./tui-models.js";
 import { HistoryPicker } from "./tui-history.js";
 import { findEntries, gitReview } from "./review.js";
+import type { DiffLauncher } from "./hunk-launch.js";
 import { homedir } from "node:os";
 import { agentLabel, attachmentKey } from "./tui-layout.js";
 import { trayItem, TranscriptAttachment } from "./tui-attachments.js";
@@ -99,6 +100,8 @@ export type ChatOptions = {
 	history?: ThreadHistory;
 	/** Reads a screenshot from the clipboard (default: the system clipboard). */
 	clipboard?: () => Promise<ClipboardImage | string>;
+	/** `/diff`: launch an interactive diff viewer (Hunk) that feeds review prompts back to this conversation. */
+	diff?: DiffLauncher;
 };
 
 /** A conversation in this terminal, until the person leaves. */
@@ -144,6 +147,11 @@ export class ChatUI {
 	/** Whether this pane told the terminal it is blocked on an approval. */
 	#blockedReported = false;
 	#offConversation: () => void = () => {};
+	#reviewsAbort = new AbortController();
+	#reviewClosers = new Set<() => void>();
+	#reviewsClosed = false;
+	#reviewQueue: string[] = [];
+	#drainingReview = false;
 	#closed: Promise<void>;
 	#leave: (next?: OpenedThread) => void = () => {};
 
@@ -267,7 +275,10 @@ export class ChatUI {
 		}
 		root.add(this.#inputBox);
 		renderer.root.add(root);
-		renderer.once("destroy", () => this.#usage?.abort());
+		renderer.once("destroy", () => {
+			this.#usage?.abort();
+			this.#closeReviews();
+		});
 		this.#closed = new Promise<void>(resolve => renderer.once("destroy", () => resolve()));
 	}
 
@@ -299,12 +310,21 @@ export class ChatUI {
 		// Questions asked before this UI opened (an agent can ask as soon as the task is sent).
 		for (const request of o.conversation.approvals) this.#ask(request);
 		this.#offConversation = o.conversation.on(event => {
-			if (event.type === "entry") this.#show(event.entry);
-			else if (event.type === "tool-output") this.#transcript.toolChunk(event.id, event.text);
+			if (event.type === "entry") {
+				this.#show(event.entry);
+				if (event.entry.kind === "idle") this.#scheduleReviewDrain();
+			} else if (event.type === "tool-output") this.#transcript.toolChunk(event.id, event.text);
 			else if (event.type === "approval") this.#ask(event.request);
-			else if (event.type === "session") this.#sessionChanged();
-			else if (event.type === "approval-settled") this.#settled(event.request, event.outcome);
-			else this.refresh();
+			else if (event.type === "session") {
+				this.#sessionChanged();
+				this.#scheduleReviewDrain();
+			} else if (event.type === "approval-settled") {
+				this.#settled(event.request, event.outcome);
+				this.#scheduleReviewDrain();
+			} else {
+				this.refresh();
+				if (event.type === "state") this.#scheduleReviewDrain();
+			}
 		});
 		this.#input.on(InputRenderableEvents.INPUT, () => {
 			this.#suggest();
@@ -931,6 +951,7 @@ export class ChatUI {
 					if (!this.#renderer.isDestroyed) {
 						this.#suggest();
 						this.refresh();
+						this.#scheduleReviewDrain();
 					}
 				}
 				break;
@@ -1035,10 +1056,35 @@ export class ChatUI {
 			}
 			case "changes":
 			case "diff": {
-				if (rest && !(name === "diff" && rest === "--staged"))
-					return this.note(`${usage("changes")} or ${usage("diff")}`, "yellow");
+				const staged = name === "diff" && rest === "--staged";
+				if (rest && !staged) return this.note(`${usage("changes")} or ${usage("diff")}`, "yellow");
+				if (name === "diff" && o.diff) {
+					const launched = await o
+						.diff({
+							staged,
+							signal: this.#reviewsAbort.signal,
+							onReview: prompt => this.#receiveReview(prompt),
+							onError: error => {
+								if (!this.#reviewsClosed && !this.#renderer.isDestroyed)
+									this.note(`Hunk review error: ${displaySafe(errorMessage(error), 300)}`, "yellow");
+							},
+						})
+						.catch(error => ({ ok: false as const, reason: errorMessage(error) }));
+					if (this.#reviewsClosed || this.#renderer.isDestroyed) {
+						if (launched.ok) launched.close();
+						return;
+					}
+					if (launched.ok) {
+						this.#reviewClosers.add(launched.close);
+						this.note(
+							`opened Hunk (${staged ? "staged" : "working tree"} diff) — press Ctrl+Enter in Hunk to send review comments here`,
+						);
+						return;
+					}
+					this.note(`Hunk unavailable (${displaySafe(launched.reason, 200)}); showing git diff`);
+				}
 				try {
-					const lines = await gitReview(o.cwd ?? process.cwd(), name, rest === "--staged");
+					const lines = await gitReview(o.cwd ?? process.cwd(), name, staged);
 					if (this.#renderer.isDestroyed) return;
 					this.note(line);
 					for (const output of lines) {
@@ -1092,6 +1138,76 @@ export class ChatUI {
 			this.note("nothing is waiting: /continue carries on during a usage wait or a retry delay");
 	}
 
+	/** Whether a queued Hunk review prompt may be sent right now without steering, disrupting switches, or overlapping approvals. */
+	#canSendReview(): boolean {
+		return (
+			!this.#reviewsClosed &&
+			!this.#renderer.isDestroyed &&
+			!this.#startingSession &&
+			!this.#switching &&
+			!this.#approvals.length &&
+			!this.#options.conversation.busy
+		);
+	}
+
+	/** Accept a review prompt from Hunk: send immediately when idle, or queue FIFO until this conversation is idle. */
+	#receiveReview(prompt: string): void {
+		if (this.#reviewsClosed || this.#renderer.isDestroyed) return;
+		if (!prompt.trim()) return;
+		this.#reviewQueue.push(prompt);
+		if (this.#canSendReview() && !this.#drainingReview) {
+			void this.#drainReviews();
+		} else {
+			this.note("Hunk review queued (will send when idle)");
+		}
+	}
+
+	#scheduleReviewDrain(): void {
+		if (!this.#reviewQueue.length || this.#reviewsClosed || this.#renderer.isDestroyed) return;
+		queueMicrotask(() => void this.#drainReviews());
+	}
+
+	async #drainReviews(): Promise<void> {
+		if (this.#drainingReview) return;
+		this.#drainingReview = true;
+		try {
+			while (this.#reviewQueue.length && this.#canSendReview()) {
+				const prompt = this.#reviewQueue.shift()!;
+				const o = this.#options;
+				try {
+					if (!(o.intercept && (await o.intercept(prompt, [])))) {
+						if (!this.#canSendReview()) {
+							if (!this.#reviewsClosed && !this.#renderer.isDestroyed) this.#reviewQueue.unshift(prompt);
+							break;
+						}
+						o.conversation.send(prompt, "user", []);
+					}
+				} catch (error) {
+					if (!this.#renderer.isDestroyed)
+						this.note(`could not send review: ${displaySafe(errorMessage(error), 300)}`, "red");
+				}
+				if (!this.#renderer.isDestroyed) this.refresh();
+			}
+		} finally {
+			this.#drainingReview = false;
+		}
+		if (this.#reviewQueue.length && this.#canSendReview()) this.#scheduleReviewDrain();
+	}
+
+	/** Close all active Hunk review inboxes for this conversation and drop any unsent queued reviews. Idempotent. */
+	#closeReviews(): void {
+		if (this.#reviewsClosed) return;
+		this.#reviewsClosed = true;
+		this.#reviewQueue = [];
+		this.#reviewsAbort.abort();
+		for (const close of this.#reviewClosers) {
+			try {
+				close();
+			} catch {}
+		}
+		this.#reviewClosers.clear();
+	}
+
 	/** Why this pane cannot leave its thread for another right now, if it cannot. */
 	#switchRefusal(): string | undefined {
 		const conversation = this.#options.conversation;
@@ -1099,6 +1215,7 @@ export class ChatUI {
 		if (this.#approvals.length) return "Answer the pending approval first";
 		if (conversation.usageWait) return "This conversation is waiting for a usage reset: /continue or /cancel it first";
 		if (conversation.busy) return "This conversation is working: wait for it to finish, or /cancel it first";
+		if (this.#reviewQueue.length) return "A review for this conversation is waiting to be sent";
 		return undefined;
 	}
 
@@ -1151,6 +1268,7 @@ export class ChatUI {
 			else this.note(message, "red");
 			this.#suggest();
 			this.refresh();
+			this.#scheduleReviewDrain();
 			return;
 		}
 		const late = this.#renderer.isDestroyed || this.#abandoned ? "abandoned" : this.#switchRefusal();
@@ -1165,8 +1283,10 @@ export class ChatUI {
 			}
 			this.#suggest();
 			this.refresh();
+			this.#scheduleReviewDrain();
 			return;
 		}
+		this.#closeReviews();
 		opened.commit();
 		this.#leave(opened);
 	}
@@ -1174,7 +1294,10 @@ export class ChatUI {
 	#exit(): void {
 		const refusal = this.#options.canExit?.();
 		if (refusal) this.note(refusal, "yellow");
-		else this.#leave();
+		else {
+			this.#closeReviews();
+			this.#leave();
+		}
 	}
 
 	/**
@@ -1195,6 +1318,7 @@ export class ChatUI {
 
 	/** Give the terminal back. Idempotent. */
 	close(): void {
+		this.#closeReviews();
 		clearInterval(this.#timer);
 		this.#picker?.close();
 		this.#threads?.close();

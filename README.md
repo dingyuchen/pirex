@@ -132,7 +132,7 @@ The header shows child progress and the percentage used in each account window w
 | `/handoff [PROVIDER]` | Preview the conversation handoff the next message carries, or what switching to `PROVIDER` would send |
 | `/tools` | Toggle all details. Use `/tools collapse` for summaries, `/tools list` for individual calls or `/tools expand` for full details |
 | `/changes` | Current Git branch, changed paths and untracked files |
-| `/diff` or `/diff --staged` | Colour-coded unstaged or staged changes, up to 200 lines |
+| `/diff` or `/diff --staged` | Open [Hunk](https://github.com/modem-dev/hunk) in a focused Rex tab to review working-tree or staged edits (press **Ctrl+Enter** in Hunk to send saved review comments to this pane; falls back to colour-coded Git diff, up to 200 lines, when unavailable) |
 | `/find TEXT` | The latest 20 matches across messages, tool names and attachment names |
 | ↑ / ↓ | Recall your previous prompts, including after reopening a run |
 | PageUp / PageDown or mouse wheel | Scroll back through the transcript |
@@ -144,7 +144,7 @@ The header shows child progress and the percentage used in each account window w
 | `/exit` (or `/quit`), or Ctrl-D on empty input | Leave the conversation. Finish or cancel a pending delegated task first |
 | `/help` | See the commands and shortcuts |
 
-Git review and search run locally. Their output stays out of the model conversation.
+`/changes`, `/find` and the Git fallback for `/diff` run locally and stay out of the model conversation. When `/diff` opens Hunk, pressing **Ctrl+Enter** in Hunk routes a prompt to the pane that opened it so the agent replies inline to your comments (queued until idle if busy).
 
 ## Attachments and images
 

@@ -1,6 +1,7 @@
-// Rex adapter. Every call names its session explicitly (`-s`), and new panes never take focus (`--focus=false`), so
-// Pirex never acts on whatever session or pane the user happens to be looking at. Rex's JSON output is checked against
-// the fields Pirex reads before it is used.
+// Rex adapter. Every call names its session explicitly (`-s`), and new panes default to not taking focus
+// (`--focus=false`), so Pirex never acts on whatever session or pane the user happens to be looking at unless a
+// command explicitly asks to focus the new tab. Rex's JSON output is checked against the fields Pirex reads before it
+// is used.
 import { execFile } from "node:child_process";
 import { arr, compile, int, nullable, obj, opt, type Schema, type Static, str } from "@earendil-works/pi-schema";
 import { type JsonObject, JsonObjectSchema, parseRecord, recordKind } from "./domain.js";
@@ -75,11 +76,11 @@ export async function resolveSession(target: string): Promise<string> {
 export type Placement = { readonly windowId: string; readonly blockId?: string };
 
 /**
- * Run `argv` in a new tab of `sessionId` without taking focus. The pane is a real terminal: it runs through the user's
- * login-shell environment (PATH, provider keys), starts in `cwd`, and takes keyboard input. `keepOpen` passes Rex's
- * `--keep-open`, which leaves a dead, input-less pane behind; Pirex's worker panes don't use it, because their wrapper
- * hands the pane to a live shell instead (see pane.ts). `env` values are saved with the terminal, so never pass
- * secrets.
+ * Run `argv` in a new tab of `sessionId`, without taking focus by default (`focus: true` focuses the new tab). The
+ * pane is a real terminal: it runs through the user's login-shell environment (PATH, provider keys), starts in `cwd`,
+ * and takes keyboard input. `keepOpen` passes Rex's `--keep-open`, which leaves a dead, input-less pane behind;
+ * Pirex's worker panes don't use it, because their wrapper hands the pane to a live shell instead (see pane.ts). `env`
+ * values are saved with the terminal, so never pass secrets.
  */
 export async function runInSession(
 	sessionId: string,
@@ -87,11 +88,12 @@ export async function runInSession(
 	{
 		cwd,
 		label,
+		focus = false,
 		keepOpen = false,
 		env = {},
-	}: { cwd?: string; label?: string; keepOpen?: boolean; env?: Readonly<Record<string, string>> } = {},
+	}: { cwd?: string; label?: string; focus?: boolean; keepOpen?: boolean; env?: Readonly<Record<string, string>> } = {},
 ): Promise<Placement> {
-	const args = ["run", "-s", sessionId, "--focus=false", "--json"];
+	const args = ["run", "-s", sessionId, `--focus=${focus}`, "--json"];
 	if (cwd) args.push("-c", cwd);
 	if (label) args.push("--label", label);
 	if (keepOpen) args.push("--keep-open");

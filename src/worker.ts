@@ -35,6 +35,7 @@ import {
 	type TranscriptEntry,
 } from "./domain.js";
 import { appendEvent, appendLog, errorMessage, readRecord, sleep, writeJsonAtomic } from "./fsutil.js";
+import { hunkDiffLauncher } from "./hunk-launch.js";
 import { childPaths, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
@@ -465,6 +466,7 @@ export async function runWorker({
 			conversation,
 			replay,
 			cwd: child.workspace,
+			diff: hunkDiffLauncher({ rexSessionId: run.rex.sessionId, cwd: child.workspace, inbox: paths.inbox }),
 			taskLabel: "task (from parent)",
 			intro: recorded
 				? `The delegated task already has its result (${recorded.status}). Type to keep talking to this agent; /exit for a shell.`

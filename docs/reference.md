@@ -165,6 +165,17 @@ The parent pane folds each child result to one row under the child's header (its
 - **Replay.** A reopened pane shows every earlier result folded, and the open/closed state is not saved. Older transcripts whose deliveries Pirex cannot parse fold to `● report` with their first line.
 - **Delivery and history.** Folding is display only. The parent agent receives the full text and images, `transcript.jsonl` stores them unchanged, and `/find` searches them.
 
+### Interactive diff review with Hunk
+
+`/diff` and `/diff --staged` open Hunk (`hunk diff --watch [--staged] --extension <path>`, using `PIREX_HUNK_BIN` or `hunk` on `PATH`) in a focused tab of the run's Rex session when Hunk and Rex are available; otherwise they fall back to local `git diff`.
+
+- Each launch creates a private per-launch directory under the invoking conversation's `inbox/` (passed as `PIREX_REVIEW_DIR`) containing the embedded Hunk extension (`extension.mjs`).
+- Press **c** to comment and **Ctrl+S** to save. Leave the review open while the agent replies. If the terminal sends plain Enter for Ctrl+Enter, choose **Submit saved review comments to Pirex** from Hunk’s Extensions menu.
+- Pressing **Ctrl+Enter** in Hunk publishes its Hunk session ID to that directory, and Pirex sends a user turn to the exact originating parent or child conversation instructing the agent to answer outstanding review comments inline via `hunk session` commands.
+- If the conversation is busy, reviews queue in FIFO order until idle without disrupting the composer or pending attachments.
+- Leaving the pane, switching threads with `/resume`, or a failed launch closes the review inbox and removes its private directory so stale Hunk tabs cannot route to another conversation.
+- `/changes` always runs local `git status`.
+
 ### What each agent receives
 
 Every message with attachments also lists them in its text: kind, name, type, size, and the path of Pirex's copy. So an agent that cannot take an attachment's type can still open the file.
@@ -466,6 +477,7 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
 - `test/handoff.test.ts` checks the provider handoff. It covers selection order, the token and byte budgets, output truncation, naming omitted items, the transition policy and the delta strategy. It also switches a pane between two fake ACP providers: the history goes once, a switch-back carries only the delta, a switch chosen mid-turn waits for the turn to end, and `--fresh` sends nothing.
 - `test/tui-layout.test.ts` checks speaker selection, child delivery parsing, palette choices and signed OSC 7577 commands.
 - `test/review.test.ts` checks staged and unstaged changes in a temporary Git repository and local transcript search.
+- `test/hunk-launch.test.ts` and `test/tui-diff.test.ts` check focused Rex Hunk launches (`--watch`, `--staged`, `--extension`, `PIREX_REVIEW_DIR`), Git fallback when unavailable, review prompt routing and busy queueing without disrupting the composer, cleanup on UI exit and launch failure, and `/resume` isolation.
 - `test/limits.test.ts` checks the account windows reported by Claude and Codex.
 - `test/agents.test.ts` drives each runtime for real, and checks attachments on the wire:
   - ACP: the SDK-built fake agent (`test/fixtures/fake-acp-agent.ts`), covering a task with tool activity, input queued while busy, and interrupts. On the wire: the blocks the agent received, with full and with baseline prompt capabilities; an image queued with a steer; and images the agent sends back, stored and recorded.
