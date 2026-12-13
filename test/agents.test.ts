@@ -273,6 +273,7 @@ const hasCodex = (() => {
 
 test("Codex phases and async questions reach live and persisted messages without duplicating options", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "codex-questions-"));
+	const thought = "One line\n" + "more ".repeat(90) + "last line";
 	const text = "Which scope?\n1. All\n2. Selected\n\nAny notes?\n";
 	const questions = [{ title: "Which scope?", options: ["All", "Selected"] }, { title: "Any notes?", options: null }];
 	const items = [
@@ -292,6 +293,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 	if (id === undefined) continue;
 	console.log(JSON.stringify({ id, result: { thread: { id: "thread" } } }));
 	if (method === "turn/start") {
+		const reasoning = { type: "reasoning", summary: [${JSON.stringify(thought)}] };
+		console.log(JSON.stringify({ method: "item/completed", params: { item: reasoning } }));
 		for (const item of ${JSON.stringify(items)}) {
 			console.log(JSON.stringify({ method: "item/completed", params: { item: { type: "agentMessage", ...item } } }));
 		}
@@ -325,7 +328,9 @@ for await (const line of createInterface({ input: process.stdin })) {
 		];
 		assert.deepEqual(events.filter(e => e.type === "message"), expected.map(message => ({ type: "message", ...message })));
 		assert.deepEqual(live.map(({ at, agent, kind, ...message }) => message), expected);
-		assert.deepEqual(readTranscript(transcript).filter(entry => entry.kind === "message"), live);
+		const savedEntries = readTranscript(transcript);
+		assert.deepEqual(savedEntries.filter(entry => entry.kind === "message"), live);
+		assert.equal(savedEntries.find(entry => entry.kind === "reasoning")?.text, thought);
 	} finally {
 		await conversation.close();
 	}

@@ -406,7 +406,7 @@ export class AcpSession extends SessionBase {
 			}
 			case "agent_thought_chunk": {
 				const thought = contentText(update["content"]).trim();
-				if (thought) this.emit({ type: "reasoning", text: oneLine(thought, 400) });
+				if (thought) this.emit({ type: "reasoning", text: thought });
 				break;
 			}
 			case "tool_call": {

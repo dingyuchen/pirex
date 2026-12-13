@@ -329,7 +329,7 @@ export class CodexSession extends SessionBase {
 					);
 				} else if (item["type"] === "reasoning") {
 					const summary = Array.isArray(item["summary"]) ? item["summary"].filter((s) => typeof s === "string").join(" ") : "";
-					if (summary.trim()) this.emit({ type: "reasoning", text: oneLine(summary, 400) });
+					if (summary.trim()) this.emit({ type: "reasoning", text: summary });
 				} else {
 					const shown = describeItem(item);
 					if (!shown) break;

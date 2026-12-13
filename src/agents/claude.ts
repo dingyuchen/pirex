@@ -287,7 +287,7 @@ export class ClaudeSession extends SessionBase {
 				for (const block of blocks(message.message.content)) {
 					if (block.type === "text" && typeof block["text"] === "string") this.message(block["text"]);
 					else if (block.type === "thinking" && typeof block["thinking"] === "string" && block["thinking"].trim()) {
-						this.emit({ type: "reasoning", text: oneLine(block["thinking"], 400) });
+						this.emit({ type: "reasoning", text: block["thinking"] });
 					} else if (block.type === "tool_use") {
 						const name = String(block["name"]);
 						const input = block["input"] as Record<string, unknown> | undefined;
