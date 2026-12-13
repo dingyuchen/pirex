@@ -47,8 +47,10 @@ type Session = {
 	model: string;
 	effort?: string;
 	modelChanged?: boolean;
+	pendingQuestionToolId?: string | undefined;
 };
 const sessions = new Map<string, Session>();
+let clientSupportsFormElicitation = false;
 
 const slug = (text: string): string =>
 	text
@@ -188,11 +190,15 @@ const sleep = (ms: number, signal: AbortSignal): Promise<boolean> =>
 	});
 
 const app = agent({ name: "fake-acp-agent" })
-	.onRequest(methods.agent.initialize, () => ({
-		protocolVersion: 1,
-		agentCapabilities: { loadSession: true, promptCapabilities: { image: !plain, embeddedContext: !plain } },
-		agentInfo: { name: "fake-acp-agent", version: "1.0.0" },
-	}))
+	.onRequest(methods.agent.initialize, ({ params }) => {
+		const caps = (params.clientCapabilities ?? {}) as { elicitation?: { form?: unknown } | null };
+		clientSupportsFormElicitation = Boolean(caps.elicitation?.form);
+		return {
+			protocolVersion: 1,
+			agentCapabilities: { loadSession: true, promptCapabilities: { image: !plain, embeddedContext: !plain } },
+			agentInfo: { name: "fake-acp-agent", version: "1.0.0" },
+		};
+	})
 	.onRequest(methods.agent.session.new, ({ params }) => {
 		const sessionId = crypto.randomUUID();
 		const session = newSession(params.cwd, params.mcpServers);
@@ -256,6 +262,134 @@ const app = agent({ name: "fake-acp-agent" })
 			});
 		const cancel = new AbortController();
 		session.cancel = cancel;
+
+		if (session.pendingQuestionToolId) {
+			const id = session.pendingQuestionToolId;
+			session.pendingQuestionToolId = undefined;
+			await client.notify(methods.client.session.update, {
+				sessionId: params.sessionId,
+				update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "in_progress" },
+			});
+			await client.notify(methods.client.session.update, {
+				sessionId: params.sessionId,
+				update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "completed" },
+			});
+			await say(`fallback answered: ${text}`);
+			return { stopReason: "end_turn" };
+		}
+
+		if (text.startsWith("[ask-question")) {
+			const fallback = text.startsWith("[ask-question-fallback]");
+			const single = text.startsWith("[ask-question-single]");
+			const id = `ask-${session.prompts}`;
+			const rawQuestions = single
+				? [
+						{
+							is_multi_select: false,
+							question: "Which scope should be migrated?",
+							options: [
+								"(Recommended) Full repo (src/, scripts/, test/) — keep node:assert/strict in tests",
+								"scripts/build.ts only",
+							],
+						},
+					]
+				: [
+						{ is_multi_select: false, question: "Pick a fruit?", options: ["Apple", "Banana"] },
+						{ is_multi_select: true, question: "Pick colors?", options: ["Red", "Blue", "Green"] },
+					];
+			await say("Before I proceed, a quick question.");
+			await client.notify(methods.client.session.update, {
+				sessionId: params.sessionId,
+				update: {
+					sessionUpdate: "tool_call",
+					toolCallId: id,
+					title: "Run ask_question",
+					kind: "other",
+					status: "in_progress",
+					rawInput: { questions: rawQuestions },
+				},
+			});
+			await client.notify(methods.client.session.update, {
+				sessionId: params.sessionId,
+				update: {
+					sessionUpdate: "tool_call_update",
+					toolCallId: id,
+					title: "Run ask_question",
+					kind: "other",
+					status: "pending",
+					rawInput: { questions: rawQuestions },
+				},
+			});
+			if (fallback || !clientSupportsFormElicitation) {
+				session.pendingQuestionToolId = id;
+				const dump = rawQuestions
+					.map(q => `${q.question}\n${q.options.map((opt, i) => `- [${i + 1}] ${opt}`).join("\n")}`)
+					.join("\n\n");
+				await say(`\n${dump}\n`);
+				return { stopReason: "end_turn" };
+			}
+			const properties: Record<string, unknown> = {};
+			rawQuestions.forEach((q, idx) => {
+				const key = `q${idx + 1}`;
+				if (q.is_multi_select) {
+					properties[key] = {
+						type: "array",
+						title: q.question,
+						items: { anyOf: q.options.map((opt, i) => ({ const: String(i + 1), title: opt })) },
+					};
+				} else {
+					properties[key] = {
+						type: "string",
+						title: q.question,
+						oneOf: q.options.map((opt, i) => ({ const: String(i + 1), title: opt })),
+					};
+				}
+				properties[`${key}_other`] = {
+					type: "string",
+					title: "Other",
+					description: `Optional free-form answer to: ${q.question}`,
+				};
+			});
+			const response = (await client.request(methods.client.elicitation.create, {
+				sessionId: params.sessionId,
+				toolCallId: id,
+				mode: "form",
+				message: `The agent has ${rawQuestions.length} question${rawQuestions.length === 1 ? "" : "s"}.`,
+				requestedSchema: { type: "object", properties: properties as never },
+			})) as { action?: string; content?: Record<string, unknown> };
+			await client.notify(methods.client.session.update, {
+				sessionId: params.sessionId,
+				update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "in_progress" },
+			});
+			await client.notify(methods.client.session.update, {
+				sessionId: params.sessionId,
+				update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "completed" },
+			});
+			if (response.action !== "accept") {
+				await say(rawQuestions.map((_, i) => `A${i + 1}: User Skipped`).join("\n"));
+				return { stopReason: "end_turn" };
+			}
+			const content = response.content ?? {};
+			const lines = rawQuestions.map((q, idx) => {
+				const key = `q${idx + 1}`;
+				const parts: string[] = [];
+				const selected = content[key];
+				if (typeof selected === "string") {
+					const label = q.options[Number(selected) - 1] ?? selected;
+					if (label) parts.push(label);
+				} else if (Array.isArray(selected)) {
+					for (const item of selected) {
+						const label = q.options[Number(item) - 1] ?? String(item);
+						if (label) parts.push(label);
+					}
+				}
+				const other = content[`${key}_other`];
+				if (typeof other === "string" && other.trim()) parts.push(other.trim());
+				return `A${idx + 1}: ${parts.length ? parts.join(", ") : "User Skipped"}`;
+			});
+			await say(lines.join("\n"));
+			return { stopReason: "end_turn" };
+		}
 
 		if (text.startsWith("[display]")) {
 			await client.notify(methods.client.session.update, {
