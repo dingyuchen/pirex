@@ -34,7 +34,7 @@ export const COMMANDS = [
 		args: "[PROVIDER[:MODEL]] [--fresh]",
 		description: "search models across providers (use --fresh to skip handoff)",
 	},
-	{ name: "new", aliases: ["clear"], description: "start a fresh session with the same model" },
+	{ name: "new", aliases: ["clear"], description: "start a fresh session and clear scrollback" },
 	{
 		name: "resume",
 		args: "[SEARCH]",

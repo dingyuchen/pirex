@@ -256,7 +256,7 @@ Native sessions are never shared between harnesses, so a provider that takes ove
 | `/model PROVIDER --fresh` | A new session | None |
 | `/new` or `/clear` (no arguments) | A new session with the current provider and model in this pane | None |
 
-Use `/new` or `/clear` when the pane is idle and has no outstanding child tasks. Pirex refuses the command while work is pending. You can draft a message during startup. Press Enter once the fresh context divider appears to send it. Success clears pending attachments and keeps the scrollback and stored transcript. If startup fails, the tray stays intact.
+Use `/new` or `/clear` when the pane is idle and has no outstanding child tasks. Pirex refuses the command while work is pending. You can draft a message during startup. Press Enter once the fresh context divider appears to send it. On success, both commands clear scrollback and pending attachments while preserving the stored transcript. If startup fails, the tray stays intact.
 
 - **Timing.** A switch never happens mid-turn. A switch chosen while the pane works applies when the busy period ends. In an idle parent with outstanding delegated tasks, it applies before the next message. A child result can carry the handoff to the new provider.
 - **Content.** The handoff is rendered deterministically from `transcript.jsonl`. After `/new`, Pirex only uses entries from the new context for handoffs and stops resuming previous provider sessions from before the reset. It is not an LLM summary.

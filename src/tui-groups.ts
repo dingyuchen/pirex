@@ -207,6 +207,15 @@ export class TranscriptView {
 		this.#width = opts.width;
 	}
 
+	/** Replace all per-entry state while keeping the pane's display preferences. */
+	clear(): TranscriptView {
+		for (const child of this.#log.content.getChildren()) child.destroyRecursively();
+		const next = new TranscriptView(this.#ctx, this.#log, { ...this.#opts, width: this.#width });
+		next.#workMode = this.#workMode;
+		next.#toolMode = this.#toolMode;
+		return next;
+	}
+
 	get #inner(): number {
 		return Math.max(1, this.#width - gutter(this.#width) - 2);
 	}

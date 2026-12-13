@@ -921,6 +921,7 @@ export class ChatUI {
 					this.#pending = [];
 					this.#renderTray();
 					while (this.#questions.pending) this.#questions.dismiss(false);
+					this.#transcript = this.#transcript.clear();
 					this.line([span("── new session · fresh context ──", "cyan")]);
 				} catch (error) {
 					if (!this.#renderer.isDestroyed)

@@ -1081,7 +1081,7 @@ test("scrollback remains accessible without a scrollbar", async () => {
 	await frame(() => text().includes("row 29"), "page down");
 });
 
-test("/new preserves scrollback, blocks sends during startup and clears the tray on success", async () => {
+test("/new blocks sends during startup and clears scrollback and the tray on success", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "new-"));
 	fs.writeFileSync(path.join(dir, "notes.md"), "notes");
 	let ready!: () => void;
@@ -1107,7 +1107,7 @@ test("/new preserves scrollback, blocks sends during startup and clears the tray
 	assert.equal(ui.pending.length, 1);
 	ready();
 	await frame(() => text().includes("new session · fresh context"), "new context divider");
-	assert.match(text(), /old reply/);
+	assert.doesNotMatch(text(), /old reply/);
 	assert.doesNotMatch(text(), /Esc dismiss/);
 	assert.equal(ui.pending.length, 0);
 	t.mockInput.pressEnter();
@@ -1119,6 +1119,32 @@ test("/new reports when the pane cannot start sessions", async () => {
 	await type("/new");
 	await frame(() => text().includes("unavailable in this pane"), "unavailable command");
 	assert.equal(session.sent.length, 0);
+});
+
+test("/clear removes rendered messages and attachments but keeps the saved transcript", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "clear-"));
+	fs.writeFileSync(path.join(dir, "notes.md"), "notes");
+	const models: ModelSource = {
+		providers: () => [],
+		open: async () => {
+			throw new Error("unexpected picker");
+		},
+		newSession: async () => {},
+	};
+	const { frame, type, text, ui, session, transcript } = await open(dir, { models });
+	await type("/attach notes.md");
+	await type("old message");
+	session.reply("old reply");
+	await frame(() => text().includes("old reply"), "original conversation");
+	assert.equal(ui.views.length, 1);
+	await type("/clear");
+	await frame(() => text().includes("new session · fresh context"), "fresh context");
+	assert.doesNotMatch(text(), /old message|old reply|notes.md/);
+	assert.equal(ui.views.length, 0);
+	assert.ok(readTranscript(transcript).some(entry => entry.text === "old reply"));
+	await type("next message");
+	session.reply("next reply");
+	await frame(() => text().includes("next reply"), "new conversation");
 });
 
 test("/clear rejects arguments and reports a refused reset without losing attachments", async () => {
