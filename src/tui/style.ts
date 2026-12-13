@@ -1,4 +1,5 @@
 import {
+	MAX_LINK_URL_BYTES,
 	RGBA,
 	type Renderable,
 	StyledText,
@@ -7,7 +8,9 @@ import {
 	bold as boldChunk,
 	fg,
 	italic,
+	link,
 	strikethrough,
+	underline,
 } from "@opentui/core";
 
 // Keep ANSI indices and default color intents intact so live terminal theme changes repaint existing rows.
@@ -33,6 +36,7 @@ export type Span = {
 	readonly bold?: boolean;
 	readonly italic?: boolean;
 	readonly strike?: boolean;
+	readonly href?: string;
 };
 export const span = (text: string, color?: ColorName, style: Pick<Span, "bold" | "italic" | "strike"> = {}): Span => ({
 	text,
@@ -46,6 +50,7 @@ export function styled(spans: readonly Span[], defaultColor: ColorName = "text")
 		if (part.bold) chunk = boldChunk(chunk);
 		if (part.italic) chunk = italic(chunk);
 		if (part.strike) chunk = strikethrough(chunk);
+		if (part.href && Buffer.byteLength(part.href) <= MAX_LINK_URL_BYTES) chunk = link(part.href)(underline(chunk));
 		return chunk;
 	});
 	return new StyledText(chunks);

@@ -29,6 +29,15 @@ export type MarkdownBlock = MarkdownProseBlock | MarkdownTableBlock;
 
 const joinLines = (lines: readonly Line[]): Span[] => lines.flatMap((line, i) => (i ? [span("\n"), ...line] : line));
 
+// Let the terminal open links on demand. Never pass arbitrary application schemes through.
+function linked(spans: Span[], href: string): Span[] {
+	if (href.startsWith("//") || /[\t\n\\]/.test(href)) return spans;
+	const url = URL.parse(href, href.startsWith("/") ? "file:///" : undefined);
+	if (!url || !["https:", "http:", "mailto:", "file:"].includes(url.protocol)) return spans;
+	if (url.protocol === "file:" && url.host) return spans;
+	return spans.map(s => ({ ...s, href: url.href }));
+}
+
 /** Render GFM markdown as styled spans; text is kept literal and URLs are shown, never loaded. */
 export function markdown(text: string): Span[] {
 	const source = clean(text);
@@ -196,13 +205,16 @@ function inline(tokens: readonly Token[], style: Style = {}): Span[] {
 				return [span("\n")];
 			case "link": {
 				const t = token as Tokens.Link;
-				const label = inline(t.tokens, { ...style, color: "blue" });
+				const label = linked(inline(t.tokens, { ...style, color: "blue" }), t.href);
 				const shown = label.map(s => s.text).join("");
 				return shown === t.href || `mailto:${shown}` === t.href ? label : [...label, span(` (${t.href})`, "faint")];
 			}
 			case "image": {
 				const t = token as Tokens.Image;
-				return [span(`[image: ${t.text || "untitled"}]`, "magenta"), span(` (${t.href})`, "faint")];
+				return [
+					...linked([span(`[image: ${t.text || "untitled"}]`, "magenta")], t.href),
+					span(` (${t.href})`, "faint"),
+				];
 			}
 			case "html":
 				return [span(token.raw, "dim")];
