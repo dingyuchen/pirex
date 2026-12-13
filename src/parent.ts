@@ -66,6 +66,8 @@ export function parentInstructions(run: RunManifest): string {
 		"child sent back attached), check them, delegate follow-ups if needed, and finally summarize for the " +
 		`user, including failures. Omit agent for the default child agent, or choose a specific agent per ` +
 		`task (NAME or NAME:MODEL; available: ${agents}). Tools \`children\` and \`cancel_child\` list and stop children. ` +
+		"Use `delegate` with only child_id and agent (PROVIDER:MODEL) to change an open child's model without " +
+		"starting a turn, even after its result arrives. A queued switch waits for current work to end. " +
 		"`send_message` sends a child a message: a correction while it works, or a follow-up question after it finished " +
 		"(its pane stays open, so it keeps its context). A child may also message you mid-task with a question or a " +
 		"blocker. Messages and replies arrive as [Pirex] messages; when one asks you something, your final message of " +

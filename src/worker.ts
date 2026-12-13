@@ -17,6 +17,7 @@ import { startAgent } from "./agents/registry.js";
 import type { AgentSession, TurnOutcome } from "./agents/types.js";
 import { approvalSummary, trackApprovals } from "./approvals.js";
 import { LIMITS } from "./attachments.js";
+import { serveChildModels } from "./child-model.js";
 import {
 	Conversation,
 	endsBusy,
@@ -327,12 +328,14 @@ export async function runWorker({
 		log: line => log(line, { show: false }),
 	});
 
+	let stopModels: (() => void) | undefined;
 	let closing = false;
 	const finish = async (code: number): Promise<number> => {
 		if (closing) return code;
 		closing = true;
 		clearInterval(cancelTimer);
 		inbox.stop();
+		stopModels?.();
 		ui?.close();
 		await conversation.close().catch(() => {});
 		stopApprovals();
@@ -421,6 +424,11 @@ export async function runWorker({
 
 		// After the task, so messages that arrived before it started come after it.
 		inbox.start();
+		try {
+			stopModels = serveChildModels(paths.dir, lock.owner, models, line => log(line, { show: false }));
+		} catch (error) {
+			log("Remote model selection unavailable: " + errorMessage(error), { show: false });
+		}
 		if (!interactive) {
 			await initial;
 			while (conversation.busy || inbox.pending()) {

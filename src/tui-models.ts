@@ -4,6 +4,7 @@ import type { Shortcut } from "./tui-keys.js";
 import type { ModelChoice } from "./agents/types.js";
 import { displaySafe } from "./attachments.js";
 import { errorMessage } from "./fsutil.js";
+import { directModel, modelEffort } from "./model-choice.js";
 import type { Catalog, ModelSource } from "./models.js";
 import { COLORS, span, styled, type Span } from "./tui-style.js";
 
@@ -125,11 +126,7 @@ export class ModelPicker {
 			if (controller.signal.aborted) return;
 			clearTimeout(timeout);
 			if (direct) {
-				const choice =
-					catalog.models.find(m => m.id === direct) ??
-					catalog.models.find(m => m.resolved === direct && m.id !== "default");
-				if (!choice) throw new Error(`${provider} does not offer "${direct}". Try /model ${provider}`);
-				await this.#pick(catalog, choice);
+				await this.#pick(catalog, directModel(catalog, direct));
 				return;
 			}
 			// Preserve the highlighted model when a slower provider inserts rows above it.
@@ -193,10 +190,7 @@ export class ModelPicker {
 	}
 
 	#effort(row: ModelChoice): string | undefined {
-		const effort = this.#efforts.get(row) ?? row.effort;
-		if (effort && row.efforts?.includes(effort)) return effort;
-		if (row.defaultEffort && row.efforts?.includes(row.defaultEffort)) return row.defaultEffort;
-		return row.efforts?.length === 1 ? row.efforts[0] : undefined;
+		return modelEffort(row, this.#efforts.get(row));
 	}
 
 	key(key: Shortcut): void {

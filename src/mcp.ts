@@ -8,12 +8,12 @@
 //
 // Every pane (`--child ID` for a child's, else the parent's) gets `display` and `send_message`, which puts a message in
 // another agent's inbox and returns at once, saying whether the recipient's pane is open to get it now (messages.ts).
-// The parent also gets `delegate`, `children` and `cancel_child`; a child gets `agents`, a read-only list of the parent
-// and its siblings.
+// Only the parent can delegate and manage children. A child can list peers with agents.
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServerSpec } from "./agents/types.js";
+import { switchChildModel } from "./child-model.js";
 import { postDisplay } from "./display.js";
 import { PIREX_COMMAND } from "./pane.js";
 import { listAgents } from "./agents/registry.js";
@@ -114,7 +114,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 		const run = readVersionedLenient(VERSIONED.run, manifest);
 		if (!run) return "";
 		const limits = childLimits(run);
-		return ` This run may start ${limits.maxChildren} children in all, at most ${limits.maxConcurrentChildren} working at once; past either limit, delegate refuses.`;
+		return ` This run may start ${limits.maxChildren} children in all, at most ${limits.maxConcurrentChildren} working at once; past either limit, new delegations are refused.`;
 	};
 
 	server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -126,19 +126,25 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 					{
 						name: "delegate",
 						description:
-							"Start a coding agent on a self-contained task, in its own terminal pane in the shared workspace, where a person can " +
+							"Use task to start a child, or child_id and agent (PROVIDER:MODEL) alone to switch an open child's model " +
+							"even after result delivery. A switch reports applied or queued until work ends, without sending a prompt. " +
+							"A new child works on a self-contained task, in its own terminal pane in the shared workspace, where a person can " +
 							"watch and steer it. Returns at once with the child's ID; the child's result arrives later as a message from Pirex. " +
 							"Delegate independent tasks together so they run in parallel; don't delegate conflicting edits at the same time." +
 							limitsNote(),
 						inputSchema: {
 							type: "object",
 							properties: {
-								task: { type: "string", description: "Complete, self-contained instruction for the child agent" },
+								task: { type: "string", description: "Required for a new child. Complete, self-contained instruction" },
+								child_id: {
+									type: "string",
+									description: "Existing child ID for a model switch. Supply only child_id and agent.",
+								},
 								agent: {
 									type: "string",
 									description:
-										`Optional agent for this task, NAME or NAME:MODEL (available: ${agents.join(", ")}). ` +
-										"Omit to use the run’s current child agent.",
+										`For a new child, optional NAME or NAME:MODEL (available: ${agents.join(", ")}). ` +
+										"Omit for the default. With child_id, PROVIDER:MODEL is required.",
 								},
 								attachments: {
 									type: "array",
@@ -148,7 +154,6 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 										"workspace, such as the paths Pirex gave for the user's attachments. At most 10, each up to 20 MB.",
 								},
 							},
-							required: ["task"],
 						},
 					},
 					{
@@ -222,6 +227,14 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 		}
 		switch (request.params.name) {
 			case "delegate": {
+				// Presence selects the existing-child form even for malformed IDs. Never fall through to createChild.
+				if ("child_id" in args) {
+					try {
+						return text(await switchChildModel(runDir, args));
+					} catch (error) {
+						return text("Model switch failed: " + errorMessage(error), true);
+					}
+				}
 				// Agents used to Agent-style tools sometimes say `prompt`; take it as the task.
 				const given = [args["task"], args["prompt"]].find(value => typeof value === "string" && value.trim());
 				const task = typeof given === "string" ? given.trim() : "";
