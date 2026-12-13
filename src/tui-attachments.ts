@@ -2,14 +2,12 @@
 // chip; files are always one line) and the item of the pending tray above the input (thumbnail with a `×`).
 // Folding toggles `visible` on prebuilt renderables, so nothing is rebuilt.
 import path from "node:path";
-import { BoxRenderable, ImageRenderable, NativeImage, type RenderContext, type StyledText, TextRenderable } from "@opentui/core";
+import { BoxRenderable, ImageRenderable, type ImageRenderableOptions, NativeImage, type OptimizedBuffer, type RenderContext, type StyledText, TextRenderable } from "@opentui/core";
 import { displaySafe, formatBytes } from "./attachments.js";
 import type { Attachment } from "./domain.js";
-import { cellAspect, effectiveProtocol, fitCells, imageProtocol, type Thumbnails } from "./images.js";
+import { cellAspect, cellPixels, effectiveProtocol, fitCells, imageProtocol, type Thumbnails } from "./images.js";
 import { COLORS, highlight, isVisible, type Selectable, span, styled } from "./tui-style.js";
 
-/** Tallest inline picture in cells, guarding extreme tall portraits from spanning hundreds of rows. */
-const MAX_PICTURE_ROWS = 120;
 /** Tray thumbnail, in cells. */
 const CHIP_IMAGE = { cols: 10, rows: 3 } as const;
 
@@ -22,6 +20,87 @@ function thumbnailOf(attachment: Attachment, thumbnails: Thumbnails): NativeImag
 	if (attachment.kind !== "image") return undefined;
 	const thumbnail = thumbnails.get(attachment);
 	return thumbnail instanceof NativeImage ? thumbnail : thumbnail.message;
+}
+
+/** Reserve whole cells for layout while painting graphics at their exact pixel dimensions. */
+class InlineImage extends ImageRenderable {
+	#pixels: { width: number; height: number } | undefined;
+	#padded: NativeImage | undefined;
+	#right: boolean;
+
+	constructor(ctx: RenderContext, options: ImageRenderableOptions, right: boolean) {
+		super(ctx, options);
+		this.#right = right;
+	}
+
+	refit(source: { width: number; height: number }, maxCols: number): void {
+		this.#padded?.dispose();
+		this.#padded = undefined;
+		const cell = this.effectiveProtocol === "blocks" ? undefined : cellPixels(this._ctx);
+		if (cell) {
+			const width = Math.max(1, Math.min(source.width, Math.floor(maxCols * cell.width)));
+			const height = Math.max(1, Math.round(source.height * width / source.width));
+			this.#pixels = { width, height };
+			this.width = Math.min(maxCols, Math.ceil(width / cell.width));
+			this.height = Math.ceil(height / cell.height);
+		} else {
+			this.#pixels = undefined;
+			const { cols, rows } = fitCells(source.width, source.height, maxCols, Infinity, cellAspect(this._ctx));
+			this.width = cols;
+			this.height = rows;
+		}
+		this.requestRender();
+	}
+
+	protected override renderSelf(buffer: OptimizedBuffer): void {
+		if (!this.#pixels) {
+			super.renderSelf(buffer);
+			return;
+		}
+		let image = this.image;
+		if (!image || this._paintWidth <= 0 || this._paintHeight <= 0) return;
+		let { width, height } = this.#pixels;
+		const cell = cellPixels(this._ctx);
+		if (cell && this.effectiveProtocol === "kitty") {
+			const boxWidth = Math.round(this._paintWidth * cell.width);
+			const boxHeight = Math.round(this._paintHeight * cell.height);
+			if (boxWidth > width || boxHeight > height) {
+				this.#padded ??= this.#pad(image, width, height, boxWidth, boxHeight);
+				if (this.#padded) {
+					image = this.#padded;
+					width = image.width;
+					height = image.height;
+				}
+			}
+		}
+		const [x, y] = this._paintOrigin(buffer);
+		buffer.drawImage(image, x, y, this._paintWidth, this._paintHeight, width, height, 0, 0, image.width, image.height, this.protocol);
+	}
+
+	/** Kitty scales to the placement's cell rectangle. Fill its fractional edge cells with transparency. */
+	#pad(image: NativeImage, width: number, height: number, boxWidth: number, boxHeight: number): NativeImage | undefined {
+		const extraWidth = Math.max(0, boxWidth - width);
+		const bottom = Math.max(0, boxHeight - height);
+		let resized: NativeImage | undefined;
+		try {
+			if (image.width !== width || image.height !== height) resized = image.resize({ width, height, kernel: "area" });
+			return (resized ?? image).extend({
+				...(this.#right ? { left: extraWidth } : { right: extraWidth }),
+				bottom,
+				background: [0, 0, 0, 0],
+			});
+		} catch {
+			// Oversized canvases can exceed native image limits. Draw the original preview in that case.
+			return undefined;
+		} finally {
+			resized?.dispose();
+		}
+	}
+
+	protected override destroySelf(): void {
+		this.#padded?.dispose();
+		super.destroySelf();
+	}
 }
 
 export type TranscriptAttachmentOptions = {
@@ -46,13 +125,12 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 	readonly attachment: Attachment;
 	readonly number: number;
 	readonly name: string;
-	#ctx: RenderContext;
 	#indent: number;
 	#folded: boolean;
 	#selected = false;
 	#source: { width: number; height: number } | undefined;
 	#expanded: BoxRenderable | undefined;
-	#image: ImageRenderable | undefined;
+	#image: InlineImage | undefined;
 	#caption: BoxRenderable | undefined;
 	#foldedLine: TextRenderable | undefined;
 	/** The line that shows the selection: the caption's name line (expanded) or the one line. */
@@ -71,7 +149,6 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 			alignSelf: right ? "flex-end" : "flex-start",
 			...(right ? { paddingRight: indent } : { paddingLeft: indent }),
 		});
-		this.#ctx = ctx;
 		this.attachment = attachment;
 		this.number = number;
 		this.name = `#${number}`;
@@ -98,7 +175,7 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 		this.#source = { width: attachment.width ?? thumbnail.width, height: attachment.height ?? thumbnail.height };
 		const edge = right ? "flex-end" : "flex-start";
 		this.#expanded = new BoxRenderable(ctx, { flexDirection: "column", alignItems: edge, flexShrink: 0 });
-		this.#image = new ImageRenderable(ctx, {
+		this.#image = new InlineImage(ctx, {
 			source: thumbnail,
 			width: 1,
 			height: 1,
@@ -106,7 +183,7 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 			fit: "fill",
 			flexShrink: 0,
 			onMouseDown: () => this.setFolded(true),
-		});
+		}, right);
 		this.#caption = new BoxRenderable(ctx, { flexDirection: "column", alignItems: edge, flexShrink: 0 });
 		this.#nameText = `▣ #${number} ${name}`;
 		this.#nameContent = styled([span(`▣ #${number} `, "cyan"), span(name, "text")]);
@@ -165,12 +242,8 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 		this.maxWidth = width;
 		if (!this.#expanded || !this.#image || !this.#caption || !this.#source) return;
 		const inner = Math.max(1, width - this.#indent);
-		const aspect = cellAspect(this.#ctx);
-		const maxRows = Math.min(MAX_PICTURE_ROWS, Math.max(1, Math.ceil((inner / aspect) * 1.5)));
-		const { cols, rows } = fitCells(this.#source.width, this.#source.height, inner, maxRows, aspect);
 		this.#caption.maxWidth = inner;
-		this.#image.width = cols;
-		this.#image.height = rows;
+		this.#image.refit(this.#source, inner);
 	}
 
 	setFolded(value: boolean): void {

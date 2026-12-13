@@ -180,7 +180,7 @@ Steering uses the same forms. Codex's `turn/steer` takes the same items, Claude'
 Pirex decodes images with OpenTUI's native decoder: PNG, JPEG, GIF (first frame) and WebP. In Rex, Pirex sends the thumbnail strip and transcript previews via the Kitty graphics protocol. The remove button sits beside the thumbnail so graphics cannot cover it. Pictures scroll and clip like text.
 
 - **Aspect-correct.** A picture keeps its shape. Pirex uses the cell's height-to-width ratio from the terminal's reported pixel size, or 2 when the terminal reports none.
-- **Size.** At most 40×8 cells in the transcript and 10×3 in the tray. Never larger than the picture's natural size (one pixel per half-cell). Pictures are sized again when the terminal is resized.
+- **Size.** Inline images use their original pixel dimensions when the graphics protocol and terminal geometry support pixel sizing. Wider images scale proportionally to the available transcript width. Half-block previews fit the same width using character cells. Tray previews fit within 10×3 cells. Inline images refit when the terminal is resized.
 - **Protocol selection.** Direct Rex sessions default to `kitty`. Other terminals, including tmux and screen, default to `auto`. OpenTUI detects Kitty or sixel and falls back to truecolor half-blocks. Set `PIREX_IMAGE_PROTOCOL` to `auto`, `kitty`, `sixel` or `blocks` to override the default for a run and its children. The status line shows the effective protocol.
 - **Fallbacks.** HEIC, TIFF, BMP, SVG and other image types attach as files, without a preview. An image that fails to decode shows `(no preview: …)` and is still sent. Pictures need a truecolor terminal to look right.
 

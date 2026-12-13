@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, test } from "bun:test";
-import { ImageRenderable, NativeImage, type CapturedFrame, type Renderable } from "@opentui/core";
+import { afterAll, afterEach, beforeAll, spyOn, test } from "bun:test";
+import { ImageRenderable, NativeImage, OptimizedBuffer, type CapturedFrame, type Renderable } from "@opentui/core";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 import { type IncomingMedia, SessionBase } from "../src/agents/types.js";
 import { Conversation, readTranscript } from "../src/conversation.js";
@@ -298,7 +298,7 @@ test("an image the agent sends back is shown; reopening shows every picture agai
 	assert.equal(picture(screen, 0, sent.y + 12)?.rows, 11);
 });
 
-test("inline transcript images span 100% of group inner width, refit on resize, stack captions below, keep tiny images natural and bound extreme portraits", async () => {
+test("inline transcript images fit the group width and preserve their aspect ratio", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "full-width-"));
 	// Width 100: transcript width 98, gutter 6 (since 98 < 100), inner = 98 - 6 - 2 = 90.
 	const { t, conversation, ui, frame, text } = await open(dir, { width: 100, height: 80 });
@@ -338,8 +338,7 @@ test("inline transcript images span 100% of group inner width, refit on resize, 
 	assert.deepEqual({ w: wideImg!.width, h: wideImg!.height }, { w: 90, h: 25 }, "16:9 spans 100% width");
 	assert.deepEqual({ w: squareImg!.width, h: squareImg!.height }, { w: 90, h: 45 }, "1:1 square spans 100% width without shrinking to 8 rows");
 	assert.deepEqual({ w: tinyImg!.width, h: tinyImg!.height }, { w: 8, h: 2 }, "tiny 8×4 image does not upscale");
-	assert.ok(Number(tallImg!.height) <= 120 && Number(tallImg!.height) <= Math.ceil((90 / 2) * 1.5), "extreme tall portrait is bounded");
-	assert.ok(Number(tallImg!.width) < 90 && Number(tallImg!.width) >= 1, "extreme tall portrait preserves aspect ratio");
+	assert.deepEqual({ w: tallImg!.width, h: tallImg!.height }, { w: 90, h: 900 }, "a tall image scales by width");
 
 	// 3. Wide tool attachment inside a multi-tool WorkGroup fits cleanly inside the group without overflowing.
 	conversation.record({ kind: "tool", id: "t1", name: "Shot" });
@@ -352,6 +351,41 @@ test("inline transcript images span 100% of group inner width, refit on resize, 
 	// inner = 90, WorkGroup.body paddingLeft = 2, ToolGroup gutter ("▾ 2 ") = 4, attachment indent = 2 → 82 cols.
 	assert.equal(toolImg.width, 82);
 	assert.equal(toolImg.height, 23);
+});
+
+test("Kitty transcript images use exact pixel dimensions once the terminal reports them", async () => {
+	const previous = process.env["PIREX_IMAGE_PROTOCOL"];
+	process.env["PIREX_IMAGE_PROTOCOL"] = "kitty";
+	const draw = spyOn(OptimizedBuffer.prototype, "drawImage");
+	try {
+		const { t, conversation, frame } = await open(fs.mkdtempSync(path.join(tmp, "kitty-pixels-")), { height: 80 });
+		const small = conversation.attachBytes(redOverBlue(123, 65), "small.png", "agent");
+		const wide = conversation.attachBytes(redOverBlue(803, 401), "wide.png", "agent");
+		const drew = (cols: number, rows: number, width: number, height: number) =>
+			draw.mock.calls.some(([, , , c, r, w, h]) => c === cols && r === rows && w === width && h === height);
+		conversation.record({ kind: "media", attachments: [small] });
+		await frame(() => drew(70, 18, 0, 0), "initial preview before the pixel-size reply");
+
+		Object.defineProperty(t.renderer, "resolution", { configurable: true, value: { width: 800, height: 1600 } });
+		await frame(() => drew(13, 4, 130, 80), "native-size preview padded to whole Kitty cells");
+		const padded = draw.mock.calls.find(([, , , c, r, w, h]) => c === 13 && r === 4 && w === 130 && h === 80)?.[0];
+		assert.ok(padded);
+		const { data, stride } = padded.raw();
+		const alpha = (x: number, y: number) => data[y * stride + x * 4 + 3];
+		assert.equal(alpha(122, 64), 255);
+		assert.equal(alpha(123, 64), 0);
+		assert.equal(alpha(122, 65), 0);
+		conversation.record({ kind: "media", attachments: [wide] });
+		await frame(() => drew(70, 18, 700, 360), "preview scaled to the inner width");
+
+		t.resize(60, 80);
+		Object.defineProperty(t.renderer, "resolution", { configurable: true, value: { width: 600, height: 1600 } });
+		await frame(() => drew(54, 14, 540, 280), "preview scaled to the narrower inner width");
+	} finally {
+		draw.mockRestore();
+		if (previous === undefined) delete process.env["PIREX_IMAGE_PROTOCOL"];
+		else process.env["PIREX_IMAGE_PROTOCOL"] = previous;
+	}
 });
 
 test("an image from a tool call is shown under the tool; an undecodable image says so", async () => {

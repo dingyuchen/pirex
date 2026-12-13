@@ -4,8 +4,7 @@
 // Use Kitty graphics in Rex, including during the first frame before terminal discovery completes.
 // Elsewhere OpenTUI detects Kitty or sixel and falls back to truecolor half-blocks.
 //
-// Sizes are aspect-correct: a picture of W×H pixels takes `cols` × `rows` cells with cols / rows = W / H × the cell's
-// height-to-width ratio (from the terminal's pixel size when it reports one, else 2).
+// Inline graphics use the terminal's reported pixel size. Half-block previews use the cell's aspect ratio instead.
 //
 // Bounds: only attachments of kind `image` (PNG, JPEG, GIF or WebP, within LIMITS.maxImagePixels by their header) are
 // decoded; OpenTUI checks the real size again before decoding. Each decoded image is reduced at once to a thumbnail of
@@ -45,12 +44,17 @@ export type TerminalGeometry = {
 	readonly terminalHeight?: number | undefined;
 };
 
+export function cellPixels({ resolution, terminalWidth, terminalHeight }: TerminalGeometry): { width: number; height: number } | undefined {
+	if (!resolution || !terminalWidth || !terminalHeight || resolution.width <= 0 || resolution.height <= 0) return;
+	return { width: resolution.width / terminalWidth, height: resolution.height / terminalHeight };
+}
+
 /** A terminal cell's height divided by its width: from the terminal's pixel size when known, else 2. */
 export function cellAspect(ctx: TerminalGeometry): number {
-	const { resolution, terminalWidth, terminalHeight } = ctx;
-	if (!resolution || !terminalWidth || !terminalHeight || resolution.width <= 0 || resolution.height <= 0) return 2;
-	const ratio = resolution.height / terminalHeight / (resolution.width / terminalWidth);
-	return Number.isFinite(ratio) && ratio > 0.5 && ratio < 4 ? ratio : 2;
+	const cell = cellPixels(ctx);
+	if (!cell) return 2;
+	const ratio = cell.height / cell.width;
+	return ratio > 0.5 && ratio < 4 ? ratio : 2;
 }
 
 /**

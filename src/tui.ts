@@ -182,6 +182,14 @@ export class ChatUI {
 			this.#transcript.relayout(this.#renderer.width - 2);
 			if (this.#pending.length) this.#renderTray();
 		});
+		// The pixel-size reply can arrive after the resize and capability events.
+		let resolution = r.resolution;
+		renderer.setFrameCallback(async () => {
+			if (resolution === r.resolution) return;
+			resolution = r.resolution;
+			updateProtocol();
+			this.#transcript.relayout(renderer.width - 2);
+		});
 		status.add(protocol);
 		this.#tray = new BoxRenderable(r, { flexDirection: "row", flexWrap: "wrap", flexShrink: 0, paddingLeft: 1, columnGap: 2, visible: false });
 		this.#inputBox = new BoxRenderable(r, {
