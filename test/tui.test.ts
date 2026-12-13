@@ -13,7 +13,7 @@ import { Conversation, readTranscript } from "../src/conversation.js";
 import type { Attachment } from "../src/domain.js";
 import { cellAspect, fitCells } from "../src/images.js";
 import type { ModelSource } from "../src/models.js";
-import { ChatUI, span } from "../src/tui.js";
+import { ChatUI, COLORS, span } from "../src/tui.js";
 import { encodePng, redOverBlue } from "./fixtures/png.js";
 
 /** An agent that records what it is sent and does nothing until told. */
@@ -1184,4 +1184,248 @@ test("the question panel wraps the full prompt in narrow panes", async () => {
 	const title = "Local main is 42 commits ahead of origin/main, including the slider itself. Where should I push?";
 	conversation.record({ kind: "message", text: "Push decision", questions: [{ title, options: ["Main", "Branch"] }] });
 	await frame(() => text().replace(/\s+/g, "").includes(title.replace(/\s+/g, "")) && text().includes("› Main"), "wrapped title and choices");
+});
+
+/** Whether a line in `frame` containing `snippet` has the selection highlight background. */
+function highlighted(frame: CapturedFrame, snippet: string): boolean {
+	const blue = COLORS.blue.toInts().join(",");
+	return frame.lines.some(line =>
+		line.spans.some(s => s.text.includes(snippet) && s.bg.toInts().join(",") === blue),
+	);
+}
+
+test("Alt-N/P selects a single tool call, toggles its details, and preserves highlight across updates", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "select-single-tool-"));
+	const { t, conversation, frame, text } = await open(dir, { width: 100 });
+	conversation.record({ kind: "tool", id: "t1", name: "Read", text: "src/app.ts" });
+	await frame(() => text().includes("▸ ⚙ Read"), "running single tool");
+	assert.doesNotMatch(text(), /tool calls/, "single call has no group summary");
+
+	t.mockInput.pressKey("n", { meta: true });
+	let screen = await frame(() => text().includes("Read selected · Alt-N/P move · z open/close · Esc back"), "single tool selected");
+	assert.ok(highlighted(screen, "▸ ⚙ Read"), "running tool row is highlighted");
+
+	// Finishing while selected keeps the highlight on the updated row.
+	conversation.record({ kind: "tool-done", id: "t1", ok: true, text: "file contents" });
+	screen = await frame(() => text().includes("▸ ✓ Read"), "finished tool");
+	assert.ok(highlighted(screen, "▸ ✓ Read"), "highlight survives finish()");
+
+	// z expands details while keeping the summary highlighted.
+	t.mockInput.pressKey("z");
+	screen = await frame(() => text().includes("▾ ✓ Read") && text().includes("src/app.ts") && text().includes("file contents"), "expanded with z");
+	assert.ok(highlighted(screen, "▾ ✓ Read"), "highlight survives expand(true)");
+
+	// Space collapses details again while keeping selection.
+	t.mockInput.pressKey(" ");
+	screen = await frame(() => text().includes("▸ ✓ Read") && !text().includes("file contents"), "collapsed with Space");
+	assert.ok(highlighted(screen, "▸ ✓ Read"), "highlight survives expand(false)");
+
+	// Esc clears selection and removes the highlight.
+	t.mockInput.pressEscape();
+	screen = await frame(() => text().includes("Alt-P/N select"), "back to composer");
+	assert.ok(!highlighted(screen, "▸ ✓ Read"), "highlight removed on Esc");
+});
+
+test("Alt-N/P selects a multi-call tool group, steps into its calls and media when opened, and skips them when folded", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "select-tool-group-"));
+	const { t, conversation, ui, frame, text } = await open(dir, { width: 100, height: 50 });
+	const img = conversation.attachBytes(redOverBlue(8, 4), "plot.png", "tool");
+	conversation.record({ kind: "tool", id: "a", name: "Read", text: "first.ts" });
+	conversation.record({ kind: "media", id: "a", attachments: [img] });
+	conversation.record({ kind: "tool-done", id: "a", ok: true, text: "read ok" });
+	conversation.record({ kind: "tool", id: "b", name: "Bash", text: "bun test" });
+	conversation.record({ kind: "tool-done", id: "b", ok: true, text: "passed" });
+	await frame(() => text().includes("▸ ✓ 2 tool calls"), "folded 2-tool group");
+
+	// While folded, Alt-N selects the group and skips inner calls and hidden media.
+	t.mockInput.pressKey("n", { meta: true });
+	let screen = await frame(() => text().includes("2 tool calls selected · Alt-N/P move · z open/close"), "group selected");
+	assert.ok(highlighted(screen, "▸ ✓ 2 tool calls"), "folded group highlighted");
+	t.mockInput.pressKey("n", { meta: true });
+	await t.renderOnce();
+	assert.match(text(), /2 tool calls selected/, "inner calls are skipped while folded");
+
+	// A 3rd call joining the batch updates the label and keeps the highlight.
+	conversation.record({ kind: "tool", id: "c", name: "Edit", text: "app.ts" });
+	screen = await frame(() => text().includes("▸ ⚙ 3 tool calls · 1 running") && text().includes("3 tool calls selected"), "3rd call joined");
+	assert.ok(highlighted(screen, "▸ ⚙ 3 tool calls · 1 running"), "highlight survives start() refresh");
+	conversation.record({ kind: "tool-done", id: "c", ok: true });
+	screen = await frame(() => text().includes("▸ ✓ 3 tool calls"), "3rd call finished");
+	assert.ok(highlighted(screen, "▸ ✓ 3 tool calls"), "highlight survives finish() refresh");
+
+	// z opens the group and keeps the group summary selected and highlighted.
+	t.mockInput.pressKey("z");
+	screen = await frame(() => text().includes("▾ 3 ▸ ✓ Read ▣") && text().includes("▸ ✓ Bash") && text().includes("▸ ✓ Edit"), "group opened");
+	assert.ok(highlighted(screen, "▾ 3"), "open group gutter highlighted");
+	assert.match(text(), /3 tool calls selected/);
+
+	// Step into Read; its hidden media is skipped while Read is collapsed.
+	t.mockInput.pressKey("n", { meta: true });
+	screen = await frame(() => text().includes("Read selected"), "Read selected");
+	assert.ok(highlighted(screen, "▸ ✓ Read ▣"));
+	t.mockInput.pressKey("n", { meta: true });
+	await frame(() => text().includes("Bash selected"), "hidden tool media skipped while Read is collapsed");
+
+	// Go back to Read, expand it to expose its media, then step into the media and fold/attach it.
+	t.mockInput.pressKey("p", { meta: true });
+	await frame(() => text().includes("Read selected"), "back on Read");
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("first.ts") && text().includes("[▣ #1 plot.png"), "Read expanded with media chip");
+	t.mockInput.pressKey("n", { meta: true });
+	await frame(() => text().includes("#1 selected · Alt-N/P move · z fold · a attach"), "media selected");
+	t.mockInput.pressKey("z");
+	await frame(f => picture(f) !== undefined, "media unfolded");
+	t.mockInput.pressKey("a");
+	await frame(() => ui.pending.length === 1, "media attached with a");
+
+	// Continue to Bash and Edit, then walk back up with ↑ to the group and fold it with Space.
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => text().includes("Bash selected"), "down to Bash");
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => text().includes("Edit selected"), "down to Edit");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => text().includes("Bash selected"), "up to Bash");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => text().includes("#1 selected"), "up to media");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => text().includes("Read selected"), "up to Read");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => text().includes("3 tool calls selected"), "up to group");
+	t.mockInput.pressKey(" ");
+	screen = await frame(() => text().includes("▸ ✓ 3 tool calls") && !text().includes("Bash"), "folded back with Space");
+	assert.ok(highlighted(screen, "▸ ✓ 3 tool calls"), "group stays selected and highlighted after folding");
+	t.mockInput.pressKey("n", { meta: true });
+	await t.renderOnce();
+	assert.match(text(), /3 tool calls selected/, "inner calls skipped again after folding");
+});
+
+test("Alt-N/P selects a handoff disclosure and toggles it with z and Space", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "select-handoff-"));
+	const { t, conversation, frame, text } = await open(dir, { width: 100 });
+	conversation.record({ kind: "handoff", from: "codex", status: "full_thread_summary", items: 5, omitted: 0, text: "HANDOFF-DETAIL-TEXT" });
+	await frame(() => text().includes("▸ ⇄ handed off from codex"), "collapsed handoff");
+	assert.doesNotMatch(text(), /HANDOFF-DETAIL-TEXT/);
+
+	t.mockInput.pressKey("n", { meta: true });
+	let screen = await frame(() => text().includes("handoff selected · Alt-N/P move · z open/close"), "handoff selected");
+	assert.ok(highlighted(screen, "▸ ⇄ handed off from codex"), "handoff row highlighted");
+
+	t.mockInput.pressKey("z");
+	screen = await frame(() => text().includes("▾ ⇄ handed off from codex") && text().includes("HANDOFF-DETAIL-TEXT"), "handoff expanded");
+	assert.ok(highlighted(screen, "▾ ⇄ handed off from codex"), "highlight survives expand");
+
+	t.mockInput.pressKey(" ");
+	screen = await frame(() => text().includes("▸ ⇄ handed off from codex") && !text().includes("HANDOFF-DETAIL-TEXT"), "handoff collapsed");
+	assert.ok(highlighted(screen, "▸ ⇄ handed off from codex"), "highlight survives collapse");
+
+	t.mockInput.pressEscape();
+	screen = await frame(() => text().includes("Alt-P/N select"), "back at composer");
+	assert.ok(!highlighted(screen, "▸ ⇄ handed off from codex"));
+});
+
+test("selection reconciles cleanly when the selected item becomes hidden", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "select-reconcile-"));
+	const { t, conversation, frame, text } = await open(dir, { width: 100, height: 50 });
+
+	// 1. A 2nd tool arrives while the 1st single call is selected: selection shifts to the visible ToolGroup.
+	conversation.record({ kind: "tool", id: "t1", name: "Read", text: "a.ts" });
+	await frame(() => text().includes("▸ ⚙ Read"), "first tool");
+	t.mockInput.pressKey("n", { meta: true });
+	await frame(() => text().includes("Read selected"), "single Read selected");
+	conversation.record({ kind: "tool", id: "t2", name: "Bash", text: "ls" });
+	let screen = await frame(() => text().includes("▸ ⚙ 2 tool calls") && text().includes("2 tool calls selected"), "selection moved to group");
+	assert.ok(highlighted(screen, "▸ ⚙ 2 tool calls"), "group highlighted");
+
+	// Opening the group verifies Read did not keep a stale highlight.
+	t.mockInput.pressKey("z");
+	screen = await frame(() => text().includes("▾ 2 ▸ ⚙ Read"), "group opened");
+	assert.ok(!highlighted(screen, "▸ ⚙ Read"), "Read has no stale highlight");
+	assert.ok(highlighted(screen, "▾ 2"), "group remains highlighted");
+
+	// 2. Mouse click collapses the ToolGroup while an inner ToolCall is selected.
+	t.mockInput.pressKey("n", { meta: true });
+	await frame(() => text().includes("Read selected"), "Read selected inside open group");
+	const groupArrow = arrowOf(screen, "▾ 2");
+	await t.mockMouse.click(groupArrow.x, groupArrow.y);
+	screen = await frame(() => text().includes("▸ ⚙ 2 tool calls") && text().includes("2 tool calls selected"), "mouse fold moves selection to group");
+	assert.ok(highlighted(screen, "▸ ⚙ 2 tool calls"));
+
+	// 3. Mouse click collapses a ChildReply while its attachment is selected.
+	const a = conversation.attachBytes(redOverBlue(8, 4), "pic.png", "agent");
+	conversation.send(await delivery("c-1", "done"), "pirex", [a], { from: "c-1", agent: "codex" });
+	await frame(() => text().includes("▸ ✓ finished · check UI"), "child reply added");
+	t.mockInput.pressKey("n", { meta: true });
+	await frame(() => text().includes("c-1 result selected"), "child reply selected");
+	t.mockInput.pressKey("z");
+	screen = await frame(() => text().includes("▾ ✓ finished · check UI") && text().includes("pic.png"), "child reply opened");
+	t.mockInput.pressKey("n", { meta: true });
+	await frame(() => text().includes("#1 selected"), "child attachment selected");
+	const replyArrow = arrowOf(screen, "▾ ✓ finished");
+	await t.mockMouse.click(replyArrow.x, replyArrow.y);
+	screen = await frame(() => text().includes("▸ ✓ finished") && text().includes("c-1 result selected"), "mouse fold moves selection to reply");
+	assert.ok(highlighted(screen, "▸ ✓ finished"));
+});
+
+test("Alt-N/P walks mixed transcript items in visual order, scrolls nested items into view, and exits on typing", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "select-mixed-"));
+	const { t, conversation, frame, text } = await open(dir, { width: 100, height: 14 });
+	const a1 = conversation.attachBytes(redOverBlue(8, 4), "top.png", "agent");
+	const a2 = conversation.attachBytes(redOverBlue(8, 4), "tool.png", "tool");
+	const a3 = conversation.attachBytes(redOverBlue(8, 4), "child.png", "agent");
+
+	// 1. Standalone attachment #1
+	conversation.record({ kind: "media", attachments: [a1] });
+	// 2. Single tool call (no group summary)
+	conversation.record({ kind: "tool", id: "s1", name: "SingleTool", text: "solo" });
+	conversation.record({ kind: "tool-done", id: "s1", ok: true });
+	// Padding messages to force scrolling in the 14-row viewport
+	for (let i = 0; i < 6; i++) conversation.record({ kind: "message", text: `spacer line ${i}` });
+	// 3. Handoff disclosure
+	conversation.record({ kind: "handoff", from: "claude", status: "full_thread_summary", items: 2, omitted: 0, text: "BODY" });
+	// 4. Multi-call tool group where FirstTool emits media #2 AFTER SecondTool starts (must still stay right after FirstTool!)
+	conversation.record({ kind: "tool", id: "m1", name: "FirstTool", text: "one" });
+	conversation.record({ kind: "tool", id: "m2", name: "SecondTool", text: "two" });
+	conversation.record({ kind: "media", id: "m1", attachments: [a2] });
+	conversation.record({ kind: "tool-done", id: "m1", ok: true });
+	conversation.record({ kind: "tool-done", id: "m2", ok: true });
+	// 5. Child reply with attachment #3
+	conversation.send(await delivery("c-1", "child answer"), "pirex", [a3], { from: "c-1", agent: "codex" });
+	await frame(() => text().includes("▸ ✓ finished · check UI"), "bottom rendered");
+
+	const stepTo = async (key: "n" | "p", label: string): Promise<CapturedFrame> => {
+		t.mockInput.pressKey(key, { meta: true });
+		return frame(() => text().includes(`${label} selected`), `${label} selected`);
+	};
+
+	// Alt-N starts at the very top (scrolling #1 into view) and walks all top-level visible items in order.
+	let screen = await stepTo("n", "#1");
+	assert.match(text(), /top\.png/, "scrolled top attachment into view");
+	screen = await stepTo("n", "SingleTool");
+	assert.ok(highlighted(screen, "▸ ✓ SingleTool"), "scrolled single tool into view");
+	screen = await stepTo("n", "handoff");
+	assert.ok(highlighted(screen, "▸ ⇄ handed off from claude"), "scrolled handoff into view");
+	screen = await stepTo("n", "2 tool calls");
+	assert.ok(highlighted(screen, "▸ ✓ 2 tool calls"), "scrolled tool group into view");
+	screen = await stepTo("n", "c-1 result");
+	assert.ok(highlighted(screen, "▸ ✓ finished"), "scrolled child result into view");
+
+	// Open the child reply and the multi-call group + FirstTool, then verify full bottom-to-top order with Alt-P.
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("child answer"), "child reply opened");
+	await stepTo("p", "2 tool calls");
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("▸ ✓ FirstTool ▣"), "group opened");
+	await stepTo("n", "FirstTool");
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("tool.png"), "FirstTool opened");
+
+	// Exit to composer, then walk from the bottom (Alt-P) all the way to the top to verify exact visual order.
+	t.mockInput.pressEscape();
+	await frame(() => text().includes("Alt-P/N select"), "back to composer");
+	const expectedFromBottom = ["#3", "c-1 result", "SecondTool", "#2", "FirstTool", "2 tool calls", "handoff", "SingleTool", "#1"];
+	for (const expected of expectedFromBottom) await stepTo("p", expected);
+
+	// Typing a regular character exits selection and types into the composer.
+	t.mockInput.pressKey("h");
+	await frame(() => /│ h/.test(text()) && text().includes("Alt-P/N select"), "typing returns to composer");
 });

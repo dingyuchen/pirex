@@ -13,12 +13,11 @@ import { ChildReply } from "./tui-replies.js";
 import { agentLabel, attachmentKey, clock, foldedByDefault, gutter, originOf, parseDelivery, speakerOf } from "./tui-layout.js";
 import { handoffSummary } from "./handoff.js";
 import { messageBody } from "./messages.js";
-import { COLORS, span, type Span, styled } from "./tui-style.js";
+import { COLORS, highlight, isVisible, type Selectable, span, type Span, styled } from "./tui-style.js";
 
 type Color = keyof typeof COLORS;
 
-/** Something Alt-N/P can select in the transcript. */
-export type Selectable = TranscriptAttachment | ChildReply;
+export type { Selectable };
 
 const bar = (glyph: string): BorderCharacters => ({
 	topLeft: glyph,
@@ -81,28 +80,49 @@ export class MessageGroup extends BoxRenderable {
 }
 
 /** A one-line summary that expands, on click, to the full text below it (a provider handoff, exactly as sent). */
-export class Disclosure extends BoxRenderable {
+export class Disclosure extends BoxRenderable implements Selectable {
+	readonly name: string;
 	readonly #summary: TextRenderable;
 	readonly #details: TextRenderable;
 	readonly #label: readonly Span[];
+	#selected = false;
 
-	constructor(ctx: RenderContext, label: readonly Span[], text: string, expanded = false) {
+	constructor(ctx: RenderContext, label: readonly Span[], text: string, expanded = false, name = "handoff") {
 		super(ctx, { flexDirection: "column", flexShrink: 0 });
+		this.name = name;
 		this.#label = label;
 		this.#summary = new TextRenderable(ctx, { wrapMode: "word", flexShrink: 0, onMouseDown: () => this.expand(!this.expanded) });
-		this.#details = new TextRenderable(ctx, { content: styled([span(text, "faint")]), wrapMode: "word", flexShrink: 0, paddingLeft: 2 });
+		this.#details = new TextRenderable(ctx, { content: styled([span(text, "faint")]), wrapMode: "word", flexShrink: 0, paddingLeft: 2, visible: expanded });
 		this.add(this.#summary);
 		this.add(this.#details);
-		this.expand(expanded);
+		this.#draw();
 	}
 
 	get expanded(): boolean {
 		return this.#details.visible;
 	}
 
+	canSelect(): boolean {
+		return isVisible(this);
+	}
+
 	expand(value: boolean): void {
 		this.#details.visible = value;
-		this.#summary.content = styled([span(value ? "▾ " : "▸ ", "dim"), ...this.#label]);
+		this.#draw();
+	}
+
+	toggle(): void {
+		this.expand(!this.expanded);
+	}
+
+	setSelected(value: boolean): void {
+		this.#selected = value;
+		this.#draw();
+	}
+
+	#draw(): void {
+		const row = [span(this.expanded ? "▾ " : "▸ ", "dim"), ...this.#label];
+		this.#summary.content = this.#selected ? highlight(row) : styled(row);
 	}
 }
 
@@ -112,6 +132,7 @@ export type TranscriptOptions = {
 	width: number;
 	thumbnails: Thumbnails;
 	attach: (attachment: Attachment) => void;
+	onSelectionChange?: () => void;
 };
 
 /** Owns the log's groups, the current group, attachment numbers, the views and which group holds each tool. */
@@ -120,7 +141,7 @@ export class TranscriptView {
 	readonly handoffs: Disclosure[] = [];
 	/** Child results, in order; each collapsed until the person opens it. */
 	readonly replies: ChildReply[] = [];
-	/** What Alt-N/P walk through, in transcript order: pictures and files, and child results. */
+	/** What Alt-N/P walk through, in transcript order: attachments, tool groups/calls, handoffs, and child results. */
 	readonly items: Selectable[] = [];
 	readonly numbers = new Map<string, number>();
 	readonly #ctx: RenderContext;
@@ -259,7 +280,7 @@ export class TranscriptView {
 					span(` · ${time}`, "dim"),
 				]);
 				// Collapsed to one row; the person's open/closed choice stays with the reply.
-				const reply = new ChildReply(this.#ctx, from, parsed, text);
+				const reply = new ChildReply(this.#ctx, from, parsed, text, () => this.#reconcileSelection());
 				group.add(reply);
 				this.replies.push(reply);
 				this.items.push(reply);
@@ -288,11 +309,13 @@ export class TranscriptView {
 						}
 						this.#pendingMessages.length = 0;
 						if (!this.#batch) {
-							this.#batch = new ToolGroup(this.#ctx, this.#toolMode !== "collapse");
+							this.#batch = new ToolGroup(this.#ctx, this.#toolMode !== "collapse", () => this.#reconcileSelection());
 							this.#tools.push(this.#batch);
 							group.add(this.#batch);
+							this.items.push(this.#batch);
 						}
 						const call = this.#batch.start(entry.name ?? "tool", clip(text, 400), this.#toolMode === "expand");
+						this.items.push(call);
 						if (entry.id) this.#running.set(entry.id, call);
 						break;
 					}
@@ -333,7 +356,18 @@ export class TranscriptView {
 		if (group instanceof ToolCall || group instanceof ChildReply) group.addMedia(view);
 		else group.add(view);
 		this.views.push(view);
-		this.items.push(view);
+		if (group instanceof ToolCall) {
+			const after = this.items.indexOf(group);
+			if (after >= 0) {
+				let insert = after + 1;
+				while (insert < this.items.length && this.items[insert]!.parent === group) insert++;
+				this.items.splice(insert, 0, view);
+			} else {
+				this.items.push(view);
+			}
+		} else {
+			this.items.push(view);
+		}
 	}
 
 	setAgent(agent: string): void {
@@ -353,6 +387,7 @@ export class TranscriptView {
 		this.#current = undefined;
 		this.#batch = undefined;
 		this.handoffs.push(line);
+		this.items.push(line);
 		return line;
 	}
 
@@ -420,17 +455,44 @@ export class TranscriptView {
 		return found;
 	}
 
+	/** The currently selected item, if any. */
+	get selected(): Selectable | undefined {
+		return this.#selected;
+	}
+
+	/** Whether at least one transcript item is currently visible and selectable. */
+	get hasSelectable(): boolean {
+		return this.items.some(item => item.canSelect());
+	}
+
+	/** If the selected item just became hidden, move selection to its nearest visible container (or clear it). */
+	#reconcileSelection(): void {
+		if (!this.#selected) return;
+		if (!this.#selected.canSelect()) {
+			let fallback: Selectable | undefined;
+			for (let node = this.#selected.parent; node; node = node.parent) {
+				const item = this.items.find(candidate => candidate === node);
+				if (item?.canSelect()) {
+					fallback = item;
+					break;
+				}
+			}
+			this.select(fallback);
+		}
+		this.#opts.onSelectionChange?.();
+	}
+
 	/**
 	 * The item one step from `from` (+1 down, -1 up); from the composer (undefined), +1 starts at the first item and -1
-	 * at the last. Stays on `from` at either end. Pictures inside a closed child result are skipped: open it to reach them.
+	 * at the last. Stays on `from` at either end. Hidden items (inside a closed group, call or child result) are skipped.
 	 */
 	step(from: Selectable | undefined, direction: 1 | -1): Selectable | undefined {
 		let i = from ? this.items.indexOf(from) : direction > 0 ? -1 : this.items.length;
 		for (i += direction; i >= 0 && i < this.items.length; i += direction) {
 			const item = this.items[i]!;
-			if (!(item instanceof TranscriptAttachment && item.parent instanceof ChildReply && !item.parent.expanded)) return item;
+			if (item.canSelect()) return item;
 		}
-		return from;
+		return from?.canSelect() ? from : undefined;
 	}
 
 	/** Highlight `item` (undefined clears) and scroll it into view; a picture hidden in a closed list or reply shows. */
@@ -438,8 +500,9 @@ export class TranscriptView {
 		this.#selected?.setSelected(false);
 		this.#selected = item;
 		if (!item) return;
+		const target = item.scrollTarget ?? item;
 		if (item instanceof TranscriptAttachment) this.#reveal(item);
 		item.setSelected(true);
-		this.#log.scrollChildIntoView(item);
+		this.#log.scrollChildIntoView(target);
 	}
 }

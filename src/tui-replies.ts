@@ -2,10 +2,10 @@
 // Click the row to open or close it. Each reply remembers whether the person opened it, and nothing but the person
 // (a click, or reaching one of its attachments) changes that. Only the view folds: the conversation, the model and the
 // saved transcript keep the whole delivery.
-import { bg, BoxRenderable, fg, type RenderContext, StyledText, TextRenderable } from "@opentui/core";
+import { BoxRenderable, type RenderContext, TextRenderable } from "@opentui/core";
 import type { parseDelivery } from "./tui-layout.js";
 import { markdown } from "./tui-markdown.js";
-import { COLORS, type ColorName, span, type Span, styled } from "./tui-style.js";
+import { type ColorName, highlight, isVisible, type Selectable, span, type Span, styled } from "./tui-style.js";
 
 export type Delivery = NonNullable<ReturnType<typeof parseDelivery>>;
 
@@ -21,19 +21,21 @@ export function replyStatus(status: string): { mark: string; word: string; color
 }
 
 /** One child result: a clickable header row, and its body (task, full status, warning, answer, attachments). */
-export class ChildReply extends BoxRenderable {
+export class ChildReply extends BoxRenderable implements Selectable {
 	/** Who sent it, for the status line while it is selected (`c-1 result`). */
 	readonly name: string;
 	readonly #summary: TextRenderable;
 	readonly #body: BoxRenderable;
 	readonly #label: readonly Span[];
 	readonly #media: BoxRenderable[] = [];
+	readonly #onChange: (() => void) | undefined;
 	#choice: boolean | undefined;
 	#selected = false;
 
-	constructor(ctx: RenderContext, from: string, delivery: Delivery | undefined, text: string) {
+	constructor(ctx: RenderContext, from: string, delivery: Delivery | undefined, text: string, onChange?: () => void) {
 		super(ctx, { flexDirection: "column", flexShrink: 0 });
 		this.name = `${from} result`;
+		this.#onChange = onChange;
 		this.#summary = new TextRenderable(ctx, { height: 1, wrapMode: "none", flexShrink: 0, onMouseDown: () => this.expand(!this.expanded) });
 		this.#body = new BoxRenderable(ctx, { flexDirection: "column", flexShrink: 0, paddingLeft: 2 });
 		this.add(this.#summary);
@@ -68,6 +70,10 @@ export class ChildReply extends BoxRenderable {
 		return this.#body.visible;
 	}
 
+	canSelect(): boolean {
+		return isVisible(this);
+	}
+
 	/** What the person chose: true opened, false closed, undefined untouched (collapsed by default). */
 	get opened(): boolean | undefined {
 		return this.#choice;
@@ -75,8 +81,10 @@ export class ChildReply extends BoxRenderable {
 
 	/** Open or close the reply, as the person's choice. */
 	expand(value: boolean): void {
+		const changed = this.#body.visible !== value;
 		this.#choice = value;
 		this.#draw(value);
+		if (changed) this.#onChange?.();
 	}
 
 	/** Open a closed reply or close an open one, as the person's choice (z or Space while selected). */
@@ -104,8 +112,6 @@ export class ChildReply extends BoxRenderable {
 			span(open ? "▾ " : "▸ ", "dim"), ...this.#label,
 			...(this.#media.length ? [span(` · ▣ ${this.#media.length}`, "cyan")] : []),
 		];
-		this.#summary.content = this.#selected
-			? new StyledText([bg(COLORS.blue)(fg(COLORS.bg)(row.map(part => part.text).join("")))])
-			: styled(row);
+		this.#summary.content = this.#selected ? highlight(row) : styled(row);
 	}
 }

@@ -2,11 +2,11 @@
 // chip; files are always one line) and the item of the pending tray above the input (thumbnail with a `×`).
 // Folding toggles `visible` on prebuilt renderables, so nothing is rebuilt.
 import path from "node:path";
-import { bg, BoxRenderable, fg, ImageRenderable, NativeImage, type RenderContext, StyledText, TextRenderable } from "@opentui/core";
+import { BoxRenderable, ImageRenderable, NativeImage, type RenderContext, type StyledText, TextRenderable } from "@opentui/core";
 import { displaySafe, formatBytes } from "./attachments.js";
 import type { Attachment } from "./domain.js";
 import { cellAspect, effectiveProtocol, fitCells, imageProtocol, type Thumbnails } from "./images.js";
-import { COLORS, span, styled } from "./tui-style.js";
+import { COLORS, highlight, isVisible, type Selectable, span, styled } from "./tui-style.js";
 
 /** Largest inline picture, and the tray thumbnail, in cells. */
 const PICTURE = { cols: 40, rows: 8 } as const;
@@ -18,7 +18,6 @@ const MIN_PICTURE_COLS = 12;
 const dims = (attachment: Attachment): string =>
 	attachment.width && attachment.height ? `${attachment.width}×${attachment.height}` : "";
 const joined = (...parts: string[]): string => parts.filter(Boolean).join(" · ");
-const highlight = (text: string): StyledText => new StyledText([bg(COLORS.blue)(fg(COLORS.bg)(text))]);
 
 /** The decoded thumbnail of an image attachment, or why there is none (always a reason for files). */
 function thumbnailOf(attachment: Attachment, thumbnails: Thumbnails): NativeImage | string | undefined {
@@ -45,9 +44,10 @@ export type TranscriptAttachmentOptions = {
 };
 
 /** One attachment in the transcript: expanded or folded for a decodable image, one line for anything else. */
-export class TranscriptAttachment extends BoxRenderable {
+export class TranscriptAttachment extends BoxRenderable implements Selectable {
 	readonly attachment: Attachment;
 	readonly number: number;
+	readonly name: string;
 	#ctx: RenderContext;
 	#right: boolean;
 	#indent: number;
@@ -77,6 +77,7 @@ export class TranscriptAttachment extends BoxRenderable {
 		this.#ctx = ctx;
 		this.attachment = attachment;
 		this.number = number;
+		this.name = `#${number}`;
 		this.#right = right;
 		this.#indent = indent;
 		this.#folded = false;
@@ -151,6 +152,10 @@ export class TranscriptAttachment extends BoxRenderable {
 
 	get folded(): boolean {
 		return this.#folded;
+	}
+
+	canSelect(): boolean {
+		return isVisible(this);
 	}
 
 	/** Whether it can fold (a decodable image). */

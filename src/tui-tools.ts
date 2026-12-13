@@ -1,28 +1,29 @@
-import { BoxRenderable, type RenderContext, TextRenderable } from "@opentui/core";
-import { span, styled, type Span } from "./tui-style.js";
+import { BoxRenderable, type Renderable, type RenderContext, TextRenderable } from "@opentui/core";
+import { highlight, isVisible, type Selectable, span, styled, type Span } from "./tui-style.js";
 
 /** One compact status row. Streaming output and the result stay attached to their original call. */
-export class ToolCall extends BoxRenderable {
+export class ToolCall extends BoxRenderable implements Selectable {
+	readonly name: string;
 	#summary: TextRenderable;
 	#details: BoxRenderable;
-	#name: string;
 	#status: Span = span("⚙ ", "yellow");
+	#selected = false;
 
 	readonly #group: ToolGroup;
 	readonly #media: BoxRenderable[] = [];
 
 	constructor(ctx: RenderContext, name: string, detail: string, expanded: boolean, group: ToolGroup) {
 		super(ctx, { flexDirection: "column", flexShrink: 0 });
-		this.#name = name;
+		this.name = name;
 		this.#group = group;
 		this.#summary = new TextRenderable(ctx, {
 			height: 1, wrapMode: "none", onMouseDown: () => this.expand(!this.#details.visible),
 		});
 		this.add(this.#summary);
-		this.#details = new BoxRenderable(ctx, { flexDirection: "column", flexShrink: 0, paddingLeft: 2 });
+		this.#details = new BoxRenderable(ctx, { flexDirection: "column", flexShrink: 0, paddingLeft: 2, visible: expanded });
 		this.add(this.#details);
 		if (detail) this.#line(span(detail, "dim"));
-		this.expand(expanded);
+		this.#draw();
 	}
 
 	#line(part: Span): void {
@@ -36,14 +37,15 @@ export class ToolCall extends BoxRenderable {
 	finish(ok: boolean, detail: string): void {
 		this.#status = ok ? span("✓ ", "green") : span("✗ ", "red");
 		if (detail) this.#line(span(detail, ok ? "dim" : "red"));
-		this.expand(this.#details.visible);
+		this.#draw();
 		this.#group.finished(ok);
 	}
 
 	addMedia(view: BoxRenderable): void {
 		this.#media.push(view);
 		this.add(view);
-		this.expand(this.expanded);
+		view.visible = this.expanded || !this.#group.multiple;
+		this.#draw();
 	}
 
 	revealMedia(): void {
@@ -54,30 +56,50 @@ export class ToolCall extends BoxRenderable {
 	}
 
 	get expanded(): boolean { return this.#details.visible; }
+	canSelect(): boolean { return isVisible(this); }
+
+	toggle(): void {
+		this.expand(!this.expanded);
+	}
+
+	setSelected(value: boolean): void {
+		this.#selected = value;
+		this.#draw();
+	}
 
 	expand(value: boolean): void {
+		const changed = this.#details.visible !== value;
 		this.#details.visible = value;
 		for (const view of this.#media) view.visible = value || !this.#group.multiple;
-		this.#summary.content = styled([
-			span(value ? "▾ " : "▸ ", "dim"), this.#status, span(this.#name, "text", { bold: true }),
+		this.#draw();
+		if (changed) this.#group.changed();
+	}
+
+	#draw(): void {
+		const row = [
+			span(this.expanded ? "▾ " : "▸ ", "dim"), this.#status, span(this.name, "text", { bold: true }),
 			...(this.#group.multiple && this.#media.length ? [span(" ▣", "cyan")] : []),
-		]);
+		];
+		this.#summary.content = this.#selected ? highlight(row) : styled(row);
 	}
 }
 
 /** Consecutive calls share one row. When open, the left gutter folds the whole list,
  * leaving the individual disclosure arrows (and exactly one row per call) on the right. */
-export class ToolGroup extends BoxRenderable {
+export class ToolGroup extends BoxRenderable implements Selectable {
 	readonly #summary: TextRenderable;
 	readonly #list: BoxRenderable;
 	readonly #calls: ToolCall[] = [];
+	readonly #onChange: (() => void) | undefined;
 	#open = false;
+	#selected = false;
 	#pending = 0;
 	#failed = 0;
 
-	constructor(ctx: RenderContext, expanded: boolean) {
+	constructor(ctx: RenderContext, expanded: boolean, onChange?: () => void) {
 		super(ctx, { flexDirection: "row", flexShrink: 0 });
 		this.#open = expanded;
+		this.#onChange = onChange;
 		this.#summary = new TextRenderable(ctx, {
 			height: 1, wrapMode: "none", flexShrink: 0, onMouseDown: () => this.showCalls(!this.#open),
 		});
@@ -86,7 +108,24 @@ export class ToolGroup extends BoxRenderable {
 		this.add(this.#list);
 	}
 
+	get name(): string { return `${this.#calls.length} tool calls`; }
 	get multiple(): boolean { return this.#calls.length > 1; }
+	get open(): boolean { return this.#open; }
+	canSelect(): boolean { return this.multiple && isVisible(this.#summary); }
+	get scrollTarget(): Renderable { return this.#summary; }
+
+	toggle(): void {
+		this.showCalls(!this.#open);
+	}
+
+	setSelected(value: boolean): void {
+		this.#selected = value;
+		this.#refresh();
+	}
+
+	changed(): void {
+		this.#onChange?.();
+	}
 
 	finished(ok: boolean): void {
 		this.#pending--;
@@ -106,12 +145,15 @@ export class ToolGroup extends BoxRenderable {
 			first.expand(first.expanded);
 		}
 		this.#refresh();
+		this.#onChange?.();
 		return call;
 	}
 
 	showCalls(open: boolean): void {
+		const changed = this.#open !== open;
 		this.#open = open;
 		this.#refresh();
+		if (changed) this.#onChange?.();
 	}
 
 	expandAll(mode: "collapse" | "list" | "expand"): void {
@@ -123,15 +165,17 @@ export class ToolGroup extends BoxRenderable {
 		const count = this.#calls.length;
 		this.#summary.visible = count > 1;
 		this.#list.visible = count === 1 || this.#open;
-		if (count === 1) return;
+		if (count <= 1) return;
 		this.#summary.flexGrow = this.#open ? 0 : 1;
 		this.#summary.flexShrink = this.#open ? 0 : 1;
-		this.#summary.content = styled(this.#open ? [span("▾ " + count + " ", "dim")] : [
+		this.#summary.marginRight = this.#open ? 1 : 0;
+		const row = this.#open ? [span("▾ " + count, "dim")] : [
 			span("▸ ", "dim"),
 			this.#failed ? span("✗ ", "red") : this.#pending ? span("⚙ ", "yellow") : span("✓ ", "green"),
 			span(count + " tool calls", "text", { bold: true }),
 			...(this.#failed ? [span(" · " + this.#failed + " failed", "red")] : []),
 			...(this.#pending ? [span(" · " + this.#pending + " running", "yellow")] : []),
-		]);
+		];
+		this.#summary.content = this.#selected ? highlight(row) : styled(row);
 	}
 }

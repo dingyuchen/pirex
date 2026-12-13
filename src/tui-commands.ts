@@ -58,7 +58,7 @@ const KEYS = [
 	["/", "suggest commands (↑↓ move, Tab complete, Enter run, Esc close)"],
 	["↑↓", "recall sent messages, including after reopening"],
 	["Backspace", "remove the last attachment on an empty line, or click ×"],
-	["Alt-P/N", "select images, files and child results (Alt-P/N or ↑↓ move, z fold or open, a attach, Esc back)"],
+	["Alt-P/N", "select transcript items: tools, results, handoffs, attachments (Alt-P/N or ↑↓ move, z open/fold, a attach, Esc back)"],
 	["Ctrl-C", "clear the line"],
 	["scroll", "mouse wheel, or PageUp/PageDown"],
 ] as const;

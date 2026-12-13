@@ -4,10 +4,10 @@
 // Enter sends or steers. Ctrl-C clears, Ctrl-D leaves, y/n answers an approval. Up/Down recall sent messages.
 // Typing / opens fuzzy command suggestions above the composer (see tui-commands.ts for the table).
 // /attach, path drops and Ctrl-V add previews to the tray. Click × or use Backspace to remove one.
-// Alt-P / Alt-N select transcript items (attachments and child results) from the newest or oldest, then step through
-// them (↑↓ too). z or Space folds or opens, a reattaches an attachment, Esc returns. Pictures and captions also accept
-// clicks. Replaying a transcript restores numbers and default folds. Child results fold to one clickable status row
-// each (tui-replies.ts); their pictures are reached once the result is open.
+// Alt-P / Alt-N select transcript items (attachments, tool groups/calls, handoffs and child results) from the newest or
+// oldest, then step through them (↑↓ too). z or Space folds or opens, a reattaches an attachment, Esc returns. Pictures
+// and captions also accept clicks. Replaying a transcript restores numbers and default folds. Child results fold to one
+// clickable status row each (tui-replies.ts); hidden items inside closed groups, calls or results are skipped until opened.
 // /continue ends a usage wait or retry delay now (handing off to a provider queued with /model). /resume lists this
 // workspace's saved threads (tui-history.ts) and switches the pane to the chosen one: run() then resolves with it.
 //
@@ -43,7 +43,7 @@ import { findEntries, gitReview } from "./review.js";
 import { homedir } from "node:os";
 import { agentLabel, attachmentKey } from "./tui-layout.js";
 import { trayItem, TranscriptAttachment } from "./tui-attachments.js";
-import { type Selectable, TranscriptView } from "./tui-groups.js";
+import { TranscriptView } from "./tui-groups.js";
 import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./tui-commands.js";
 import { COLORS, type ColorName, span, type Span, styled } from "./tui-style.js";
 export { COLORS, type ColorName, span, type Span, styled };
@@ -117,8 +117,6 @@ export class ChatUI {
 	#chips: BoxRenderable[] = [];
 	#trayNumbers: number[] = [];
 	#transcript: TranscriptView;
-	/** The transcript item Alt-N/P selected; it owns navigation keys until one returns to the composer. */
-	#selected: Selectable | undefined;
 	#picker?: ModelPicker;
 	#threads?: HistoryPicker;
 	#startingSession = false;
@@ -174,6 +172,7 @@ export class ChatUI {
 		this.#transcript = new TranscriptView(r, this.#log, {
 			agent: options.conversation.session.agent, child: options.taskLabel !== undefined, width: renderer.width - 2,
 			thumbnails: this.#thumbnails, attach: a => this.#addPending(a),
+			onSelectionChange: () => { if (!this.#renderer.isDestroyed) this.refresh(); },
 		});
 		const status = new BoxRenderable(r, { flexDirection: "row", height: 1, flexShrink: 0 });
 		this.#status = new TextRenderable(r, { flexGrow: 1, flexShrink: 1, minWidth: 0, wrapMode: "none", paddingLeft: 1 });
@@ -385,27 +384,30 @@ export class ChatUI {
 
 	#navigation(key: Shortcut): boolean {
 		// A selected item owns navigation until a key returns focus to the composer.
-		if (this.#selected) return this.#selectionKey(key);
+		if (this.#transcript.selected) return this.#selectionKey(key);
 		if (this.#suggestionKey(key) || this.#questionKey(key)) return true;
-		if (stepOf(key) && this.#transcript.items.length) return this.#selectionKey(key);
+		if (stepOf(key) && this.#transcript.hasSelectable) return this.#selectionKey(key);
 		return this.#historyKey(key);
 	}
 
 	#selectionKey(key: Shortcut): boolean {
-		const item = this.#selected;
+		const item = this.#transcript.selected;
 		const { name } = key;
 		const step = stepOf(key) ?? (key.ctrl || key.meta ? undefined : name === "up" ? -1 : name === "down" ? 1 : undefined);
+		let next = item;
 		let handled = true;
-		if (step) this.#selected = this.#transcript.step(item, step);
+		if (step) next = this.#transcript.step(item, step);
 		else if (!item) return false;
-		else if (name === "z" || name === "space") item.toggle();
-		else if (name === "a") {
+		else if (!key.ctrl && !key.meta && (name === "z" || name === "space")) {
+			item.toggle();
+			next = this.#transcript.selected;
+		} else if (!key.ctrl && !key.meta && name === "a") {
 			if (item instanceof TranscriptAttachment) this.#addPending(item.attachment);
 		} else {
-			this.#selected = undefined;
+			next = undefined;
 			handled = ["escape", "return", "enter"].includes(name);
 		}
-		this.#transcript.select(this.#selected);
+		this.#transcript.select(next);
 		this.refresh();
 		return handled;
 	}
@@ -702,8 +704,8 @@ export class ChatUI {
 			this.#inputBox.title = " message ";
 			this.#inputBox.borderColor = COLORS.green;
 		}
-		const selected = this.#selected;
-		const picked = selected instanceof TranscriptAttachment ? `#${selected.number}` : selected?.name;
+		const selected = this.#transcript.selected;
+		const picked = selected?.name;
 		const action = this.#answering ? "Answer pending" : busy && session.steering === "native" ? "Enter steers" : "Enter send";
 		const compact = this.#renderer.width < 65;
 		const hint = compact

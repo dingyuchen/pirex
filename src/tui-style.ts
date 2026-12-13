@@ -1,4 +1,4 @@
-import { RGBA, StyledText, type TextChunk, bold as boldChunk, fg, italic, strikethrough } from "@opentui/core";
+import { RGBA, type Renderable, StyledText, type TextChunk, bg, bold as boldChunk, fg, italic, strikethrough } from "@opentui/core";
 
 // Keep ANSI indices and default color intents intact so live terminal theme changes repaint existing rows.
 // Snapshots are fallbacks for renderers that need RGB (e.g. headless tests).
@@ -33,4 +33,32 @@ export function styled(spans: readonly Span[], defaultColor: ColorName = "text")
 		return chunk;
 	});
 	return new StyledText(chunks);
+}
+
+/** Inverse highlight for a transcript item selected with Alt-N/P. */
+export function highlight(content: string | readonly Span[]): StyledText {
+	const text = typeof content === "string" ? content : content.map(part => part.text).join("");
+	return new StyledText([bg(COLORS.blue)(fg(COLORS.bg)(text))]);
+}
+
+/** Whether `node` and every ancestor above it are visible. */
+export function isVisible(node: Renderable): boolean {
+	for (let cur: Renderable | null = node; cur; cur = cur.parent) {
+		if (!cur.visible) return false;
+	}
+	return true;
+}
+
+/** Any interactable transcript item Alt-N/P can select. */
+export interface Selectable extends Renderable {
+	/** Short label shown in the status line while selected. */
+	readonly name: string;
+	/** Whether this item is currently visible and reachable with Alt-N/P. */
+	canSelect(): boolean;
+	/** The renderable to scroll into view when selected (defaults to the item itself). */
+	readonly scrollTarget?: Renderable;
+	/** Toggle the item's open or folded state (z or Space). */
+	toggle(): void;
+	/** Highlight the item while Alt-N/P has it selected. */
+	setSelected(value: boolean): void;
 }
