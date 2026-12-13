@@ -251,11 +251,11 @@ export class TranscriptView {
 			}
 			case "parent":
 				group = this.#group("parent", false, "blue", [span("parent", "blue", { bold: true }), span(` ${time}`, "dim")]);
-				if (text) group.text([span(text)]);
+				if (text) group.text(markdown(text));
 				break;
 			case "pirex":
 				group = this.#group("pirex", false, "blue", [span("pirex", "blue", { bold: true }), span(` ${time}`, "dim")]);
-				if (text) group.text([span(text)]);
+				if (text) group.text(markdown(text));
 				break;
 			case "peer": {
 				// A message or reply from another agent of the run, under its sender: the parent, or a child.

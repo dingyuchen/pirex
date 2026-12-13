@@ -112,7 +112,7 @@ afterEach(async () => {
 });
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-async function open(dir: string, { width = 80, height = 40, replay = false, clipboard, models }: { models?: ModelSource; width?: number; height?: number; replay?: boolean; clipboard?: Buffer } = {}) {
+async function open(dir: string, { width = 80, height = 40, replay = false, clipboard, models, taskLabel }: { models?: ModelSource; width?: number; height?: number; replay?: boolean; clipboard?: Buffer; taskLabel?: string } = {}) {
 	setup = await createTestRenderer({ width, height });
 	const session = new FakeSession();
 	const transcript = path.join(dir, "transcript.jsonl");
@@ -122,6 +122,7 @@ async function open(dir: string, { width = 80, height = 40, replay = false, clip
 			header: { left: [span("pirex  fake")], right: () => [span("✓ 1 done")] }, details: [[span("test details")]],
 			conversation,
 			cwd: dir,
+			...(taskLabel ? { taskLabel } : {}),
 			...(models ? { models } : {}),
 			...(replay ? { replay: readTranscript(transcript) } : {}),
 			...(clipboard ? { clipboard: () => Promise.resolve({ bytes: clipboard, mime: "image/png" }) } : {}),
@@ -1428,4 +1429,29 @@ test("Alt-N/P walks mixed transcript items in visual order, scrolls nested items
 	// Typing a regular character exits selection and types into the composer.
 	t.mockInput.pressKey("h");
 	await frame(() => /│ h/.test(text()) && text().includes("Alt-P/N select"), "typing returns to composer");
+});
+
+test("parent and pirex messages render Markdown while user prompts stay literal", async () => {
+	const { conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "md-split-")), { taskLabel: "task (from parent)" });
+	conversation.record({ kind: "task", text: "Run `bun test` and **verify**\n- first item" });
+	conversation.record({ kind: "pirex", text: "Check `src/tui.ts` for **status**" });
+	conversation.record({ kind: "user", text: "keep `literal` and **stars**" });
+
+	const captured = await frame(() => text().includes("keep `literal` and **stars**"), "parent, pirex and user messages");
+	const rendered = text();
+	assert.match(rendered, /Run bun test and verify/);
+	assert.match(rendered, /• first item/);
+	assert.match(rendered, /Check src\/tui\.ts for status/);
+	assert.doesNotMatch(rendered, /`bun test`|\*\*verify\*\*|`src\/tui\.ts`|\*\*status\*\*/);
+
+	const spans = captured.lines.flatMap((line) => line.spans);
+	const find = (needle: string) => {
+		const found = spans.find((s) => s.text.includes(needle));
+		assert.ok(found, needle);
+		return found;
+	};
+	assert.notDeepEqual(find("bun test").fg.toInts(), find("Run ").fg.toInts());
+	assert.notEqual(find("verify").attributes, find("Run ").attributes);
+	assert.notDeepEqual(find("src/tui.ts").fg.toInts(), find("Check ").fg.toInts());
+	assert.notEqual(find("status").attributes, find("Check ").attributes);
 });
