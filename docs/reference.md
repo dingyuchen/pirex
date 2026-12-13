@@ -129,6 +129,23 @@ Images come back too. Pirex keeps and shows them:
 
 A child's result carries the images its agent sent back while it worked on the task (up to 4) to the parent. They arrive attached to the result's message.
 
+### Folded work in agent panes
+
+In parent and child panes, each stretch of thoughts, progress updates and tool calls shares one **Working** row. A single line previews the latest update or thought. When the agent answers or the turn ends, the preview disappears. A short rule separates the work summary from the reply. Plain replies appear directly under the agent name.
+
+```text
+▏ codex 14:32
+▏ ▸ ✓ Work · 5 calls · 2 updates · 2 thoughts
+▏ ────────────
+▏ Fixed the retry timeout in src/retry.ts.
+```
+
+Click the row or select it with Alt-P / Alt-N and press **z** or Space to read the full work log in order. Individual tool groups and calls keep their own open or folded state. Failed calls appear in red on the summary. Questions, approval prompts and interruption notices remain visible outside the log.
+
+- `/work expand` opens all work logs, including new ones. `/work collapse` folds them. `/work auto` resets the view to the default folded summaries with live previews.
+- `/tools list` opens work logs containing tools and lists their calls. `/tools expand` also opens call details. `/tools collapse` folds the tool details and lists. `/unfold N` opens the enclosing work log and tool as needed to show picture N.
+- A manual choice survives updates and resizing. Reopening a pane starts with folded logs. For providers without message phases, prose stays visible until a later tool starts in the same segment. Pirex then moves it into the log as an update, both live and on replay.
+
 ### Child results in the parent pane
 
 The parent pane folds each child result to one row under the child's header (its ID, agent and time):
@@ -140,7 +157,7 @@ The parent pane folds each child result to one row under the child's header (its
 
 - **Status.** `✓ finished` (green), `✗ cancelled` (yellow), or `✗ failed`, `✗ worker missing` and other endings (red). `⚠` marks a worker that stopped mid-task. The row ends with the final message's line count (or `no final message`) and `▣ N` for attached images.
 - **Opening.** Click the row to show the task, the full status line with any failure detail and advice, the warning, the final message as Markdown and the images. Click again to fold it. Rows open and close independently.
-- **Keyboard.** Alt-P selects the newest transcript item and Alt-N the oldest. Items are attachments, tool calls and tool groups, handoffs, and child results, in transcript order. Alt-P / Alt-N, or ↑ / ↓, then step through them. On a selected tool, group, handoff or child result, **z** or Space opens or closes it. On an attachment, **z** folds it and **a** attaches it again. Esc or Enter returns to the composer, and any other key returns and is typed. Hidden items inside a closed tool group, collapsed tool call or closed result are skipped until you open it.
+- **Keyboard.** Alt-P selects the newest transcript item and Alt-N the oldest. Items are attachments, work logs, tool calls and tool groups, handoffs, and child results, in transcript order. Alt-P / Alt-N, or ↑ / ↓, then step through them. On a selected tool, group, handoff or child result, **z** or Space opens or closes it. On an attachment, **z** folds it and **a** attaches it again. Esc or Enter returns to the composer, and any other key returns and is typed. Hidden items inside a closed work log, closed tool group, collapsed tool call or closed result are skipped until you open it.
 - **Your choice sticks.** A result stays as you left it while later results, messages, tool calls, `/tools` changes and resizes arrive. Pirex never folds one you opened. `/unfold N` on one of its images opens the result, as you went there.
 - **Replay.** A reopened pane shows every earlier result folded, and the open/closed state is not saved. Older transcripts whose deliveries Pirex cannot parse fold to `● report` with their first line.
 - **Delivery and history.** Folding is display only. The parent agent receives the full text and images, `transcript.jsonl` stores them unchanged, and `/find` searches them.

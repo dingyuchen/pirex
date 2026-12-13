@@ -33,6 +33,7 @@ export const COMMANDS = [
 	{ name: "new", aliases: ["clear"], description: "start a fresh session with the same model" },
 	{ name: "resume", args: "[SEARCH]", description: "pick a saved thread of this workspace and continue it in this pane" },
 	{ name: "handoff", args: "[PROVIDER]", source: "providers", description: "preview the handoff the next message carries, or what switching to PROVIDER would send" },
+	{ name: "work", args: "collapse|expand|auto", required: true, values: ["collapse", "expand", "auto"], description: "fold or open work logs, or restore automatic folding" },
 	{ name: "tools", args: "[list|expand|collapse]", values: ["collapse", "list", "expand"], description: "toggle all tool details, or pick a level" },
 	{ name: "attach", args: "PATH…|#N", required: true, source: "paths", multiple: true, description: "attach files or images (quote paths with spaces), or #N to reuse one" },
 	{ name: "paste", description: "attach the screenshot on the clipboard (also Ctrl-V)" },
@@ -58,7 +59,7 @@ const KEYS = [
 	["/", "suggest commands (↑↓ move, Tab complete, Enter run, Esc close)"],
 	["↑↓", "recall sent messages, including after reopening"],
 	["Backspace", "remove the last attachment on an empty line, or click ×"],
-	["Alt-P/N", "select transcript items: tools, results, handoffs, attachments (Alt-P/N or ↑↓ move, z open/fold, a attach, Esc back)"],
+	["Alt-P/N", "select transcript items: work, tools, results, handoffs, attachments (Alt-P/N or ↑↓ move, z open/fold, a attach, Esc back)"],
 	["Ctrl-C", "clear the line"],
 	["scroll", "mouse wheel, or PageUp/PageDown"],
 ] as const;

@@ -829,6 +829,10 @@ export class ChatUI {
 				}
 				break;
 			}
+			case "work":
+				if (rest === "expand" || rest === "collapse" || rest === "auto") this.#transcript.work(rest);
+				else this.note(usage("work"), "yellow");
+				break;
 			case "tools":
 				if (!rest) this.#transcript.tools();
 				else if (rest === "expand" || rest === "list" || rest === "collapse") this.#transcript.tools(rest);

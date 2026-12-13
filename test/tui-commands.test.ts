@@ -47,6 +47,7 @@ test("one table drives help, usage and lookup", () => {
 	assert.ok(help.some(line => line.includes("/quit")), "aliases are listed");
 	assert.equal(findCommand("quit")?.name, "exit");
 	assert.equal(findCommand("nope"), undefined);
+	assert.equal(usage("work"), "usage: /work collapse|expand|auto");
 	assert.equal(usage("tools"), "usage: /tools [list|expand|collapse]");
 	assert.equal(usage("find"), "usage: /find TEXT");
 	assert.equal(usage("status"), "usage: /status");
@@ -80,6 +81,7 @@ test("arguments complete from fixed words, providers, attachment numbers and pat
 		};
 		const labels = (line: string) => suggest(line, sources)?.items.map(i => i.label);
 
+		assert.deepEqual(labels("/work "), ["collapse", "expand", "auto"]);
 		assert.deepEqual(labels("/tools "), ["collapse", "list", "expand"]);
 		assert.deepEqual(labels("/tools ex"), ["expand"]);
 		assert.equal(labels("/tools list "), undefined, "one argument only");

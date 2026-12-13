@@ -7,6 +7,7 @@ import stringWidth from "string-width";
 import type { Attachment, TranscriptEntry } from "./domain.js";
 import type { Thumbnails } from "./images.js";
 import { markdown } from "./tui-markdown.js";
+import { WorkGroup } from "./tui-work.js";
 import { ToolGroup, ToolCall } from "./tui-tools.js";
 import { TranscriptAttachment } from "./tui-attachments.js";
 import { ChildReply } from "./tui-replies.js";
@@ -62,9 +63,9 @@ export class MessageGroup extends BoxRenderable {
 	}
 
 	/** Add word-wrapped text. */
-	text(spans: readonly Span[], { fullWidth = false, dim = false } = {}): TextRenderable {
+	text(spans: readonly Span[], { fullWidth = false } = {}): TextRenderable {
 		const line = new TextRenderable(this.#ctx, {
-			content: styled(spans, dim ? "dim" : "text"),
+			content: styled(spans),
 			wrapMode: "word",
 			flexShrink: 0,
 			...(fullWidth ? { alignSelf: "stretch", textAlign: "left" } : this.rightAligned ? { textAlign: "right" } : {}),
@@ -141,7 +142,7 @@ export class TranscriptView {
 	readonly handoffs: Disclosure[] = [];
 	/** Child results, in order; each collapsed until the person opens it. */
 	readonly replies: ChildReply[] = [];
-	/** What Alt-N/P walk through, in transcript order: attachments, tool groups/calls, handoffs, and child results. */
+	/** What Alt-N/P walk through, in transcript order: attachments, work, tool groups/calls, handoffs, and child results. */
 	readonly items: Selectable[] = [];
 	readonly numbers = new Map<string, number>();
 	readonly #ctx: RenderContext;
@@ -152,8 +153,12 @@ export class TranscriptView {
 	readonly #tools: ToolGroup[] = [];
 	#batch: ToolGroup | undefined;
 	// Only infer progress from later tools when the message has no recognized phase.
-	readonly #pendingMessages: { line: TextRenderable; spans: Span[]; agent: string }[] = [];
-	readonly #running = new Map<string, ToolCall>();
+	readonly #pendingMessages: { line: TextRenderable; spans: Span[]; index: number }[] = [];
+	#divider: TextRenderable | undefined;
+	readonly #workGroups: WorkGroup[] = [];
+	#active: WorkGroup | undefined;
+	#workMode: "collapse" | "expand" | "auto" = "auto";
+	readonly #running = new Map<string, { call: ToolCall; work: WorkGroup }>();
 	readonly #output = new Map<string, { shown: number; partial: string }>();
 	#toolMode: "collapse" | "list" | "expand" = "collapse";
 	#current: MessageGroup | undefined;
@@ -179,7 +184,7 @@ export class TranscriptView {
 
 	#group(key: string, right: boolean, color: Color, header: readonly Span[]): MessageGroup {
 		if (this.#current?.key === key) return this.#current;
-		this.#batch = undefined;
+		this.#endWork();
 		const group = new MessageGroup(this.#ctx, { key, right, color, header, gutter: gutter(this.#width), first: this.#empty });
 		this.#add(group);
 		this.#groups.push(group);
@@ -192,13 +197,75 @@ export class TranscriptView {
 		return this.#group("agent:" + agent, false, "cyan", [span(label, "cyan", { bold: true }), span(` ${clock(at)}`, "dim")]);
 	}
 
+	#endWork(): void {
+		this.#active?.setLive(false);
+		this.#active = undefined;
+		this.#batch = undefined;
+		this.#divider = undefined;
+		this.#pendingMessages.length = 0;
+	}
+
+	#work(group: MessageGroup): WorkGroup {
+		if (this.#active) {
+			this.#active.setLive(true);
+			return this.#active;
+		}
+		const work = new WorkGroup(this.#ctx, this.#inner, this.#workMode === "expand", () => this.#reconcileSelection());
+		group.add(work);
+		this.#workGroups.push(work);
+		this.items.push(work);
+		this.#active = work;
+		return work;
+	}
+
+	#message(group: MessageGroup, entry: TranscriptEntry, text: string): void {
+		if (entry.questions?.length) {
+			this.#endWork();
+			group.text(markdown(text || entry.questions.map(q => q.title).join("\n")));
+		} else if (entry.phase === "commentary") {
+			this.#work(group).update(markdown(text));
+		} else {
+			const spans = markdown(text);
+			if (this.#active) {
+				this.#active.setLive(false);
+				this.#divider ??= group.text([span("────────────", "faint")]);
+			}
+			const line = group.text(spans);
+			if (entry.phase === "final_answer") this.#endWork();
+			else this.#pendingMessages.push({ line, spans, index: this.#active?.body.getChildrenCount() ?? 0 });
+		}
+	}
+
+	/** A later tool confirms that the provisional answer was progress. Preserve its original log position. */
+	#inferUpdates(work: WorkGroup): void {
+		this.#divider?.destroy();
+		this.#divider = undefined;
+		let inserted = 0;
+		for (const { line, spans, index } of this.#pendingMessages) {
+			line.destroy();
+			work.update(spans, index + inserted++);
+		}
+		this.#pendingMessages.length = 0;
+	}
+
+	#finish(id: string, ok: boolean, detail: string): ToolCall | undefined {
+		const running = this.#running.get(id);
+		if (!running) return;
+		this.#running.delete(id);
+		running.call.finish(ok, detail);
+		running.work.finish(running.call.name, ok);
+		return running.call;
+	}
+
 	/** Show one transcript entry: its text in the right group, then its attachments. */
 	entry(entry: TranscriptEntry): void {
-		if (["busy", "idle", "user", "task", "handoff"].includes(entry.kind)) this.#pendingMessages.length = 0;
+		if (entry.kind === "busy" || entry.kind === "idle") {
+			this.#endWork();
+			this.#current = undefined;
+		}
 		if (entry.kind === "idle") {
-			for (const call of this.#running.values()) call.finish(false, "No result before the turn ended");
-			this.#running.clear();
-			this.#batch = undefined;
+			for (const id of this.#running.keys()) this.#finish(id, false, "No result before the turn ended");
+			this.#output.clear();
 		}
 		const speaker = speakerOf(entry, { child: this.#opts.child });
 		if (speaker === "hidden") return;
@@ -211,7 +278,7 @@ export class TranscriptView {
 			return;
 		}
 		if (entry.kind === "media" && entry.id) {
-			const call = this.#running.get(entry.id);
+			const call = this.#running.get(entry.id)?.call;
 			if (call) {
 				for (const attachment of entry.attachments ?? []) this.#attachment(call, attachment, entry, 2);
 				return;
@@ -220,11 +287,10 @@ export class TranscriptView {
 		if (entry.kind === "tool-done" && entry.id) {
 			if (this.#output.get(entry.id)?.partial) this.toolChunk(entry.id, "\n");
 			this.#output.delete(entry.id);
-			const call = this.#running.get(entry.id);
+			const call = this.#finish(entry.id, entry.ok !== false, clip(text, 300));
 			if (call) {
-				call.finish(entry.ok !== false, clip(text, 300));
-				this.#running.delete(entry.id);
-				if (!entry.attachments?.length) return;
+				for (const attachment of entry.attachments ?? []) this.#attachment(call, attachment, entry, 2);
+				return;
 			}
 		}
 		if (entry.kind !== "tool") this.#batch = undefined;
@@ -291,39 +357,33 @@ export class TranscriptView {
 				group = this.#agentGroup(entry.at, entry.agent);
 				switch (entry.kind) {
 					case "message":
-						if (text) {
-							const spans = markdown(text);
-							const commentary = entry.phase === "commentary";
-							const line = group.text(spans, { dim: commentary });
-							if (!commentary && entry.phase !== "final_answer" && !entry.questions?.length) {
-								this.#pendingMessages.push({ line, spans, agent: group.key });
-							}
-						}
+						if (text || entry.questions?.length) this.#message(group, entry, text);
 						break;
 					case "reasoning":
-						group.text([span(`∴ ${clip(text, 300)}`, "faint", { italic: true })]);
+						this.#work(group).thought(text);
 						break;
 					case "tool": {
-						for (const { line, spans, agent } of this.#pendingMessages) {
-							if (agent === group.key) line.content = styled(spans, "dim");
-						}
-						this.#pendingMessages.length = 0;
+						const work = this.#work(group);
+						this.#inferUpdates(work);
+						work.start(this.#toolMode !== "collapse" && this.#workMode === "auto");
 						if (!this.#batch) {
 							this.#batch = new ToolGroup(this.#ctx, this.#toolMode !== "collapse", () => this.#reconcileSelection());
 							this.#tools.push(this.#batch);
-							group.add(this.#batch);
+							work.body.add(this.#batch);
 							this.items.push(this.#batch);
 						}
 						const call = this.#batch.start(entry.name ?? "tool", clip(text, 400), this.#toolMode === "expand");
 						this.items.push(call);
-						if (entry.id) this.#running.set(entry.id, call);
+						if (entry.id) this.#running.set(entry.id, { call, work });
 						break;
 					}
 					case "tool-done":
+						this.#endWork();
 						// A result can be the first entry after a restart.
 						group.text([span(entry.ok === false ? "✗ " : "✓ ", entry.ok === false ? "red" : "green"), span(clip(text, 300), "dim")]);
 						break;
 					case "media":
+						this.#endWork();
 						if (text) group.text(markdown(text));
 						if (entry.id !== undefined) indent = 2;
 						break;
@@ -376,16 +436,17 @@ export class TranscriptView {
 
 	/** A full-width line with no bar; it ends the current group. */
 	system(spans: readonly Span[]): void {
+		this.#endWork();
 		this.#add(new TextRenderable(this.#ctx, { content: styled(spans), wrapMode: "word", flexShrink: 0 }));
 		this.#current = undefined;
 	}
 
 	/** A collapsed handoff line (full width) that expands to its text. */
 	handoff(label: readonly Span[], text: string, expanded = false): Disclosure {
+		this.#endWork();
 		const line = new Disclosure(this.#ctx, label, text, expanded);
 		this.#add(line);
 		this.#current = undefined;
-		this.#batch = undefined;
 		this.handoffs.push(line);
 		this.items.push(line);
 		return line;
@@ -393,7 +454,7 @@ export class TranscriptView {
 
 	/** An approval question, in the agent's group. */
 	approval(spans: readonly Span[]): void {
-		this.#batch = undefined;
+		this.#endWork();
 		this.#agentGroup(new Date().toISOString()).text(spans);
 	}
 
@@ -418,14 +479,22 @@ export class TranscriptView {
 
 	/** One line of a tool's live output (already clipped and counted), in the group holding the tool's line. */
 	toolOutput(id: string, line: string): void {
-		const call = this.#running.get(id);
+		const call = this.#running.get(id)?.call;
 		if (call) call.output(line);
 		else this.#agentGroup(new Date().toISOString()).text([span(`│ ${line}`, "faint")]);
 	}
 
 	tools(mode: "collapse" | "list" | "expand" = this.#toolMode === "expand" ? "collapse" : "expand"): void {
 		this.#toolMode = mode;
+		if (mode !== "collapse") {
+			for (const work of this.#workGroups) if (work.hasTools) work.expand(true);
+		}
 		for (const group of this.#tools) group.expandAll(mode);
+	}
+
+	work(mode: "collapse" | "expand" | "auto"): void {
+		this.#workMode = mode;
+		for (const work of this.#workGroups) work.expand(mode === "expand", false);
 	}
 
 	/** Apply a new transcript inner width: gutters on every group, pictures refit. */
@@ -434,11 +503,15 @@ export class TranscriptView {
 		const g = gutter(width);
 		for (const group of this.#groups) group.setGutter(g);
 		for (const [line, cells] of this.#singleLines) line.textAlign = cells <= this.#inner ? "right" : "left";
+		for (const work of this.#workGroups) work.refit(this.#inner);
 		for (const view of this.views) view.refit(this.#inner);
 	}
 
 	/** Show a view hidden in a closed tool list or child reply (the person went to it). */
 	#reveal(view: TranscriptAttachment): void {
+		for (let node = view.parent; node; node = node.parent) {
+			if (node instanceof WorkGroup) node.expand(true);
+		}
 		if (view.parent instanceof ToolCall) view.parent.revealMedia();
 		if (view.parent instanceof ChildReply && !view.parent.expanded) view.parent.expand(true);
 	}

@@ -311,7 +311,7 @@ test("an image from a tool call is shown under the tool; an undecodable image sa
 	await frame((f) => picture(f) !== undefined, "the tool's picture");
 });
 
-test("tool starts mute earlier assistant prose within a turn, live and on replay", async () => {
+test("tool starts fold earlier assistant prose within a turn, live and on replay", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "progress-"));
 	const live = await open(dir);
 	const { conversation } = live;
@@ -325,12 +325,19 @@ test("tool starts mute earlier assistant prose within a turn, live and on replay
 	await live.frame(() => live.text().includes("Checking details in source.ts"), "progress Markdown before the next tool");
 	conversation.record({ kind: "message", text: "Another update" });
 	conversation.record({ kind: "tool", name: "Build", id: "b" });
+	await live.frame(() => live.text().includes("2 calls · 1 running") && live.text().includes("Another update"), "latest inferred preview");
+	assert.doesNotMatch(live.text(), /First update|Checking|▏ ─/);
 	conversation.record({ kind: "tool-done", id: "b", ok: true });
 	conversation.record({ kind: "message", text: "Final answer" });
 	conversation.record({ kind: "idle", status: "completed" });
 
 	async function check(view: typeof live) {
-		const frame = await view.frame(() => view.text().includes("Final answer"), "completed turn");
+		await view.frame(() => view.text().includes("Final answer"), "completed turn");
+		assert.match(view.text(), /▸ ✓ Work · 2 calls · 3 updates *\n ▏ ──────────── *\n ▏ Final answer/);
+		assert.doesNotMatch(view.text(), /First update|Checking|Another update|Answer|Working/);
+		await view.type("/work expand");
+		const frame = await view.frame(() => view.text().includes("First update"), "inferred progress");
+		assert.match(view.text(), /First update.*Read.*Checking.*Another update.*Build.*Final answer/s);
 		const spans = frame.lines.flatMap(line => line.spans);
 		const part = (text: string) => {
 			const found = spans.find(s => s.text.includes(text));
@@ -342,7 +349,7 @@ test("tool starts mute earlier assistant prose within a turn, live and on replay
 		assert.notDeepEqual(color("Checking"), color("Final answer"));
 		for (const text of ["First update", "details", "Another update"]) assert.deepEqual(color(text), color("Checking"));
 		assert.notEqual(part("details").attributes, part("Checking").attributes);
-		assert.notDeepEqual(color("source.ts"), color("Checking"));
+		assert.deepEqual(color("source.ts"), color("Checking"));
 	}
 	await check(live);
 	live.ui.close();
@@ -358,14 +365,16 @@ test("explicit phases override tool inference live and on replay", async () => {
 	conversation.record({ kind: "message", text: "Declared answer", phase: "final_answer" });
 	conversation.record({ kind: "message", text: "Null update", phase: null });
 	conversation.record({ kind: "message", text: "Future update", phase: "unknown" });
-	conversation.record({ kind: "message", text: "Choose now", questions: [{ title: "Choose now", options: null }] });
+	conversation.record({ kind: "message", text: "Choose now", phase: "commentary", questions: [{ title: "Choose now", options: null }] });
 	conversation.record({ kind: "tool", name: "Read", id: "read" });
 	conversation.record({ kind: "tool-done", id: "read", ok: true });
 	conversation.record({ kind: "message", text: "Ordinary answer" });
 	conversation.record({ kind: "message", text: "Reading **more** in `file.ts`", phase: "commentary" });
 
 	async function check(view: typeof live) {
-		const frame = await view.frame(() => view.text().includes("Reading more in file.ts"), "commentary before idle");
+		await view.frame(() => view.text().includes("Ordinary answer"), "visible prose");
+		await view.type("/work expand");
+		const frame = await view.frame(() => view.text().includes("Reading more in file.ts"), "explicit commentary");
 		const spans = frame.lines.flatMap(line => line.spans);
 		const color = (text: string) => {
 			const part = spans.find(s => s.text.includes(text));
@@ -375,14 +384,109 @@ test("explicit phases override tool inference live and on replay", async () => {
 		assert.deepEqual(color("Declared answer"), color("Ordinary answer"));
 		assert.deepEqual(color("Choose now"), color("Ordinary answer"));
 		assert.notDeepEqual(color("Reading"), color("Ordinary answer"));
-		for (const text of ["Null update", "Future update", "more"]) assert.deepEqual(color(text), color("Reading"));
-		assert.notDeepEqual(color("file.ts"), color("Reading"));
+		for (const text of ["Null update", "Future update"]) assert.deepEqual(color(text), color("Ordinary answer"));
+		assert.deepEqual(color("file.ts"), color("Reading"));
 	}
 	await check(live);
 	conversation.record({ kind: "idle", status: "completed" });
 	live.ui.close();
 	await live.t.dispose();
 	await check(await open(dir, { replay: true }));
+});
+
+test("work previews clip to cells, then give way to a bright final reply and a chronological disclosure", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "work-"));
+	const { conversation, t, frame, text, type } = await open(dir, { width: 70 });
+	conversation.record({ kind: "user", text: "Check it" });
+	conversation.record({ kind: "busy" });
+	conversation.record({ kind: "reasoning", text: "Considering " + "paths ".repeat(54) + "\u202etail-marker" });
+	await frame(() => text().includes("∴ Considering"), "thought preview");
+	assert.doesNotMatch(text(), /tail-marker/);
+	conversation.record({ kind: "message", phase: "commentary", text: "Checking\n   `source.ts` " + "界".repeat(40) + " end" });
+	conversation.record({ kind: "tool", name: "Read", id: "r", text: "argument" });
+	conversation.record({ kind: "reasoning", text: "Later thought" });
+	t.mockInput.pressKey("n", { meta: true });
+	let screen = await frame(() => text().includes("work selected") && text().includes("Checking source.ts"), "commentary wins");
+	assert.ok(highlighted(screen, "▸ ⚙ Working · 1 call · 1 running"));
+	assert.match(text(), /Checking source\.ts 界+…/);
+	assert.equal(text().split("\n").filter(l => l.includes("▏")).length, 3);
+	assert.doesNotMatch(text(), /Later thought| end|argument/);
+	t.resize(50, 40);
+	await frame(() => text().includes("1 update") && !text().includes("2 thoughts"), "thought count dropped first");
+	t.resize(42, 40);
+	await frame(() => text().includes("1 running") && !text().includes("1 update"), "update count dropped next");
+	t.resize(100, 40);
+	conversation.record({ kind: "tool-done", id: "r", ok: true });
+	conversation.record({ kind: "message", phase: "final_answer", text: "Fixed `result.ts`" });
+	screen = await frame(() => text().includes("Fixed result.ts"), "final before idle");
+	assert.ok(highlighted(screen, "▸ ✓ Work · 1 call · 1 update · 2 thoughts"));
+	assert.match(text(), /2 thoughts *\n ▏ ──────────── *\n ▏ Fixed result.ts/);
+	assert.doesNotMatch(text(), /Working|Checking|Answer|∴/);
+	t.mockInput.pressKey("z");
+	conversation.record({ kind: "idle", status: "completed" });
+	screen = await frame(() => text().includes("tail-marker"), "full thought survives settlement");
+	assert.match(text(), /∴ Considering.*tail-marker.*Checking.*source.ts.*▸ ✓ Read.*∴ Later thought.*Fixed/s);
+	assert.doesNotMatch(text(), /\u202e|argument/);
+	const color = (part: string) => screen.lines.flatMap(l => l.spans).find(s => s.text.includes(part))!.fg.toInts();
+	assert.deepEqual(color("Checking"), color("source.ts"));
+	assert.notDeepEqual(color("Checking"), color("Fixed"));
+	assert.notDeepEqual(color("Fixed"), color("result.ts"));
+	t.mockInput.pressEscape();
+	await frame(() => text().includes("Alt-P/N select"), "back to composer");
+	await type("/work collapse");
+	await frame(() => !text().includes("Checking"), "fold by command");
+	await type("/tools expand");
+	await frame(() => text().includes("argument"), "tools opens work");
+	await type("/work auto");
+	await frame(() => !text().includes("argument"), "auto resets disclosures");
+	await type("/tools list");
+	await frame(() => text().includes("▸ ✓ Read") && !text().includes("argument"), "list opens work without details");
+});
+
+test("plain replies and questions stay outside work, and replay settles even an incomplete segment", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "work-questions-"));
+	const live = await open(dir);
+	const { conversation } = live;
+	conversation.record({ kind: "message", phase: "final_answer", text: "Plain reply" });
+	await live.frame(() => live.text().includes("Plain reply"), "plain reply");
+	assert.doesNotMatch(live.text(), /Work|▏ ─|Answer/);
+	conversation.record({ kind: "reasoning", text: "First thought" });
+	conversation.record({ kind: "message", text: "Choose now", phase: "commentary", questions: [{ title: "Choose now", options: null }] });
+	conversation.record({ kind: "message", phase: "commentary", text: "Still working" });
+	await live.frame(() => live.text().includes("Still working"), "new live segment");
+	assert.match(live.text(), /✓ Work · 1 thought.*▏ Choose now.*⚙ Working/s);
+	live.ui.close();
+	await live.t.dispose();
+	const replay = await open(dir, { replay: true });
+	await replay.frame(() => replay.text().includes("reopened"), "settled replay");
+	assert.match(replay.text(), /✓ Work · 1 thought.*▏ Choose now.*✓ Work · 1 update/s);
+	assert.doesNotMatch(replay.text(), /Still working|First thought|⚙ Working/);
+});
+
+test("parent tasks, peer messages, child results and steering each start independent work", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "work-speakers-"));
+	const { conversation, text, frame } = await open(dir, { taskLabel: "child pane", height: 70 });
+	const prompts = [
+		{ kind: "task", text: "Parent prompt" },
+		{ kind: "pirex", name: "message", from: "parent", text: "Peer prompt" },
+		{ kind: "pirex", name: "reply", from: "c-2", text: "Peer reply" },
+		{ kind: "pirex", from: "c-3", text: await delivery("c-3", "Report") },
+		{ kind: "steer", text: "Correction" },
+		{ kind: "user", text: "Continue" },
+	] as const;
+	for (const [i, prompt] of prompts.entries()) {
+		conversation.record(prompt);
+		conversation.record({ kind: "message", text: "Progress " + i, phase: i % 2 ? null : "unknown" });
+		conversation.record({ kind: "reasoning", text: "Processing" });
+		conversation.record({ kind: "tool", id: String(i), name: "Check" });
+		conversation.record({ kind: "tool-done", id: String(i), ok: true });
+		conversation.record({ kind: "message", text: "Reply " + i });
+	}
+	conversation.record({ kind: "idle", status: "completed" });
+	await frame(() => text().includes("Reply 5"), "all turns");
+	assert.match(text(), /▏ parent .*Parent prompt.*Peer prompt.*Peer reply.*finished.*Correction.*Continue/s);
+	assert.equal(text().match(/▸ ✓ Work · 1 call · 1 update · 1 thought *\n ▏ ──────────── *\n ▏ Reply \d/g)?.length, prompts.length);
+	assert.doesNotMatch(text(), /Progress|Processing|Working/);
 });
 
 test("edge bars, grouping, header, status and prompt history survive resizing", async () => {
@@ -649,8 +753,13 @@ test("tool rows collapse arguments, output and results without hiding status or 
 		conversation.record({ kind: "tool", name: "Edit" + i, id: "e" + i });
 		conversation.record({ kind: "tool-done", id: "e" + i, ok: true });
 	}
+	conversation.record({ kind: "idle", status: "failed", text: "broken build" });
+	const folded = await frame(() => text().includes("▸ ✗ Work · 7 calls · 1 failed (Bash)"), "failed work");
+	assert.match(text(), /✗ work failed: broken build/);
+	assert.doesNotMatch(text(), /Read|Edit/);
+	const work = arrowOf(folded, "✗ Work");
+	await t.mockMouse.click(work.x, work.y);
 	const initial = await frame(() => text().includes("▸ ✗ 7 tool calls · 1 failed"), "one summary");
-	assert.doesNotMatch(text(), /Read|Bash|Edit/);
 	assert.doesNotMatch(text(), /source.ts|npm run|compiler failed|file contents/);
 	const arrow = cells(initial).find(c => c.ch === "▸")!;
 	await t.mockMouse.click(arrow.x, arrow.y);
@@ -933,7 +1042,7 @@ test("tool images stay in their group while displays and Markdown replies split 
 	conversation.record({ kind: "tool", id: "c", name: "Test" });
 	conversation.record({ kind: "message", text: "## Report\n\n- *Passed* with `npm test`" });
 	await frame(() => text().includes("• Passed with npm test"), "formatted reply");
-	assert.match(text(), /2 tool calls · 1 running[\s\S]*Preview[\s\S]*▸ ⚙ Test/);
+	assert.match(text(), /Work · 2 calls.*Preview.*Work · 1 call/s);
 	assert.doesNotMatch(text(), /plot.png|Read|Build|\*\*|## Report/);
 	await type("/unfold 1");
 	await frame(f => !!picture(f) && text().includes("plot.png"), "unfold reveals the containing group and call");
@@ -1199,6 +1308,10 @@ test("Alt-N/P selects a single tool call, toggles its details, and preserves hig
 	const dir = fs.mkdtempSync(path.join(tmp, "select-single-tool-"));
 	const { t, conversation, frame, text } = await open(dir, { width: 100 });
 	conversation.record({ kind: "tool", id: "t1", name: "Read", text: "src/app.ts" });
+	await frame(() => text().includes("▸ ⚙ Working"), "work summary");
+	t.mockInput.pressKey("n", { meta: true });
+	await frame(() => text().includes("work selected"), "work selected");
+	t.mockInput.pressKey(" ");
 	await frame(() => text().includes("▸ ⚙ Read"), "running single tool");
 	assert.doesNotMatch(text(), /tool calls/, "single call has no group summary");
 
@@ -1236,6 +1349,9 @@ test("Alt-N/P selects a multi-call tool group, steps into its calls and media wh
 	conversation.record({ kind: "tool-done", id: "a", ok: true, text: "read ok" });
 	conversation.record({ kind: "tool", id: "b", name: "Bash", text: "bun test" });
 	conversation.record({ kind: "tool-done", id: "b", ok: true, text: "passed" });
+	t.mockInput.pressKey("n", { meta: true });
+	await frame(() => text().includes("work selected"), "work selected");
+	t.mockInput.pressKey("z");
 	await frame(() => text().includes("▸ ✓ 2 tool calls"), "folded 2-tool group");
 
 	// While folded, Alt-N selects the group and skips inner calls and hidden media.
@@ -1330,6 +1446,8 @@ test("selection reconciles cleanly when the selected item becomes hidden", async
 
 	// 1. A 2nd tool arrives while the 1st single call is selected: selection shifts to the visible ToolGroup.
 	conversation.record({ kind: "tool", id: "t1", name: "Read", text: "a.ts" });
+	t.mockInput.pressKey("n", { meta: true });
+	t.mockInput.pressKey("z");
 	await frame(() => text().includes("▸ ⚙ Read"), "first tool");
 	t.mockInput.pressKey("n", { meta: true });
 	await frame(() => text().includes("Read selected"), "single Read selected");
@@ -1350,6 +1468,11 @@ test("selection reconciles cleanly when the selected item becomes hidden", async
 	await t.mockMouse.click(groupArrow.x, groupArrow.y);
 	screen = await frame(() => text().includes("▸ ⚙ 2 tool calls") && text().includes("2 tool calls selected"), "mouse fold moves selection to group");
 	assert.ok(highlighted(screen, "▸ ⚙ 2 tool calls"));
+
+	const workArrow = arrowOf(screen, "▾ ⚙ Working");
+	await t.mockMouse.click(workArrow.x, workArrow.y);
+	screen = await frame(() => text().includes("work selected"), "mouse fold moves selection to work");
+	assert.ok(highlighted(screen, "▸ ⚙ Working"));
 
 	// 3. Mouse click collapses a ChildReply while its attachment is selected.
 	const a = conversation.attachBytes(redOverBlue(8, 4), "pic.png", "agent");
@@ -1401,10 +1524,14 @@ test("Alt-N/P walks mixed transcript items in visual order, scrolls nested items
 	// Alt-N starts at the very top (scrolling #1 into view) and walks all top-level visible items in order.
 	let screen = await stepTo("n", "#1");
 	assert.match(text(), /top\.png/, "scrolled top attachment into view");
+	await stepTo("n", "work");
+	t.mockInput.pressKey("z");
 	screen = await stepTo("n", "SingleTool");
 	assert.ok(highlighted(screen, "▸ ✓ SingleTool"), "scrolled single tool into view");
 	screen = await stepTo("n", "handoff");
 	assert.ok(highlighted(screen, "▸ ⇄ handed off from claude"), "scrolled handoff into view");
+	await stepTo("n", "work");
+	t.mockInput.pressKey("z");
 	screen = await stepTo("n", "2 tool calls");
 	assert.ok(highlighted(screen, "▸ ✓ 2 tool calls"), "scrolled tool group into view");
 	screen = await stepTo("n", "c-1 result");
@@ -1423,7 +1550,7 @@ test("Alt-N/P walks mixed transcript items in visual order, scrolls nested items
 	// Exit to composer, then walk from the bottom (Alt-P) all the way to the top to verify exact visual order.
 	t.mockInput.pressEscape();
 	await frame(() => text().includes("Alt-P/N select"), "back to composer");
-	const expectedFromBottom = ["#3", "c-1 result", "SecondTool", "#2", "FirstTool", "2 tool calls", "handoff", "SingleTool", "#1"];
+	const expectedFromBottom = ["#3", "c-1 result", "SecondTool", "#2", "FirstTool", "2 tool calls", "work", "handoff", "SingleTool", "work", "#1"];
 	for (const expected of expectedFromBottom) await stepTo("p", expected);
 
 	// Typing a regular character exits selection and types into the composer.
