@@ -24,9 +24,9 @@ export const span = (text: string, color?: ColorName, style: Pick<Span, "bold" |
 	...style,
 });
 
-export function styled(spans: readonly Span[]): StyledText {
+export function styled(spans: readonly Span[], defaultColor: ColorName = "text"): StyledText {
 	const chunks: TextChunk[] = spans.map((part) => {
-		let chunk = fg(COLORS[part.color ?? "text"])(part.text);
+		let chunk = fg(COLORS[part.color ?? defaultColor])(part.text);
 		if (part.bold) chunk = boldChunk(chunk);
 		if (part.italic) chunk = italic(chunk);
 		if (part.strike) chunk = strikethrough(chunk);

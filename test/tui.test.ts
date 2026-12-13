@@ -310,6 +310,80 @@ test("an image from a tool call is shown under the tool; an undecodable image sa
 	await frame((f) => picture(f) !== undefined, "the tool's picture");
 });
 
+test("tool starts mute earlier assistant prose within a turn, live and on replay", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "progress-"));
+	const live = await open(dir);
+	const { conversation } = live;
+	conversation.record({ kind: "message", text: "Previous answer" });
+	conversation.record({ kind: "idle", status: "completed" });
+	conversation.record({ kind: "busy" });
+	conversation.record({ kind: "message", text: "First update" });
+	conversation.record({ kind: "tool", name: "Read", id: "a" });
+	conversation.record({ kind: "tool-done", id: "a", ok: true });
+	conversation.record({ kind: "message", text: "Checking **details** in `source.ts`" });
+	await live.frame(() => live.text().includes("Checking details in source.ts"), "progress Markdown before the next tool");
+	conversation.record({ kind: "message", text: "Another update" });
+	conversation.record({ kind: "tool", name: "Build", id: "b" });
+	conversation.record({ kind: "tool-done", id: "b", ok: true });
+	conversation.record({ kind: "message", text: "Final answer" });
+	conversation.record({ kind: "idle", status: "completed" });
+
+	async function check(view: typeof live) {
+		const frame = await view.frame(() => view.text().includes("Final answer"), "completed turn");
+		const spans = frame.lines.flatMap(line => line.spans);
+		const part = (text: string) => {
+			const found = spans.find(s => s.text.includes(text));
+			assert.ok(found, text);
+			return found;
+		};
+		const color = (text: string) => part(text).fg.toInts();
+		assert.deepEqual(color("Previous answer"), color("Final answer"));
+		assert.notDeepEqual(color("Checking"), color("Final answer"));
+		for (const text of ["First update", "details", "Another update"]) assert.deepEqual(color(text), color("Checking"));
+		assert.notEqual(part("details").attributes, part("Checking").attributes);
+		assert.notDeepEqual(color("source.ts"), color("Checking"));
+	}
+	await check(live);
+	live.ui.close();
+	await live.t.dispose();
+	await check(await open(dir, { replay: true }));
+});
+
+test("explicit phases override tool inference live and on replay", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "phases-"));
+	const live = await open(dir);
+	const { conversation } = live;
+	conversation.record({ kind: "busy" });
+	conversation.record({ kind: "message", text: "Declared answer", phase: "final_answer" });
+	conversation.record({ kind: "message", text: "Null update", phase: null });
+	conversation.record({ kind: "message", text: "Future update", phase: "unknown" });
+	conversation.record({ kind: "message", text: "Choose now", questions: [{ title: "Choose now", options: null }] });
+	conversation.record({ kind: "tool", name: "Read", id: "read" });
+	conversation.record({ kind: "tool-done", id: "read", ok: true });
+	conversation.record({ kind: "message", text: "Ordinary answer" });
+	conversation.record({ kind: "message", text: "Reading **more** in `file.ts`", phase: "commentary" });
+
+	async function check(view: typeof live) {
+		const frame = await view.frame(() => view.text().includes("Reading more in file.ts"), "commentary before idle");
+		const spans = frame.lines.flatMap(line => line.spans);
+		const color = (text: string) => {
+			const part = spans.find(s => s.text.includes(text));
+			assert.ok(part, text);
+			return part.fg.toInts();
+		};
+		assert.deepEqual(color("Declared answer"), color("Ordinary answer"));
+		assert.deepEqual(color("Choose now"), color("Ordinary answer"));
+		assert.notDeepEqual(color("Reading"), color("Ordinary answer"));
+		for (const text of ["Null update", "Future update", "more"]) assert.deepEqual(color(text), color("Reading"));
+		assert.notDeepEqual(color("file.ts"), color("Reading"));
+	}
+	await check(live);
+	conversation.record({ kind: "idle", status: "completed" });
+	live.ui.close();
+	await live.t.dispose();
+	await check(await open(dir, { replay: true }));
+});
+
 test("edge bars, grouping, header, status and prompt history survive resizing", async () => {
 	const { t, conversation, text, frame, type } = await open(fs.mkdtempSync(path.join(tmp, "groups-")), { width: 100 });
 	conversation.record({ kind: "user", text: "right" });

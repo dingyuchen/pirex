@@ -62,9 +62,9 @@ export class MessageGroup extends BoxRenderable {
 	}
 
 	/** Add word-wrapped text. */
-	text(spans: readonly Span[], { fullWidth = false } = {}): TextRenderable {
+	text(spans: readonly Span[], { fullWidth = false, dim = false } = {}): TextRenderable {
 		const line = new TextRenderable(this.#ctx, {
-			content: styled(spans),
+			content: styled(spans, dim ? "dim" : "text"),
 			wrapMode: "word",
 			flexShrink: 0,
 			...(fullWidth ? { alignSelf: "stretch", textAlign: "left" } : this.rightAligned ? { textAlign: "right" } : {}),
@@ -129,6 +129,8 @@ export class TranscriptView {
 	readonly #singleLines = new Map<TextRenderable, number>();
 	readonly #tools: ToolGroup[] = [];
 	#batch: ToolGroup | undefined;
+	// Only infer progress from later tools when the message has no recognized phase.
+	readonly #pendingMessages: { line: TextRenderable; spans: Span[]; agent: string }[] = [];
 	readonly #running = new Map<string, ToolCall>();
 	readonly #output = new Map<string, { shown: number; partial: string }>();
 	#toolMode: "collapse" | "list" | "expand" = "collapse";
@@ -170,6 +172,7 @@ export class TranscriptView {
 
 	/** Show one transcript entry: its text in the right group, then its attachments. */
 	entry(entry: TranscriptEntry): void {
+		if (["busy", "idle", "user", "task", "handoff"].includes(entry.kind)) this.#pendingMessages.length = 0;
 		if (entry.kind === "idle") {
 			for (const call of this.#running.values()) call.finish(false, "No result before the turn ended");
 			this.#running.clear();
@@ -253,12 +256,23 @@ export class TranscriptView {
 				group = this.#agentGroup(entry.at, entry.agent);
 				switch (entry.kind) {
 					case "message":
-						if (text) group.text(markdown(text));
+						if (text) {
+							const spans = markdown(text);
+							const commentary = entry.phase === "commentary";
+							const line = group.text(spans, { dim: commentary });
+							if (!commentary && entry.phase !== "final_answer" && !entry.questions?.length) {
+								this.#pendingMessages.push({ line, spans, agent: group.key });
+							}
+						}
 						break;
 					case "reasoning":
 						group.text([span(`∴ ${clip(text, 300)}`, "faint", { italic: true })]);
 						break;
 					case "tool": {
+						for (const { line, spans, agent } of this.#pendingMessages) {
+							if (agent === group.key) line.content = styled(spans, "dim");
+						}
+						this.#pendingMessages.length = 0;
 						if (!this.#batch) {
 							this.#batch = new ToolGroup(this.#ctx, this.#toolMode !== "collapse");
 							this.#tools.push(this.#batch);
