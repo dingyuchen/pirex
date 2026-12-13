@@ -393,39 +393,139 @@ test("mouse folding, numbered reuse and keyboard attachment selection", async ()
 	await frame(() => ui.views.length === 3, "reuse");
 	assert.equal(ui.views[2]?.number, 1);
 	t.mockInput.pressKey("ARROW_UP", { meta: true });
+	await t.renderOnce();
+	assert.doesNotMatch(text(), /selected/, "Alt-↑ no longer selects");
+	t.mockInput.pressKey("p", { meta: true });
 	await frame(() => text().includes("#1 selected"), "latest");
-	t.mockInput.pressKey("ARROW_UP");
+	t.mockInput.pressKey("p", { meta: true });
 	await frame(() => text().includes("#2 selected"), "previous");
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => text().includes("#1 selected"), "arrows move too");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => text().includes("#2 selected"), "back");
 	t.mockInput.pressKey("z");
 	t.mockInput.pressKey("a");
 	await frame(() => text().includes("[▣ #2") && ui.pending[0] === b, "folded and attached");
 	t.mockInput.pressEscape();
-	await frame(() => text().includes("Alt-↑"), "normal mode");
-	t.mockInput.pressKey("ARROW_UP", { meta: true });
+	await frame(() => text().includes("Alt-P/N select"), "normal mode");
+	t.mockInput.pressKey("n", { meta: true });
+	await frame(() => text().includes("#1 selected"), "Alt-N starts at the oldest");
 	t.mockInput.pressKey("x");
-	await frame(() => /│ x/.test(text()) && text().includes("Alt-↑"), "typed in input");
+	await frame(() => /│ x/.test(text()) && text().includes("Alt-P/N select"), "typed in input");
 });
 
-test("recorded and legacy child deliveries share their layout and preserve images", async () => {
-	const dir = fs.mkdtempSync(path.join(tmp, "delivery-"));
+/** The text of a child result, as the parent pane receives it. */
+async function delivery(childId: string, answer: string, more: { status?: "done" | "cancelled"; reason?: string; interrupted?: boolean; task?: string } = {}): Promise<string> {
 	const { deliveryText } = await import("../src/parent.js");
-	const body = deliveryText("check UI", "codex", "c-1", {
-		childId: "c-1", agent: "codex", model: null, finishedAt: new Date().toISOString(), launch: 1,
-		status: "done", answer: "looks good", reason: null, interrupted: false,
+	return deliveryText(more.task ?? "check UI", "codex", childId, {
+		childId, agent: "codex", model: null, finishedAt: new Date().toISOString(), launch: 1,
+		status: more.status ?? "done", answer, reason: more.reason ?? null, interrupted: more.interrupted ?? false,
 	});
+}
+
+/** The `▸`/`▾` arrow of the row that contains `label`. */
+function arrowOf(frame: CapturedFrame, label: string): Cell {
+	const lines = frame.lines.map(l => l.spans.map(s => s.text).join(""));
+	const y = lines.findIndex(line => line.includes(label));
+	const arrow = cells(frame).find(c => c.y === y && (c.ch === "▸" || c.ch === "▾"));
+	if (!arrow) throw new Error(`no disclosure row with ${label}:\n${lines.join("\n")}`);
+	return arrow;
+}
+
+test("child results collapse to a status row; model and saved transcript keep the full delivery", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "delivery-"));
+	const body = await delivery("c-1", "looks good\nsecond line");
 	const file = path.join(dir, "transcript.jsonl");
 	fs.writeFileSync(file, JSON.stringify({ kind: "pirex", at: new Date().toISOString(), text: body }) + "\n");
 	const { conversation, frame, text, type, session } = await open(dir, { replay: true });
 	const a = conversation.attachBytes(redOverBlue(8, 4), "image.png", "agent");
 	conversation.send(body, "pirex", [a], { from: "c-1", agent: "codex" });
-	await frame(() => text().includes("from c-1"), "child image");
-	assert.equal(text().match(/c-1 codex · \d\d:\d\d/g)?.length, 2);
-	assert.equal(text().match(/finished · task: check UI/g)?.length, 2);
-	assert.equal(text().match(/looks good/g)?.length, 2);
-	assert.equal(readTranscript(file)[1]?.from, "c-1");
+	await frame(() => text().includes("▣ 1"), "live reply row");
+	assert.equal(text().match(/c-1 codex · \d\d:\d\d/g)?.length, 2, "replayed and live replies share the child's header");
+	assert.equal(text().match(/▸ ✓ finished · check UI · 2 lines/g)?.length, 2);
+	assert.doesNotMatch(text(), /looks good|second line|from c-1|task: check UI/, "bodies and pictures stay folded");
+	assert.match(session.sent[0]?.text ?? "", /Its final message:\nlooks good\nsecond line$/, "the model gets everything");
+	assert.equal(session.sent[0]?.attachments.length, 1);
+	const saved = readTranscript(file);
+	assert.equal(saved[1]?.from, "c-1");
+	assert.equal(saved[1]?.text, body, "the saved history keeps everything");
+	assert.equal(saved[1]?.attachments?.length, 1);
 	await type("/find good");
-	await frame(() => /pirex +.*looks good/.test(text()), "local search");
+	await frame(() => /pirex +.*looks good/.test(text()), "search reaches folded replies");
 	assert.equal(session.sent.length, 1);
+});
+
+test("each child result opens on click and keeps the person's choice through new entries and redraws", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "reply-choice-"));
+	const { t, conversation, frame, text, type } = await open(dir);
+	conversation.send(await delivery("c-1", "FIRST answer"), "pirex", [], { from: "c-1", agent: "codex" });
+	conversation.send(await delivery("c-1", "SECOND answer", { task: "fix tests" }), "pirex", [], { from: "c-1", agent: "codex" });
+	let screen = await frame(() => text().includes("fix tests"), "two rows");
+	await t.mockMouse.click(arrowOf(screen, "check UI").x, arrowOf(screen, "check UI").y);
+	screen = await frame(() => text().includes("FIRST answer"), "first opened");
+	assert.match(text(), /▾ ✓ finished · check UI[\s\S]*task: check UI[\s\S]*FIRST answer[\s\S]*▸ ✓ finished · fix tests/);
+	assert.doesNotMatch(text(), /SECOND answer/, "replies open independently");
+
+	conversation.send(await delivery("c-2", "THIRD answer", { status: "cancelled", reason: "stopped by user", interrupted: true }), "pirex", [], { from: "c-2", agent: "codex" });
+	conversation.record({ kind: "tool", name: "Read", id: "r", text: "file.ts" });
+	conversation.record({ kind: "tool-done", id: "r", ok: true });
+	await type("/tools expand");
+	await frame(() => text().includes("▸ ✗ cancelled · check UI · ⚠ · 1 line"), "a new, cancelled reply");
+	t.resize(70, 40);
+	screen = await frame(() => text().includes("▾ ✓ Read"), "tools expanded after a resize");
+	assert.match(text(), /FIRST answer/, "the opened reply stays open");
+	assert.doesNotMatch(text(), /SECOND answer|THIRD answer|stopped by user/, "the others stay closed");
+
+	await t.mockMouse.click(arrowOf(screen, "cancelled").x, arrowOf(screen, "cancelled").y);
+	screen = await frame(() => text().includes("THIRD answer"), "third opened");
+	assert.match(text(), /ended cancelled \(stopped by user\)[\s\S]*Warning: its worker stopped mid-task[\s\S]*THIRD answer/);
+	await t.mockMouse.click(arrowOf(screen, "check UI · 1 line").x, arrowOf(screen, "check UI · 1 line").y);
+	await frame(() => !text().includes("FIRST answer"), "first closed again");
+	assert.match(text(), /THIRD answer/);
+	await type("/tools collapse");
+	await frame(() => text().includes("▸ ✓ Read"), "tools collapsed");
+	assert.match(text(), /THIRD answer/, "/tools leaves replies alone");
+});
+
+test("Alt-N/P walk child results and their pictures; reaching a picture opens its reply; legacy replies fold", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "reply-media-"));
+	const { t, conversation, frame, text, type } = await open(dir);
+	conversation.send("[Pirex] an older result format\nwith BODY text", "pirex", [], { from: "c-9", agent: "claude" });
+	const a = conversation.attachBytes(redOverBlue(8, 4), "image.png", "agent");
+	const b = conversation.attachBytes(redOverBlue(8, 4), "other.png", "agent");
+	conversation.send(await delivery("c-1", "with pictures"), "pirex", [a], { from: "c-1", agent: "codex" });
+	conversation.send(await delivery("c-2", "more pictures"), "pirex", [b], { from: "c-2", agent: "codex" });
+	await frame(() => text().includes("▸ ● report · [Pirex] an older result format") && text().match(/▣ 1/g)?.length === 2, "rows");
+	assert.doesNotMatch(text(), /BODY|from c-1|from c-2/);
+	const alt = async (key: "n" | "p", shows: string): Promise<void> => {
+		t.mockInput.pressKey(key, { meta: true });
+		await frame(() => text().includes(shows), shows);
+	};
+	await alt("n", "c-9 result selected · Alt-N/P move · z open/close");
+	await alt("n", "c-1 result selected");
+	await alt("n", "c-2 result selected");
+	t.mockInput.pressKey("n", { meta: true });
+	await t.renderOnce();
+	assert.match(text(), /c-2 result selected/, "pictures in closed results are skipped, and the last item stays");
+	assert.doesNotMatch(text(), /more pictures|from c-2/);
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("▾ ✓ finished · check UI · 1 line · ▣ 1") && text().includes("more pictures"), "z opens it");
+	await alt("n", "#2 selected");
+	assert.match(text(), /from c-2/);
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("selected"), "back at the composer");
+	await type("/unfold 1");
+	await frame(() => text().includes("with pictures") && text().includes("from c-1"), "/unfold opens the reply");
+	assert.doesNotMatch(text(), /BODY/);
+	await alt("p", "#2 selected");
+	await alt("p", "c-2 result selected");
+	await alt("p", "#1 selected");
+	await alt("p", "c-1 result selected");
+	t.mockInput.pressKey(" ");
+	await frame(() => !text().includes("with pictures"), "Space closes it");
+	await alt("p", "c-9 result selected");
+	t.mockInput.pressKey(" ");
+	await frame(() => text().includes("BODY"), "the legacy reply opens");
 });
 
 test("live images renumber the tray, and usage reports stay local", async () => {

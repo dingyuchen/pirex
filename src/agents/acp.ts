@@ -16,6 +16,7 @@ import type { Attachment } from "../domain.js";
 import { classifyFailure } from "./failures.js";
 import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.js";
 import { type Failure, type ModelChoice, oneLine, SessionBase, type StartOptions } from "./types.js";
+import { VERSION } from "../version.js";
 
 /** What an ACP agent said it accepts in prompts, beyond text and resource links. */
 export type AcpPromptCapabilities = { readonly image: boolean; readonly embeddedContext: boolean };
@@ -213,7 +214,7 @@ export class AcpSession extends SessionBase {
 			await this.#rpc.request("initialize", {
 				protocolVersion: PROTOCOL_VERSION,
 				clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-				clientInfo: { name: "pirex", title: "Pirex", version: "0.2.0" },
+				clientInfo: { name: "pirex", title: "Pirex", version: VERSION },
 			}),
 		);
 		const capabilities = obj(init["agentCapabilities"]);
@@ -315,7 +316,8 @@ export class AcpSession extends SessionBase {
 		try {
 			if (effort) await this.#setEffort(effort);
 		} catch (error) {
-			if (before && id && id !== before) await this.#selectModel(before);
+			// The effort's failure is what matters; a failed rollback must not hide it.
+			if (before && id && id !== before) await this.#selectModel(before).catch(() => {});
 			throw error;
 		}
 		if (id) this.agent = `${this.agent.split(":")[0]}:${id}`;
@@ -334,14 +336,15 @@ export class AcpSession extends SessionBase {
 			return;
 		}
 		this.#interrupted = false;
-		this.#failure = undefined;
-		this.#failureKind = undefined;
 		this.begin();
 		void this.#prompt(prompt);
 	}
 
 	async #prompt(blocks: ContentBlock[]): Promise<void> {
 		this.#prompting = true;
+		// Each prompt settles on its own outcome: a queued prompt that succeeds after a failed one ends the work well.
+		this.#failure = undefined;
+		this.#failureKind = undefined;
 		this.#promptAccepted = false;
 		let prompt = blocks;
 		const [first, ...rest] = blocks;
@@ -455,9 +458,11 @@ export class AcpSession extends SessionBase {
 		}
 		const text = content.map(contentText).filter(Boolean).join("\n");
 		if (content.length > tool.shown) {
-			if (text) this.emit({ type: "tool-output", id, text: `${text}\n` });
 			// Content is replaced on each update, so only items not seen before are new.
-			for (const item of content.slice(tool.shown)) {
+			const added = content.slice(tool.shown);
+			const fresh = added.map(contentText).filter(Boolean).join("\n");
+			if (fresh) this.emit({ type: "tool-output", id, text: `${fresh}\n` });
+			for (const item of added) {
 				const image = imageBytes(obj(item)["type"] === "content" ? obj(item)["content"] : undefined);
 				if (image !== undefined) this.#media(image, id);
 			}

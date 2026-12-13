@@ -16,4 +16,7 @@ test("Markdown measures tables in cells, strips control codes and keeps image re
 	assert.equal(plain("| 名 | Time |\n|---|---:|\n| x | 1 |"), "名 │ Time\n───┼─────\nx  │    1");
 	assert.equal(plain("![test](file:///tmp/photo.png)"), "[image: test] (file:///tmp/photo.png)");
 	assert.doesNotMatch(plain("hello\x1b]52;c;AAAA\x07"), /[\x1b\x07]/);
+	// Bidi controls could make text read as something else; the letters of right-to-left scripts stay.
+	assert.equal(plain("run \u202etxt.exe\u202c and \u2067x\u2069 \u200f\u061c"), "run txt.exe and x ");
+	assert.equal(plain("שלום עולם"), "שלום עולם");
 });

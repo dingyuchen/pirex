@@ -18,6 +18,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isWithin } from "./fsutil.js";
 import type { Attachment, RunManifest } from "./domain.js";
 
 export const attachmentsDir = (transcript: string): string => path.join(path.dirname(transcript), "attachments");
@@ -181,24 +182,11 @@ export function resolveAttachmentPath(spec: string, cwd: string): string {
 	return resolved;
 }
 
-/** Whether `file` (after symlinks) is `dir` or inside it. */
-function within(file: string, dir: string): boolean {
-	const real = (p: string): string => {
-		try {
-			return fs.realpathSync(p);
-		} catch {
-			return path.resolve(p);
-		}
-	};
-	const relative = path.relative(real(dir), real(file));
-	return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
-}
-
 /** Both display and delegate run without a permission prompt. */
 export function checkToolPath(spec: string, runDir: string, run: RunManifest): void {
 	if (run.access !== "supervised") return;
 	const file = resolveAttachmentPath(spec, run.workspace);
-	if (!within(file, run.workspace) && !within(file, runDir)) {
+	if (!isWithin(file, run.workspace) && !isWithin(file, runDir)) {
 		throw new Error(`${path.basename(file)} is outside the workspace; under supervised access only workspace files and the user's attachments can be passed on`);
 	}
 }

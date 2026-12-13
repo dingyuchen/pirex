@@ -4,8 +4,12 @@
 // Enter sends or steers. Ctrl-C clears, Ctrl-D leaves, y/n answers an approval. Up/Down recall sent messages.
 // Typing / opens fuzzy command suggestions above the composer (see tui-commands.ts for the table).
 // /attach, path drops and Ctrl-V add previews to the tray. Click × or use Backspace to remove one.
-// Alt-Up selects an inline attachment. Move with arrows, fold with z, reattach with a, return with Esc.
-// Pictures and captions also accept clicks. Replaying a transcript restores numbers and default folds.
+// Alt-P / Alt-N select transcript items (attachments and child results) from the newest or oldest, then step through
+// them (↑↓ too). z or Space folds or opens, a reattaches an attachment, Esc returns. Pictures and captions also accept
+// clicks. Replaying a transcript restores numbers and default folds. Child results fold to one clickable status row
+// each (tui-replies.ts); their pictures are reached once the result is open.
+// /continue ends a usage wait or retry delay now (handing off to a provider queued with /model). /resume lists this
+// workspace's saved threads (tui-history.ts) and switches the pane to the chosen one: run() then resolves with it.
 //
 // OpenTUI loads its native library through Bun's FFI; the compiled `pirex` binary embeds it.
 import {
@@ -26,6 +30,7 @@ import type { ApprovalRequest } from "./agents/types.js";
 import { type Conversation, resumeLabel } from "./conversation.js";
 import type { ApprovalOutcome, Attachment, TranscriptEntry } from "./domain.js";
 import { errorMessage } from "./fsutil.js";
+import type { HistoryThread, OpenedThread, ThreadHistory } from "./history.js";
 import { effectiveProtocol, type ClipboardImage, readClipboardImage, Thumbnails } from "./images.js";
 import { registerResume, type ResumeTarget } from "./resume.js";
 import type { ModelSource } from "./models.js";
@@ -33,11 +38,12 @@ import { shortcut, type Shortcut } from "./tui-keys.js";
 import { usageLines } from "./tui-usage.js";
 import { QuestionList } from "./tui-questions.js";
 import { ModelPicker } from "./tui-models.js";
+import { HistoryPicker } from "./tui-history.js";
 import { findEntries, gitReview } from "./review.js";
 import { homedir } from "node:os";
 import { agentLabel, attachmentKey } from "./tui-layout.js";
-import { trayItem, type TranscriptAttachment } from "./tui-attachments.js";
-import { TranscriptView } from "./tui-groups.js";
+import { trayItem, TranscriptAttachment } from "./tui-attachments.js";
+import { type Selectable, TranscriptView } from "./tui-groups.js";
 import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./tui-commands.js";
 import { COLORS, type ColorName, span, type Span, styled } from "./tui-style.js";
 export { COLORS, type ColorName, span, type Span, styled };
@@ -49,7 +55,16 @@ export function chatTitle(ref: string, model: string | undefined | null, workspa
 	return [span("pirex", "blue", { bold: true }), span("  " + agentLabel(ref) + (name ? " · " + name : "")), span("  " + displaySafe(dir, 500), "dim")];
 }
 
+/** Alt-N steps down the transcript's items, Alt-P up. */
+const stepOf = (key: Shortcut): 1 | -1 | undefined =>
+	!key.meta || key.ctrl || key.shift ? undefined : key.name === "n" ? 1 : key.name === "p" ? -1 : undefined;
+
 const messagePlaceholder = "type a message, /help for commands";
+
+/** What `/continue` sends when a usage wait ends on the provider queued with /model rather than the one that waited. */
+export const HANDOFF_CONTINUE_PROMPT =
+	"[Pirex] The previous agent's work was paused because its account hit a usage limit, and the user switched this " +
+	"conversation to you. Continue where it left off.";
 
 /** The line under an attachment in the transcript: `▣ shot.png · 1280×800 · 412 KB`. */
 export const attachmentCaption = (attachment: Attachment): Span[] => [
@@ -79,6 +94,8 @@ export type ChatOptions = {
 	intercept?: (text: string, attachments: readonly Attachment[]) => boolean | Promise<boolean>;
 	/** Where relative attachment paths start (default: the current directory). */
 	cwd?: string;
+	/** `/resume`: this workspace's saved threads, and how to open one in this pane. */
+	history?: ThreadHistory;
 	/** Reads a screenshot from the clipboard (default: the system clipboard). */
 	clipboard?: () => Promise<ClipboardImage | string>;
 };
@@ -100,9 +117,17 @@ export class ChatUI {
 	#chips: BoxRenderable[] = [];
 	#trayNumbers: number[] = [];
 	#transcript: TranscriptView;
-	#selected = -1;
+	/** The transcript item Alt-N/P selected; it owns navigation keys until one returns to the composer. */
+	#selected: Selectable | undefined;
 	#picker?: ModelPicker;
+	#threads?: HistoryPicker;
 	#startingSession = false;
+	/** A thread chosen with /resume is opening: the composer waits. */
+	#switching = false;
+	/** The /resume switch in flight, if any: run() waits for it, so a thread opened late is released. */
+	#switch: Promise<void> | undefined;
+	/** The opening thread was given up on (Esc): it is released when it arrives. */
+	#abandoned = false;
 	#suggestions: SuggestionList;
 	#questions: QuestionList;
 	#approvalDraft: string | undefined;
@@ -121,7 +146,7 @@ export class ChatUI {
 	#blockedReported = false;
 	#offConversation: () => void = () => {};
 	#closed: Promise<void>;
-	#leave: () => void = () => {};
+	#leave: (next?: OpenedThread) => void = () => {};
 
 	private constructor(renderer: CliRenderer, options: ChatOptions) {
 		this.#renderer = renderer;
@@ -196,6 +221,17 @@ export class ChatUI {
 			});
 			root.add(this.#picker.panel);
 		}
+		if (options.history) {
+			const history = options.history;
+			this.#threads = new HistoryPicker(r, history.threads, thread => void this.#switchTo(thread), cancelled => {
+				if (renderer.isDestroyed) return;
+				if (cancelled && this.#switching) this.#abandoned = true;
+				this.#input.focus();
+				this.#suggest();
+				this.refresh();
+			});
+			root.add(this.#threads.panel);
+		}
 		root.add(this.#inputBox);
 		renderer.root.add(root);
 		renderer.once("destroy", () => this.#usage?.abort());
@@ -237,7 +273,7 @@ export class ChatUI {
 			}
 		});
 		this.#input.on(InputRenderableEvents.ENTER, (value: string) => {
-			if (this.#startingSession) return;
+			if (this.#startingSession || this.#opening) return;
 			const answering = this.#answering && !value.trimStart().startsWith("/");
 			const text = answering ? this.#questions.answer(value) : value.trim();
 			this.#input.value = "";
@@ -250,6 +286,9 @@ export class ChatUI {
 			if (this.#picker?.active) {
 				key.preventDefault();
 				this.#picker.key(binding);
+			} else if (this.#threads?.active) {
+				key.preventDefault();
+				this.#threads.key(binding);
 			} else if (this.#navigation(binding)) {
 				key.preventDefault();
 			} else if (key.ctrl && key.name === "c") {
@@ -273,10 +312,11 @@ export class ChatUI {
 				this.#log.scrollBy(key.name === "pageup" ? -page : page);
 			}
 		});
-		this.#renderer.keyInput.on("paste", (event: PasteEvent) => this.#picker?.active ? event.preventDefault() : this.#paste(event));
+		this.#renderer.keyInput.on("paste", (event: PasteEvent) => this.#overlay ? event.preventDefault() : this.#paste(event));
 		this.#renderer.on("resize", () => {
 			this.#transcript.relayout(this.#renderer.width - 2);
 			this.#picker?.draw();
+			this.#threads?.draw();
 			this.#suggestions.draw();
 			this.refresh();
 			this.#drawRule();
@@ -319,8 +359,18 @@ export class ChatUI {
 		}
 	}
 
+	/** A thread chosen with /resume is opening and not given up on: the composer waits for it. */
+	get #opening(): boolean {
+		return this.#switching && !this.#abandoned;
+	}
+
+	/** Whether a picker (models, threads) owns the keyboard. */
+	get #overlay(): boolean {
+		return !!this.#picker?.active || !!this.#threads?.active;
+	}
+
 	get #answering(): boolean {
-		return this.#questions.pending && !this.#questions.deferred && !this.#approvals.length && !this.#picker?.active;
+		return this.#questions.pending && !this.#questions.deferred && !this.#approvals.length && !this.#overlay;
 	}
 
 	#questionKey(key: Shortcut): boolean {
@@ -334,23 +384,25 @@ export class ChatUI {
 	}
 
 	#navigation(key: Shortcut): boolean {
-		// A selected attachment owns navigation until a key returns focus to the composer.
-		if (this.#selected >= 0) return this.#attachmentKey(key.name);
+		// A selected item owns navigation until a key returns focus to the composer.
+		if (this.#selected) return this.#selectionKey(key);
 		if (this.#suggestionKey(key) || this.#questionKey(key)) return true;
-		if (key.meta && key.name === "up" && this.views.length) return this.#attachmentKey(key.name);
+		if (stepOf(key) && this.#transcript.items.length) return this.#selectionKey(key);
 		return this.#historyKey(key);
 	}
 
-	#attachmentKey(name: string): boolean {
-		const view = this.views[this.#selected];
+	#selectionKey(key: Shortcut): boolean {
+		const item = this.#selected;
+		const { name } = key;
+		const step = stepOf(key) ?? (key.ctrl || key.meta ? undefined : name === "up" ? -1 : name === "down" ? 1 : undefined);
 		let handled = true;
-		if (!view) this.#selected = this.views.length - 1;
-		else if (name === "up") this.#selected = Math.max(0, this.#selected - 1);
-		else if (name === "down") this.#selected = Math.min(this.views.length - 1, this.#selected + 1);
-		else if (name === "z" || name === "space") view.toggle();
-		else if (name === "a") this.#addPending(view.attachment);
-		else {
-			this.#selected = -1;
+		if (step) this.#selected = this.#transcript.step(item, step);
+		else if (!item) return false;
+		else if (name === "z" || name === "space") item.toggle();
+		else if (name === "a") {
+			if (item instanceof TranscriptAttachment) this.#addPending(item.attachment);
+		} else {
+			this.#selected = undefined;
 			handled = ["escape", "return", "enter"].includes(name);
 		}
 		this.#transcript.select(this.#selected);
@@ -374,7 +426,7 @@ export class ChatUI {
 	#suggest(): void {
 		const value = this.#input.value;
 		if (this.#dismissed !== undefined && value !== this.#dismissed) this.#dismissed = undefined;
-		const closed = this.#startingSession || this.#dismissed !== undefined || this.#approvals.length > 0 || this.#picker?.active || this.#renderer.isDestroyed;
+		const closed = this.#startingSession || this.#opening || this.#dismissed !== undefined || this.#approvals.length > 0 || this.#overlay || this.#renderer.isDestroyed;
 		const was = this.#suggestions.open;
 		this.#suggestions.show(closed ? undefined : suggest(value, {
 			cwd: this.#options.cwd ?? process.cwd(),
@@ -566,6 +618,8 @@ export class ChatUI {
 
 	#ask(request: ApprovalRequest): void {
 		this.#picker?.close();
+		// The keys answer the question now; a switch still opening is given up (new work would refuse it anyway).
+		this.#threads?.close(true);
 		const first = !this.#approvals.length;
 		this.#approvals.push(request);
 		if (first && this.#questions.pending && this.#input.value) {
@@ -619,7 +673,13 @@ export class ChatUI {
 		const wait = conversation.usageWait;
 		this.#updateHeader();
 		this.#input.placeholder = this.#answering ? "type your own answer" : messagePlaceholder;
-		this.#questions.draw(!!this.#approvals.length || !!this.#picker?.active || this.#suggestions.open, !!this.#input.value);
+		this.#questions.draw(!!this.#approvals.length || this.#overlay || this.#suggestions.open, !!this.#input.value);
+		if (this.#opening) {
+			this.#inputBox.title = " opening a saved thread… ";
+			this.#inputBox.borderColor = COLORS.yellow;
+			this.#status.content = styled([span("Wait for the thread to open, or Esc to stay here", "yellow")]);
+			return;
+		}
 		if (this.#startingSession) {
 			this.#inputBox.title = " starting a new session… ";
 			this.#inputBox.borderColor = COLORS.yellow;
@@ -633,7 +693,7 @@ export class ChatUI {
 			this.#inputBox.title = " answer ";
 			this.#inputBox.borderColor = COLORS.cyan;
 		} else if (wait || conversation.retrying) {
-			this.#inputBox.title = " paused: a message goes now · /resume · /cancel ";
+			this.#inputBox.title = " paused: a message goes now · /continue · /cancel ";
 			this.#inputBox.borderColor = COLORS.yellow;
 		} else if (busy) {
 			this.#inputBox.title = session.steering === "native" ? " steer: joins the running work " : " queued: sent when this turn ends ";
@@ -642,19 +702,22 @@ export class ChatUI {
 			this.#inputBox.title = " message ";
 			this.#inputBox.borderColor = COLORS.green;
 		}
-		const selected = this.views[this.#selected];
+		const selected = this.#selected;
+		const picked = selected instanceof TranscriptAttachment ? `#${selected.number}` : selected?.name;
 		const action = this.#answering ? "Answer pending" : busy && session.steering === "native" ? "Enter steers" : "Enter send";
 		const compact = this.#renderer.width < 65;
 		const hint = compact
-			? selected ? `#${selected.number} selected · z/a · Esc` : "Alt-↑ images · /help"
-			: selected ? `#${selected.number} selected · ↑↓ move · z fold · a attach · Esc back` : action + " · Alt-↑ select an image · /help";
+			? selected ? `${picked} selected · z${selected instanceof TranscriptAttachment ? "/a" : ""} · Esc` : "Alt-P select · /help"
+			: selected
+				? `${picked} selected · Alt-N/P move · ${selected instanceof TranscriptAttachment ? "z fold · a attach" : "z open/close"} · Esc back`
+				: action + " · Alt-P/N select · /help";
 		const state = wait
 			? span(`◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`, "yellow")
 			: conversation.retrying
 				? span("◷ retrying after a temporary error", "yellow")
 				: span(busy ? "● working" : "◇ idle", busy ? "yellow" : "faint");
 		const checking = this.#usage ? span(`${"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[Math.floor(Date.now() / 100) % 10]} Checking usage…  `, "cyan") : undefined;
-		this.#status.content = styled([...(checking ? [checking] : []), state, span("  " + (wait || conversation.retrying ? "/resume now · /cancel" : hint), "dim")]);
+		this.#status.content = styled([...(checking ? [checking] : []), state, span("  " + (wait || conversation.retrying ? "/continue now · /cancel" : hint), "dim")]);
 	}
 
 	async #showUsage(): Promise<void> {
@@ -808,8 +871,12 @@ export class ChatUI {
 			case "exit":
 				this.#exit();
 				break;
+			case "continue":
+				if (rest) return this.note(usage(name), "yellow");
+				this.#continue();
+				break;
 			case "resume":
-				if (!o.conversation.resumeNow()) this.note("nothing is waiting to resume");
+				this.#resume(rest);
 				break;
 			case "cancel":
 				if (!o.conversation.busy) {
@@ -859,23 +926,127 @@ export class ChatUI {
 		}
 	}
 
+	/**
+	 * End a usage wait or retry delay now. A retry, and a wait with no switch queued, carry on where they stopped
+	 * (`resumeNow`). A wait with a switch to another provider queued (/model while waiting) carries on there instead:
+	 * the prompt applies the switch first and goes with the handoff.
+	 */
+	#continue(): void {
+		const conversation = this.#options.conversation;
+		if (conversation.usageWait && !conversation.retrying && this.#options.models?.hasQueuedProvider?.()) {
+			try {
+				conversation.send(HANDOFF_CONTINUE_PROMPT, "pirex");
+			} catch (error) {
+				this.note(`could not continue: ${displaySafe(errorMessage(error), 300)}`, "red");
+			}
+			return;
+		}
+		if (!conversation.resumeNow()) this.note("nothing is waiting: /continue carries on during a usage wait or a retry delay");
+	}
+
+	/** Why this pane cannot leave its thread for another right now, if it cannot. */
+	#switchRefusal(): string | undefined {
+		const conversation = this.#options.conversation;
+		if (this.#startingSession) return "Wait for the new session to start";
+		if (this.#approvals.length) return "Answer the pending approval first";
+		if (conversation.usageWait) return "This conversation is waiting for a usage reset: /continue or /cancel it first";
+		if (conversation.busy) return "This conversation is working: wait for it to finish, or /cancel it first";
+		return undefined;
+	}
+
+	#resume(query: string): void {
+		if (!this.#threads) return this.note("Switching threads is unavailable in this pane", "yellow");
+		if (this.#switching) return this.note("A thread is already opening", "yellow");
+		const refusal = this.#switchRefusal();
+		if (refusal) return this.note(refusal, "yellow");
+		this.#picker?.close();
+		try {
+			this.#threads.show(query);
+		} catch (error) {
+			this.#threads.close();
+			return this.note(`Could not read saved threads: ${displaySafe(errorMessage(error), 300)}`, "red");
+		}
+		this.#suggest();
+		this.refresh();
+	}
+
+	/**
+	 * Open `thread` beside this one, then leave for it: run() resolves with the opened thread and the caller shows it.
+	 * The current thread stays as it is until the new one is ready; anything that makes it busy meanwhile (a child's
+	 * result arriving, say) cancels the switch.
+	 */
+	async #switchTo(thread: HistoryThread): Promise<void> {
+		const history = this.#options.history;
+		const picker = this.#threads;
+		if (!history || !picker || this.#switching) return;
+		const refusal = this.#switchRefusal();
+		if (refusal) return picker.fail(refusal);
+		const switching = this.#openThread(history, picker, thread);
+		this.#switch = switching;
+		await switching;
+	}
+
+	async #openThread(history: ThreadHistory, picker: HistoryPicker, thread: HistoryThread): Promise<void> {
+		this.#switching = true;
+		this.#abandoned = false;
+		picker.opened(thread);
+		this.#suggest();
+		this.refresh();
+		let opened: OpenedThread;
+		try {
+			opened = await history.open(thread);
+		} catch (error) {
+			this.#switching = false;
+			if (this.#renderer.isDestroyed) return;
+			const message = `Could not open that thread: ${displaySafe(errorMessage(error), 300)}`;
+			if (picker.active) picker.fail(message, "red");
+			else this.note(message, "red");
+			this.#suggest();
+			this.refresh();
+			return;
+		}
+		const late = this.#renderer.isDestroyed || this.#abandoned ? "abandoned" : this.#switchRefusal();
+		if (late) {
+			// Still switching until the thread is released: a new /resume could not open it (or anything) meanwhile.
+			await opened.cancel().catch(() => {});
+			this.#switching = false;
+			if (this.#renderer.isDestroyed) return;
+			if (late !== "abandoned") {
+				if (picker.active) picker.fail(late);
+				else this.note(late, "yellow");
+			}
+			this.#suggest();
+			this.refresh();
+			return;
+		}
+		opened.commit();
+		this.#leave(opened);
+	}
+
 	#exit(): void {
 		const refusal = this.#options.canExit?.();
 		if (refusal) this.note(refusal, "yellow");
 		else this.#leave();
 	}
 
-	/** Resolves when the person leaves (/exit, Ctrl-D) or the terminal goes away. Gives the terminal back. */
-	async run(): Promise<void> {
-		await Promise.race([new Promise<void>((resolve) => (this.#leave = resolve)), this.#closed]);
+	/**
+	 * Resolves when the person leaves (/exit, Ctrl-D), the terminal goes away, or /resume opened another thread (the
+	 * result: the caller shows it next, and closes this conversation). Gives the terminal back.
+	 */
+	async run(): Promise<OpenedThread | undefined> {
+		const next = await Promise.race([new Promise<OpenedThread | undefined>((resolve) => (this.#leave = resolve)), this.#closed.then(() => undefined)]);
 		this.close();
 		await this.#renderer.closed.catch(() => {});
+		// A thread still opening (given up with Esc, or the terminal went away) is released before the caller exits.
+		await this.#switch;
+		return next;
 	}
 
 	/** Give the terminal back. Idempotent. */
 	close(): void {
 		clearInterval(this.#timer);
 		this.#picker?.close();
+		this.#threads?.close();
 		this.#offConversation();
 		// Unanswered questions are withdrawn when the conversation closes, right after its UI.
 		this.#approvals = [];

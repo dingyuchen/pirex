@@ -10,8 +10,6 @@
 import { classifyFailure } from "./failures.js";
 import { accountLimits } from "./limits.js";
 import { randomUUID } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import {
 	type CanUseTool,
 	type EffortLevel,
@@ -25,7 +23,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
-import { errorMessage } from "../fsutil.js";
+import { errorMessage, findExecutable } from "../fsutil.js";
 import { COMPILED } from "../pane.js";
 import { type Failure, oneLine, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
 
@@ -67,15 +65,7 @@ export function claudeContent(text: string, attachments: readonly Attachment[] =
 export function claudeBin(): string | undefined {
 	const explicit = process.env["PIREX_CLAUDE_BIN"];
 	if (explicit) return explicit;
-	for (const dir of (process.env["PATH"] ?? "").split(path.delimiter)) {
-		if (!dir) continue;
-		const candidate = path.join(dir, "claude");
-		try {
-			fs.accessSync(candidate, fs.constants.X_OK);
-			return candidate;
-		} catch {}
-	}
-	return undefined;
+	return findExecutable("claude");
 }
 
 /**
@@ -217,7 +207,8 @@ export class ClaudeSession extends SessionBase {
 			try {
 				await this.#query.applyFlagSettings({ effortLevel: (effort as EffortLevel | undefined) ?? null });
 			} catch (error) {
-				await this.#query.setModel(this.agent.split(":").slice(1).join(":") || undefined);
+				// The effort's failure is what matters; a failed rollback must not hide it.
+				await this.#query.setModel(this.agent.split(":").slice(1).join(":") || undefined).catch(() => {});
 				throw error;
 			}
 		}
@@ -334,6 +325,9 @@ export class ClaudeSession extends SessionBase {
 				break;
 			}
 			case "result":
+				// Each result settles its own turn: a failed turn followed by a steered one that succeeds ends the work well.
+				this.#failure = undefined;
+				this.#failureKind = undefined;
 				if (message.subtype !== "success") {
 					this.#failure = message.errors.join("; ") || message.subtype;
 				} else if (message.is_error) {
@@ -350,6 +344,7 @@ export class ClaudeSession extends SessionBase {
 						limits: this.limits,
 					});
 				}
+				this.#errorCode = undefined;
 				if (this.#failure && !this.#interrupted) this.emit({ type: "notice", level: "error", text: this.#failure });
 				// The work is over once every input sent has been taken up; otherwise a late one starts the next turn.
 				if (this.#consumed >= this.#sent || this.#interrupted) this.#end();

@@ -1,0 +1,111 @@
+// A child's result in the parent's transcript, collapsed to one row like a tool call: `▸ ✓ finished · task · 3 lines`.
+// Click the row to open or close it. Each reply remembers whether the person opened it, and nothing but the person
+// (a click, or reaching one of its attachments) changes that. Only the view folds: the conversation, the model and the
+// saved transcript keep the whole delivery.
+import { bg, BoxRenderable, fg, type RenderContext, StyledText, TextRenderable } from "@opentui/core";
+import type { parseDelivery } from "./tui-layout.js";
+import { markdown } from "./tui-markdown.js";
+import { COLORS, type ColorName, span, type Span, styled } from "./tui-style.js";
+
+export type Delivery = NonNullable<ReturnType<typeof parseDelivery>>;
+
+const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+
+/** The row's status: a mark, a short word and its colour, from the delivery's status line. */
+export function replyStatus(status: string): { mark: string; word: string; color: ColorName } {
+	if (status === "finished") return { mark: "✓ ", word: "finished", color: "green" };
+	if (status.startsWith("worker missing")) return { mark: "✗ ", word: "worker missing", color: "red" };
+	const ended = /^ended (\w+)/.exec(status)?.[1];
+	if (ended === "cancelled" || ended === "cancelled_before_start") return { mark: "✗ ", word: "cancelled", color: "yellow" };
+	return { mark: "✗ ", word: ended ?? oneLine(status), color: "red" };
+}
+
+/** One child result: a clickable header row, and its body (task, full status, warning, answer, attachments). */
+export class ChildReply extends BoxRenderable {
+	/** Who sent it, for the status line while it is selected (`c-1 result`). */
+	readonly name: string;
+	readonly #summary: TextRenderable;
+	readonly #body: BoxRenderable;
+	readonly #label: readonly Span[];
+	readonly #media: BoxRenderable[] = [];
+	#choice: boolean | undefined;
+	#selected = false;
+
+	constructor(ctx: RenderContext, from: string, delivery: Delivery | undefined, text: string) {
+		super(ctx, { flexDirection: "column", flexShrink: 0 });
+		this.name = `${from} result`;
+		this.#summary = new TextRenderable(ctx, { height: 1, wrapMode: "none", flexShrink: 0, onMouseDown: () => this.expand(!this.expanded) });
+		this.#body = new BoxRenderable(ctx, { flexDirection: "column", flexShrink: 0, paddingLeft: 2 });
+		this.add(this.#summary);
+		this.add(this.#body);
+		if (delivery) {
+			const status = replyStatus(delivery.status);
+			const lines = delivery.answer.trim() ? delivery.answer.trim().split("\n").length : 0;
+			this.#label = [
+				span(status.mark, status.color), span(status.word, status.color, { bold: true }),
+				span(` · ${delivery.summary}`, "text"),
+				...(delivery.warning ? [span(" · ⚠", "yellow")] : []),
+				span(lines ? ` · ${lines} line${lines === 1 ? "" : "s"}` : " · no final message", "dim"),
+			];
+			this.#text([span(`task: ${delivery.summary}`, "dim")]);
+			if (oneLine(delivery.status) !== status.word) this.#text([span(delivery.status, status.color)]);
+			if (delivery.warning) this.#text([span(delivery.warning, "yellow")]);
+			this.#text(delivery.answer ? markdown(delivery.answer) : [span("(no final message)", "faint")]);
+		} else {
+			// A delivery Pirex cannot read (an older format): its first line as the label, all of it in the body.
+			const first = oneLine(text.split("\n").find(line => line.trim()) ?? "");
+			this.#label = [span("● ", "green"), span("report", "green", { bold: true }), span(first ? ` · ${first}` : "", "text")];
+			if (text) this.#text(markdown(text));
+		}
+		this.#draw(false);
+	}
+
+	#text(spans: readonly Span[]): void {
+		this.#body.add(new TextRenderable(this.ctx, { content: styled(spans), wrapMode: "word", flexShrink: 0 }));
+	}
+
+	get expanded(): boolean {
+		return this.#body.visible;
+	}
+
+	/** What the person chose: true opened, false closed, undefined untouched (collapsed by default). */
+	get opened(): boolean | undefined {
+		return this.#choice;
+	}
+
+	/** Open or close the reply, as the person's choice. */
+	expand(value: boolean): void {
+		this.#choice = value;
+		this.#draw(value);
+	}
+
+	/** Open a closed reply or close an open one, as the person's choice (z or Space while selected). */
+	toggle(): void {
+		this.expand(!this.expanded);
+	}
+
+	/** Highlight the row while Alt-N/P has it selected. */
+	setSelected(value: boolean): void {
+		this.#selected = value;
+		this.#draw(this.expanded);
+	}
+
+	/** An attachment the child sent back (indented by its view): hidden with the body, counted on the row. */
+	addMedia(view: BoxRenderable): void {
+		this.#media.push(view);
+		this.add(view);
+		this.#draw(this.expanded);
+	}
+
+	#draw(open: boolean): void {
+		this.#body.visible = open;
+		for (const view of this.#media) view.visible = open;
+		const row = [
+			span(open ? "▾ " : "▸ ", "dim"), ...this.#label,
+			...(this.#media.length ? [span(` · ▣ ${this.#media.length}`, "cyan")] : []),
+		];
+		this.#summary.content = this.#selected
+			? new StyledText([bg(COLORS.blue)(fg(COLORS.bg)(row.map(part => part.text).join("")))])
+			: styled(row);
+	}
+}

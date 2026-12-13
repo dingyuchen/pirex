@@ -157,7 +157,7 @@ function releaseAll(locks: readonly StoreLock[]): void {
 }
 
 /** Decide one run at a time. A dry run stops before acquiring locks or moving any files. */
-function pruneRun(runDir: string, cutoff: number, { stateDir, olderThan, dryRun }: PruneReport): KeptRun | PrunedRun {
+function pruneRun(runDir: string, cutoff: number, { stateDir, olderThan, dryRun }: PruneReport, beforeLocks?: (runDir: string) => void): KeptRun | PrunedRun {
 	const name = path.basename(runDir);
 	let runId = name;
 	try {
@@ -182,6 +182,7 @@ function pruneRun(runDir: string, cutoff: number, { stateDir, olderThan, dryRun 
 	if (why) return keep("unfinished", why);
 	if (dryRun) return { ...run, bytes: diskBytes(runDir) };
 
+	beforeLocks?.(runDir);
 	let locks: StoreLock[] | string;
 	try {
 		locks = lockAll(runDir, runId);
@@ -190,7 +191,9 @@ function pruneRun(runDir: string, cutoff: number, { stateDir, olderThan, dryRun 
 	}
 	if (typeof locks === "string") return keep("locked", locks);
 	try {
-		// Recheck under the locks in case the run changed since the probe.
+		// Recheck under the locks in case the run changed since the probe: used again, or left unfinished.
+		const now = lastActivity(runDir);
+		if (now > cutoff) return { ...keep("recent", `active within ${olderThan}`), lastActivity: new Date(now).toISOString() };
 		const still = unfinished(runDir);
 		if (still) return keep("unfinished", still);
 		const bytes = diskBytes(runDir);
@@ -212,7 +215,18 @@ function pruneRun(runDir: string, cutoff: number, { stateDir, olderThan, dryRun 
  */
 export function pruneRuns(
 	stateDir: string,
-	{ olderThan = DEFAULT_PRUNE_AGE, dryRun = false, now = Date.now() }: { olderThan?: string; dryRun?: boolean; now?: number } = {},
+	{
+		olderThan = DEFAULT_PRUNE_AGE,
+		dryRun = false,
+		now = Date.now(),
+		beforeLocks,
+	}: {
+		olderThan?: string;
+		dryRun?: boolean;
+		now?: number;
+		/** Called just before a run's locks are taken (tests change the run here, as another process could). */
+		beforeLocks?: (runDir: string) => void;
+	} = {},
 ): PruneReport {
 	const age = parseAge(olderThan);
 	if (age === undefined) throw new Error(`--older-than takes an age such as 30d, 12h or 90m, not "${olderThan}"`);
@@ -224,7 +238,7 @@ export function pruneRuns(
 	const runsDir = path.join(root, "runs");
 	const entries = fs.existsSync(runsDir) ? fs.readdirSync(runsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
 	for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-		const run = pruneRun(path.join(runsDir, entry.name), cutoff, report);
+		const run = pruneRun(path.join(runsDir, entry.name), cutoff, report, beforeLocks);
 		if ("reason" in run) report.kept.push(run);
 		else report.deleted.push(run);
 	}

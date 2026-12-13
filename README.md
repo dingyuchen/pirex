@@ -21,11 +21,12 @@ pirex  claude · claude-opus-5-5  ~/app                   ✓ 1 done  5h 16%  7d
  ▏ ▸ ✓ 7 tool calls
 
  ▏ c-3a891d7b21 codex · 09:43
- ▏ finished · task: Check tab order and keyboard submission
- ▏ All six browser tests passed. Here’s the focus state on the submit button.
- ▏ [▣ #2 focus.png · 1280×800 ▸]
+ ▏ ▾ ✓ finished · Check tab order and keyboard submission · 1 line · ▣ 1
+ ▏   task: Check tab order and keyboard submission
+ ▏   All six browser tests passed. Here’s the focus state on the submit button.
+ ▏   [▣ #2 focus.png · 1280×800 ▸]
 
- ◇ idle  Enter send · Alt-↑ select an image · /help                   img: kitty
+ ◇ idle  Enter send · Alt-P/N select · /help                          img: kitty
 ╭─ message ─────────────────────────────────────────────────────────────────────╮
 │ /attach #2                                                                    │
 ╰───────────────────────────────────────────────────────────────────────────────╯
@@ -116,15 +117,18 @@ Pirex uses your **terminal theme**, including the default foreground, background
 
 **Seven tool calls take one line.** Click `▸ ✓ 7 tool calls` to see all seven rows. Click any call to inspect its arguments, live output and result. Click the count on the left to fold the group again. Running and failed calls are counted in the summary. A message or inline display starts a fresh section.
 
+**Child results arrive folded too.** Each takes one row under the child's header, such as `▸ ✓ finished · fix the signup test · 12 lines · ▣ 1`, with a warning mark (`⚠`) when the worker was interrupted and a count of the images it sent back. Click a row, or select it with Alt-P / Alt-N and press **z** or Space, to read the task, full status, warning, final message and pictures; do it again to fold it. Each result keeps the state you chose while new messages, tool calls, `/tools` and resizes come and go. `/unfold N` on one of its pictures opens it too. Folding only changes the view: the parent model and the saved transcript get the whole result, and `/find` searches it.
+
 Replies and child reports render **Markdown** in your terminal colours. Headings, lists, quotes, tables, links and code blocks keep their structure. Your prompts and command output stay literal.
 
-The header shows child progress and the percentage used in each account window when the harness reports it. Run `/usage` for a fresh check of remaining quota and reset times across Codex, Claude Code and Antigravity. These are the latest provider reports, so they can include work outside Pirex. When an account hits its usage limit, the agent waits for the reset (`◷ waiting for usage reset · resumes 14:05`) and then carries on by itself, even across restarts; temporary provider errors are retried. See [failures and usage limits](docs/reference.md#failures-and-usage-limits).
+The header shows child progress and the percentage used in each account window when the harness reports it. Run `/usage` for a fresh check of remaining quota and reset times across Codex, Claude Code and Antigravity. These are the latest provider reports, so they can include work outside Pirex. When an account hits its usage limit, the agent waits for the reset (`◷ waiting for usage reset · resumes 14:05`) and then carries on by itself, even across restarts; temporary provider errors are retried. To carry on sooner, `/continue`, or pick another provider with `/model` and then `/continue` to hand the work off to it. See [failures and usage limits](docs/reference.md#failures-and-usage-limits).
 
 | In any pane | What you get |
 | --- | --- |
 | `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-P / Ctrl-N move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, `/handoff` providers, attachment numbers and `/attach` file paths |
 | `/model` | Search models across providers. Add `--fresh` to switch provider without a handoff |
 | `/new` or `/clear` | Start a fresh session with the current model and keep scrollback |
+| `/resume [SEARCH]` | Pick a saved thread of this workspace, most recent first, and continue it in this pane. Type to search, ↑ / ↓ to move, Enter to open, Esc to stay |
 | `/handoff [PROVIDER]` | Preview the conversation handoff the next message carries, or what switching to `PROVIDER` would send |
 | `/tools` | Toggle all details. Use `/tools collapse` for summaries, `/tools list` for individual calls or `/tools expand` for full details |
 | `/changes` | Current Git branch, changed paths and untracked files |
@@ -135,7 +139,7 @@ The header shows child progress and the percentage used in each account window w
 | `/usage` | Query remaining account quotas and reset times across providers |
 | `/status` | Run, workspace, session and child details: children started and working against the run’s limits, and approvals children wait on |
 | `/cancel` | Interrupt work in this pane, or stop waiting for a usage reset |
-| `/resume` | Carry on now instead of waiting for a usage reset |
+| `/continue` | Carry on now instead of waiting for a usage reset or a retry. After `/model` to another provider, carry on there with the handoff |
 | Ctrl-C | Clear the input |
 | `/exit` (or `/quit`), or Ctrl-D on empty input | Leave the conversation. Finish or cancel a pending delegated task first |
 | `/help` | See the commands and shortcuts |
@@ -154,7 +158,7 @@ Press Enter to send with or without a message. **Pictures appear inline** beside
 
 | Action | Mouse | Keyboard or command |
 | --- | --- | --- |
-| Select a picture | | Alt-↑ selects the newest attachment, then ↑ / ↓ moves between them |
+| Select a picture, file or child result | | Alt-P selects the newest item and Alt-N the oldest. Alt-P / Alt-N (or ↑ / ↓) then step through them; Esc returns to the composer. Pictures in a folded child result are skipped until you open it |
 | Fold or expand | Click the picture or its folded line | **z** or Space, `/fold 2`, `/unfold 2` |
 | Reuse an attachment | Click **[a]ttach** | **a** or `/attach #2` |
 | Fold or expand everything | | `/fold all` or `/unfold all` |

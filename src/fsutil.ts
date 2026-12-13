@@ -137,3 +137,41 @@ export function readJsonl<T>(file: string, kind: RecordKind<T>): T[] {
 export const readEvents = (file: string): LoggedEvent[] => readJsonl(file, Records.event);
 
 export const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The absolute path of `command` (a path, or a name on PATH), or undefined when there is none. */
+export function findExecutable(command: string): string | undefined {
+	const candidates = command.includes("/")
+		? [path.resolve(command)]
+		: (process.env["PATH"] ?? "").split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, command));
+	for (const candidate of candidates) {
+		try {
+			fs.accessSync(candidate, fs.constants.X_OK);
+			if (fs.statSync(candidate).isFile()) return candidate;
+		} catch {}
+	}
+	return undefined;
+}
+
+/** `p` with its longest existing ancestor resolved through symlinks (so /tmp and /private/tmp compare equal). */
+export function realish(p: string): string {
+	const abs = path.resolve(p);
+	let base = abs;
+	const rest: string[] = [];
+	for (;;) {
+		try {
+			return path.join(fs.realpathSync(base), ...rest);
+		} catch {
+			const parent = path.dirname(base);
+			if (parent === base) return abs;
+			rest.unshift(path.basename(base));
+			base = parent;
+		}
+	}
+}
+
+/** Whether a `path.relative` result leads out of its base directory (`..notes` is a name inside it, not out). */
+export const leavesDir = (relative: string): boolean =>
+	relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+
+/** Whether `file` (after symlinks, even when it does not exist yet) is `dir` or inside it. */
+export const isWithin = (file: string, dir: string): boolean => !leavesDir(path.relative(realish(dir), realish(file)));

@@ -288,6 +288,33 @@ test("a switch chosen while the pane works is queued and applies when the work e
 	}
 });
 
+test("a prompt sent as a queued model switch on the same provider applies waits for the switch, then uses the new model", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "queued-model-"));
+	const p = await pane(dir);
+	try {
+		const idle = p.conversation.nextIdle();
+		p.conversation.send("SLOW work [slow:600]");
+		const catalog = await p.models.open("fake", new AbortController().signal);
+		assert.equal(await catalog.select(catalog.models.find((m) => m.id === "fake-smart")!), "queued");
+		await idle;
+		// At once, as a child's result is delivered when the work ends.
+		const next = p.conversation.nextIdle();
+		p.conversation.send("NEXT go on");
+		assert.equal(p.conversation.busy, true, "a prompt waiting for the switch keeps the pane busy");
+		const outcome = await next;
+		assert.equal(outcome.status, "completed", outcome.error);
+		assert.match(outcome.text, /^done: NEXT go on \[model: fake-smart\]$/);
+		assert.equal(p.conversation.session.agent, "fake:fake-smart");
+		const entries = readTranscript(p.conversation.transcript);
+		const changed = entries.findIndex((e) => e.kind === "notice" && e.text?.startsWith("Model changed to fake:fake-smart"));
+		const sent = entries.findIndex((e) => e.kind === "user" && e.text === "NEXT go on");
+		assert.ok(changed >= 0 && changed < sent, "the switch is recorded before the prompt that waited for it");
+		assert.equal(entries.filter((e) => e.kind === "notice" && e.level === "error").length, 0);
+	} finally {
+		await p.conversation.close();
+	}
+});
+
 test("a queued switch waits for usage recovery on the original provider", async () => {
 	const p = await pane(fs.mkdtempSync(path.join(tmp, "queued-recovery-")));
 	const original = p.conversation.session;

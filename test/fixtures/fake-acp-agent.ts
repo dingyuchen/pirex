@@ -14,6 +14,7 @@
 //     baseline of text and resource links). Every prompt's blocks are appended to `pirex-fixture/prompts.jsonl` (type,
 //     MIME type, byte count, SHA-256, URI), and an answer to a prompt with attachments ends `[got: image/png, ...]`.
 //     The parent forwards every attached file (`file://` URIs) with each `delegate` call.
+//   - `[progress]` at the start: a tool call whose content grows over updates (`line a`, then `line a`, `line b`).
 //   - `[reply-image]` in a task: the tool call's content and the answer each include a picture (an image block).
 //   - `[ask]` in a task: before writing, ask the client for permission (`session/request_permission`, kind `edit`);
 //     declined or cancelled, it writes nothing and answers `declined: <first line>`.
@@ -190,6 +191,23 @@ const app = agent({ name: "fake-acp-agent" })
 				update: { sessionUpdate: "tool_call_update", toolCallId: "show", status: "completed", content: [{ type: "content", content: { type: "text", text: reply } }] },
 			});
 			await say("Here is the *result*.");
+			return { stopReason: "end_turn" };
+		}
+
+		if (text.startsWith("[progress]")) {
+			// A tool whose content grows: each update repeats the items before it.
+			const part = (t: string) => ({ type: "content" as const, content: { type: "text" as const, text: t } });
+			await client.notify(methods.client.session.update, {
+				sessionId: params.sessionId,
+				update: { sessionUpdate: "tool_call", toolCallId: "run", title: "run tests", kind: "execute", status: "in_progress" },
+			});
+			for (const [status, content] of [["in_progress", [part("line a")]], ["in_progress", [part("line a"), part("line b")]], ["completed", [part("line a"), part("line b")]]] as const) {
+				await client.notify(methods.client.session.update, {
+					sessionId: params.sessionId,
+					update: { sessionUpdate: "tool_call_update", toolCallId: "run", status, content: [...content] },
+				});
+			}
+			await say("ran");
 			return { stopReason: "end_turn" };
 		}
 

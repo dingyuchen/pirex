@@ -16,9 +16,10 @@ import { claudeBin, claudeUnavailable } from "./agents/claude.js";
 import { codexBin } from "./agents/codex.js";
 import { JsonRpcError, JsonRpcProcess } from "./agents/jsonrpc.js";
 import { agentsFile, defaultAgentRef, findExecutable, parseAgentRef, registeredAgents } from "./agents/registry.js";
-import { errorMessage } from "./fsutil.js";
+import { errorMessage, leavesDir, realish } from "./fsutil.js";
 import { COMPILED } from "./pane.js";
 import { REX_BIN } from "./rex.js";
+import { VERSION } from "./version.js";
 
 /**
  * The versions Pirex is tested with. Below `min` or at `below` and above, a tool still runs, so doctor only warns;
@@ -245,7 +246,7 @@ export async function probeAcpAgent(command: AcpCommand, { timeoutMs, cwd }: { t
 		const init = rpc.request("initialize", {
 			protocolVersion: PROTOCOL_VERSION,
 			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-			clientInfo: { name: "pirex", title: "Pirex doctor", version: "0.2.0" },
+			clientInfo: { name: "pirex", title: "Pirex doctor", version: VERSION },
 		});
 		init.catch(() => {});
 		const deadline = new Promise<never>((_, reject) => {
@@ -312,29 +313,12 @@ async function imageCheck(): Promise<Check> {
 	return ok("images", `auto: kitty or sixel when the terminal supports them, else half-blocks${nested ? " (tmux or screen inside Rex may not pass graphics through)" : ""}`);
 }
 
-/** `p` with its longest existing ancestor resolved through symlinks (so /tmp and /private/tmp compare equal). */
-function realish(p: string): string {
-	const abs = path.resolve(p);
-	let base = abs;
-	const rest: string[] = [];
-	for (;;) {
-		try {
-			return path.join(fs.realpathSync(base), ...rest);
-		} catch {
-			const parent = path.dirname(base);
-			if (parent === base) return abs;
-			rest.unshift(path.basename(base));
-			base = parent;
-		}
-	}
-}
-
 async function gitCheck(workspace: string, stateDir: string, timeoutMs: number): Promise<Check> {
 	const top = await run("git", ["-C", workspace, "rev-parse", "--show-toplevel"], { timeoutMs });
 	if (!top.ok) return ok("git", "the workspace is not in a git repository");
 	const root = realish(top.stdout.trim());
 	const rel = path.relative(root, realish(stateDir));
-	if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return ok("git", `the state directory is outside the repository`);
+	if (!rel || leavesDir(rel)) return ok("git", `the state directory is outside the repository`);
 	const entry = `${rel.split(path.sep).join("/")}/`;
 	const ignored = await run("git", ["-C", root, "check-ignore", "-q", "--", entry], { timeoutMs });
 	if (ignored.ok) return ok("git", `${displaySafe(entry)} is ignored`);

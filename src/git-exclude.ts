@@ -4,6 +4,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { leavesDir } from "./fsutil.js";
 
 const git = (cwd: string, args: readonly string[]): { status: number | null; stdout: string } => {
 	const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
@@ -23,7 +24,7 @@ export function excludeStateDir(workspace: string, stateDir: string): string | u
 		if (!top || !common) return undefined;
 		const topLevel = fs.realpathSync(top);
 		const relative = path.relative(topLevel, fs.realpathSync(stateDir));
-		if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return undefined;
+		if (!relative || leavesDir(relative)) return undefined;
 		const posix = relative.split(path.sep).join("/");
 		// 0: ignored; 1: not ignored; anything else: git could not tell, so leave the file alone.
 		const ignored = git(topLevel, ["check-ignore", "-q", "--no-index", `${posix}/`]).status;

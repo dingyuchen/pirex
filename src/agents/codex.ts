@@ -11,8 +11,9 @@ import { decodeBase64, inlineText, textWithNotes } from "../attachments.js";
 import { asyncQuestions, type Attachment } from "../domain.js";
 import { JsonRpcProcess } from "./jsonrpc.js";
 import { type Failure, type McpServerSpec, oneLine, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
+import { VERSION } from "../version.js";
 
-const CLIENT = { name: "pirex", title: "Pirex", version: "0.2.0" };
+const CLIENT = { name: "pirex", title: "Pirex", version: VERSION };
 
 type Obj = Record<string, unknown>;
 const isObj = (value: unknown): value is Obj => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -106,6 +107,8 @@ export class CodexSession extends SessionBase {
 	#defaultEfforts = new Map<string, string>();
 	#model: string | undefined;
 	#turnId: string | undefined;
+	/** The last turn `turn/completed` reported, so a late `turn/start` response cannot bring it back. */
+	#endedTurnId: string | undefined;
 	#starting: Promise<void> | undefined;
 	/** Input items waiting for the next turn of this busy period. */
 	#queue: Obj[] = [];
@@ -224,8 +227,11 @@ export class CodexSession extends SessionBase {
 			this.#rpc
 				.request("turn/steer", { threadId: this.#threadId, input: items, expectedTurnId: turnId })
 				.catch(() => {
-					// The turn ended before the steer arrived: run it as the next turn of this busy period.
+					// The turn ended before the steer arrived: run it as the next turn of this busy period, or of a new
+					// one when that period is over (unless it ended interrupted: then the input goes with it).
+					if (this.closed) return;
 					this.#queue.push(...items);
+					if (!this.busy && !this.#interrupted) this.begin();
 					this.#drain();
 				});
 		} else {
@@ -234,11 +240,14 @@ export class CodexSession extends SessionBase {
 	}
 
 	#startTurn(items: Obj[]): void {
+		// Notifications can overtake turn/start's response: the turn may have started, and even completed, already.
+		let endedEarly = false;
 		this.#starting = this.#rpc
 			.request("turn/start", { threadId: this.#threadId, input: items, model: this.#model, effort: this.#effort })
 			.then((response) => {
-				const turn = obj(obj(response)["turn"]);
-				this.#turnId = str(turn["id"]) ?? this.#turnId;
+				const id = str(obj(obj(response)["turn"])["id"]);
+				endedEarly = id !== undefined && id === this.#endedTurnId;
+				if (!endedEarly) this.#turnId = id ?? this.#turnId;
 			})
 			.catch((error: unknown) => {
 				this.emit({ type: "notice", level: "error", text: `Codex refused the turn: ${error instanceof Error ? error.message : String(error)}` });
@@ -251,6 +260,8 @@ export class CodexSession extends SessionBase {
 			})
 			.finally(() => {
 				this.#starting = undefined;
+				// turn/completed came first and could not drain while the turn was starting.
+				if (endedEarly) this.#drain();
 			});
 	}
 
@@ -293,6 +304,7 @@ export class CodexSession extends SessionBase {
 					this.#lastStatus === "failed"
 						? classifyFailure({ message: error ?? "the turn failed", ...codexErrorInfo(turnError["codexErrorInfo"]), limits: this.limits })
 						: undefined;
+				this.#endedTurnId = str(turn["id"]);
 				this.#turnId = undefined;
 				this.#drain();
 				break;
@@ -313,11 +325,15 @@ export class CodexSession extends SessionBase {
 				} else if (item["type"] === "reasoning") {
 					const summary = Array.isArray(item["summary"]) ? item["summary"].filter((s) => typeof s === "string").join(" ") : "";
 					if (summary.trim()) this.emit({ type: "reasoning", text: oneLine(summary, 400) });
-				} else if (describeItem(item)) {
+				} else {
+					const shown = describeItem(item);
+					if (!shown) break;
 					this.#itemMedia(item, id);
 					const { ok, detail } = itemResult(item);
 					const output = item["type"] === "commandExecution" ? str(item["aggregatedOutput"]) : undefined;
-					this.emit({ type: "tool-done", id, ok, detail, ...(output ? { output } : {}) });
+					// A file change's paths may only be complete once it is done.
+					const changedPaths = shown.changedPaths?.length ? { changedPaths: shown.changedPaths } : {};
+					this.emit({ type: "tool-done", id, ok, detail, ...(output ? { output } : {}), ...changedPaths });
 				}
 				break;
 			}

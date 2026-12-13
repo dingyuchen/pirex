@@ -118,6 +118,22 @@ Images come back too. Pirex keeps and shows them:
 
 A child's result carries the images its agent sent back while it worked on the task (up to 4) to the parent. They arrive attached to the result's message.
 
+### Child results in the parent pane
+
+The parent pane folds each child result to one row under the child's header (its ID, agent and time):
+
+```text
+▏ c-1a2b3c4d5e codex · 14:05
+▏ ▸ ✓ finished · fix the signup test · 12 lines · ▣ 1
+```
+
+- **Status.** `✓ finished` (green), `✗ cancelled` (yellow), or `✗ failed`, `✗ worker missing` and other endings (red). `⚠` marks a worker that stopped mid-task. The row ends with the final message's line count (or `no final message`) and `▣ N` for attached images.
+- **Opening.** Click the row to show the task, the full status line with any failure detail and advice, the warning, the final message as Markdown and the images. Click again to fold it. Rows open and close independently.
+- **Keyboard.** Alt-P selects the newest transcript item and Alt-N the oldest. Items are attachments and child results, in transcript order. Alt-P / Alt-N, or ↑ / ↓, then step through them. On a selected result, **z** or Space opens or closes it. On an attachment, **z** folds it and **a** attaches it again. Esc or Enter returns to the composer, and any other key returns and is typed. The pictures of a closed result are skipped until you open it.
+- **Your choice sticks.** A result stays as you left it while later results, messages, tool calls, `/tools` changes and resizes arrive. Pirex never folds one you opened. `/unfold N` on one of its images opens the result, as you went there.
+- **Replay.** A reopened pane shows every earlier result folded, and the open/closed state is not saved. Older transcripts whose deliveries Pirex cannot parse fold to `● report` with their first line.
+- **Delivery and history.** Folding is display only. The parent agent receives the full text and images, `transcript.jsonl` stores them unchanged, and `/find` searches them.
+
 ### What each agent receives
 
 Every message with attachments also lists them in its text: kind, name, type, size, and the path of Pirex's copy. So an agent that cannot take an attachment's type can still open the file.
@@ -252,7 +268,8 @@ When an agent's work fails, Pirex classifies why from what the runtime reports, 
 Without a structured code or status, the error message decides. A usage limit's reset comes from the error when it carries one (ACP error data `resetsAt`, Claude's `usage limit reached|<epoch>` text, a rejecting Claude rate-limit event), else from the account limits the runtime last reported (`/usage`), taking the latest reset of the windows at 100%.
 
 - **Transient failures** are retried on the same session: Pirex tells the agent its last turn stopped on a temporary error and asks it to continue. Up to 3 retries per busy period, after 2, 4 and 8 s. Then the failure ends the work.
-- **Usage limits with a known reset** don't end the work. The conversation, parent or child, waits: its status line shows `◷ waiting for usage reset · resumes 14:05`, and the work stays in progress. At the reset, plus up to 20 s of jitter so agents on one account don't all resume at once, Pirex tells the agent it was paused by a usage limit and asks it to continue, on the same session. `/resume` carries on at once; `/cancel` stops waiting and ends the work with the `usage_limit` failure; a message sent meanwhile (one you type, or a child's result reaching a waiting parent) goes at once, and if the limit still holds, the wait starts again. A child that waits has no result yet, so the parent sees it as working: its header shows `◷ 1 waiting · resumes 14:05`, and the `children` tool says when it resumes.
+- **Usage limits with a known reset** don't end the work. The conversation, parent or child, waits: its status line shows `◷ waiting for usage reset · resumes 14:05`, and the work stays in progress. At the reset, plus up to 20 s of jitter so agents on one account don't all resume at once, Pirex tells the agent it was paused by a usage limit and asks it to continue, on the same session. `/continue` carries on at once; `/cancel` stops waiting and ends the work with the `usage_limit` failure; a message sent meanwhile (one you type, or a child's result reaching a waiting parent) goes at once, and if the limit still holds, the wait starts again. A child that waits has no result yet, so the parent sees it as working: its header shows `◷ 1 waiting · resumes 14:05`, and the `children` tool says when it resumes.
+- **Handing off instead of waiting.** `/model` during a wait queues the switch, since the work is still in progress. `/continue` then ends the wait on the queued provider: the switch applies, and the conversation goes to it with the handoff and a note that the previous agent was paused by a usage limit. A switch within the same provider, and a retry after a temporary error, carry on where they stopped. A message you type meanwhile also applies the queued switch.
 - **The wait survives restarts.** It is kept in `usage-wait.json` beside the conversation's transcript. `pirex resume`, `pirex attach` and a relaunched worker pick it up and resume at the recorded time.
 - **A usage limit without a known reset**, or any limit under `--no-auto-resume`, fails the work as other failures do.
 - **The parent is told the kind.** A failed child's message reads `Ended failed (usage_limit: ...)` with advice: for `usage_limit` and `auth`, delegate again with another `agent`.
@@ -292,6 +309,13 @@ pirex prune [--older-than 30d] [--dry-run] [--json]   # delete finished runs las
 ```
 
 `<run>` is a run directory, or a run ID under `<state-dir>/runs`.
+
+In an interactive parent pane, `/resume [SEARCH]` does what `attach` does without leaving the pane:
+
+- **The list.** This workspace's saved threads, most recently active first (by the transcript's last change), with when, agent and status (`open`, `done`, `failed`, `waiting` for a usage reset). Runs never given a task are left out. Typing filters by task, run ID, agent or status; `/resume login` starts filtered. ↑ / ↓ move, Enter or a click opens, Esc closes.
+- **What it refuses.** The pane's own thread (`this pane`), a thread another Pirex process drives (`open elsewhere`; leave it there or wait for `pirex run` / `resume` to finish), and one written by a newer Pirex. The pane must be idle: no work in progress, usage wait or unanswered approval (`/cancel` first).
+- **The switch.** The chosen thread opens beside the current one: its lock is taken and its agent session reopened, as `attach` would. If that fails, the pane stays where it was and says why. If the current thread becomes busy meanwhile (a child's result arriving, say), the opened thread is released and the pane stays. Esc while it opens stays too. Otherwise the pane leaves its thread, as `/exit` would, and shows the chosen one with its transcript replayed and its usage wait, cut-off work and undelivered child results picked up.
+- **Children.** Children of the thread you leave keep working in their panes; their results are delivered when that thread is opened again (`/resume`, `attach` or `resume`).
 
 - `resume` on a finished run, with every child delivered, prints the recorded answer and starts nothing.
 - Otherwise `resume` reopens the parent's agent session and delivers any child results that are waiting. If the parent was cut off mid-turn, Pirex tells it so and asks it to carry on. `--continue` asks a run that ended `failed` to carry on.

@@ -46,7 +46,7 @@ simply stops, even though `src/agents/limits.ts` already knows when the window r
 - **Auto-resume on usage limits.** When a turn fails with `usage_limit` and a reset time is known, the conversation
   (parent or child) enters a visible `waiting for usage reset · resumes 14:05` state instead of failing. At the
   reset (plus a small jitter), Pirex tells the agent it was paused by a usage limit and asks it to continue, on the
-  same session. The user can cancel the wait (`/cancel`) or resume now (`/resume`). A child waiting this way has not
+  same session. The user can cancel the wait (`/cancel`) or carry on now (`/continue`). A child waiting this way has not
   produced a result, so the parent sees it as still working, with the wait shown in its header and in `children`.
   The wait survives restarts: persist it (e.g. `usage-wait.json`) so `resume`, `attach` and a relaunched worker pick
   it up. A run with no known reset time fails with `usage_limit` as before. Add a flag to opt out

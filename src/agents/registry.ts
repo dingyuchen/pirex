@@ -7,12 +7,11 @@
 //
 // at $PIREX_AGENTS_FILE, else $XDG_CONFIG_HOME/pirex/agents.json, else ~/.config/pirex/agents.json.
 // `pirex agents add NAME -- COMMAND [ARGS...]` writes it.
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { arr, map, obj, opt, str } from "@earendil-works/pi-schema";
 import { recordKind } from "../domain.js";
-import { readRecord, writeJsonAtomic } from "../fsutil.js";
+import { findExecutable, readRecord, writeJsonAtomic } from "../fsutil.js";
 import { type AcpCommand, AcpSession } from "./acp.js";
 import { ClaudeSession, claudeBin, claudeUnavailable } from "./claude.js";
 import { CodexSession, codexBin } from "./codex.js";
@@ -84,19 +83,7 @@ export function unregisterAgent(name: string): boolean {
 	return true;
 }
 
-/** The absolute path of `command` (a path, or a name on PATH), or undefined when there is none. */
-export function findExecutable(command: string): string | undefined {
-	const candidates = command.includes("/")
-		? [path.resolve(command)]
-		: (process.env["PATH"] ?? "").split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, command));
-	for (const candidate of candidates) {
-		try {
-			fs.accessSync(candidate, fs.constants.X_OK);
-			if (fs.statSync(candidate).isFile()) return candidate;
-		} catch {}
-	}
-	return undefined;
-}
+export { findExecutable };
 
 /** Prefer an explicit ACP registration, including an alias for Antigravity. */
 export function acpAgents(): Map<string, AcpCommand> {
@@ -139,7 +126,8 @@ export function resolveAgentRef(ref: string): string {
 	return formatAgentRef(parsed);
 }
 
-const preferenceKind = recordKind("model preference", obj({ agent: str(), effort: opt(str()) }));
+// Open, like every other record: a newer Pirex may add fields.
+const preferenceKind = recordKind("model preference", obj({ agent: str(), effort: opt(str()) }, { open: true }));
 const preferenceFile = () => path.join(path.dirname(agentsFile()), "model.json");
 
 export function saveModelPreference(agent: string, effort?: string): void {
@@ -151,7 +139,9 @@ export function defaultModel(): { agent: string; effort?: string | undefined } {
 	if (explicit) return { agent: resolveAgentRef(explicit) };
 	try {
 		const saved = readRecord(preferenceKind, preferenceFile());
-		if (saved && listAgents().some(a => a.available && a.name === parseAgentRef(saved.agent).name)) return saved;
+		if (saved && listAgents().some(a => a.available && a.name === parseAgentRef(saved.agent).name)) {
+			return { agent: saved.agent, ...(saved.effort ? { effort: saved.effort } : {}) };
+		}
 	} catch {
 		// A damaged preference should not prevent startup.
 	}

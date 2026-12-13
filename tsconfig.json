@@ -25,8 +25,9 @@
     "isolatedModules": true,
     "forceConsistentCasingInFileNames": true,
 
-    // Only the dependencies' own .d.ts files go unchecked: @earendil-works/chord and @google/genai ship declarations
-    // that fail their own consistency checks. Every type they export is still used, and Pirex's code is fully checked.
+    // Only the dependencies' own .d.ts files go unchecked: @opentui/core, @modelcontextprotocol/sdk and bun-types ship
+    // declarations that fail their own consistency checks. Every type they export is still used, and Pirex's code is
+    // fully checked.
     "skipLibCheck": true
   },
   "include": ["bin/**/*.ts", "src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]

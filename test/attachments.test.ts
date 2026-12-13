@@ -174,3 +174,26 @@ test("delegate: files are copied into the child; under supervised access only wo
 	assert.equal(createChild(runDir, run("full"), { task: "x", attachments: [outside] }).attachments?.[0]?.name, "secret.txt", "full access may pass any file");
 	assert.throws(() => createChild(runDir, run("full"), { task: "x", attachments: Array.from({ length: 11 }, () => "inside.png") }), /at most 10/);
 });
+
+test("supervised delegate: a name starting with .. is inside the workspace; a missing file is missing, not outside", () => {
+	// tmpdir is reached through a symlink on macOS (/var → /private/var), as many workspaces are.
+	const workspace = fs.mkdtempSync(path.join(tmp, "ws-dots-"));
+	const runDir = path.join(workspace, ".pirex", "runs", "r1");
+	const run: RunManifest = {
+		version: 2,
+		runId: "r1",
+		createdAt: new Date().toISOString(),
+		workspace,
+		task: "t",
+		agent: "claude",
+		childAgent: null,
+		access: "supervised",
+		rex: { sessionId: "unused", created: false },
+		maxWorkerLaunches: 2,
+		keepWorkerPanes: true,
+	};
+	fs.writeFileSync(path.join(workspace, "..notes.png"), redOverBlue(4, 4));
+	assert.equal(createChild(runDir, run, { task: "look", attachments: ["..notes.png"] }).attachments?.[0]?.name, "..notes.png");
+	assert.throws(() => createChild(runDir, run, { task: "x", attachments: ["missing.png"] }), /no such file/);
+	assert.throws(() => createChild(runDir, run, { task: "x", attachments: ["../elsewhere.png"] }), /outside the workspace/);
+});

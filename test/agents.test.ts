@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, test } from "bun:test";
+import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
@@ -16,7 +16,7 @@ import { ClaudeSession, claudeBin } from "../src/agents/claude.js";
 import { CodexSession, codexErrorInfo } from "../src/agents/codex.js";
 import { acpFailure } from "../src/agents/acp.js";
 import { classifyFailure } from "../src/agents/failures.js";
-import { JsonRpcError } from "../src/agents/jsonrpc.js";
+import { JsonRpcError, JsonRpcProcess } from "../src/agents/jsonrpc.js";
 import { exhaustedReset } from "../src/agents/limits.js";
 import { deliveryText, parseDelivery } from "../src/parent.js";
 import { defaultModel, parseAgentRef, registerAgent, registeredAgents, resolveAgentRef, startAgent, unregisterAgent } from "../src/agents/registry.js";
@@ -67,6 +67,22 @@ const ClaudeBlock = recordKind(
 	obj({ type: str(), text: opt(str()), title: opt(str()), source: opt(obj({ type: str(), media_type: str(), data: str() }, { open: true })) }, { open: true }),
 );
 
+/**
+ * Set (or with undefined, unset) environment variables for the running test; only these are put back when it ends.
+ * (Restoring a whole saved `process.env` from a test that timed out would clobber the tests running after it.)
+ */
+function setEnv(changes: Record<string, string | undefined>): void {
+	const before = Object.fromEntries(Object.keys(changes).map((key) => [key, process.env[key]]));
+	const apply = (values: Record<string, string | undefined>): void => {
+		for (const [key, value] of Object.entries(values)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	};
+	apply(changes);
+	onTestFinished(() => apply(before));
+}
+
 function collect(session: AgentSession): { events: AgentEvent[]; idle: () => Promise<TurnOutcome> } {
 	const events: AgentEvent[] = [];
 	const waiters: ((outcome: TurnOutcome) => void)[] = [];
@@ -96,11 +112,9 @@ test("agent references and the ACP registry", () => {
 });
 
 test("a confirmed parent choice restores the model and effort on a new session", async () => {
-	const saved = { ...process.env };
 	const cwd = fs.mkdtempSync(path.join(tmp, "model-default-"));
 	const options = { cwd, access: "full" as const };
-	process.env["PIREX_AGENTS_FILE"] = path.join(cwd, "agents.json");
-	delete process.env["PIREX_AGENT"];
+	setEnv({ PIREX_AGENTS_FILE: path.join(cwd, "agents.json"), PIREX_AGENT: undefined });
 	let conversation: Conversation | undefined;
 	try {
 		registerAgent("fake", { ...fakeAcp, env: { FAKE_ACP_EFFORT: "1" } });
@@ -128,7 +142,6 @@ test("a confirmed parent choice restores the model and effort on a new session",
 		assert.deepEqual(defaultModel(), { agent: "codex" });
 	} finally {
 		await conversation?.close();
-		process.env = saved;
 	}
 });
 
@@ -197,6 +210,58 @@ test("ACP: input sent while busy runs next, in the same busy period; interrupt c
 	}
 });
 
+test("claudeBin skips a directory named claude on PATH for the executable after it", () => {
+	const root = fs.mkdtempSync(path.join(tmp, "claude-path-"));
+	const first = path.join(root, "first");
+	const second = path.join(root, "second");
+	fs.mkdirSync(path.join(first, "claude"), { recursive: true, mode: 0o755 });
+	fs.mkdirSync(second);
+	fs.writeFileSync(path.join(second, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+	setEnv({ PATH: [first, second].join(path.delimiter), PIREX_CLAUDE_BIN: undefined });
+	assert.equal(claudeBin(), path.join(second, "claude"));
+});
+
+test("JSON-RPC: closing a process that could not start returns at once", async () => {
+	let reason = "";
+	const rpc = new JsonRpcProcess(path.join(tmp, "no-such-agent"), [], { cwd: tmp, handlers: { exit: (why) => (reason = why) } });
+	await within(rpc.close(), "close");
+	assert.match(reason, /could not start/);
+	await assert.rejects(rpc.request("ping", {}), /has ended|could not start/);
+});
+
+test("ACP: a tool's growing content is shown once per item", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "acp-"));
+	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	try {
+		const { events, idle } = collect(session);
+		const done = idle();
+		session.send("[progress]");
+		assert.equal((await done).status, "completed");
+		const output = events.flatMap((event) => (event.type === "tool-output" ? [event.text] : []));
+		assert.deepEqual(output, ["line a\n", "line b\n"]);
+	} finally {
+		await session.close();
+	}
+});
+
+test("ACP: a prompt queued behind a failed one settles the busy period on its own outcome", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "acp-"));
+	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	try {
+		const { events, idle } = collect(session);
+		const done = idle();
+		session.send("work [fail:overloaded]");
+		session.send("second");
+		const outcome = await done;
+		assert.equal(outcome.status, "completed", outcome.error);
+		assert.equal(outcome.failure, undefined);
+		assert.equal(outcome.text, "done: second");
+		assert.equal(events.filter((event) => event.type === "busy").length, 1, "one busy period");
+	} finally {
+		await session.close();
+	}
+});
+
 const hasCodex = (() => {
 	try {
 		execFileSync("codex", ["--version"], { stdio: "ignore" });
@@ -258,10 +323,118 @@ for await (const line of createInterface({ input: process.stdin })) {
 	}
 });
 
+/** A Codex session on a scripted app-server (`script`: the body of its message loop, given `id`, `method`, `params`, `send`). */
+async function scriptedCodex(cwd: string, script: string): Promise<CodexSession> {
+	const bin = path.join(cwd, "codex");
+	fs.writeFileSync(bin, `#!${process.execPath}
+import { createInterface } from "node:readline";
+const send = (message) => console.log(JSON.stringify(message));
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+for await (const line of createInterface({ input: process.stdin })) {
+	const { id, method, params } = JSON.parse(line);
+	if (id === undefined) continue;
+	if (method === "initialize" || method === "thread/start") { send({ id, result: { thread: { id: "thread" } } }); continue; }
+	void (async () => { ${script} })();
+}
+`, { mode: 0o755 });
+	const saved = process.env["PIREX_CODEX_BIN"];
+	process.env["PIREX_CODEX_BIN"] = bin;
+	try {
+		return await CodexSession.start("codex", { cwd, access: "full" });
+	} finally {
+		if (saved === undefined) delete process.env["PIREX_CODEX_BIN"];
+		else process.env["PIREX_CODEX_BIN"] = saved;
+	}
+}
+
+/** `promise`, or a failure naming `what` after `ms`. */
+const within = <T>(promise: Promise<T>, what: string, ms = 5_000): Promise<T> =>
+	Promise.race([promise, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`timed out: ${what}`)), ms))]);
+
+test("Codex: a turn that starts and completes before turn/start's response still ends the busy period", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "codex-early-"));
+	const session = await scriptedCodex(cwd, `
+		const turn = { id: "t1" };
+		send({ method: "turn/started", params: { threadId: "thread", turn } });
+		send({ method: "item/completed", params: { threadId: "thread", item: { id: "m1", type: "agentMessage", text: "early done" } } });
+		send({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status: "completed" } } });
+		await sleep(50);
+		send({ id, result: { turn } });
+	`);
+	try {
+		const { idle } = collect(session);
+		const done = idle();
+		session.send("go");
+		const outcome = await within(done, "the busy period to end");
+		assert.equal(outcome.status, "completed");
+		assert.equal(outcome.text, "early done");
+		assert.equal(session.busy, false);
+	} finally {
+		await session.close();
+	}
+});
+
+test("Codex: a steer that arrives after its turn ended runs as a new busy period, and its failure is reported", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "codex-steer-"));
+	const session = await scriptedCodex(cwd, `
+		const text = params?.input?.[0]?.text ?? "";
+		if (method === "turn/steer") {
+			await sleep(300); // the turn completes meanwhile
+			send({ id, error: { code: -32600, message: "no active turn" } });
+		} else if (method === "turn/start" && text.includes("refuse")) {
+			send({ id, error: { code: -32600, message: "turn refused" } });
+		} else if (method === "turn/start") {
+			const turn = { id: "t1" };
+			send({ id, result: { turn } });
+			send({ method: "turn/started", params: { threadId: "thread", turn } });
+			await sleep(150);
+			send({ method: "item/completed", params: { threadId: "thread", item: { id: "m1", type: "agentMessage", text: "first done" } } });
+			send({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status: "completed" } } });
+		} else send({ id, result: {} });
+	`);
+	try {
+		const { events, idle } = collect(session);
+		const first = idle();
+		session.send("work");
+		await waitUntil(() => events.some((event) => event.type === "prompt-accepted"), 5_000);
+		session.send("steer, then refuse");
+		assert.equal((await within(first, "the first busy period")).status, "completed");
+		const second = idle();
+		const outcome = await within(second, "the steer's busy period");
+		assert.equal(outcome.status, "failed");
+		assert.match(outcome.error ?? "", /turn refused/);
+		assert.equal(events.filter((event) => event.type === "busy").length, 2);
+	} finally {
+		await session.close();
+	}
+});
+
+test("Codex: a file change's paths given only when it completes reach its tool-done", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "codex-paths-"));
+	const session = await scriptedCodex(cwd, `
+		const turn = { id: "t1" };
+		send({ id, result: { turn } });
+		send({ method: "turn/started", params: { threadId: "thread", turn } });
+		send({ method: "item/started", params: { threadId: "thread", item: { id: "f1", type: "fileChange", status: "inProgress", changes: [] } } });
+		send({ method: "item/completed", params: { threadId: "thread", item: { id: "f1", type: "fileChange", status: "completed", changes: [{ path: "src/a.ts", kind: "update" }] } } });
+		send({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status: "completed" } } });
+	`);
+	try {
+		const { events, idle } = collect(session);
+		const done = idle();
+		session.send("edit");
+		await within(done, "the turn");
+		const finished = events.find((event) => event.type === "tool-done");
+		assert.ok(finished?.type === "tool-done");
+		assert.deepEqual(finished.changedPaths, ["src/a.ts"]);
+	} finally {
+		await session.close();
+	}
+});
+
 test.skipIf(!hasCodex)("Codex app-server (the installed CLI, offline upstream): turns, and reopening the thread", async () => {
 	const upstream = await startFakeResponsesServer();
-	const saved = { ...process.env };
-	Object.assign(process.env, upstream.codexHome(path.join(tmp, "codex-home")));
+	setEnv(upstream.codexHome(path.join(tmp, "codex-home")));
 	const cwd = fs.mkdtempSync(path.join(tmp, "codex-"));
 	try {
 		let session = await CodexSession.start("codex", { cwd, access: "full", instructions: "be brief" });
@@ -300,7 +473,6 @@ test.skipIf(!hasCodex)("Codex app-server (the installed CLI, offline upstream): 
 		}
 		assert.ok(upstream.requests.length >= 2);
 	} finally {
-		process.env = saved;
 		await upstream.close();
 	}
 });
@@ -409,8 +581,7 @@ test("ACP: an image sent while busy is queued with its prompt; images the agent 
 
 test.skipIf(!hasCodex)("Codex wire (the installed CLI, offline upstream): images as input_image, text files inline, steering with an image", async () => {
 	const upstream = await startFakeResponsesServer();
-	const saved = { ...process.env };
-	Object.assign(process.env, upstream.codexHome(path.join(tmp, "codex-media-home")));
+	setEnv(upstream.codexHome(path.join(tmp, "codex-media-home")));
 	const cwd = fs.mkdtempSync(path.join(tmp, "codex-media-"));
 	const { png, image, notes } = attachments(cwd);
 	const session = await CodexSession.start("codex", { cwd, access: "full" });
@@ -451,7 +622,6 @@ test.skipIf(!hasCodex)("Codex wire (the installed CLI, offline upstream): images
 		assert.ok(png.length > 0);
 	} finally {
 		await session.close();
-		process.env = saved;
 		await upstream.close();
 	}
 });
@@ -460,9 +630,7 @@ const hasClaude = claudeBin() !== undefined;
 
 test.skipIf(!hasClaude)("Claude wire (the installed Claude Code, offline upstream): image and document blocks, a steer with an image, a tool's image back", async () => {
 	const upstream = await startFakeMessagesServer();
-	const saved = { ...process.env };
-	delete process.env["ANTHROPIC_AUTH_TOKEN"];
-	Object.assign(process.env, upstream.env(fs.mkdtempSync(path.join(tmp, "claude-config-"))));
+	setEnv({ ANTHROPIC_AUTH_TOKEN: undefined, ...upstream.env(fs.mkdtempSync(path.join(tmp, "claude-config-"))) });
 	const cwd = fs.mkdtempSync(path.join(tmp, "claude-media-"));
 	const { png, image, notes } = attachments(cwd);
 	const session = await ClaudeSession.start("claude", { cwd, access: "full", model: "claude-haiku-5-5" });
@@ -522,7 +690,6 @@ test.skipIf(!hasClaude)("Claude wire (the installed Claude Code, offline upstrea
 		assert.equal(Buffer.from(media.media.data.subarray(1, 4)).toString("ascii"), "PNG");
 	} finally {
 		await session.close();
-		process.env = saved;
 		await upstream.close();
 	}
 });
@@ -601,8 +768,7 @@ test("ACP: a usage limit, a missing sign-in, and an overloaded provider each fai
 
 test.skipIf(!hasCodex)("Codex (the installed CLI, offline upstream): 429 with a reset, 401 and 503 fail with their kind", async () => {
 	const upstream = await startFakeResponsesServer();
-	const saved = { ...process.env };
-	Object.assign(process.env, upstream.codexHome(path.join(tmp, "codex-fail-home")));
+	setEnv(upstream.codexHome(path.join(tmp, "codex-fail-home")));
 	const cwd = fs.mkdtempSync(path.join(tmp, "codex-fail-"));
 	const session = await CodexSession.start("codex", { cwd, access: "full" });
 	try {
@@ -617,16 +783,13 @@ test.skipIf(!hasCodex)("Codex (the installed CLI, offline upstream): 429 with a 
 		assert.equal(outcome.failure?.kind, "transient", JSON.stringify(outcome));
 	} finally {
 		await session.close();
-		process.env = saved;
 		await upstream.close();
 	}
 });
 
 test.skipIf(!hasCodex)("Handoff: a pane moves from the fake ACP agent to Codex (offline upstream); the history reaches Codex exactly once, across a restart before the next prompt", async () => {
 	const upstream = await startFakeResponsesServer();
-	const saved = { ...process.env };
-	Object.assign(process.env, upstream.codexHome(path.join(tmp, "codex-handoff-home")));
-	process.env["PIREX_AGENTS_FILE"] = path.join(tmp, "handoff-agents.json");
+	setEnv({ ...upstream.codexHome(path.join(tmp, "codex-handoff-home")), PIREX_AGENTS_FILE: path.join(tmp, "handoff-agents.json") });
 	registerAgent("fake", fakeAcp);
 	const dir = fs.mkdtempSync(path.join(tmp, "handoff-"));
 	const options = { cwd: dir, access: "full" as const };
@@ -687,16 +850,13 @@ test.skipIf(!hasCodex)("Handoff: a pane moves from the fake ACP agent to Codex (
 		assert.equal(readTranscript(transcript).filter((entry) => entry.kind === "handoff").length, 1);
 	} finally {
 		await conversation?.close();
-		process.env = saved;
 		await upstream.close();
 	}
 });
 
 test.skipIf(!hasClaude)("Claude (the installed Claude Code, offline upstream): 429 with a reset, 401, 529 and 503 fail with their kind", async () => {
 	const upstream = await startFakeMessagesServer();
-	const saved = { ...process.env };
-	delete process.env["ANTHROPIC_AUTH_TOKEN"];
-	Object.assign(process.env, upstream.env(fs.mkdtempSync(path.join(tmp, "claude-fail-config-"))));
+	setEnv({ ANTHROPIC_AUTH_TOKEN: undefined, ...upstream.env(fs.mkdtempSync(path.join(tmp, "claude-fail-config-"))) });
 	const cwd = fs.mkdtempSync(path.join(tmp, "claude-fail-"));
 	const session = await ClaudeSession.start("claude", { cwd, access: "full", model: "claude-haiku-5-5" });
 	try {
@@ -713,7 +873,6 @@ test.skipIf(!hasClaude)("Claude (the installed Claude Code, offline upstream): 4
 		assert.equal(outcome.status, "completed", outcome.error);
 	} finally {
 		await session.close();
-		process.env = saved;
 		await upstream.close();
 	}
 });
@@ -820,7 +979,7 @@ test("recovery: a usage wait survives a restart: the reopened conversation picks
 	}
 });
 
-test("recovery: /resume carries on early, /cancel ends the wait with the usage-limit failure, and opting out fails at once", async () => {
+test("recovery: /continue carries on early, /cancel ends the wait with the usage-limit failure, and opting out fails at once", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "wait-control-"));
 	const waitFile = path.join(cwd, "convo", "usage-wait.json");
 	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
@@ -859,8 +1018,7 @@ test("recovery: /resume carries on early, /cancel ends the wait with the usage-l
 
 test.skipIf(!hasCodex)("Codex (the installed CLI, offline upstream): a usage limit with a near reset resumes the same thread by itself", async () => {
 	const upstream = await startFakeResponsesServer();
-	const saved = { ...process.env };
-	Object.assign(process.env, upstream.codexHome(path.join(tmp, "codex-wait-home")));
+	setEnv(upstream.codexHome(path.join(tmp, "codex-wait-home")));
 	const cwd = fs.mkdtempSync(path.join(tmp, "codex-wait-"));
 	const session = await CodexSession.start("codex", { cwd, access: "full" });
 	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), { waitFile: path.join(cwd, "convo", "usage-wait.json"), jitterMs: 0 });
@@ -876,16 +1034,13 @@ test.skipIf(!hasCodex)("Codex (the installed CLI, offline upstream): a usage lim
 		assert.equal(upstream.requests.length, 2);
 	} finally {
 		await conversation.close();
-		process.env = saved;
 		await upstream.close();
 	}
 });
 
 test.skipIf(!hasClaude)("Claude (the installed Claude Code, offline upstream): a usage limit with a near reset resumes the same session by itself", async () => {
 	const upstream = await startFakeMessagesServer();
-	const saved = { ...process.env };
-	delete process.env["ANTHROPIC_AUTH_TOKEN"];
-	Object.assign(process.env, upstream.env(fs.mkdtempSync(path.join(tmp, "claude-wait-config-"))));
+	setEnv({ ANTHROPIC_AUTH_TOKEN: undefined, ...upstream.env(fs.mkdtempSync(path.join(tmp, "claude-wait-config-"))) });
 	const cwd = fs.mkdtempSync(path.join(tmp, "claude-wait-"));
 	const session = await ClaudeSession.start("claude", { cwd, access: "full", model: "claude-haiku-5-5" });
 	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), { waitFile: path.join(cwd, "convo", "usage-wait.json"), jitterMs: 0 });
@@ -901,7 +1056,6 @@ test.skipIf(!hasClaude)("Claude (the installed Claude Code, offline upstream): a
 		assert.equal(readTranscript(conversation.transcript).filter((entry) => entry.kind === "idle").length, 1, "one busy period");
 	} finally {
 		await conversation.close();
-		process.env = saved;
 		await upstream.close();
 	}
 });

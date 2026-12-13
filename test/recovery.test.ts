@@ -9,12 +9,15 @@ import { afterAll, beforeAll, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { registerAgent } from "../src/agents/registry.js";
 import { describeChild, listChildren } from "../src/children.js";
-import { readTranscript } from "../src/conversation.js";
-import type { ChildManifest, RunManifest, UsageWait } from "../src/domain.js";
+import { Conversation, endsBusy, readTranscript } from "../src/conversation.js";
+import { type ModelChoice, SessionBase } from "../src/agents/types.js";
+import type { ChildManifest, ChildResult, RunManifest, SessionRecord, UsageWait } from "../src/domain.js";
 import { appendJsonl, readEvents, writeJsonAtomic } from "../src/fsutil.js";
 import { childPaths, runPaths } from "../src/layout.js";
-import { readVersioned, VERSIONED } from "../src/migrate.js";
-import { driveParent } from "../src/parent.js";
+import { probeStoreLock } from "../src/lock.js";
+import { currentVersion, readVersioned, VERSIONED } from "../src/migrate.js";
+import { paneModels } from "../src/models.js";
+import { ChildSupervisor, driveParent, openParent } from "../src/parent.js";
 import { runWorker } from "../src/worker.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
 
@@ -224,4 +227,356 @@ test("parent: reopening after /new preserves the boundary and only restarts post
 	const text = prompts[0]!.blocks.map(block => block.text).join("");
 	assert.match(text, /CURRENT/);
 	assert.doesNotMatch(text, /parent task/);
+});
+
+test("worker: an error after the worker takes its lock releases the lock and closes the agent", async () => {
+	// Before the agent starts: an unreadable session record.
+	{
+		const { runDir, childId } = childRun("build it");
+		const paths = childPaths(runDir, childId);
+		fs.writeFileSync(paths.session, "{ not json");
+		await assert.rejects(runWorker({ runDir, childId, launch: 1, interactive: false }));
+		assert.equal(probeStoreLock(paths.lock).held, false, "the lock is released");
+	}
+	// After it starts: the task's attachment cannot be read when it is sent.
+	{
+		const { runDir, childId } = childRun("build it");
+		const paths = childPaths(runDir, childId);
+		const child = readVersioned(VERSIONED.child, paths.manifest)!;
+		const missing = path.join(runDir, "gone.png");
+		writeJsonAtomic(paths.manifest, { ...child, attachments: [{ kind: "image", name: "gone.png", path: missing, mime: "image/png", bytes: 1, sha256: "0", source: missing }] });
+		await assert.rejects(runWorker({ runDir, childId, launch: 1, interactive: false }));
+		assert.equal(probeStoreLock(paths.lock).held, false, "the lock is released");
+		assert.equal(fs.existsSync(paths.approval), false, "no approvals record is left");
+		assert.equal(readVersioned(VERSIONED.childResult, paths.result), undefined);
+	}
+});
+
+/** A session that answers each prompt with the next scripted outcome, or throws when its send is scripted to. */
+class ScriptedSession extends SessionBase {
+	readonly agent = "scripted";
+	readonly sessionId = "s-scripted";
+	readonly model = undefined;
+	readonly steering = "native" as const;
+	sent: string[] = [];
+	constructor(private readonly script: ("ok" | "transient" | "throw")[]) {
+		super();
+	}
+	send(text: string): void {
+		const step = this.script.shift() ?? "ok";
+		if (step === "throw") throw new Error("the session is closed");
+		this.sent.push(text);
+		this.begin();
+		setTimeout(() => {
+			if (step === "ok") {
+				this.message("all done");
+				this.finish("completed");
+			} else this.finish("failed", "overloaded", { kind: "transient", message: "overloaded" });
+		}, 0);
+	}
+	async interrupt(): Promise<void> {}
+	async close(): Promise<void> {}
+}
+
+const settled = <T>(promise: Promise<T>, ms = 3_000): Promise<T> =>
+	Promise.race([promise, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("never settled")), ms))]);
+
+test("conversation: a recorded wait whose resume time does not parse carries on at once", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "bad-wait-"));
+	const session = new ScriptedSession(["ok"]);
+	const waitFile = path.join(dir, "usage-wait.json");
+	const at = new Date().toISOString();
+	const wait: UsageWait = { since: at, resetsAt: at, resumeAt: "not-a-date", agent: "scripted", sessionId: session.sessionId, failure: { kind: "usage_limit", message: "Usage limit reached" } };
+	writeJsonAtomic(waitFile, wait);
+	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { waitFile });
+	let states = 0;
+	conversation.on((event) => void (event.type === "state" && states++));
+	try {
+		const done = conversation.nextIdle();
+		assert.ok(conversation.restoreWait());
+		assert.equal((await settled(done)).status, "completed");
+		assert.equal(session.sent.length, 1);
+		assert.ok(states < 10, `no busy loop of timers: ${states} state events`);
+	} finally {
+		await conversation.close();
+	}
+});
+
+test("conversation: a retry or resume that cannot be sent ends the busy period with the failure", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "carry-on-"));
+	const retrying = new ScriptedSession(["transient", "throw"]);
+	const first = new Conversation(retrying, path.join(dir, "a", "transcript.jsonl"), { backoffMs: 1 });
+	try {
+		const done = first.nextIdle();
+		first.send("work");
+		const outcome = await settled(done);
+		assert.equal(outcome.status, "failed");
+		assert.equal(outcome.failure?.kind, "transient");
+		assert.match(outcome.error ?? "", /could not carry on: the session is closed/);
+		assert.equal(first.busy, false);
+	} finally {
+		await first.close();
+	}
+
+	const resuming = new ScriptedSession(["throw"]);
+	const waitFile = path.join(dir, "b", "usage-wait.json");
+	const at = new Date().toISOString();
+	writeJsonAtomic(waitFile, { since: at, resetsAt: at, resumeAt: at, agent: "scripted", sessionId: resuming.sessionId, failure: { kind: "usage_limit", message: "Usage limit reached" } } satisfies UsageWait);
+	const second = new Conversation(resuming, path.join(dir, "b", "transcript.jsonl"), { waitFile });
+	try {
+		const done = second.nextIdle();
+		second.restoreWait();
+		const outcome = await settled(done);
+		assert.equal(outcome.status, "failed");
+		assert.equal(outcome.failure?.kind, "usage_limit");
+		assert.equal(second.busy, false);
+	} finally {
+		await second.close();
+	}
+});
+
+test("conversation: a message that cannot be sent during a usage wait or retry delay ends the busy period", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "send-fails-"));
+	// A retry delay: the message replaces the retry, and fails.
+	const retrying = new ScriptedSession(["transient", "throw"]);
+	const first = new Conversation(retrying, path.join(dir, "a", "transcript.jsonl"), { backoffMs: 60_000 });
+	try {
+		const done = first.nextIdle();
+		first.send("work");
+		await settled(new Promise<void>((resolve) => { const check = () => (first.retrying ? resolve() : setTimeout(check, 5)); check(); }));
+		assert.throws(() => first.send("go"), /the session is closed/);
+		const outcome = await settled(done);
+		assert.equal(outcome.status, "failed");
+		assert.equal(outcome.failure?.kind, "transient");
+		assert.equal(first.busy, false);
+		assert.equal(endsBusy(first.recorded), false, "the busy period is closed in the transcript");
+	} finally {
+		await first.close();
+	}
+
+	// A usage wait: the message ends the wait, and fails.
+	const waiting = new ScriptedSession(["throw"]);
+	const waitFile = path.join(dir, "b", "usage-wait.json");
+	const later = new Date(Date.now() + 3_600_000).toISOString();
+	writeJsonAtomic(waitFile, { since: later, resetsAt: later, resumeAt: later, agent: "scripted", sessionId: waiting.sessionId, failure: { kind: "usage_limit", message: "Usage limit reached" } } satisfies UsageWait);
+	const second = new Conversation(waiting, path.join(dir, "b", "transcript.jsonl"), { waitFile });
+	try {
+		const done = second.nextIdle();
+		assert.ok(second.restoreWait());
+		assert.throws(() => second.send("go"), /the session is closed/);
+		const outcome = await settled(done);
+		assert.equal(outcome.status, "failed");
+		assert.equal(outcome.failure?.kind, "usage_limit");
+		assert.equal(second.busy, false);
+	} finally {
+		await second.close();
+	}
+});
+
+/** A session on the "fake" provider whose model change finishes when the test says so. */
+class SwitchingSession extends SessionBase {
+	readonly agent = "fake";
+	readonly sessionId = "s-switching";
+	readonly model = "a";
+	readonly steering = "native" as const;
+	finishSwitch: (() => void) | undefined;
+	send(): void {}
+	async listModels(): Promise<ModelChoice[]> {
+		return [{ id: "a", label: "A", current: true }, { id: "b", label: "B" }];
+	}
+	setModel(): Promise<void> {
+		return new Promise((resolve) => (this.finishSwitch = resolve));
+	}
+	async interrupt(): Promise<void> {}
+	async close(): Promise<void> {}
+}
+
+test("models: the pane is busy while its model changes, and a change that ends after the pane closed writes nothing", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "switch-close-"));
+	const session = new SwitchingSession();
+	const sessionFile = path.join(dir, "session.json");
+	const at = new Date().toISOString();
+	const record: SessionRecord = { version: currentVersion(VERSIONED.session), agent: "fake", sessionId: session.sessionId, model: "a", startedAt: at, updatedAt: at };
+	writeJsonAtomic(sessionFile, record);
+	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"));
+	const models = paneModels({ conversation, sessionFile, record: { ...record }, options: { cwd: dir, access: "full" } });
+	const catalog = await models.open("fake", new AbortController().signal);
+	const selected = catalog.select(catalog.models.find((m) => m.id === "b")!);
+	await settled(new Promise<void>((resolve) => { const check = () => (session.finishSwitch ? resolve() : setTimeout(check, 5)); check(); }));
+	assert.equal(conversation.busy, true, "/resume and /new refuse while the model changes");
+	const before = fs.readFileSync(sessionFile, "utf8");
+	await conversation.close();
+	session.finishSwitch?.();
+	await selected.catch(() => {});
+	assert.equal(fs.readFileSync(sessionFile, "utf8"), before, "session.json is left as the pane left it");
+});
+
+test("parent: a thread opened but not started (an abandoned /resume) is left as it was", async () => {
+	const { runDir, childId, workspace } = childRun("build it");
+	const paths = runPaths(runDir);
+	const at = new Date().toISOString();
+	const result: ChildResult = { version: 2, childId, agent: "fake", model: null, finishedAt: at, launch: 1, status: "done", answer: "built", reason: null, interrupted: false };
+	writeJsonAtomic(childPaths(runDir, childId).result, result);
+	fs.writeFileSync(paths.transcript, [{ at, kind: "task", text: "parent task" }, { at, kind: "busy" }].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+	writeJsonAtomic(paths.session, { agent: "fake", sessionId: "s-earlier", model: null, startedAt: at, updatedAt: at });
+	const wait: UsageWait = { since: at, resetsAt: at, resumeAt: at, agent: "fake", sessionId: "s-earlier", failure: { kind: "usage_limit", message: "Usage limit reached" } };
+	writeJsonAtomic(paths.usageWait, wait);
+	const prompts = () => (fs.existsSync(path.join(workspace, "pirex-fixture", "prompts.jsonl")) ? readPromptLog(workspace).length : 0);
+	const delivered = childPaths(runDir, childId).delivered;
+	// Last active a day ago: /resume lists threads by when their session or transcript last changed.
+	const dayAgo = new Date(Date.now() - 86_400_000);
+	for (const file of [paths.session, paths.manifest]) fs.utimesSync(file, dayAgo, dayAgo);
+	const snapshot = () => [paths.session, paths.manifest, paths.events].map((file) =>
+		fs.existsSync(file) ? { file, text: fs.readFileSync(file, "utf8"), mtime: fs.statSync(file).mtimeMs } : { file });
+	const before = snapshot();
+
+	const abandoned = await openParent(runDir, { log: () => {}, supervisorOptions: { pollMs: 10 } });
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	await abandoned.close();
+	assert.deepEqual(snapshot(), before, "session.json, run.json and events.jsonl are untouched");
+	assert.equal(fs.existsSync(delivered), false, "the child's result was not delivered");
+	assert.ok(fs.existsSync(paths.usageWait), "the usage wait is still recorded");
+	assert.equal(prompts(), 0, "nothing was sent");
+	assert.equal(probeStoreLock(paths.lock).held, false);
+
+	// Started, the same thread takes up its work.
+	const shown = await openParent(runDir, { log: () => {}, supervisorOptions: { pollMs: 10 } });
+	try {
+		shown.start();
+		assert.match(fs.readFileSync(paths.events, "utf8"), /"parent_opened"/, "started, the thread records its opening");
+		assert.ok(fs.statSync(paths.session).mtimeMs > dayAgo.getTime());
+		assert.equal(shown.waiting, true);
+		await settled(new Promise<void>((resolve) => { const check = () => (fs.existsSync(delivered) ? resolve() : setTimeout(check, 10)); check(); }));
+		assert.equal(fs.existsSync(paths.usageWait), false);
+	} finally {
+		await shown.close();
+	}
+});
+
+test("parent: an error after the parent's agent starts releases the lock", async () => {
+	const { runDir } = fakeRun();
+	const paths = runPaths(runDir);
+	fs.mkdirSync(paths.events, { recursive: true });
+	// Opening writes nothing; taking up the work (start) fails, and the run is left unlocked.
+	await assert.rejects(driveParent(runDir, { log: () => {} }));
+	assert.equal(probeStoreLock(paths.lock).held, false, "the lock is released");
+});
+
+/** A session whose sends are recorded, and fail while `fail` is set. */
+class HeldSession extends SessionBase {
+	readonly agent = "fake";
+	readonly sessionId = "s-held";
+	readonly model = undefined;
+	readonly steering = "native" as const;
+	sent: string[] = [];
+	fail = false;
+	send(text: string): void {
+		if (this.fail) throw new Error("the agent went away");
+		this.sent.push(text);
+		this.begin();
+	}
+	/** The work stops on a usage limit that resets in an hour. */
+	limit(): void {
+		this.finish("failed", "usage limit", { kind: "usage_limit", message: "usage limit", resetsAt: new Date(Date.now() + 3_600_000).toISOString() });
+	}
+	async interrupt(): Promise<void> {
+		if (this.busy) this.finish("interrupted");
+	}
+	async close(): Promise<void> {}
+}
+
+/** A model change in flight, finished by the test. */
+function modelChange(): { promise: Promise<void>; finish: () => void } {
+	let finish!: () => void;
+	return { promise: new Promise<void>((resolve) => (finish = resolve)), finish };
+}
+const until = (check: () => boolean, ms?: number): Promise<void> =>
+	settled(new Promise<void>((resolve) => { const poll = () => (check() ? resolve() : setTimeout(poll, 10)); poll(); }), ms);
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("parent: a child's result held back for a model change is recorded delivered only once the agent is sent it", async () => {
+	for (const ending of ["sent", "closed", "failed"] as const) {
+		const { runDir, childId } = childRun("build it");
+		const at = new Date().toISOString();
+		const result: ChildResult = { version: 2, childId, agent: "fake", model: null, finishedAt: at, launch: 1, status: "done", answer: "built", reason: null, interrupted: false };
+		writeJsonAtomic(childPaths(runDir, childId).result, result);
+		const delivered = childPaths(runDir, childId).delivered;
+		const session = new HeldSession();
+		const conversation = new Conversation(session, runPaths(runDir).transcript);
+		const change = modelChange();
+		void conversation.hold(change.promise);
+		const run = readVersioned(VERSIONED.run, runPaths(runDir).manifest)!;
+		const supervisor = new ChildSupervisor(runDir, run, conversation, () => {}, { pollMs: 10 });
+		supervisor.start();
+		await pause(150);
+		assert.equal(fs.existsSync(delivered), false, `${ending}: not delivered while held back`);
+		assert.deepEqual(session.sent, []);
+		if (ending === "sent") {
+			change.finish();
+			await until(() => fs.existsSync(delivered));
+			assert.equal(session.sent.length, 1);
+			assert.match(session.sent[0]!, /built/);
+		} else if (ending === "closed") {
+			// As a pane's close does: the supervisor stops, then the conversation closes before the change settles.
+			supervisor.stop();
+			await conversation.close();
+			change.finish();
+			await pause(100);
+			assert.equal(fs.existsSync(delivered), false, "closed: the result waits for the thread to be opened again");
+			assert.deepEqual(session.sent, []);
+		} else {
+			session.fail = true;
+			change.finish();
+			await pause(100);
+			assert.equal(fs.existsSync(delivered), false, "failed: not recorded as delivered");
+			session.fail = false;
+			// The supervisor tries again, and this time the agent is sent the result.
+			await until(() => fs.existsSync(delivered), 5_000);
+			assert.equal(session.sent.length, 1);
+		}
+		supervisor.stop();
+		await conversation.close();
+	}
+});
+
+test("conversation: /cancel drops the prompts held back for a model change", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "held-cancel-"));
+	const session = new HeldSession();
+	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"));
+	const change = modelChange();
+	void conversation.hold(change.promise);
+	conversation.send("typed while switching");
+	const delivery = conversation.deliver("a child's result");
+	assert.equal(conversation.busy, true);
+	await conversation.interrupt();
+	await assert.rejects(delivery, /cancelled/, "the result is not lost: its supervisor delivers it again");
+	assert.ok(conversation.recorded.some((entry) => entry.kind === "notice" && /message waiting for the model change cancelled/.test(entry.text ?? "")));
+	change.finish();
+	await pause(20);
+	assert.deepEqual(session.sent, [], "nothing cancelled is sent once the change settles");
+	assert.equal(conversation.busy, false);
+	await conversation.close();
+});
+
+test("conversation: /cancel of a message that ended a usage wait, held back for a model change, ends the busy period", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "held-wait-"));
+	const session = new HeldSession();
+	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { jitterMs: 0 });
+	conversation.send("work");
+	session.limit();
+	assert.ok(conversation.usageWait, "waiting for the usage reset");
+	const idle = conversation.nextIdle();
+	const change = modelChange();
+	void conversation.hold(change.promise);
+	conversation.send("go on");
+	assert.equal(conversation.usageWait, undefined, "the message ended the wait");
+	await conversation.interrupt();
+	const outcome = await settled(idle);
+	assert.equal(outcome.status, "failed");
+	assert.equal(outcome.failure?.kind, "usage_limit");
+	change.finish();
+	await pause(20);
+	assert.deepEqual(session.sent, ["work"]);
+	assert.equal(conversation.busy, false);
+	await conversation.close();
 });

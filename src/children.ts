@@ -17,7 +17,7 @@ import {
 	type UsageWait,
 } from "./domain.js";
 import { appendEvent, createJsonExclusive, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
-import { childPaths, newChildId, runPaths } from "./layout.js";
+import { childPaths, isChildId, newChildId, runPaths } from "./layout.js";
 import { currentVersion, readVersioned, readVersionedLenient, VERSIONED } from "./migrate.js";
 
 /** How many children a run may start in all, and how many may work at once. */
@@ -157,13 +157,17 @@ export function listChildren(runDir: string): ChildState[] {
 	return states.sort((a, b) => a.child.createdAt.localeCompare(b.child.createdAt));
 }
 
-/** Ask one child, or every child that has no result yet, to stop. Returns the children asked. */
+/**
+ * Ask one child (`childId`), or with no ID every child, to stop: those still working (`isWorking`). Returns the
+ * children asked; an ID that does not name a working child of the run asks none.
+ */
 export function cancelChildren(runDir: string, childId?: string, by: CancelRequest["by"] = process.pid): string[] {
-	const ids = childId ? [childId] : listChildren(runDir).map((state) => state.child.childId);
+	if (childId !== undefined && !isChildId(childId)) return [];
+	const ids = childId !== undefined ? [childId] : listChildren(runDir).map((state) => state.child.childId);
 	const requested: string[] = [];
 	for (const id of ids) {
 		const paths = childPaths(runDir, id);
-		if (!fs.existsSync(paths.manifest) || readVersioned(VERSIONED.childResult, paths.result)) continue;
+		if (!fs.existsSync(paths.manifest) || fs.existsSync(paths.delivered) || readVersioned(VERSIONED.childResult, paths.result)) continue;
 		const request: CancelRequest = { requestedAt: new Date().toISOString(), by, pid: process.pid };
 		writeJsonAtomic(paths.cancel, request);
 		appendEvent(runPaths(runDir).events, {

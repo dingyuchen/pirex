@@ -116,6 +116,20 @@ test("prune deletes old finished runs and keeps recent, unfinished and never-end
 	assert.equal(pruneRuns(state, { olderThan: "0d" }).deleted.map((run) => run.runId).join(), "r-recent,r-talked");
 });
 
+test("activity between the first look and taking the locks keeps the run: the cutoff is checked again under them", () => {
+	const state = fresh("state");
+	const runDir = makeRun(state, "r-used", { children: [{}] });
+	const report = pruneRuns(state, {
+		olderThan: "30d",
+		// Someone opens the run and talks to its child just before prune locks it.
+		beforeLocks: (dir) => fs.appendFileSync(childPaths(dir, "c-r-used-0").transcript, "{}\n"),
+	});
+	assert.deepEqual(report.deleted, []);
+	assert.equal(report.kept[0]?.reason, "recent");
+	assert.ok(Date.parse(report.kept[0]?.lastActivity ?? "") > Date.now() - DAY, "reports the new activity");
+	assert.ok(fs.existsSync(path.join(runDir, "run.json")));
+});
+
 test("--dry-run reports what it would delete and deletes nothing", () => {
 	const state = fresh("state");
 	const done = makeRun(state, "r-done", { children: [{}] });

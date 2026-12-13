@@ -9,11 +9,15 @@ import type { Thumbnails } from "./images.js";
 import { markdown } from "./tui-markdown.js";
 import { ToolGroup, ToolCall } from "./tui-tools.js";
 import { TranscriptAttachment } from "./tui-attachments.js";
+import { ChildReply } from "./tui-replies.js";
 import { agentLabel, attachmentKey, clock, foldedByDefault, gutter, originOf, parseDelivery, speakerOf } from "./tui-layout.js";
 import { handoffSummary } from "./handoff.js";
 import { COLORS, span, type Span, styled } from "./tui-style.js";
 
 type Color = keyof typeof COLORS;
+
+/** Something Alt-N/P can select in the transcript. */
+export type Selectable = TranscriptAttachment | ChildReply;
 
 const bar = (glyph: string): BorderCharacters => ({
 	topLeft: glyph,
@@ -113,6 +117,10 @@ export type TranscriptOptions = {
 export class TranscriptView {
 	readonly views: TranscriptAttachment[] = [];
 	readonly handoffs: Disclosure[] = [];
+	/** Child results, in order; each collapsed until the person opens it. */
+	readonly replies: ChildReply[] = [];
+	/** What Alt-N/P walk through, in transcript order: pictures and files, and child results. */
+	readonly items: Selectable[] = [];
 	readonly numbers = new Map<string, number>();
 	readonly #ctx: RenderContext;
 	readonly #log: ScrollBoxRenderable;
@@ -126,7 +134,7 @@ export class TranscriptView {
 	#toolMode: "collapse" | "list" | "expand" = "collapse";
 	#current: MessageGroup | undefined;
 	#width: number;
-	#selected = -1;
+	#selected: Selectable | undefined;
 	#empty = true;
 
 	constructor(ctx: RenderContext, log: ScrollBoxRenderable, opts: TranscriptOptions) {
@@ -233,13 +241,13 @@ export class TranscriptView {
 					span(agent ? ` ${agent}` : "", "green"),
 					span(` · ${time}`, "dim"),
 				]);
-				if (parsed) {
-					group.text([span(`${parsed.status} · task: ${parsed.summary}`, "dim")]);
-					if (parsed.warning) group.text([span(parsed.warning, "yellow")]);
-					const answer = parsed.answer;
-					group.text(answer ? markdown(answer) : [span("(no final message)", "faint")]);
-				} else if (text) group.text(markdown(text));
-				break;
+				// Collapsed to one row; the person's open/closed choice stays with the reply.
+				const reply = new ChildReply(this.#ctx, from, parsed, text);
+				group.add(reply);
+				this.replies.push(reply);
+				this.items.push(reply);
+				for (const attachment of entry.attachments ?? []) this.#attachment(reply, attachment, entry, 2);
+				return;
 			}
 			default: {
 				group = this.#agentGroup(entry.at, entry.agent);
@@ -276,7 +284,7 @@ export class TranscriptView {
 		for (const attachment of entry.attachments ?? []) this.#attachment(group, attachment, entry, indent);
 	}
 
-	#attachment(group: MessageGroup | ToolCall, attachment: Attachment, entry: TranscriptEntry, indent: number): void {
+	#attachment(group: MessageGroup | ToolCall | ChildReply, attachment: Attachment, entry: TranscriptEntry, indent: number): void {
 		const key = attachmentKey(attachment);
 		let number = this.numbers.get(key);
 		if (number === undefined) {
@@ -294,9 +302,10 @@ export class TranscriptView {
 			thumbnails: this.#opts.thumbnails,
 			attach: () => this.#opts.attach(attachment),
 		});
-		if (group instanceof ToolCall) group.addMedia(view);
+		if (group instanceof ToolCall || group instanceof ChildReply) group.addMedia(view);
 		else group.add(view);
 		this.views.push(view);
+		this.items.push(view);
 	}
 
 	setAgent(agent: string): void {
@@ -365,26 +374,44 @@ export class TranscriptView {
 		for (const view of this.views) view.refit(this.#inner);
 	}
 
+	/** Show a view hidden in a closed tool list or child reply (the person went to it). */
+	#reveal(view: TranscriptAttachment): void {
+		if (view.parent instanceof ToolCall) view.parent.revealMedia();
+		if (view.parent instanceof ChildReply && !view.parent.expanded) view.parent.expand(true);
+	}
+
 	/** Fold or expand attachment number n (undefined: all). False when no view has that number. */
 	fold(n: number | undefined, folded: boolean): boolean {
 		let found = false;
 		for (const view of this.views) {
 			if (n !== undefined && view.number !== n) continue;
-			if (!folded && view.parent instanceof ToolCall) view.parent.revealMedia();
+			if (!folded) this.#reveal(view);
 			view.setFolded(folded);
 			found = true;
 		}
 		return found;
 	}
 
-	/** Highlight the view at index (-1 clears) and scroll it into view. */
-	select(index: number): void {
-		this.views[this.#selected]?.setSelected(false);
-		this.#selected = index >= 0 && index < this.views.length ? index : -1;
-		const view = this.views[this.#selected];
-		if (!view) return;
-		if (view.parent instanceof ToolCall) view.parent.revealMedia();
-		view.setSelected(true);
-		this.#log.scrollChildIntoView(view);
+	/**
+	 * The item one step from `from` (+1 down, -1 up); from the composer (undefined), +1 starts at the first item and -1
+	 * at the last. Stays on `from` at either end. Pictures inside a closed child result are skipped: open it to reach them.
+	 */
+	step(from: Selectable | undefined, direction: 1 | -1): Selectable | undefined {
+		let i = from ? this.items.indexOf(from) : direction > 0 ? -1 : this.items.length;
+		for (i += direction; i >= 0 && i < this.items.length; i += direction) {
+			const item = this.items[i]!;
+			if (!(item instanceof TranscriptAttachment && item.parent instanceof ChildReply && !item.parent.expanded)) return item;
+		}
+		return from;
+	}
+
+	/** Highlight `item` (undefined clears) and scroll it into view; a picture hidden in a closed list or reply shows. */
+	select(item: Selectable | undefined): void {
+		this.#selected?.setSelected(false);
+		this.#selected = item;
+		if (!item) return;
+		if (item instanceof TranscriptAttachment) this.#reveal(item);
+		item.setSelected(true);
+		this.#log.scrollChildIntoView(item);
 	}
 }

@@ -18,6 +18,7 @@ import { attachmentsDir, Conversation, endsBusy, outcomeFromIdle, readTranscript
 import { type Attachment, DEFAULT_CHILD_LIMITS, type Delivery, type ParentResult, type RunManifest, type SessionRecord } from "./domain.js";
 import { appendEvent, appendLog, errorMessage, sleep, writeJsonAtomic } from "./fsutil.js";
 import { excludeStateDir } from "./git-exclude.js";
+import { type ThreadHistory, workspaceThreads } from "./history.js";
 import { childPaths, defaultStateDir, newRunId, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock } from "./lock.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
@@ -163,7 +164,7 @@ export function deliveryText(task: string, agent: string, childId: string, resul
 }
 
 /** Supervises every child of the run and delivers each result to the parent conversation exactly once per process. */
-class ChildSupervisor {
+export class ChildSupervisor {
 	#runDir: string;
 	#run: RunManifest;
 	#conversation: Conversation;
@@ -171,20 +172,32 @@ class ChildSupervisor {
 	#options: SupervisorOptions | undefined;
 	#active = new Set<string>();
 	#abort = new AbortController();
-	#timer: NodeJS.Timeout;
+	#timer: NodeJS.Timeout | undefined;
 
+	/** Nothing is supervised (no pane launched, no result delivered) until `start`. */
 	constructor(runDir: string, run: RunManifest, conversation: Conversation, log: Log, options?: SupervisorOptions) {
 		this.#runDir = runDir;
 		this.#run = run;
 		this.#conversation = conversation;
 		this.#log = log;
 		this.#options = options;
-		this.#timer = setInterval(() => this.scan(), options?.pollMs ?? 300);
+	}
+
+	/** Begin supervising, and keep looking for new children. Does nothing once stopped or already started. */
+	start(): void {
+		if (this.stopped || this.#timer) return;
+		this.#timer = setInterval(() => this.scan(), this.#options?.pollMs ?? 300);
 		this.scan();
+	}
+
+	/** Whether `stop` was called: the supervisor starts nothing more. */
+	get stopped(): boolean {
+		return this.#abort.signal.aborted;
 	}
 
 	/** Start supervising children that are not yet delivered. Returns how many children still await delivery. */
 	scan(): number {
+		if (this.stopped || !this.#timer) return 0;
 		let outstanding = 0;
 		for (const state of listChildren(this.#runDir)) {
 			if (state.delivered) continue;
@@ -210,7 +223,9 @@ class ChildSupervisor {
 			if (this.#abort.signal.aborted) return;
 			// Images the child's agent sent back go with its result, as attachments of the message.
 			const images = result.status === "worker_missing" ? [] : (result.attachments ?? []);
-			this.#conversation.send(deliveryText(task, agent, childId, result), "pirex", images, { from: childId, agent });
+			// Recorded as delivered only once the agent was sent it: a delivery held back for a model change and then
+			// dropped (the conversation closed, /cancel) or failed is tried again, here or when the thread reopens.
+			await this.#conversation.deliver(deliveryText(task, agent, childId, result), images, { from: childId, agent });
 			const at = new Date().toISOString();
 			writeJsonAtomic(childPaths(this.#runDir, childId).delivered, { at, status: result.status });
 			appendEvent(runPaths(this.#runDir).events, { at, type: "result_delivered", childId, status: result.status });
@@ -232,6 +247,7 @@ class ChildSupervisor {
 
 /** The parent conversation, open under the run's lock, with its children supervised. */
 type OpenParent = {
+	runDir: string;
 	models: ModelSource;
 	run: RunManifest;
 	conversation: Conversation;
@@ -242,13 +258,22 @@ type OpenParent = {
 	contextStart: number | undefined;
 	/** Whether this process reopened an earlier session. */
 	resumed: boolean;
-	/** Whether the conversation picked up a usage wait recorded before (it carries on by itself at the reset). */
-	waiting: boolean;
+	/** Whether `start` picked up a usage wait recorded before (it carries on by itself at the reset). */
+	readonly waiting: boolean;
+	/**
+	 * Take up the thread's work: pick up a recorded usage wait and supervise its children (launching their panes and
+	 * delivering their results). Until then, opening the thread changes nothing a later `close` would have to undo.
+	 */
+	start: () => void;
 	lastOutcome: () => TurnOutcome | undefined;
 	close: () => Promise<void>;
 };
 
-async function openParent(runDir: string, { log, supervisorOptions }: { log: Log; supervisorOptions?: SupervisorOptions | undefined }): Promise<OpenParent> {
+/**
+ * Open the run's parent conversation under its lock. Nothing of the thread's work is taken up until `start`, so a
+ * `/resume` that opens a thread and then abandons it leaves the thread as it found it.
+ */
+export async function openParent(runDir: string, { log, supervisorOptions }: { log: Log; supervisorOptions?: SupervisorOptions | undefined }): Promise<OpenParent> {
 	const paths = runPaths(runDir);
 	const { runId } = requireVersioned(VERSIONED.run, paths.manifest);
 	const lock: StoreLock = acquireStoreLock(paths.lock, { role: "parent", info: { runId } });
@@ -288,72 +313,94 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		} else session = await startAgent(agent, options);
 	} catch (error) {
 		lock.release();
-		throw new Error(`${run.agent} did not start: ${errorMessage(error)}`);
+		throw new Error(`${agent} did not start: ${errorMessage(error)}`);
 	}
-	const now = new Date().toISOString();
-	const handoff = handoffAfterReopen(earlier, resumed);
-	const record: SessionRecord = {
-		version: currentVersion(VERSIONED.session),
-		agent,
-		sessionId: session.sessionId,
-		model: session.model ?? null,
-		...(effort ? { effort } : {}),
-		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
-		updatedAt: now,
-		unused: !resumed,
-		...(earlier?.contextStart !== undefined ? { contextStart: earlier.contextStart } : {}),
-		...(earlier?.previous ? { previous: earlier.previous } : {}),
-		...(handoff ? { handoff } : {}),
-	};
-	writeJsonAtomic(paths.session, record);
-	const updateRun = (agent: string, effort?: string): void => {
-		writeJsonAtomic(paths.manifest, { ...run, agent, effort });
-		run.agent = agent;
-		if (effort) run.effort = effort;
-		else delete run.effort;
-	};
-	if (run.agent !== agent || run.effort !== effort) updateRun(agent, effort);
-	appendEvent(paths.events, { at: now, type: "parent_opened", pid: process.pid, agent, sessionId: session.sessionId, resumed });
-	const conversation = new Conversation(session, paths.transcript, {
-		waitFile: paths.usageWait,
-		autoResume: run.autoResume !== false,
-		event: (event) => appendEvent(paths.events, { at: new Date().toISOString(), ...event }),
-		jitterMs: testHooks().usageJitterMs,
-	});
-	// A usage wait recorded before a restart carries on: the parent stays busy until the reset.
-	const task = recoveryTask(run, replay, record.contextStart);
-	const fallback = !resumed && task
-		? { text: restartPrompt(task.text), attachments: task.attachments }
-		: undefined;
-	const waiting = Boolean(conversation.restoreWait(fallback));
-	const supervisor = new ChildSupervisor(runDir, run, conversation, log, supervisorOptions);
+	let opened: Conversation | undefined;
+	try {
+		const now = new Date().toISOString();
+		const handoff = handoffAfterReopen(earlier, resumed);
+		const record: SessionRecord = {
+			version: currentVersion(VERSIONED.session),
+			agent,
+			sessionId: session.sessionId,
+			model: session.model ?? null,
+			...(effort ? { effort } : {}),
+			startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
+			updatedAt: now,
+			unused: !resumed,
+			...(earlier?.contextStart !== undefined ? { contextStart: earlier.contextStart } : {}),
+			...(earlier?.previous ? { previous: earlier.previous } : {}),
+			...(handoff ? { handoff } : {}),
+		};
+		const updateRun = (agent: string, effort?: string): void => {
+			writeJsonAtomic(paths.manifest, { ...run, agent, effort });
+			run.agent = agent;
+			if (effort) run.effort = effort;
+			else delete run.effort;
+		};
+		const conversation = new Conversation(session, paths.transcript, {
+			waitFile: paths.usageWait,
+			autoResume: run.autoResume !== false,
+			event: (event) => appendEvent(paths.events, { at: new Date().toISOString(), ...event }),
+			jitterMs: testHooks().usageJitterMs,
+		});
+		opened = conversation;
+		const supervisor = new ChildSupervisor(runDir, run, conversation, log, supervisorOptions);
+		let waiting = false;
+		let started = false;
+		let closed = false;
+		const start = (): void => {
+			if (started || closed) return;
+			started = true;
+			// The thread's records change only now: an abandoned `/resume` leaves its session, manifest and events alone.
+			writeJsonAtomic(paths.session, record);
+			if (run.agent !== agent || run.effort !== effort) updateRun(agent, effort);
+			appendEvent(paths.events, { at: new Date().toISOString(), type: "parent_opened", pid: process.pid, agent, sessionId: session.sessionId, resumed });
+			// A usage wait recorded before a restart carries on: the parent stays busy until the reset.
+			const task = recoveryTask(run, replay, record.contextStart);
+			const fallback = !resumed && task ? { text: restartPrompt(task.text), attachments: task.attachments } : undefined;
+			waiting = Boolean(conversation.restoreWait(fallback));
+			supervisor.start();
+		};
 
-	let closed = false;
-	const close = async (): Promise<void> => {
-		if (closed) return;
-		closed = true;
-		supervisor.stop();
-		await conversation.close().catch(() => {});
+		const close = async (): Promise<void> => {
+			if (closed) return;
+			closed = true;
+			supervisor.stop();
+			await conversation.close().catch(() => {});
+			lock.release();
+		};
+		const models = paneModels({
+			conversation, sessionFile: paths.session, record, options,
+			hasOutstandingChildren: () => listChildren(runDir).some(state => !state.delivered),
+			updateRun,
+		});
+		return {
+			runDir, run, conversation, models, supervisor, replay, contextStart: record.contextStart, resumed,
+			get waiting() { return waiting; },
+			start, lastOutcome: () => conversation.lastOutcome, close,
+		};
+	} catch (error) {
+		await (opened ?? session).close().catch(() => {});
 		lock.release();
-	};
-	const models = paneModels({
-		conversation, sessionFile: paths.session, record, options,
-		hasOutstandingChildren: () => listChildren(runDir).some(state => !state.delivered),
-		updateRun,
-	});
-	return { run, conversation, models, supervisor, replay, contextStart: record.contextStart, resumed, waiting, lastOutcome: () => conversation.lastOutcome, close };
+		throw error;
+	}
 }
 
-/** Resolve once the parent is idle and every child's result has been delivered. */
-async function quiescent(parent: OpenParent): Promise<void> {
+/**
+ * Resolve true once the parent is idle and every child's result has been delivered, or false as soon as the parent is
+ * closed (its supervisor stopped).
+ */
+async function quiescent(parent: OpenParent): Promise<boolean> {
 	let calm = 0;
-	for (;;) {
+	while (!parent.supervisor.stopped) {
 		const quiet = !parent.conversation.busy && parent.supervisor.scan() === 0;
 		// Twice in a row: a delegation made at the very end of a turn is on disk by the next look.
 		calm = quiet ? calm + 1 : 0;
-		if (calm >= 2) return;
+		if (calm >= 2) return true;
 		await sleep(250);
 	}
+	return false;
 }
 
 function writeParentResult(runDir: string, run: RunManifest, outcome: TurnOutcome | undefined): ParentResult {
@@ -427,10 +474,12 @@ export async function driveParent(
 		else if (entry.kind === "notice") log(`parent ! ${entry.text ?? ""}`);
 	});
 	try {
+		parent.start();
 		const opening = openingMessage(parent);
 		if (opening) parent.conversation.send(opening.text, opening.kind, opening.attachments);
 		else if (!parent.waiting && continueRun && recorded && recorded.status !== "done") parent.conversation.send("[Pirex] Continue the user's request.", "pirex");
-		await quiescent(parent);
+		// Closed by a signal: shutdown ends the process, and the run has no result yet.
+		if (!(await quiescent(parent))) return await new Promise<never>(() => {});
 		return writeParentResult(runDir, parent.run, parent.lastOutcome() ?? lastOutcomeFromTranscript(runDir, parent.contextStart));
 	} finally {
 		for (const [signal, handler] of handlers) process.removeListener(signal, handler);
@@ -452,19 +501,91 @@ function lastOutcomeFromTranscript(runDir: string, contextStart: number | undefi
  * first line typed, becomes the run's task; later lines are further turns, or steer the parent while it works.
  * Children open in their own panes and their results arrive here as messages. `result.json` is rewritten each time
  * the parent is idle with every child delivered. Leaving stops the parent; children keep working, and `pirex attach`
- * delivers what they finished meanwhile.
+ * delivers what they finished meanwhile. `/resume` switches the pane to another saved thread of the workspace: that
+ * thread's parent opens beside this one, then this one is left as `/exit` would leave it, and the pane shows the other.
  */
 export async function interactiveParent(
 	runDir: string,
 	{ task, attach = [], supervisorOptions }: { task?: string | undefined; attach?: readonly string[]; supervisorOptions?: SupervisorOptions } = {},
 ): Promise<number> {
-	const paths = runPaths(runDir);
+	let log = paneLog();
+	let parent = await openParent(runDir, { log: log.write, supervisorOptions });
+	let start: { task?: string | undefined; attach: readonly string[]; left?: string } = { task, attach };
+	for (;;) {
+		let next: { parent: OpenParent; log: PaneLog } | undefined;
+		try {
+			next = await parentPane(parent, log, start, supervisorOptions);
+		} finally {
+			// The thread left (or the last one) closes before another is shown; a failed pane closes the next one too.
+			await parent.close();
+		}
+		if (!next) {
+			console.log(`Left the parent conversation; children keep working in their panes. Reopen: pirex attach ${parent.runDir}`);
+			return 0;
+		}
+		const waiting = listChildren(parent.runDir).filter((state) => !state.delivered).length;
+		start = {
+			attach: [],
+			left: `left run ${parent.run.runId}` + (waiting
+				? `; its ${waiting} unfinished child${waiting === 1 ? "" : "ren"} keep${waiting === 1 ? "s" : ""} working, and the results arrive when you open it again (/resume)`
+				: ""),
+		};
+		({ parent, log } = next);
+	}
+}
+
+/** Where a parent's log lines go: the pane showing it, or a buffer until one does. */
+type PaneLog = { write: Log; show: (ui: ChatUI) => void; hide: () => void };
+function paneLog(): PaneLog {
 	let ui: ChatUI | undefined;
 	const early: string[] = [];
-	const log: Log = (line) => (ui ? ui.note(line) : early.push(line));
-	const parent = await openParent(runDir, { log, supervisorOptions });
+	return {
+		write: (line) => (ui ? ui.note(line) : early.push(line)),
+		show: (pane) => {
+			ui = pane;
+			for (const line of early.splice(0)) pane.note(line);
+		},
+		hide: () => (ui = undefined),
+	};
+}
+
+/**
+ * Show `parent` in this terminal until the person leaves (resolves undefined) or picks another thread with /resume
+ * (resolves with that thread's parent, already open). Does not close `parent`.
+ */
+async function parentPane(
+	parent: OpenParent,
+	log: PaneLog,
+	{ task, attach, left }: { task?: string | undefined; attach: readonly string[]; left?: string },
+	supervisorOptions: SupervisorOptions | undefined,
+): Promise<{ parent: OpenParent; log: PaneLog } | undefined> {
+	const runDir = parent.runDir;
+	const paths = runPaths(runDir);
 	const { run, conversation } = parent;
+	// A thread chosen with /resume takes up its work only now, after the one it replaces was closed.
+	parent.start();
 	let watching = true;
+	let chosen: { parent: OpenParent; log: PaneLog } | undefined;
+	let ui: ChatUI | undefined;
+	const history: ThreadHistory = {
+		threads: () => workspaceThreads(path.dirname(path.dirname(runDir)), run.workspace, { current: runDir }),
+		open: async (thread) => {
+			const nextLog = paneLog();
+			const opened = await openParent(thread.runDir, { log: nextLog.write, supervisorOptions });
+			return {
+				runDir: thread.runDir,
+				commit: () => {
+					chosen = { parent: opened, log: nextLog };
+					// Nothing more is delivered here: undelivered results wait for this thread to be opened again.
+					parent.supervisor.stop();
+				},
+				cancel: async () => {
+					if (chosen?.parent === opened) chosen = undefined;
+					await opened.close();
+				},
+			};
+		},
+	};
 	try {
 		const record = (typed: string, attachments: readonly Attachment[]): void => {
 			const text = typed || "(see the attached files)";
@@ -518,6 +639,7 @@ export async function interactiveParent(
 			],
 			conversation,
 			replay: parent.replay,
+			history,
 			cwd: run.workspace,
 			intro: run.task
 				? undefined
@@ -547,7 +669,8 @@ export async function interactiveParent(
 				];
 			},
 		});
-		for (const line of early) ui.note(line);
+		if (left) ui.note(left);
+		log.show(ui);
 		// `pirex --attach FILE`: the files wait in the composer's tray, and go with the task when it is given.
 		for (const spec of attach) ui.attachFile(path.resolve(spec));
 		if (task && !run.task) {
@@ -560,20 +683,22 @@ export async function interactiveParent(
 		}
 		void (async () => {
 			while (watching) {
-				await quiescent(parent);
-				if (!watching) return;
+				if (!(await quiescent(parent)) || !watching) return;
 				if (run.task && parent.lastOutcome()) writeParentResult(runDir, run, parent.lastOutcome());
 				await conversation.nextIdle();
 			}
 		})();
-		await ui.run();
-		watching = false;
-		console.log(`Left the parent conversation; children keep working in their panes. Reopen: pirex attach ${runDir}`);
-		return 0;
+		const next = await ui.run();
+		log.hide();
+		return next ? chosen : undefined;
+	} catch (error) {
+		// The pane failed after a thread was chosen: release that thread too.
+		await chosen?.parent.close();
+		throw error;
 	} finally {
 		watching = false;
+		log.hide();
 		ui?.close();
-		await parent.close();
 	}
 }
 

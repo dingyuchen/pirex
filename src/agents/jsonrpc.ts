@@ -37,6 +37,9 @@ export class JsonRpcProcess {
 	#handlers: JsonRpcHandlers;
 	#exited: string | undefined;
 	#stderrTail: string[] = [];
+	/** Resolves once the process has ended, or could not start (then no `exit` event comes). */
+	#gone: Promise<void>;
+	#markGone!: () => void;
 	#version: Record<string, string>;
 
 	/** `jsonrpc2` adds `"jsonrpc": "2.0"` to every message (ACP needs it; Codex leaves it out). */
@@ -46,10 +49,17 @@ export class JsonRpcProcess {
 		{ cwd, env, handlers, jsonrpc2 = false }: { cwd: string; env?: NodeJS.ProcessEnv; handlers: JsonRpcHandlers; jsonrpc2?: boolean },
 	) {
 		this.#handlers = handlers;
+		this.#gone = new Promise((resolve) => (this.#markGone = resolve));
 		this.#version = jsonrpc2 ? { jsonrpc: "2.0" } : {};
 		this.child = spawn(command, args, { cwd, env: env ?? process.env, stdio: ["pipe", "pipe", "pipe"] });
-		this.child.on("error", (error) => this.#exit(`could not start ${command}: ${error.message}`));
-		this.child.on("exit", (code, signal) => this.#exit(`${command} exited (${signal ?? `code ${code}`})${this.#tail()}`));
+		this.child.on("error", (error) => {
+			this.#exit(`could not start ${command}: ${error.message}`);
+			if (this.child.pid === undefined) this.#markGone();
+		});
+		this.child.on("exit", (code, signal) => {
+			this.#exit(`${command} exited (${signal ?? `code ${code}`})${this.#tail()}`);
+			this.#markGone();
+		});
 		this.child.stdin.on("error", () => {});
 		createInterface({ input: this.child.stdout }).on("line", (line) => this.#line(line));
 		createInterface({ input: this.child.stderr }).on("line", (line) => {
@@ -142,12 +152,14 @@ export class JsonRpcProcess {
 	/** End the process: close stdin, then SIGTERM, then SIGKILL. */
 	async close(): Promise<void> {
 		if (this.#exited !== undefined) return;
-		const gone = new Promise<void>((resolve) => this.child.once("exit", () => resolve()));
 		this.child.stdin.end();
 		const term = setTimeout(() => this.child.kill("SIGTERM"), 1500);
 		const kill = setTimeout(() => this.child.kill("SIGKILL"), 4000);
-		await gone;
-		clearTimeout(term);
-		clearTimeout(kill);
+		try {
+			await this.#gone;
+		} finally {
+			clearTimeout(term);
+			clearTimeout(kill);
+		}
 	}
 }

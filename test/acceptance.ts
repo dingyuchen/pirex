@@ -456,11 +456,20 @@ async function main(): Promise<void> {
 				assert.match(delivery?.text ?? "", /It sent back 2 images, attached to this message\./);
 				assert.equal(readRecord(Records.parentResult, runPaths(runDir).result)?.answer ?? parentEntries.findLast((e) => e.kind === "message")?.text, "parent saw: done: inspect the screenshot [got: image image/png, resource:text text/markdown] [got: image image/png, image image/png]");
 			});
+			check("the parent shows a collapsed child reply until its pictures are opened", () => {
+				assert.match(screen, /▸ ✓ finished · inspect the screenshot/);
+				assert.doesNotMatch(screen, /▣ #\d+ (agent|tool)-image\.png/);
+			});
+			await rex.send(session, block, "/unfold all");
+			await rex.sendKey(session, block, "enter");
+			const expanded = await until("the child's pictures", async () => {
+				const text = await rex.capture(session, block);
+				return text.includes("agent-image.png") && text;
+			});
 			const parentVt = await rex.capture(session, block, { format: "vt" });
-			check("the parent pane shows the delivery with the child's pictures", () => {
-				assert.match(screen, /finished · task: inspect the screenshot/);
-				assert.match(screen, /▣ #\d+ tool-image\.png[\s\S]*?8×4/);
-				assert.match(screen, /▣ #\d+ agent-image\.png[\s\S]*?8×4/);
+			check("unfolding the child's pictures reveals the reply", () => {
+				assert.match(expanded, /▣ #\d+ tool-image\.png[\s\S]*?8×4/);
+				assert.match(expanded, /▣ #\d+ agent-image\.png[\s\S]*?8×4/);
 				// The fake agent's pictures: a gradient whose left column is (0, 200, 0).
 				assert.ok(vtPictureCells(parentVt).some((cell) => cell.top.join() === "0,200,0"), "drawn in truecolor half-blocks");
 			});
@@ -501,7 +510,8 @@ async function main(): Promise<void> {
 				return showsRedOverBlue(vt) && vt;
 			}, 10_000).catch(() => "");
 			check("`pirex attach` reopens the conversation with its pictures", () => {
-				assert.match(reopenedScreen, /▣ #\d+ agent-image\.png|▣ #\d+ tool-image\.png/);
+				assert.match(reopenedScreen, /▸ ✓ finished · inspect the screenshot/);
+				assert.doesNotMatch(reopenedScreen, /▣ #\d+ (agent|tool)-image\.png/);
 				assert.ok(top, "the screenshot is drawn again, in truecolor half-blocks");
 			});
 			await rex.send(session, again, "/exit");
@@ -571,9 +581,7 @@ async function main(): Promise<void> {
 			const dir = runDirOf(ws);
 			const saved = () => readVersioned(VERSIONED.session, runPaths(dir).session);
 			const first = saved()?.sessionId;
-			await enter("/model");
-			await see("Provider ");
-			await rex.sendKey(session, block, "enter");
+			await enter("/model fake");
 			await see("Fake Smart");
 			await rex.sendKey(session, block, "down", "enter");
 			await see("fake · fake-smart");
@@ -621,6 +629,20 @@ async function main(): Promise<void> {
 				assert.match(sent, /^\[Pirex handoff · delta_since_target_last_seen\]/);
 				assert.match(sent, /\]\nsecond\n/);
 				assert.doesNotMatch(sent, /\]\nfirst\n/);
+			});
+			await enter("/exit");
+			await parentLeft(session, block);
+			block = await open("--agent", "fake", "--rex-session", session);
+			await see("Describe the work");
+			await enter("/resume");
+			await see("Resume a thread");
+			await rex.sendKey(session, block, "enter");
+			await see("done: third [model: fake-smart] [handoff]");
+			await enter("fourth");
+			await see("done: fourth [model: fake-smart]");
+			check("/resume replays the selected thread and sends the next message to its original session", () => {
+				assert.equal(readPromptLog(ws).at(-1)?.sessionId, first);
+				assert.ok(readTranscript(runPaths(dir).transcript).some(entry => entry.kind === "user" && entry.text === "fourth"));
 			});
 			await enter("/exit");
 		}
@@ -693,7 +715,7 @@ async function main(): Promise<void> {
 			await enter(childBlock, "/exit");
 			await enter(block, "/exit");
 		}
-		console.log("12. usage limits: a waiting child is visible in both panes and /resume continues on its session");
+		console.log("12. usage limits: a waiting child is visible in both panes and /continue continues on its session");
 		{
 			const ws = workspace();
 			const placed = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...PIREX, "--agent", "fake", "--rex-session", session], {
@@ -719,10 +741,10 @@ async function main(): Promise<void> {
 				assert.ok(badge && status);
 				assert.equal(childResult(dir, id), undefined);
 			});
-			await enter(child, "/resume");
+			await enter(child, "/continue");
 			const result = await until("the child result", () => childResult(dir, id));
 			await until("the delivered result", () => fs.existsSync(paths.delivered));
-			check("/resume continues in the same session and delivers the result", () => {
+			check("/continue continues in the same session and delivers the result", () => {
 				assert.equal(result.status, "done");
 				assert.equal(fs.existsSync(paths.usageWait), false);
 				const prompt = readPromptLog(ws).find((entry) => entry.blocks.some((block) => block.text?.includes("The user asked to try again now")));
@@ -730,7 +752,7 @@ async function main(): Promise<void> {
 			});
 			await enter(child, "follow-up [fail:usage_limit:120]");
 			await until("the follow-up usage wait", () => readRecord(Records.usageWait, paths.usageWait));
-			await enter(child, "/resume");
+			await enter(child, "/continue");
 			await until("the follow-up finishing", () => readTranscript(paths.transcript).filter((entry) => entry.kind === "idle").length === 2);
 			check("a follow-up wait leaves the original delegated result intact", () => {
 				assert.deepEqual(childResult(dir, id), result);

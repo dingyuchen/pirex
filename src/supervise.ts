@@ -63,8 +63,12 @@ async function underChildLock<T>(paths: ChildPaths, fn: () => T | Promise<T>): P
 }
 
 const launchLabel = (childId: string, n: number): string => `pirex ${childId}${n > 1 ? ` #${n}` : ""}`;
-/** Launches that Rex is known to have placed; only these count toward `maxWorkerLaunches`. */
-const placedLaunches = (manifest: ChildManifest): Launch[] => manifest.launches.filter((launch) => launch.blockId !== undefined);
+/**
+ * Launches that count toward `maxWorkerLaunches`: those Rex is known to have placed, and those it refused to place (so a
+ * Rex that keeps failing ends in `worker_missing` instead of endless relaunches).
+ */
+const countedLaunches = (manifest: ChildManifest): Launch[] =>
+	manifest.launches.filter((launch) => launch.blockId !== undefined || launch.placement === "failed");
 
 /** Tuning of the supervisor's polling (tests shorten it). */
 export type SupervisorOptions = { pollMs?: number; startupTimeoutMs?: number };
@@ -219,7 +223,7 @@ export async function superviseChild({
 				if (readVersioned(VERSIONED.childResult, paths.result)) return undefined;
 				const current = readManifest();
 				if (current.launches.some((launch) => launch.ended === undefined)) return undefined; // look again
-				const placed = placedLaunches(current);
+				const placed = countedLaunches(current);
 				if (placed.length >= maxLaunches) {
 					return {
 						missing: {

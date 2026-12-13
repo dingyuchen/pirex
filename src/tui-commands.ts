@@ -31,6 +31,7 @@ export type CommandSpec = {
 export const COMMANDS = [
 	{ name: "model", args: "[PROVIDER[:MODEL]] [--fresh]", description: "search models across providers (use --fresh to skip handoff)" },
 	{ name: "new", aliases: ["clear"], description: "start a fresh session with the same model" },
+	{ name: "resume", args: "[SEARCH]", description: "pick a saved thread of this workspace and continue it in this pane" },
 	{ name: "handoff", args: "[PROVIDER]", source: "providers", description: "preview the handoff the next message carries, or what switching to PROVIDER would send" },
 	{ name: "tools", args: "[list|expand|collapse]", values: ["collapse", "list", "expand"], description: "toggle all tool details, or pick a level" },
 	{ name: "attach", args: "PATH…|#N", required: true, source: "paths", multiple: true, description: "attach files or images (quote paths with spaces), or #N to reuse one" },
@@ -42,7 +43,7 @@ export const COMMANDS = [
 	{ name: "diff", args: "[--staged]", values: ["--staged"], description: "review unstaged or staged edits" },
 	{ name: "find", args: "TEXT", required: true, description: "search the last 20 matching entries in this conversation" },
 	{ name: "cancel", description: "stop the work in progress or cancel a usage wait" },
-	{ name: "resume", description: "continue now during a usage wait or retry delay" },
+	{ name: "continue", description: "carry on now during a usage wait or retry delay (on the provider queued with /model, if any)" },
 	{ name: "usage", description: "check remaining quota and resets across providers" },
 	{ name: "status", description: "show what this pane is attached to" },
 	{ name: "help", description: "list the commands and shortcuts" },
@@ -57,7 +58,7 @@ const KEYS = [
 	["/", "suggest commands (↑↓ move, Tab complete, Enter run, Esc close)"],
 	["↑↓", "recall sent messages, including after reopening"],
 	["Backspace", "remove the last attachment on an empty line, or click ×"],
-	["Alt-↑", "select an image (↑↓ move, z fold, a attach, Esc back)"],
+	["Alt-P/N", "select images, files and child results (Alt-P/N or ↑↓ move, z fold or open, a attach, Esc back)"],
 	["Ctrl-C", "clear the line"],
 	["scroll", "mouse wheel, or PageUp/PageDown"],
 ] as const;

@@ -8,12 +8,14 @@ import path from "node:path";
 import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ChildLimitError, childUsage, createChild, describeChildUsage, listChildren } from "../src/children.js";
+import { cancelChildren, ChildLimitError, childUsage, createChild, describeChildUsage, listChildren } from "../src/children.js";
 import { type ChildResult, Records, type RunManifest } from "../src/domain.js";
 import { readEvents, requireRecord, writeJsonAtomic } from "../src/fsutil.js";
 import { formatInspection, inspectRun } from "../src/inspect.js";
 import { childPaths, runPaths } from "../src/layout.js";
 import { paneMcpServer } from "../src/mcp.js";
+import type { Conversation } from "../src/conversation.js";
+import { ChildSupervisor } from "../src/parent.js";
 import { PIREX_COMMAND } from "../src/pane.js";
 import { superviseChild } from "../src/supervise.js";
 
@@ -198,4 +200,74 @@ test("supervision uses the recorded worker exit even during the startup grace pe
 	const result = await superviseChild({ runDir, run: { ...run, maxWorkerLaunches: 1 }, childId: child.childId });
 	assert.equal(result.status, "worker_missing");
 	assert.equal(result.reason, "no result after 1 worker launch(es): worker exited (code 7) without a result");
+});
+
+test("cancel_child stops only the named working child: no ID, a bad ID, or a finished child cancels nothing", async () => {
+	const { runDir, run } = makeRun("cancel-child");
+	const working = createChild(runDir, run, { task: "working" });
+	const missing = createChild(runDir, run, { task: "missing worker" });
+	writeJsonAtomic(childPaths(runDir, missing.childId).delivered, { at: new Date().toISOString(), status: "worker_missing" });
+	const spec = paneMcpServer(runDir);
+	const client = new Client({ name: "test", version: "1" });
+	await client.connect(new StdioClientTransport({ command: spec.command, args: [...spec.args], stderr: "ignore" }));
+	onTestFinished(() => client.close());
+	const cancel = (args: Record<string, unknown>) => client.callTool({ name: "cancel_child", arguments: args });
+	const cancelled = () => listChildren(runDir).filter((state) => state.cancelRequested).map((state) => state.child.childId);
+
+	for (const args of [{}, { child_id: "" }, { child_id: "  " }, { child_id: `../${path.basename(runDir)}/children/${working.childId}` }, { child_id: missing.childId }]) {
+		assert.equal((await cancel(args)).isError, true, JSON.stringify(args));
+		assert.deepEqual(cancelled(), [], JSON.stringify(args));
+	}
+	assert.equal((await cancel({ child_id: working.childId })).isError, false);
+	assert.deepEqual(cancelled(), [working.childId]);
+	// `pirex cancel <run>` without --child still asks every working child, and only those.
+	const second = createChild(runDir, run, { task: "second" });
+	assert.deepEqual(cancelChildren(runDir), [working.childId, second.childId]);
+});
+
+test("a Rex that cannot place the worker counts toward --max-worker-launches, so the child ends as worker_missing", async () => {
+	const { runDir, run } = makeRun("placement-fails");
+	const child = createChild(runDir, run, { task: "test" });
+	const saved = process.env["PIREX_REX_BIN"];
+	process.env["PIREX_REX_BIN"] = "/usr/bin/false";
+	onTestFinished(() => {
+		if (saved === undefined) delete process.env["PIREX_REX_BIN"];
+		else process.env["PIREX_REX_BIN"] = saved;
+	});
+	const supervise = () => superviseChild({ runDir, run: { ...run, maxWorkerLaunches: 2 }, childId: child.childId, options: { pollMs: 10 } });
+	// The parent's supervisor retries after each failure, as here.
+	await assert.rejects(supervise, /rex run failed/);
+	await assert.rejects(supervise, /rex run failed/);
+	const result = await supervise();
+	assert.equal(result.status, "worker_missing");
+	assert.match(result.reason ?? "", /^no result after 2 worker launch\(es\): placement failed: rex run failed/);
+	const launches = requireRecord(Records.child, childPaths(runDir, child.childId).manifest).launches;
+	assert.deepEqual(launches.map((launch) => launch.placement), ["failed", "failed"]);
+});
+
+test("a stopped child supervisor starts no more supervision, however often it is asked to scan", async () => {
+	const { runDir, run } = makeRun("stopped-supervisor");
+	const child = createChild(runDir, run, { task: "test" });
+	const saved = process.env["PIREX_REX_BIN"];
+	process.env["PIREX_REX_BIN"] = "/usr/bin/false";
+	onTestFinished(() => {
+		if (saved === undefined) delete process.env["PIREX_REX_BIN"];
+		else process.env["PIREX_REX_BIN"] = saved;
+	});
+	const sent: string[] = [];
+	const conversation = { deliver: async (text: string) => void sent.push(text) } as unknown as Conversation;
+	const supervisor = new ChildSupervisor(runDir, { ...run, maxWorkerLaunches: 50 }, conversation, () => {}, { pollMs: 10 });
+	supervisor.start();
+	supervisor.stop();
+	assert.equal(supervisor.stopped, true);
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	const launches = () => requireRecord(Records.child, childPaths(runDir, child.childId).manifest).launches.length;
+	const before = launches();
+	assert.ok(before <= 1, `at most the launch begun before stop: ${before}`);
+	for (let i = 0; i < 5; i++) {
+		assert.equal(supervisor.scan(), 0);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	assert.equal(launches(), before, "no launches after stop");
+	assert.deepEqual(sent, []);
 });

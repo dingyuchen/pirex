@@ -38,8 +38,8 @@ and whatever you type there steers it (Enter sends). After the task the child st
 
 run options:
   --agent AGENT            parent agent: codex, claude, or a registered ACP agent, optionally :MODEL
-                           (codex:gpt-5.5, claude:claude-opus-5-5). Default: $PIREX_AGENT, else codex when installed,
-                           else claude
+                           (codex:gpt-5.5, claude:claude-opus-5-5). Default: $PIREX_AGENT, else the model last chosen
+                           with /model, else codex when installed, else claude
   --child-agent AGENT      default agent for children (default: the parent's)
   --access full|supervised full (default): agents act without asking. supervised: what an agent's own policy would
                            ask about is put to you in its pane (y/n)
@@ -56,7 +56,7 @@ run options:
                            children that may work at once (default 4); a child stops counting once its result is in
   --close-worker-panes     close a child's pane when its worker exits, instead of leaving a shell in it
   --no-auto-resume         when an account hits its usage limit, fail the work instead of waiting for the reset and
-                           carrying on (default: wait, when the reset time is known; /resume or /cancel in the pane)
+                           carrying on (default: wait, when the reset time is known; /continue or /cancel in the pane)
   --json                   (run) print the result as JSON
 
 Exit codes: 0 answered, 1 error, 2 usage, 3 locked by another Pirex process, 4 run ended without an answer,
@@ -127,8 +127,11 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 	if (Number.isNaN(maxConcurrentChildren)) {
 		return usage(`--max-concurrent-children takes a whole number of at least 1, not "${values["max-concurrent-children"]}"`);
 	}
+	const maxWorkerLaunches = countOption(values["max-worker-launches"], 1);
+	if (Number.isNaN(maxWorkerLaunches)) {
+		return usage(`--max-worker-launches takes a whole number of at least 1, not "${values["max-worker-launches"]}"`);
+	}
 	const { createRun, driveParent, interactiveParent } = await import("./parent.js");
-	const maxWorkerLaunches = values["max-worker-launches"];
 	const runDir = await createRun({
 		task: interactive ? null : task,
 		agent: values.agent,
@@ -138,7 +141,7 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 		stateDir: values["state-dir"],
 		rexSession: values["rex-session"],
 		sessionOfCaller: interactive,
-		maxWorkerLaunches: maxWorkerLaunches ? Number(maxWorkerLaunches) : undefined,
+		maxWorkerLaunches,
 		maxChildren,
 		maxConcurrentChildren,
 		keepWorkerPanes: !values["close-worker-panes"],
@@ -154,6 +157,7 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 async function agentsCommand(args: string[]): Promise<number> {
 	const { listAgents, registerAgent, unregisterAgent, agentsFile } = await import("./agents/registry.js");
 	const [sub, ...rest] = args;
+	if (sub === "--help" || sub === "-h" || sub === "help") return usage(), 0;
 	if (sub === undefined || sub === "list") {
 		for (const agent of listAgents()) {
 			console.log(`${agent.available ? "✓" : "✗"} ${agent.name.padEnd(12)} ${agent.kind.padEnd(17)} ${agent.command}`);
@@ -205,7 +209,7 @@ function parseSavedRun(command: SavedRunCommand, args: string[]) {
 }
 
 async function savedRunCommand({ command, values, positionals }: ReturnType<typeof parseSavedRun>): Promise<number> {
-	if (values.help) return usage();
+	if (values.help) return usage(), 0;
 	const [target] = positionals;
 	if (target === undefined || positionals.length !== 1) return usage(`${command} takes one <run>`);
 	if (command === "attach" && !isTerminal()) return usage("attach is interactive and needs a terminal");

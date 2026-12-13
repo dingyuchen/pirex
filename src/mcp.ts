@@ -14,8 +14,9 @@ import { PIREX_COMMAND } from "./pane.js";
 import { listAgents } from "./agents/registry.js";
 import { cancelChildren, ChildLimitError, childLimits, childUsage, createChild, describeChild, describeChildUsage, listChildren } from "./children.js";
 import { appendEvent, errorMessage } from "./fsutil.js";
-import { childPaths, runPaths } from "./layout.js";
+import { childPaths, isChildId, runPaths } from "./layout.js";
 import { readVersionedLenient, requireVersioned, VERSIONED } from "./migrate.js";
+import { VERSION } from "./version.js";
 
 export const MCP_SERVER_NAME = "pirex";
 
@@ -46,13 +47,13 @@ const displayTool = {
 const text = (value: string, isError = false) => ({ content: [{ type: "text" as const, text: value }], isError });
 
 export async function serveMcp(runDir: string, childId?: string): Promise<number> {
-	if (childId !== undefined && !/^c-[0-9a-f]{10}$/.test(childId)) throw new Error("invalid child ID");
+	if (childId !== undefined && !isChildId(childId)) throw new Error("invalid child ID");
 	const transcript = childId ? childPaths(runDir, childId).transcript : runPaths(runDir).transcript;
 	const manifest = runPaths(runDir).manifest;
 	const agents = listAgents()
 		.filter((agent) => agent.available)
 		.map((agent) => agent.name);
-	const server = new Server({ name: "pirex", version: "0.2.0" }, { capabilities: { tools: {} } });
+	const server = new Server({ name: "pirex", version: VERSION }, { capabilities: { tools: {} } });
 
 	/** The run's limits on children, for `delegate`'s description (read when listed: the manifest is the truth). */
 	const limitsNote = (): string => {
@@ -161,6 +162,8 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 			}
 			case "cancel_child": {
 				const id = typeof args["child_id"] === "string" ? args["child_id"].trim() : "";
+				// Always one child: with no ID, cancelChildren would stop them all.
+				if (!isChildId(id)) return text(`cancel_child needs \`child_id\`, a child ID such as c-1a2b3c4d5e (got: ${JSON.stringify(id)}). Nothing was cancelled.`, true);
 				const asked = cancelChildren(runDir, id, "parent");
 				return text(asked.length ? `Asked ${id} to stop.` : `${id} is not a working child of this run.`, !asked.length);
 			}

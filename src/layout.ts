@@ -97,3 +97,6 @@ export function newRunId(): string {
 }
 
 export const newChildId = (): string => `c-${randomBytes(5).toString("hex")}`;
+
+/** Whether `id` has the shape `newChildId` gives (so it names a directory inside the run's `children`). */
+export const isChildId = (id: string): boolean => /^c-[0-9a-f]{10}$/.test(id);

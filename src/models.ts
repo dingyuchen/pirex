@@ -34,6 +34,8 @@ export type ModelSource = {
 	open: (provider: string, signal: AbortSignal, options?: { fresh?: boolean }) => Promise<Catalog>;
 	/** What the next message would carry, or (with `provider`) what switching to that provider would hand off. */
 	preview?: (provider?: string) => HandoffPreview;
+	/** Whether a switch to another provider is queued (chosen while the pane works): the next prompt goes there. */
+	hasQueuedProvider?: () => boolean;
 };
 
 type PaneOptions = {
@@ -250,17 +252,22 @@ export function paneModels(pane: PaneOptions): ModelSource {
 							queue();
 							return;
 						}
+						if (candidate !== active) return commit(strategy);
+						const setModel = active.setModel?.bind(active);
+						if (!setModel) throw new Error("This agent does not support model selection");
 						const before = models.find(m => m.current)?.id ?? active.model;
-						if (candidate === active) {
-							if (!active.setModel) throw new Error("This agent does not support model selection");
-							await active.setModel(choice.id, effort);
-						}
-						try {
-							commit(strategy);
-						} catch (error) {
-							if (candidate === active && before) await active.setModel?.(before, priorEffort);
-							throw error;
-						}
+						// The model changes in the session over several requests: prompts wait until it is done.
+						await conversation.hold((async () => {
+							await setModel(choice.id, effort);
+							// Closed meanwhile (the pane left and released its lock): its records are no longer this pane's to write.
+							if (closed || active !== conversation.session) return;
+							try {
+								commit(strategy);
+							} catch (error) {
+								if (before) await setModel(before, priorEffort).catch(() => {});
+								throw error;
+							}
+						})());
 					};
 					const commit = (handoff: HandoffStrategy | undefined): void => {
 						const now = new Date().toISOString();
@@ -352,5 +359,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		return handoff ? { note: `Switching to ${target} ${how} (/model ${target} --fresh skips it)`, handoff } : { note: `Switching to ${target} would hand off nothing: it has seen everything` };
 	}
 
-	return { providers, open, preview, newSession: () => change(reset), usage: signal => queryUsage(providers(), pane.options.cwd, signal) };
+	const hasQueuedProvider = (): boolean => queued !== undefined && queued.provider !== providerOf(conversation.session.agent);
+
+	return { providers, open, preview, hasQueuedProvider, newSession: () => change(reset), usage: signal => queryUsage(providers(), pane.options.cwd, signal) };
 }

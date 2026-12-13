@@ -94,8 +94,23 @@ test("saved-run commands validate their own options and one target before openin
 	}
 	assert.match(usageError("inspect", "--continue", "missing"), /^pirex: .*--continue/);
 	assert.match(usageError("attach", "--child", "id", "missing"), /^pirex: attach is interactive/);
-	assert.match(usageError("resume", "--help"), /^pirex —/);
 	assert.match(usageError("ordinary", "task"), /^pirex: plain .* is interactive/);
+});
+
+test("--help succeeds for every command; --max-worker-launches takes a whole number of at least 1", () => {
+	const run = (...args: string[]) => spawnSync(pirex, [...pirexArgs, ...args], { encoding: "utf8" });
+	for (const args of [["resume", "--help"], ["cancel", "-h"], ["agents", "--help"], ["agents", "-h"], ["run", "--help"], ["--help"]]) {
+		const result = run(...args);
+		assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}`);
+		assert.match(result.stderr, /^pirex —/m, args.join(" "));
+	}
+	const state = path.join(tmp, "launches-state");
+	for (const value of ["0", "-1", "1.5", "abc", ""]) {
+		const result = run("run", "--state-dir", state, `--max-worker-launches=${value}`, "task");
+		assert.equal(result.status, 2, `${value}: ${result.stderr}`);
+		assert.match(result.stderr, /--max-worker-launches takes a whole number of at least 1/);
+	}
+	assert.equal(fs.existsSync(state), false, "nothing was created");
 });
 
 test("list searches saved tasks newest first without starting Rex or an agent", async () => {
@@ -276,4 +291,10 @@ test("`pirex doctor` fails only for the default agent's sign-in, and warns about
 	assert.match(named(checks, "claude login").fix ?? "", /\/login/);
 	assert.equal(named(checks, "codex login").status, "warn");
 	assert.equal(named(checks, "git").status, "ok");
+});
+
+test("the version Pirex reports to agents is package.json's", async () => {
+	const { VERSION } = await import("../src/version.js");
+	const pkg: unknown = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
+	assert.equal(VERSION, typeof pkg === "object" && pkg !== null && "version" in pkg ? pkg.version : undefined);
 });
