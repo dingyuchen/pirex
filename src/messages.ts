@@ -42,7 +42,7 @@ export class MessageError extends Error {
 }
 
 /** Where an agent's conversation lives: its inbox, transcript (attachments beside it), session record, and lock. */
-function agentFiles(
+export function agentFiles(
 	runDir: string,
 	address: string,
 ): { inbox: string; transcript: string; session: string; lock: string; manifest: string } {

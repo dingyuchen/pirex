@@ -73,7 +73,7 @@ export type LineagePaneState = "current" | "open" | "running" | "closed";
 export type LineageNode = {
 	/** `"parent"`, or a child ID (`c-…`). */
 	readonly address: string;
-	/** `null` for the run's root (`parent`); `"parent"` for delegated children. */
+	/** `null` for the run's root (`parent`); otherwise the address of the direct delegator. */
 	readonly parentId: string | null;
 	readonly label: string;
 	/** One-line task summary. */
@@ -288,7 +288,7 @@ function childNode(
 
 	return {
 		address: id,
-		parentId: PARENT,
+		parentId: child.parentId ?? PARENT,
 		label: id,
 		title: oneLine(child.task) || "(no task)",
 		agent: session?.agent ?? child.agent,
@@ -623,8 +623,23 @@ function ownedWorkerPane(
  * Call after the parent's supervisor has been stopped and drained, and the parent's own agent has closed.
  */
 export async function stopDescendants(runDir: string, options: StopDescendantsOptions): Promise<StopDescendantsResult> {
-	// Only the run's parent currently owns delegated children; child exits never touch siblings or the parent.
-	if (options.parentId !== PARENT) return { stopped: [], closedPanes: [] };
+	// Traverse through finished intermediates too. Creation timestamps can tie, so do not rely on disk order.
+	const byParent = new Map<string, ChildState[]>();
+	for (const state of listChildren(runDir)) {
+		const parent = state.child.parentId ?? PARENT;
+		const children = byParent.get(parent) ?? [];
+		children.push(state);
+		byParent.set(parent, children);
+	}
+	const descendants: ChildState[] = [];
+	const seen = new Set([options.parentId]);
+	for (const address of seen) {
+		for (const state of byParent.get(address) ?? []) {
+			if (seen.has(state.child.childId)) continue;
+			seen.add(state.child.childId);
+			descendants.push(state);
+		}
+	}
 
 	const deps: LineageRex = { ...defaultRex, ...options.rex };
 	const signalPid = options.signalPid ?? defaultSignalPid;
@@ -679,7 +694,7 @@ export async function stopDescendants(runDir: string, options: StopDescendantsOp
 		stopped.push(childId);
 	};
 
-	for (const state of listChildren(runDir)) {
+	for (const state of descendants) {
 		const childId = state.child.childId;
 		const cp = childPaths(runDir, childId);
 		const probe = probeStoreLock(cp.lock);

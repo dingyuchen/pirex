@@ -9,9 +9,8 @@
 // once idle, starts the next turn. The parent gets the delegated task's result when its work ends, not when the
 // operator leaves. Without a terminal the worker runs the task to its outcome and exits.
 //
-// While the conversation is open, the worker also delivers the child's inbox (messages.ts): messages from the parent
-// and from siblings, sent after the task. The parent's messages during the task get no separate reply, since the
-// task's result answers them; anything else gets the turn's final message back as its reply.
+// The worker also supervises its direct children and pumps its inbox. Only explicit messages get automatic replies.
+// When the task delegates, its final answer includes the turn that handles the last outstanding result.
 import fs from "node:fs";
 import { startAgent } from "./agents/registry.js";
 import type { AgentSession, TurnOutcome } from "./agents/types.js";
@@ -37,7 +36,9 @@ import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import { testHooks } from "./testhooks.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
-import { InboxPump } from "./messages.js";
+import { ChildSupervisor } from "./parent.js";
+import { PARENT } from "./messages.js";
+import { cancelChildren, hasOutstandingChildren } from "./children.js";
 import { handoffAfterReopen, paneModels, sessionModel } from "./models.js";
 import { ChatUI, chatTitle, type Span, span } from "./tui/index.js";
 
@@ -45,16 +46,25 @@ export const WORKER_INSTRUCTIONS =
 	"You are a coding agent working on a task that Pirex, a coordinating agent, delegated to you. Do the task in the " +
 	"workspace. A person may watch this conversation and send you messages while you work; follow them. Finish with a " +
 	"short report: what you changed, how you checked it, and anything left undone or failed. " +
-	"With the pirex `send_message` tool you can message the parent (`parent`) mid-task, to ask a question or report a " +
-	"blocker, or a sibling child (IDs from the `agents` tool) to coordinate shared work. It returns at once: don't wait " +
+	"Use `delegate` with a self-contained task and optional provider, model and effort for independent work. " +
+	"Your children's results arrive as [Pirex] messages. End your turn when waiting for them, then review the results. " +
+	"Use `children` and `cancel_child` for your direct children, " +
+	"and `delegate` with child_id and provider, model and/or effort to change a direct child's model or effort. " +
+	"Use `agents` to find your parent's address and peers (`parent` always means the run coordinator). " +
+	"Use `send_message` for questions, blockers or coordination. It returns at once: don't wait " +
 	"or poll for an answer; keep working on what you can. Replies and messages from other agents arrive as [Pirex] " +
 	"messages; when one asks you something, your final message of that turn goes back to the sender as the reply. " +
 	DISPLAY_INSTRUCTIONS;
 
 /** What the agent is told when a relaunched worker continues a task an earlier worker was cut off from. */
-export const continuationPrompt = (task: string): string =>
+export const continuationPrompt = (task: string, delegated = false): string =>
 	"Pirex restarted the worker for this task after it stopped while you were working on it. Check the workspace for " +
-	`what was already done, then finish the task:\n\n${task}`;
+	"what was already done" +
+	(delegated
+		? ", and `children` for the work you delegated: those children are still working and their results will arrive " +
+			"as [Pirex] messages, so don't delegate the same work again"
+		: "") +
+	`, then finish the task:\n\n${task}`;
 
 /** Exit code of a worker whose launch the parent gave up on or replaced: it ran nothing. */
 export const EXIT_SUPERSEDED = 5;
@@ -89,7 +99,9 @@ function taskSentAt(entries: readonly TranscriptEntry[]): number {
 function recordedOutcome(entries: readonly TranscriptEntry[], sentAt: number): TurnOutcome | undefined {
 	if (sentAt < 0 || endsBusy(entries)) return undefined;
 	let text = "";
-	for (let i = sentAt + 1; i < entries.length; i++) {
+	// A child result continues the delegated work. Later interactive turns must not replace that outcome.
+	const lastResult = entries.findLastIndex(entry => entry.kind === "pirex" && entry.name === "result" && !!entry.from);
+	for (let i = Math.max(sentAt, lastResult) + 1; i < entries.length; i++) {
 		const entry = entries[i];
 		if (entry?.kind === "message") text = entry.text ?? "";
 		if (entry?.kind === "idle") return outcomeFromIdle(entry, text);
@@ -194,6 +206,8 @@ export async function runWorker({
 	}
 	const task = child.task;
 	const agentRef = earlier?.agent ?? child.agent;
+	/** The address of the agent that delegated this task: its result goes there. */
+	const owner = child.parentId ?? PARENT;
 
 	/** Record the task's result, from the agent and model that ended it (`/model` may have switched them). */
 	const writeResult = (
@@ -221,6 +235,15 @@ export async function runWorker({
 		});
 	};
 	const cancelRequested = (): boolean => fs.existsSync(paths.cancel);
+	/** A cancelled task cancels the work it delegated: each of those workers passes it on to its own children. */
+	const cancelDelegated = (): void => {
+		try {
+			const asked = cancelChildren(runDir, undefined, "parent", childId);
+			if (asked.length) log(`cancelled delegated work: ${asked.join(", ")}`, { show: false });
+		} catch (error) {
+			log(`could not cancel delegated work: ${errorMessage(error)}`, { show: false });
+		}
+	};
 	const stopRequested = (): boolean => isStopRequested(paths.stop, workerStartedAt);
 
 	if (stopRequested()) {
@@ -353,6 +376,7 @@ export async function runWorker({
 			sessionFile: paths.session,
 			record: sessionRecord,
 			options: startOptions,
+			hasOutstandingChildren: () => hasOutstandingChildren(runDir, childId),
 		});
 		return { conversation, stopApprovals, models };
 	};
@@ -367,11 +391,8 @@ export async function runWorker({
 	const { conversation, stopApprovals, models } = opened;
 	// The child's inbox starts after the task has been sent.
 	let pending = false;
-	const inbox = new InboxPump({
-		runDir,
-		address: childId,
-		conversation,
-		log: line => log(line, { show: false }),
+	const supervisor = new ChildSupervisor(runDir, run, conversation, line => log(line, { show: false }), {
+		ownerAddress: childId,
 	});
 
 	let stopModels: (() => void) | undefined;
@@ -391,18 +412,27 @@ export async function runWorker({
 		onAutoClose: () => ui?.close(),
 		log: line => log(line, { show: false }),
 	});
-	const finish = async (code: number): Promise<number> => {
+	const finish = async (code: number, stopSubagents = false): Promise<number> => {
 		if (closing) return code;
 		closing = true;
 		clearInterval(cancelTimer);
 		clearInterval(stopTimer);
 		autoCloser.stop();
-		inbox.stop();
+		supervisor.stop();
 		stopModels?.();
 		ui?.close();
-		await conversation.close().catch(() => {});
+		await Promise.allSettled([conversation.close(), supervisor.drain()]);
 		stopApprovals();
-		lock.release();
+		try {
+			if (stopSubagents)
+				await stopDescendants(runDir, {
+					parentId: childId,
+					selfBlockId: process.env["REX_BLOCK"]?.trim() || undefined,
+					log: line => log(line, { show: false }),
+				});
+		} finally {
+			lock.release();
+		}
 		return code;
 	};
 	if (!interactive) {
@@ -420,6 +450,7 @@ export async function runWorker({
 	const handleStop = async (): Promise<void> => {
 		if (stopping || closing) return;
 		stopping = true;
+		supervisor.stop();
 		clearInterval(stopTimer);
 		clearInterval(cancelTimer);
 		autoCloser.stop();
@@ -477,10 +508,10 @@ export async function runWorker({
 				log(`delegated task ${status}${outcome.text ? `: ${outcome.text}` : ""}`, { show: false });
 				resultLine = [
 					span(status === "done" ? "✔ " : "! ", status === "done" ? "green" : "yellow", { bold: true }),
-					span(`delegated task ${status}; result sent to the parent. `, status === "done" ? "green" : "yellow"),
+					span(`delegated task ${status}; result sent to ${owner}. `, status === "done" ? "green" : "yellow"),
 					span(
 						autoCloseEligible
-							? "Pane closes once delivered to the parent; type to keep talking, or /exit for a shell."
+							? `Pane closes once delivered to ${owner}; type to keep talking, or /exit for a shell.`
 							: "Keep talking to this agent, or /exit for a shell.",
 						"dim",
 					),
@@ -488,29 +519,50 @@ export async function runWorker({
 				// A task can end before the pane's UI is up; the UI then shows this line once it opens.
 				ui?.line(resultLine);
 			};
+			// An idle turn can be the agent yielding while it waits for its own delegates.
+			const complete = async (outcome: TurnOutcome, interrupted: boolean): Promise<void> => {
+				while (outcome.status === "completed" && (conversation.busy || hasOutstandingChildren(runDir, childId))) {
+					if (closing || stopping) return;
+					if (cancelRequested()) {
+						cancelDelegated();
+						record({ status: "interrupted", text: outcome.text, error: "cancelled" }, interrupted);
+						return;
+					}
+					await sleep(100);
+					if (closing || stopping) return;
+					outcome = conversation.lastOutcome ?? outcome;
+				}
+				record(outcome, interrupted);
+			};
+			pending = true;
 			if (seen) {
-				log("the task's work ended before the last worker stopped; recording that outcome", { show: true });
-				record(seen, false);
+				log("resuming from the last completed turn", { show: true });
+				initial = complete(seen, false);
 			} else {
-				pending = true;
 				const outcome = conversation.nextIdle();
 				// The task's attachments go again with a continuation, in case the agent's session could not be reopened.
 				const attachments = child.attachments ?? [];
 				// A usage wait an earlier worker recorded carries on here; a session that could not be reopened gets the task again.
 				const waiting = started
-					? conversation.restoreWait(resumed ? undefined : { text: continuationPrompt(task), attachments })
+					? conversation.restoreWait(
+							resumed
+								? undefined
+								: { text: continuationPrompt(task, hasOutstandingChildren(runDir, childId)), attachments },
+						)
 					: undefined;
 				if (waiting) log(`waiting for the usage reset; resumes ${waiting.resumeAt}`, { show: false });
-				else if (started) conversation.send(continuationPrompt(task), "pirex", attachments);
+				else if (started)
+					conversation.send(continuationPrompt(task, hasOutstandingChildren(runDir, childId)), "pirex", attachments);
 				else {
 					writeJsonAtomic(paths.started, { at: new Date().toISOString(), launch, sessionId: session.sessionId });
 					conversation.send(task, "task", attachments);
 				}
-				initial = outcome.then(result => record(result, Boolean(started)));
+				initial = outcome.then(result => complete(result, Boolean(started)));
 				cancelTimer = setInterval(() => {
 					if (!cancelRequested()) return;
 					clearInterval(cancelTimer);
 					log("cancellation requested; stopping the agent", { show: true });
+					cancelDelegated();
 					void conversation.interrupt();
 				}, 300);
 				cancelTimer.unref();
@@ -518,7 +570,7 @@ export async function runWorker({
 		}
 
 		// After the task, so messages that arrived before it started come after it.
-		inbox.start();
+		supervisor.start();
 		try {
 			stopModels = serveChildModels(paths.dir, lock.owner, models, line => log(line, { show: false }));
 		} catch (error) {
@@ -526,10 +578,7 @@ export async function runWorker({
 		}
 		if (!interactive) {
 			await initial;
-			while (conversation.busy || inbox.pending()) {
-				await inbox.pass();
-				if (conversation.busy || inbox.pending()) await sleep(100);
-			}
+			while (!supervisor.stopped && (supervisor.scan() || conversation.busy)) await sleep(100);
 			return finish(0);
 		}
 	} catch (error) {
@@ -618,16 +667,9 @@ export async function runWorker({
 		log("auto-closed completed subagent after parent delivery", { show: false });
 		return finish(0);
 	}
-	if (ui.exitReason === "exit") {
-		await stopDescendants(runDir, {
-			parentId: childId,
-			selfBlockId: process.env["REX_BLOCK"]?.trim() || undefined,
-			log: line => log(line, { show: false }),
-		});
-	}
 	if (pending)
 		log("the pane closed while the task was still running; a relaunched worker continues it", { show: false });
 	else await initial.catch(() => {});
 	log("operator left the conversation", { show: false });
-	return finish(0);
+	return finish(0, ui.exitReason === "exit");
 }

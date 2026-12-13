@@ -16,6 +16,7 @@ import {
 } from "./domain.js";
 import { appendEvent, createJsonExclusive, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, isChildId, newChildId, runPaths } from "./layout.js";
+import { PARENT } from "./messages.js";
 import { currentVersion, readVersioned, readVersionedLenient, VERSIONED } from "./migrate.js";
 
 export type ChildUsage = {
@@ -48,6 +49,7 @@ export function createChild(
 	run: RunManifest,
 	{
 		task,
+		parentId = PARENT,
 		agent,
 		provider,
 		model,
@@ -55,6 +57,7 @@ export function createChild(
 		attachments = [],
 	}: {
 		task: string;
+		parentId?: string;
 		agent?: string | undefined;
 		provider?: string | undefined;
 		model?: string | undefined;
@@ -90,6 +93,7 @@ export function createChild(
 		const child: ChildManifest = {
 			version: currentVersion(VERSIONED.child),
 			childId,
+			parentId,
 			runId: run.runId,
 			workspace: run.workspace,
 			agent: ref,
@@ -103,6 +107,7 @@ export function createChild(
 			appendEvent(runPaths(runDir).events, {
 				at: child.createdAt,
 				type: "child_created",
+				parentId,
 				childId,
 				agent: ref,
 				...(rawEffort ? { effort: rawEffort } : {}),
@@ -110,6 +115,10 @@ export function createChild(
 			return child;
 		}
 	}
+}
+
+export function hasOutstandingChildren(runDir: string, parentId: string): boolean {
+	return listChildren(runDir, parentId).some(state => !state.delivered);
 }
 
 export type ChildState = {
@@ -124,15 +133,15 @@ export type ChildState = {
 /** A child is working until its result is recorded, or the parent was told it has no worker. */
 const isWorking = (state: ChildState): boolean => !state.result && !state.delivered;
 
-/** Every child of the run, oldest first. */
-export function listChildren(runDir: string): ChildState[] {
+/** Every child of the run, optionally restricted to one direct parent, oldest first. */
+export function listChildren(runDir: string, parentId?: string): ChildState[] {
 	const dir = runPaths(runDir).children;
 	const ids = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
 	const states: ChildState[] = [];
 	for (const id of ids) {
 		const paths = childPaths(runDir, id);
 		const child = readVersionedLenient(VERSIONED.child, paths.manifest);
-		if (!child) continue;
+		if (!child || (parentId !== undefined && (child.parentId ?? PARENT) !== parentId)) continue;
 		const result = readVersionedLenient(VERSIONED.childResult, paths.result);
 		const usageWait = result ? undefined : readRecordLenient(Records.usageWait, paths.usageWait);
 		states.push({
@@ -150,12 +159,21 @@ export function listChildren(runDir: string): ChildState[] {
  * Ask one child (`childId`), or with no ID every child, to stop: those still working (`isWorking`). Returns the
  * children asked; an ID that does not name a working child of the run asks none.
  */
-export function cancelChildren(runDir: string, childId?: string, by: CancelRequest["by"] = process.pid): string[] {
+export function cancelChildren(
+	runDir: string,
+	childId?: string,
+	by: CancelRequest["by"] = process.pid,
+	parentId?: string,
+): string[] {
 	if (childId !== undefined && !isChildId(childId)) return [];
-	const ids = childId !== undefined ? [childId] : listChildren(runDir).map(state => state.child.childId);
+	const ids = childId !== undefined ? [childId] : listChildren(runDir, parentId).map(state => state.child.childId);
 	const requested: string[] = [];
 	for (const id of ids) {
 		const paths = childPaths(runDir, id);
+		if (childId !== undefined && parentId !== undefined) {
+			const child = readVersionedLenient(VERSIONED.child, paths.manifest);
+			if (child?.childId !== id || (child.parentId ?? PARENT) !== parentId) continue;
+		}
 		if (
 			!fs.existsSync(paths.manifest) ||
 			fs.existsSync(paths.delivered) ||

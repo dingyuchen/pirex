@@ -10,6 +10,7 @@
 // disk, the parent's supervisor has already settled and will not relaunch the worker.
 import path from "node:path";
 import { hasPendingModelRequest } from "./child-model.js";
+import { hasOutstandingChildren } from "./children.js";
 import type { Conversation } from "./conversation.js";
 import { Records, type StoreOwner } from "./domain.js";
 import { readRecordLenient, writeJsonAtomic } from "./fsutil.js";
@@ -56,6 +57,7 @@ export type AutoCloseBlocker =
 	| "worker_missing"
 	| "conversation_busy"
 	| "approvals_pending"
+	| "children_pending"
 	| "inbox_pending"
 	| "inbox_unanswered"
 	| "model_request_pending"
@@ -69,6 +71,7 @@ export type AutoCloseCheckInput = {
 	readonly deliveredStatus: string | undefined;
 	readonly conversationBusy: boolean;
 	readonly pendingApprovals: number;
+	readonly childrenPending?: boolean;
 	readonly inboxPending: number;
 	readonly inboxUnanswered: number;
 	readonly modelRequestPending: boolean;
@@ -90,6 +93,7 @@ export function evaluateAutoClose(input: AutoCloseCheckInput): AutoCloseDecision
 	else if (input.deliveredStatus === "worker_missing") blockers.push("worker_missing");
 	if (input.conversationBusy) blockers.push("conversation_busy");
 	if (input.pendingApprovals > 0) blockers.push("approvals_pending");
+	if (input.childrenPending) blockers.push("children_pending");
 	if (input.inboxPending > 0) blockers.push("inbox_pending");
 	if (input.inboxUnanswered > 0) blockers.push("inbox_unanswered");
 	if (input.modelRequestPending) blockers.push("model_request_pending");
@@ -232,6 +236,7 @@ export class SubagentAutoCloser {
 			deliveredStatus: delivered?.status,
 			conversationBusy: this.#options.conversation.busy,
 			pendingApprovals: this.#options.conversation.approvals.length,
+			childrenPending: hasOutstandingChildren(this.#options.runDir, this.#options.childId),
 			inboxPending: inbox.pending,
 			inboxUnanswered: inbox.unanswered,
 			modelRequestPending: hasPendingModelRequest(this.#paths.dir, this.#options.owner),

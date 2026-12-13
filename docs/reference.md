@@ -47,7 +47,7 @@ CI (`.github/workflows/ci.yml`) checks linting, formatting and types, runs the u
 | Option | Meaning |
 | --- | --- |
 | `--agent AGENT` | Parent agent: `codex`, `claude`, or a registered ACP agent, optionally `:MODEL`. Default: `$PIREX_AGENT`, then the last parent `/model` selection, else `codex` when installed, else `claude` |
-| `--child-agent AGENT` | Default agent for children (default: the parent's). The parent may pick another agent per delegation |
+| `--child-agent AGENT` | Default agent for children (default: the parent's). Any delegating pane may pick another agent per task |
 | `--access full\|supervised` | `full` (default): agents act without asking. `supervised`: anything an agent's own policy would ask about is put to you in its pane, and you answer `y` or `n` |
 | `--workspace DIR` | Workspace shared by all agents (default: the current directory) |
 | `--rex-session S` | Open child panes in this Rex session (ID, label, or a block ID in it) |
@@ -73,7 +73,7 @@ Pirex's own MCP tools never need approval.
 
 Pirex places no limit on the number of children a run can start or have working at once. Reopening an older run ignores both saved child limits.
 
-The `children` tool, `/status` and `pirex inspect` show counts such as `12 started, 5 working`. A child stops counting as working when its worker records a result or the parent learns that the worker is missing. For compatibility, `inspect --json` keeps the counts under `childLimits`.
+The `children` tool and parent `/status` count direct children. `pirex inspect` covers the whole tree and identifies each child’s delegator. They show counts such as `12 started, 5 working`. A child stops counting as working when its worker records a result or the parent learns that the worker is missing. For compatibility, `inspect --json` keeps the counts under `childLimits`.
 
 ### Approvals in child panes
 
@@ -92,9 +92,10 @@ A question still unanswered when its work ends (the turn is interrupted or cance
 Every conversation in a run has an address. The coordinator uses `parent`, and each child uses its ID, such as `c-1a2b3c4d5e`.
 
 - **Send.** Every pane has `send_message {to, text, attachments?}`. A child can ask the parent a question mid-task, siblings can coordinate, and the parent can steer a working child or ask a finished child a follow-up. Optional file paths follow the same rules and limits as `delegate` attachments.
-- **Delegate.** The parent starts a child with `delegate`, supplying a self-contained `task` and optional `provider`, `model`, `effort` and `attachments`. `delegate` no longer takes `agent`: a call with it is refused and starts nothing, so pass `provider` and `model` separately (`claudecode` means `claude` unless an ACP agent is registered under that name). A new child's `model` and `effort` are not checked at delegation: one the provider does not offer ends the child with a failed result once its worker starts the agent or runs the task.
-- **Find peers.** Children use the read-only `agents` tool to see their peers and pane status. The parent's tools include `children`, `delegate` and `cancel_child`.
-- **Switch a child's model or effort.** The parent calls `delegate` with only `child_id` and `provider`, `model`, and/or `effort`, for example `{"child_id":"c-1a2b3c4d5e","provider":"codex","model":"gpt-5.5","effort":"high"}`. Supplying a task or attachments alongside `child_id` is an error. Use `send_message` for follow-ups. The child's open worker checks the target against its live `/model` catalog. Without `model`, the child keeps its current model; an effort-only switch is refused when the provider reports no current model. It reports `applied` or `queued` until current work ends. A later selection replaces the queued choice. Provider changes use the usual handoff on the next prompt. The tool sends no prompt and consumes no delegation or message quota. After result delivery the change applies to follow-ups in the open pane. A closed or unavailable worker returns an error and a later attach will not replay the request.
+- **Delegate.** Any pane can start a child with `delegate`, supplying a self-contained `task` and optional `provider`, `model`, `effort` and `attachments`. Each result goes to the pane that delegated the task. A worker that ends a turn while waiting for its children can review their results before its own answer goes upstream. `delegate` no longer takes `agent`: a call with it is refused and starts nothing, so pass `provider` and `model` separately (`claudecode` means `claude` unless an ACP agent is registered under that name). A new child's `model` and `effort` are not checked at delegation: one the provider does not offer ends the child with a failed result once its worker starts the agent or runs the task.
+- **Manage direct children.** Each pane can list its own children with `children`, stop one with `cancel_child`, and change a direct child’s model or effort. These controls cover one level, but cancelling a child also cancels the work it delegated, level by level. The operator’s `pirex cancel` command still covers the entire run.
+- **Find peers.** The read-only `agents` tool lists other agents across the run, including their relationship and pane status. The address `parent` always refers to the run coordinator. For a nested worker, its direct parent has a child ID.
+- **Switch a child's model or effort.** The delegating pane calls `delegate` with only `child_id` and `provider`, `model`, and/or `effort`, for example `{"child_id":"c-1a2b3c4d5e","provider":"codex","model":"gpt-5.5","effort":"high"}`. Supplying a task or attachments alongside `child_id` is an error. Use `send_message` for follow-ups. The child's open worker checks the target against its live `/model` catalog. Without `model`, the child keeps its current model; an effort-only switch is refused when the provider reports no current model. It reports `applied` or `queued` until current work ends. A later selection replaces the queued choice. Provider changes use the usual handoff on the next prompt. The tool sends no prompt and consumes no delegation or message quota. After result delivery the change applies to follow-ups in the open pane. A closed or unavailable worker returns an error and a later attach will not replay the request.
 - **Receive.** `send_message` returns immediately with the recipient's pane status. Incoming messages are labelled by sender in the transcript and arrive as `[Pirex]` prompts. A prompt steers a busy agent or starts a turn in an idle one. A closed recipient picks up its inbox on reopen with `pirex attach` or, for the parent, `pirex resume`. Agents can keep working or end their turns while a message is pending.
 - **Reply.** The final answer of the turn that receives a message is sent back automatically, with `inReplyTo` set to the original message ID. Replies and child results don't trigger automatic replies. If a process exits before it sees the turn end, its automatic reply may be lost.
 - **Limit.** A run accepts up to 50 `send_message` calls in total across all panes, including across restarts. Further calls return a tool error. Automatic replies and child results are exempt.
@@ -359,8 +360,8 @@ In both parent and child panes, `/lineage` opens a filetree picker scoped to the
 
 - **Navigate.** ↑ / ↓ (or Ctrl-p / Ctrl-n) move through the tree, ← / → (or Ctrl-b / Ctrl-f) fold or unfold branches, and Esc closes the picker.
 - **Focus or reopen.** Pressing Enter (or clicking a row) jumps focus to that instance's live Rex pane when it is open (verified against its writer lock and Rex so stale shells are never targeted and duplicates are never opened), or reopens a closed instance in a new focused tab via `pirex attach` with its transcript and session intact. Pressing Enter on the current instance simply closes the picker.
-- **Explicit exit.** Leaving a pane explicitly with `/exit`, `/quit`, or Ctrl-D on an empty line stops its active and idle subagents and closes their Pirex-owned worker panes, while preserving transcripts, siblings, ancestors, and unrelated user shells (including shells left behind by workers that exited earlier). Thread switching via `/resume` and unexpected termination (SIGTERM, SIGKILL, closed terminal) do not stop subagents.
-- **Automatic closure of completed subagents.** By default, an original delegated worker automatically exits and closes its Pirex-owned Rex pane once its result has been recorded (`result.json`) and delivered to the parent (`delivered.json`), leaving the saved session, transcript, attachments and result intact for reopening via `/lineage` or `pirex attach`. Automatic closure never closes a reopened conversation (`attach` / `/lineage`), an active or post-result operator follow-up (or `/new`), pending or unanswered inbox messages, an in-flight model switch, an unsent composer draft, pending tray attachments, an open picker/selection/Hunk review, or an unrelated shell. Because closure waits until both `result.json` and `delivered.json` exist on disk, the supervisor has already settled and will not relaunch the worker.
+- **Explicit exit.** Leaving a pane explicitly with `/exit`, `/quit`, or Ctrl-D on an empty line stops all active and idle descendants in its branch and closes their Pirex-owned worker panes, while preserving transcripts, siblings, ancestors, and unrelated user shells (including shells left behind by workers that exited earlier). Thread switching via `/resume` and unexpected termination (SIGTERM, SIGKILL, closed terminal) do not stop subagents.
+- **Automatic closure of completed subagents.** By default, an original delegated worker automatically exits and closes its Pirex-owned Rex pane once its result has been recorded (`result.json`) and delivered to the parent (`delivered.json`), leaving the saved session, transcript, attachments and result intact for reopening via `/lineage` or `pirex attach`. The pane stays open until its own children’s results have been delivered and processed. Automatic closure never closes a reopened conversation (`attach` / `/lineage`), an active or post-result operator follow-up (or `/new`), pending or unanswered inbox messages, an in-flight model switch, an unsent composer draft, pending tray attachments, an open picker/selection/Hunk review, or an unrelated shell. Because closure waits until both `result.json` and `delivered.json` exist on disk, the supervisor has already settled and will not relaunch the worker.
 
 - `resume` on a finished run, with every child delivered and nothing pending for the parent, prints the recorded answer and starts nothing.
 - Otherwise `resume` reopens the parent's agent session and delivers pending inbox messages and child results. If the parent was cut off mid-turn, Pirex tells it so and asks it to carry on. `--continue` asks a run that ended `failed` to carry on.
@@ -405,11 +406,11 @@ In both parent and child panes, `/lineage` opens a filetree picker scoped to the
                            approval_requested, approval_answered, parent_settled, usage_wait_started/ended, turn_retried (the last three with `childId`
                            when a child's)
   children/<childId>/
-    child.json             agent, task (and its attachments), every launch {n, at, label, placement, windowId, blockId, ended}
+    child.json             parentId (defaults to parent in older runs), agent, task (and its attachments), every launch {n, at, label, placement, windowId, blockId, ended}
     session.json           the child agent's session ID, reopened by a relaunched worker or `attach`
     transcript.jsonl       the child conversation as Pirex saw it
     display/               pending displays for the child pane
-    inbox/                 messages and replies to this child (same layout as the parent inbox)
+    inbox/                 messages, replies and results to this child (same layout as the parent inbox)
     attachments/           Pirex's copies of the child conversation's attachments (the task's, and images sent back)
     started.json           present once a worker sent the task to the agent
     worker.lock            held by the child's worker (+ worker.owner.json)
@@ -442,7 +443,7 @@ Each conversation has one driving process at a time, guarded by a lock file: `pa
 
 ### Worker launches
 
-The supervisor runs in the process driving the parent. It records every launch in `child.json` before asking Rex to place it, and changes the launch history only while holding the child's lock.
+Each pane runs a supervisor for its direct children. It records every launch in `child.json` before asking Rex to place it, and changes the launch history only while holding the child's lock.
 
 - **Placement.** A launch is recorded as `pending`, with its label (`pirex <childId>` or `pirex <childId> #<n>`), before `rex run`. If the parent dies before saving the block ID, the next supervisor finds the block by its label and adopts it. If no such block exists, the launch is ended as `unconfirmed`.
 - **Liveness.** When a worker exits manually (`/exit`) or crashes without `--close-worker-panes`, its pane outlives it as a shell, so the supervisor doesn't judge a worker by its pane. Completed delegated workers that auto-close after delivery (and workers stopped by parent explicit exit) skip the fallback shell so Rex closes the owned pane cleanly. The supervisor uses `result.json`, the worker lock, and `launch-<n>.exit.json`, looking at the pane's own state only to notice a closed pane or one that never started its worker within 60 s.
@@ -469,7 +470,7 @@ The supervisor runs in the process driving the parent. It records every launch i
 
 Pirex publishes each message atomically as an immutable record. The recipient's driver reads its inbox in timestamp order and records delivery after the runtime accepts the prompt. Delivery is at least once. A crash after acceptance and before the marker is written may cause a repeat on reopen.
 
-A worker writes `result.json` when the delegated task ends. The supervisor posts one result message per child, including when the worker is missing. The parent records `delivered.json` after sending the result to its agent. A run settles when the parent is idle, all child results and parent inbox messages have been delivered, and open children have finished turns prompted by the parent's messages. Messages waiting in closed child panes remain queued for attach.
+A worker writes `result.json` when the delegated task ends. The supervisor posts one result message per child, including when the worker is missing. The direct delegator records `delivered.json` after sending the result to its agent. A run settles when the parent is idle, all direct child results and parent inbox messages have been delivered, and open children have finished turns prompted by the parent's messages. Messages waiting in closed child panes remain queued for attach.
 
 ### Workspace sharing
 

@@ -3,7 +3,7 @@
 //
 // The parent is an agent session like any other (Codex, Claude, or an ACP agent), started with Pirex's MCP server
 // (mcp.ts), which gives it `delegate` and `send_message`. A delegation only records the child; the process driving the
-// parent supervises every child of the run (supervise.ts): it launches the child's worker in a Rex pane, relaunches it
+// delegating agent supervises its direct children (supervise.ts): it launches the child's worker in a Rex pane, relaunches it
 // if it goes missing, and when the child's result is recorded, posts it to the parent's inbox as a `result` message.
 // The same process runs the parent's inbox pump (messages.ts), which sends the parent conversation each message from
 // Pirex as it arrives (steering the parent if it is busy): children's results, and the messages and replies other
@@ -15,7 +15,7 @@ import { defaultModel, listAgents, resolveAgentRef, startAgent } from "./agents/
 import type { Access, AgentSession, FailureKind, TurnOutcome } from "./agents/types.js";
 import { approvalBadge, pendingApprovals } from "./approvals.js";
 import { importFile } from "./attachments.js";
-import { childUsage, describeChildUsage, listChildren } from "./children.js";
+import { childUsage, describeChildUsage, hasOutstandingChildren, listChildren } from "./children.js";
 import { attachmentsDir, Conversation, resumeLabel } from "./conversation.js";
 import { endsBusy, outcomeFromIdle, readTranscript } from "./transcript.js";
 import { type Attachment, type Delivery, type ParentResult, type RunManifest, type SessionRecord } from "./domain.js";
@@ -27,7 +27,7 @@ import { childPaths, defaultStateDir, inboxFiles, isChildId, newRunId, runPaths 
 import { currentPaneOwnerInfo, runLineage, stopDescendants, type StopDescendantsResult } from "./lineage.js";
 import { acquireStoreLock, type StoreLock } from "./lock.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
-import { awaitingReplies, InboxPump, PARENT, postMessage, readInbox, resultMessageId } from "./messages.js";
+import { agentFiles, awaitingReplies, InboxPump, PARENT, postMessage, readInbox, resultMessageId } from "./messages.js";
 import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import * as rex from "./rex.js";
 import { testHooks } from "./testhooks.js";
@@ -53,7 +53,7 @@ export function parentInstructions(run: RunManifest): string {
 		"child an attached file, pass those paths in `delegate`'s `attachments`. When results arrive (with any images a " +
 		"child sent back attached), check them, delegate follow-ups if needed, and finally summarize for the " +
 		`user, including failures. Omit provider/model/effort for the default child agent, or specify \`provider\` ` +
-		`(available: ${agents}), \`model\`, and/or \`effort\` per task. Tools \`children\` and \`cancel_child\` list and stop children. ` +
+		`(available: ${agents}), \`model\`, and/or \`effort\` per task. Tools \`children\` and \`cancel_child\` list and stop your direct children. Children can delegate too. Use \`agents\` to see the whole run. ` +
 		"Use `delegate` with only `child_id` and `provider`, `model`, and/or `effort` to change an open child's model or effort without " +
 		"starting a turn, even after its result arrives. A queued switch waits for current work to end. " +
 		"`send_message` sends a child a message: a correction while it works, or a follow-up while its pane is still open " +
@@ -193,11 +193,12 @@ export function deliveryText(task: string, agent: string, childId: string, resul
 }
 
 /**
- * Supervises every child of the run, posts each child's result to the parent's inbox as a `result` message, and runs
+ * Supervises one agent's direct children, posts each result to its inbox as a `result` message, and runs
  * the parent's inbox pump (messages.ts), which delivers those results and the other agents' messages to the parent
  * conversation, each exactly once per process.
  */
 export class ChildSupervisor {
+	#owner: string;
 	#runDir: string;
 	#run: RunManifest;
 	#log: Log;
@@ -211,14 +212,21 @@ export class ChildSupervisor {
 	#timer: NodeJS.Timeout | undefined;
 
 	/** Nothing is supervised (no pane launched, no message delivered) until `start`. */
-	constructor(runDir: string, run: RunManifest, conversation: Conversation, log: Log, options?: SupervisorOptions) {
+	constructor(
+		runDir: string,
+		run: RunManifest,
+		conversation: Conversation,
+		log: Log,
+		options?: SupervisorOptions & { ownerAddress?: string },
+	) {
+		this.#owner = options?.ownerAddress ?? PARENT;
 		this.#runDir = runDir;
 		this.#run = run;
 		this.#log = log;
 		this.#options = options;
 		this.#inbox = new InboxPump({
 			runDir,
-			address: PARENT,
+			address: this.#owner,
 			conversation,
 			log,
 			pollMs: options?.pollMs,
@@ -227,13 +235,15 @@ export class ChildSupervisor {
 			// reopens.
 			delivered: message => {
 				if (message.kind !== "result" || !isChildId(message.from)) return;
-				const delivered = childPaths(runDir, message.from).delivered;
+				const { manifest, delivered } = childPaths(runDir, message.from);
 				if (fs.existsSync(delivered)) return;
+				const child = readVersioned(VERSIONED.child, manifest);
+				if (!child || (child.parentId ?? PARENT) !== this.#owner) return;
 				const at = new Date().toISOString();
 				const status = (message.status ?? "done") as Delivery["status"];
 				writeJsonAtomic(delivered, { at, status });
 				appendEvent(runPaths(runDir).events, { at, type: "result_delivered", childId: message.from, status });
-				log(`child ${message.from}: ${status}; result sent to the parent`);
+				log(`child ${message.from}: ${status}; result sent to ${this.#owner}`);
 			},
 		});
 	}
@@ -259,7 +269,7 @@ export class ChildSupervisor {
 	scan(): number {
 		if (this.stopped || !this.#timer) return 0;
 		let outstanding = 0;
-		for (const state of listChildren(this.#runDir)) {
+		for (const state of listChildren(this.#runDir, this.#owner)) {
 			if (state.delivered) continue;
 			outstanding++;
 			const id = state.child.childId;
@@ -269,7 +279,7 @@ export class ChildSupervisor {
 			this.#tasks.add(task);
 			void task.finally(() => this.#tasks.delete(task));
 		}
-		return outstanding + this.#inbox.pending() + awaitingReplies(this.#runDir);
+		return outstanding + this.#inbox.pending() + awaitingReplies(this.#runDir, this.#owner);
 	}
 
 	async #supervise(childId: string, task: string, agent: string): Promise<void> {
@@ -283,7 +293,7 @@ export class ChildSupervisor {
 				options: this.#options,
 			});
 			if (this.#abort.signal.aborted) return;
-			postResult(this.#runDir, childId, task, agent, result);
+			postResult(this.#runDir, this.#owner, childId, task, agent, result);
 			this.#posted.add(childId);
 			void this.#inbox.pass();
 		} catch (error) {
@@ -311,8 +321,15 @@ export class ChildSupervisor {
  * Post a child's result (or that it has no worker) to the parent's inbox as its `result` message: one per child, so
  * posting it again (a restarted parent) changes nothing. Images the child's agent sent back go with it.
  */
-function postResult(runDir: string, childId: string, task: string, agent: string, result: Delivery): void {
-	const paths = runPaths(runDir);
+function postResult(
+	runDir: string,
+	owner: string,
+	childId: string,
+	task: string,
+	agent: string,
+	result: Delivery,
+): void {
+	const paths = agentFiles(runDir, owner);
 	const id = resultMessageId(childId);
 	const files = inboxFiles(paths.inbox, id);
 	const existing = readVersioned(VERSIONED.message, files.message);
@@ -329,7 +346,7 @@ function postResult(runDir: string, childId: string, task: string, agent: string
 	postMessage(runDir, {
 		id,
 		from: childId,
-		to: PARENT,
+		to: owner,
 		kind: "result",
 		agent,
 		text: deliveryText(task, agent, childId, result),
@@ -341,7 +358,7 @@ function postResult(runDir: string, childId: string, task: string, agent: string
 /** Whether the parent still awaits anything: a child's result, a message in its inbox, or a reply to its message. */
 export function parentOutstanding(runDir: string): boolean {
 	return (
-		listChildren(runDir).some(state => !state.delivered) ||
+		hasOutstandingChildren(runDir, PARENT) ||
 		readInbox(runPaths(runDir).inbox).some(item => !item.delivered) ||
 		awaitingReplies(runDir) > 0
 	);
@@ -697,7 +714,7 @@ export async function interactiveParent(
 			}
 			return 0;
 		}
-		const waiting = listChildren(parent.runDir).filter(state => !state.delivered).length;
+		const waiting = listChildren(parent.runDir, PARENT).filter(state => !state.delivered).length;
 		start = {
 			attach: [],
 			left:
@@ -836,7 +853,7 @@ async function parentPane(
 				return true;
 			},
 			status: () => {
-				const children = listChildren(runDir);
+				const children = listChildren(runDir, PARENT);
 				return [
 					`run ${run.runId}: ${runDir}`,
 					`children: ${describeChildUsage(childUsage(children))}`,

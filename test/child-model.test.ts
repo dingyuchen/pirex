@@ -54,6 +54,7 @@ test("only a parent can switch its own live child, during work and after deliver
 	let parent: Client | undefined;
 	let child: Client | undefined;
 	let worker: Promise<number> | undefined;
+	let nestedWorker: Promise<number> | undefined;
 	try {
 		for (const provider of ["fake", "other"])
 			registerAgent(provider, {
@@ -90,13 +91,13 @@ test("only a parent can switch its own live child, during work and after deliver
 		assert.ok(schema?.properties?.["effort"]);
 		assert.equal(schema?.properties?.["agent"], undefined);
 		assert.ok(!schema.required?.includes("task"));
-		assert.ok(!(await child.listTools()).tools.some(t => t.name === name));
+		assert.ok((await child.listTools()).tools.some(t => t.name === name));
 		const call = async (targetArgs: Record<string, unknown>, id = childId, client = parent!, error = true) => {
 			const reply = await client.callTool({ name, arguments: { child_id: id, ...targetArgs } });
 			assert.equal(reply.isError, error, JSON.stringify(reply));
 			return JSON.stringify(reply.content);
 		};
-		assert.match(await call({ provider: "fake", model: "fake-smart" }, childId, child), /not available/);
+		assert.match(await call({ provider: "fake", model: "fake-smart" }, childId, child), /not your direct child/);
 		assert.match(await call({ provider: "fake", model: "fake-smart" }, "../invalid"), /child_id/);
 		assert.match(await call({ provider: "fake", model: "fake-smart" }, "c-0000000000"), /not a child/);
 		assert.match(await call({ provider: "fake", model: "fake-smart" }), /closed or unavailable/);
@@ -160,12 +161,27 @@ test("only a parent can switch its own live child, during work and after deliver
 		assert.equal(session().handoff?.state, "injected");
 		assert.equal(readTranscript(paths.transcript).filter(e => e.kind === "handoff").length, 1);
 		assert.equal(fs.readFileSync(paths.result, "utf8"), result);
+		const sibling = createChild(dir, run, { task: "sibling" });
+		assert.match(await call({ effort: "low" }, sibling.childId, child), /not your direct child/);
+		const nested = createChild(dir, run, { task: "nested", parentId: childId });
+		nestedWorker = runWorker({ runDir: dir, childId: nested.childId, interactive: true });
+		await assert.rejects(ui.mock.calls[0]![0].models!.newSession!(), /outstanding children/);
+		await until(() => ui.mock.calls.length === 2);
+		assert.match(await call({ effort: "low" }, nested.childId, parent), /not your direct child/);
+		assert.match(await call({ effort: "low" }, nested.childId, child, false), /applied|queued/);
+		const grandchild = await connect(dir, nested.childId);
+		try {
+			assert.match(await call({ effort: "low" }, childId, grandchild), /not your direct child/);
+		} finally {
+			await grandchild.close();
+		}
 		exit.resolve();
 		assert.equal(await worker, 0);
 		assert.match(await call({ provider: "fake", model: "fake-fast" }), /closed or unavailable/);
 	} finally {
 		exit.resolve();
 		await worker;
+		await nestedWorker;
 		ui.mockRestore();
 		await parent?.close();
 		await child?.close();

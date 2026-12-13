@@ -8,7 +8,7 @@
 //
 // Every pane (`--child ID` for a child's, else the parent's) gets `display` and `send_message`, which puts a message in
 // another agent's inbox and returns at once, saying whether the recipient's pane is open to get it now (messages.ts).
-// Only the parent can delegate and manage children. A child can list peers with agents.
+// Each pane manages its own direct children and can list all other agents in the run.
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -84,8 +84,7 @@ const sendMessageTool = {
 
 const agentsTool = {
 	name: "agents",
-	description:
-		"List the other agents of this run you can message: the parent, and the sibling children with their task and status.",
+	description: "List the other agents of this run you can message: their relationships, tasks and pane status.",
 	inputSchema: { type: "object", properties: {} },
 };
 
@@ -120,70 +119,69 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 	const server = new Server({ name: "pirex", version: VERSION }, { capabilities: { tools: {} } });
 
 	server.setRequestHandler(ListToolsRequestSchema, async () => ({
-		tools: childId
-			? [displayTool, sendMessageTool, agentsTool]
-			: [
-					displayTool,
-					sendMessageTool,
-					{
-						name: "delegate",
-						description:
-							"Use task to start a child, or child_id with provider, model, and/or effort alone to switch an open " +
-							"child's model or effort even after result delivery. A switch reports applied or queued until work ends, " +
-							"without sending a prompt. " +
-							"A new child works on a self-contained task, in its own terminal pane in the shared workspace, where a person can " +
-							"watch and steer it. Returns at once with the child's ID; the child's result arrives later as a message from Pirex. " +
-							"Delegate independent tasks together so they run in parallel; don't delegate conflicting edits at the same time.",
-						inputSchema: {
-							type: "object",
-							properties: {
-								task: { type: "string", description: "Required for a new child. Complete, self-contained instruction" },
-								child_id: {
-									type: "string",
-									description:
-										"Existing child ID for a model/effort switch. Supply only child_id with provider, model, and/or effort.",
-								},
-								provider: {
-									type: "string",
-									description:
-										`Optional provider name (available: ${agents.join(", ")}). ` +
-										"Omit for the default child provider, or with child_id to keep the child's current provider.",
-								},
-								model: {
-									type: "string",
-									description:
-										"Optional model ID for the provider (e.g. gemini-4-neon, gpt-6-luna). " +
-										"Pass effort separately instead of appending an effort suffix to model.",
-								},
-								effort: {
-									type: "string",
-									description: "Optional reasoning/thinking effort level for the model (e.g. low, medium, high).",
-								},
-								attachments: {
-									type: "array",
-									items: { type: "string" },
-									description:
-										"Optional files for the child, sent with the task (images as images): paths, absolute or relative to the " +
-										"workspace, such as the paths Pirex gave for the user's attachments. At most 10, each up to 20 MB.",
-								},
-							},
+		tools: [
+			displayTool,
+			sendMessageTool,
+			agentsTool,
+			{
+				name: "delegate",
+				description:
+					"Use task to start a child, or child_id with provider, model, and/or effort alone to switch an open " +
+					"child's model or effort even after result delivery. A switch reports applied or queued until work ends, " +
+					"without sending a prompt. " +
+					"A new child works on a self-contained task, in its own terminal pane in the shared workspace, where a person can " +
+					"watch and steer it. Returns at once with the child's ID; the child's result arrives later as a message from Pirex. " +
+					"Delegate independent tasks together so they run in parallel; don't delegate conflicting edits at the same time.",
+				inputSchema: {
+					type: "object",
+					properties: {
+						task: { type: "string", description: "Required for a new child. Complete, self-contained instruction" },
+						child_id: {
+							type: "string",
+							description:
+								"Existing child ID for a model/effort switch. Supply only child_id with provider, model, and/or effort.",
+						},
+						provider: {
+							type: "string",
+							description:
+								`Optional provider name (available: ${agents.join(", ")}). ` +
+								"Omit for the default child provider, or with child_id to keep the child's current provider.",
+						},
+						model: {
+							type: "string",
+							description:
+								"Optional model ID for the provider (e.g. gemini-4-neon, gpt-6-luna). " +
+								"Pass effort separately instead of appending an effort suffix to model.",
+						},
+						effort: {
+							type: "string",
+							description: "Optional reasoning/thinking effort level for the model (e.g. low, medium, high).",
+						},
+						attachments: {
+							type: "array",
+							items: { type: "string" },
+							description:
+								"Optional files for the child, sent with the task (images as images): paths, absolute or relative to the " +
+								"workspace, such as the paths Pirex gave for the user's attachments. At most 10, each up to 20 MB.",
 						},
 					},
-					{
-						name: "children",
-						description: "List this run's delegated children and whether each is still working.",
-						inputSchema: { type: "object", properties: {} },
-					},
-					{
-						name: "cancel_child",
-						description: "Stop a delegated child that is still working. Its result (cancelled) arrives as a message.",
-						inputSchema: {
-							type: "object",
-							properties: { child_id: { type: "string", description: "The child's ID, e.g. c-1a2b3c4d5e" } },
-							required: ["child_id"],
-						},
-					},
-				],
+				},
+			},
+			{
+				name: "children",
+				description: "List your direct children and whether each is still working.",
+				inputSchema: { type: "object", properties: {} },
+			},
+			{
+				name: "cancel_child",
+				description: "Stop a delegated child that is still working. Its result (cancelled) arrives as a message.",
+				inputSchema: {
+					type: "object",
+					properties: { child_id: { type: "string", description: "The child's ID, e.g. c-1a2b3c4d5e" } },
+					required: ["child_id"],
+				},
+			},
+		],
 	}));
 
 	server.setRequestHandler(CallToolRequestSchema, async request => {
@@ -224,26 +222,39 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 			}
 			return text(`Sent to ${to} (${id}). ${note} Carry on or end your turn. Replies arrive as [Pirex] messages.`);
 		}
-		if (childId) {
-			if (request.params.name !== "agents")
-				return text(`${request.params.name} is not available in a child pane.`, true);
+		if (request.params.name === "agents") {
 			const open = (address: string) => (isOpen(runDir, address) ? "pane open" : "pane closed");
-			const parentAgent = agentOf(runDir, PARENT);
-			const lines = [
-				`parent${parentAgent ? ` [${parentAgent}]` : ""} — the coordinator that delegated your task (${open(PARENT)})`,
-			];
-			for (const state of listChildren(runDir)) {
-				const id = state.child.childId;
-				if (id !== childId) lines.push(`${describeChild(state, currentChoice(runDir, state.child))} (${open(id)})`);
+			const states = listChildren(runDir);
+			const owner = states.find(state => state.child.childId === from)?.child.parentId ?? PARENT;
+			const lines: string[] = [];
+			if (childId) {
+				const rootAgent = agentOf(runDir, PARENT);
+				lines.push(
+					`parent${rootAgent ? ` [${rootAgent}]` : ""} — ${owner === PARENT ? "the coordinator that delegated your task" : "run coordinator"} (${open(PARENT)})`,
+				);
 			}
-			return text(lines.join("\n"));
+			for (const state of states) {
+				const id = state.child.childId;
+				if (id === from) continue;
+				const parent = state.child.parentId ?? PARENT;
+				const relation =
+					id === owner
+						? "your parent"
+						: parent === from
+							? "your child"
+							: parent === owner
+								? "sibling"
+								: `child of ${parent}`;
+				lines.push(`${describeChild(state, currentChoice(runDir, state.child))} (${open(id)}) — ${relation}`);
+			}
+			return text(lines.join("\n") || "No other agents yet.");
 		}
 		switch (request.params.name) {
 			case "delegate": {
 				// Presence selects the existing-child form even for malformed IDs. Never fall through to createChild.
 				if ("child_id" in args) {
 					try {
-						return text(await switchChildModel(runDir, args));
+						return text(await switchChildModel(runDir, args, from));
 					} catch (error) {
 						return text("Model switch failed: " + errorMessage(error), true);
 					}
@@ -278,6 +289,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 				}
 				try {
 					const child = createChild(runDir, requireVersioned(VERSIONED.run, manifest), {
+						parentId: from,
 						task,
 						provider,
 						model,
@@ -305,7 +317,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 				}
 			}
 			case "children": {
-				const states = listChildren(runDir);
+				const states = listChildren(runDir, from);
 				const usage = `Usage: ${describeChildUsage(childUsage(states))}.`;
 				return text(
 					states.length
@@ -321,8 +333,11 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 						`cancel_child needs \`child_id\`, a child ID such as c-1a2b3c4d5e (got: ${JSON.stringify(id)}). Nothing was cancelled.`,
 						true,
 					);
-				const asked = cancelChildren(runDir, id, "parent");
-				return text(asked.length ? `Asked ${id} to stop.` : `${id} is not a working child of this run.`, !asked.length);
+				const asked = cancelChildren(runDir, id, "parent", from);
+				return text(
+					asked.length ? `Asked ${id} to stop.` : `${id} is not one of your working children.`,
+					!asked.length,
+				);
 			}
 			default:
 				return text(`unknown tool ${request.params.name}`, true);

@@ -10,12 +10,13 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { registerAgent, unregisterAgent } from "../src/agents/registry.js";
 import { SessionBase } from "../src/agents/types.js";
-import { createChild } from "../src/children.js";
+import { cancelChildren, createChild, listChildren } from "../src/children.js";
 import { Conversation } from "../src/conversation.js";
 import { readTranscript } from "../src/transcript.js";
 import { type ChildManifest, type ChildResult, MESSAGE_LIMIT, type RunManifest } from "../src/domain.js";
 import { readEvents, writeJsonAtomic } from "../src/fsutil.js";
 import { childPaths, inboxFiles, runPaths } from "../src/layout.js";
+import { acquireStoreLock } from "../src/lock.js";
 import { paneMcpServer } from "../src/mcp.js";
 import {
 	deliveryNote,
@@ -241,7 +242,7 @@ test(`the run's limit: ${MESSAGE_LIMIT} messages in all, then send_message refus
 			error.message.includes(`already sent ${MESSAGE_LIMIT} of its ${MESSAGE_LIMIT} allowed`),
 	);
 
-	// Through the tool, from a child's pane, which also lists its peers but cannot delegate.
+	// Through the tool, from a child's pane, which can still delegate and list its peers.
 	const spec = paneMcpServer(runDir, SIBLING);
 	const client = new Client({ name: "test", version: "1" });
 	await client.connect(new StdioClientTransport({ command: spec.command, args: [...spec.args], stderr: "ignore" }));
@@ -250,7 +251,7 @@ test(`the run's limit: ${MESSAGE_LIMIT} messages in all, then send_message refus
 		(value.content as { text: string }[]).map(part => part.text).join("");
 	assert.deepEqual(
 		(await client.listTools()).tools.map(tool => tool.name),
-		["display", "send_message", "agents"],
+		["display", "send_message", "agents", "delegate", "children", "cancel_child"],
 	);
 	const refused = await client.callTool({ name: "send_message", arguments: { to: PARENT, text: "one more" } });
 	assert.equal(refused.isError, true);
@@ -260,11 +261,32 @@ test(`the run's limit: ${MESSAGE_LIMIT} messages in all, then send_message refus
 	);
 	const bad = await client.callTool({ name: "send_message", arguments: { to: "../parent", text: "hi" } });
 	assert.match(textOf(bad), /^Message refused: "\.\.\/parent" is not an agent of this run/);
-	assert.equal((await client.callTool({ name: "delegate", arguments: { task: "x" } })).isError, true);
+	assert.equal(
+		(
+			await client.callTool({
+				name: "delegate",
+				arguments: { task: "x", provider: "codex", model: "sample", effort: "low" },
+			})
+		).isError,
+		false,
+	);
+	const nested = listChildren(runDir, SIBLING)[0]!.child;
+	assert.equal(nested.parentId, SIBLING);
+	assert.equal(nested.agent, "codex:sample");
+	assert.equal(nested.effort, "low");
+	assert.equal(readEvents(runPaths(runDir).events).find(e => e.type === "child_created")?.["parentId"], SIBLING);
+	const mine = textOf(await client.callTool({ name: "children", arguments: {} }));
+	assert.ok(mine.includes(nested.childId) && !mine.includes(CHILD));
+	const cancel = (id: string) => client.callTool({ name: "cancel_child", arguments: { child_id: id } });
+	assert.equal((await cancel(CHILD)).isError, true);
+	assert.equal((await cancel(nested.childId)).isError, false);
+	assert.equal(listChildren(runDir, PARENT).length, 2);
+	assert.ok(!fs.existsSync(childPaths(runDir, CHILD).cancel));
 	const agents = textOf(await client.callTool({ name: "agents", arguments: {} }));
 	assert.match(agents, /^parent \[fake\] — the coordinator that delegated your task \(pane closed\)$/m);
-	assert.match(agents, new RegExp(`^${CHILD} \\[fake\\] task of ${CHILD} — working \\(pane closed\\)$`, "m"));
+	assert.match(agents, new RegExp(`^${CHILD} \\[fake\\] task of ${CHILD} — working \\(pane closed\\) — sibling$`, "m"));
 	assert.ok(!agents.includes(SIBLING));
+	assert.match(agents, /your child/);
 	const events = readEvents(runPaths(runDir).events).filter(event => event.type === "message_refused");
 	assert.deepEqual(
 		events.map(event => event["limit"] ?? null),
@@ -505,6 +527,62 @@ test("a delivery that fails is tried again, in order, and recorded only once the
 		["first", "second"],
 		"in the order they were sent",
 	);
+});
+
+test("a worker delivers a nested result once to its own conversation without replying or supervising peers", async () => {
+	const { runDir, run } = makeRun([CHILD, SIBLING]);
+	const nested = createChild(runDir, run, { task: "nested", parentId: CHILD });
+	const cp = childPaths(runDir, nested.childId);
+	const lock = acquireStoreLock(cp.lock, { role: "worker" });
+	const owner = childPaths(runDir, CHILD);
+	writeJsonAtomic(childPaths(runDir, SIBLING).result, result(SIBLING, "unrelated"));
+	const worker = runWorker({ runDir, childId: CHILD, launch: 1, interactive: false });
+	try {
+		await until(() => readTranscript(owner.transcript).some(entry => entry.kind === "idle"));
+		assert.equal(fs.existsSync(owner.result), false);
+	} finally {
+		writeJsonAtomic(cp.result, result(nested.childId, "nested answer"));
+		lock.release();
+	}
+	assert.equal(await worker, 0);
+	assert.equal(readVersioned(VERSIONED.childResult, owner.result)?.answer, "parent saw: nested answer");
+	assert.equal(fs.existsSync(cp.delivered), true);
+	assert.equal(fs.existsSync(childPaths(runDir, SIBLING).delivered), false);
+	assert.deepEqual(
+		readInbox(owner.inbox).map(i => [i.message.kind, i.message.to, i.delivered]),
+		[["result", CHILD, true]],
+	);
+	assert.equal(
+		readTranscript(owner.transcript).filter(e => e.from === nested.childId && e.name === "result").length,
+		1,
+	);
+	assert.deepEqual(readInbox(cp.inbox), []);
+	assert.deepEqual(readInbox(runPaths(runDir).inbox), []);
+});
+
+test("cancelling a worker cancels the work it delegated, and its result waits for those children", async () => {
+	const { runDir, run } = makeRun([CHILD]);
+	const owner = childPaths(runDir, CHILD);
+	const manifest = readVersioned(VERSIONED.child, owner.manifest)!;
+	writeJsonAtomic(owner.manifest, { ...manifest, task: "work [slow:20000]" });
+	const nested = createChild(runDir, run, { task: "nested", parentId: CHILD });
+	const cp = childPaths(runDir, nested.childId);
+	const lock = acquireStoreLock(cp.lock, { role: "worker" });
+	const worker = runWorker({ runDir, childId: CHILD, launch: 1, interactive: false });
+	try {
+		await until(() => fs.existsSync(owner.started));
+		// Only the direct owner may cancel: the run's parent cannot reach its grandchild.
+		assert.deepEqual(cancelChildren(runDir, nested.childId, "parent", PARENT), []);
+		assert.deepEqual(cancelChildren(runDir, CHILD, "parent", PARENT), [CHILD]);
+		await until(() => fs.existsSync(cp.cancel));
+		await until(() => fs.existsSync(owner.result));
+		assert.equal(readVersioned(VERSIONED.childResult, owner.result)?.status, "cancelled");
+	} finally {
+		writeJsonAtomic(cp.result, { ...result(nested.childId, ""), status: "cancelled", reason: "cancelled" });
+		lock.release();
+	}
+	assert.equal(await worker, 0);
+	assert.equal(fs.existsSync(cp.delivered), true);
 });
 
 test("a worker keeps the effort a normalized legacy model ID carried, for a reopened session", async () => {

@@ -179,6 +179,7 @@ export const ChildManifestSchema = obj(
 		/** The record's version (migrate.ts); absent in records written before records carried one. */
 		version: opt(int()),
 		childId: str(),
+		parentId: opt(str()),
 		runId: str(),
 		workspace: str(),
 		/** The child's agent reference. */
@@ -500,7 +501,7 @@ export type RunEvent =
 			"delegation_refused",
 			{ agent: string | null; reason: string; limit?: "max_children" | "max_concurrent_children" }
 	  >
-	| Event<"child_created", { childId: string; agent: string; effort?: string }>
+	| Event<"child_created", { childId: string; parentId?: string; agent: string; effort?: string }>
 	| Event<
 			"worker_launched" | "worker_relaunched",
 			{ childId: string; launch: number; windowId?: string; blockId?: string }

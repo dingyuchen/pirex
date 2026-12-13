@@ -6,6 +6,7 @@ import { canonicalProvider } from "./agents/registry.js";
 import type { StoreOwner } from "./domain.js";
 import { errorCode, errorMessage, readJson, sleep, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, isChildId, runPaths } from "./layout.js";
+import { PARENT } from "./messages.js";
 import { probeStoreLock } from "./lock.js";
 import { readVersionedLenient, requireVersioned, VERSIONED } from "./migrate.js";
 import { directModel, modelEffort } from "./model-choice.js";
@@ -63,7 +64,11 @@ function targetLabel(target: ModelTarget): string {
 
 const SWITCH_KEYS = new Set(["child_id", "provider", "model", "effort"]);
 
-export async function switchChildModel(runDir: string, args: Record<string, unknown>): Promise<string> {
+export async function switchChildModel(
+	runDir: string,
+	args: Record<string, unknown>,
+	parentId: string = PARENT,
+): Promise<string> {
 	if (Object.keys(args).some(key => !SWITCH_KEYS.has(key))) {
 		throw new Error(
 			"For an existing child, supply only child_id with provider, model, and/or effort. Use send_message for follow-ups.",
@@ -76,6 +81,7 @@ export async function switchChildModel(runDir: string, args: Record<string, unkn
 	const run = requireVersioned(VERSIONED.run, runPaths(runDir).manifest);
 	const child = readVersionedLenient(VERSIONED.child, paths.manifest);
 	if (child?.childId !== id || child.runId !== run.runId) throw new Error(`${id} is not a child of this run`);
+	if (id === parentId || (child.parentId ?? PARENT) !== parentId) throw new Error(`${id} is not your direct child`);
 	const current = () => {
 		const lock = probeStoreLock(paths.lock);
 		const owner = lock.held ? lock.owner : undefined;

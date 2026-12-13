@@ -93,9 +93,9 @@ test("stdio display posts to the correct conversation, survives reopening and re
 	const child = await connect(childId);
 	assert.deepEqual(
 		(await child.listTools()).tools.map(tool => tool.name),
-		["display", "send_message", "agents"],
+		["display", "send_message", "agents", "delegate", "children", "cancel_child"],
 	);
-	assert.ok((await child.callTool({ name: "delegate", arguments: { task: "no" } })).isError);
+	assert.equal((await child.callTool({ name: "children", arguments: {} })).isError, false);
 	await child.callTool({ name: "display", arguments: { markdown: "child only" } });
 	assert.equal(new Conversation(new Session(), paths.transcript).recorded.length, 0);
 	const file = childPaths(runDir, childId).transcript;

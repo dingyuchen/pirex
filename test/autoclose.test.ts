@@ -265,6 +265,12 @@ test("SubagentAutoCloser defers on UI draft/interaction, respects grace period, 
 
 	// Delivered, but user has an unsent draft -> stays open.
 	writeJsonAtomic(cp.delivered, { at: new Date().toISOString(), status: "done" });
+	const nested = createChild(runDir, run, { task: "still working", parentId: child.childId });
+	closer.tick();
+	closer.tick();
+	assert.equal(closed, 0);
+	assert.deepEqual(closer.evaluate(), { shouldClose: false, blockers: ["children_pending"] });
+	writeJsonAtomic(childPaths(runDir, nested.childId).delivered, { at: new Date().toISOString(), status: "done" });
 	uiInteraction = true;
 	closer.tick();
 	assert.equal(closed, 0);

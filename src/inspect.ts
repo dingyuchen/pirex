@@ -18,6 +18,7 @@ import {
 } from "./domain.js";
 import { readEvents, readJson, readRecordLenient } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
+import { PARENT } from "./messages.js";
 import { probeStoreLock } from "./lock.js";
 import { NewerRecordError, readVersionedLenient, requireVersioned, VERSIONED } from "./migrate.js";
 import * as rex from "./rex.js";
@@ -26,6 +27,7 @@ type LockView = { held: boolean; owner: StoreOwner | null };
 
 export type ChildView = {
 	childId: string;
+	parentId: string;
 	agent: string;
 	/** The effort requested at delegation; the session's own (`session.effort`) is what it runs on now. */
 	effort?: string;
@@ -114,6 +116,7 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 		}
 		children.push({
 			childId: state.child.childId,
+			parentId: state.child.parentId ?? PARENT,
 			agent: state.child.agent,
 			...(state.child.effort ? { effort: state.child.effort } : {}),
 			task: state.child.task,
@@ -172,7 +175,7 @@ export function formatInspection(view: RunView): string {
 	for (const child of view.children) {
 		lines.push(
 			"",
-			`Child ${child.childId}  [${child.agent}${child.effort ? ` · ${child.effort}` : ""}]`,
+			`Child ${child.childId}  [${child.agent}${child.effort ? ` · ${child.effort}` : ""}]  delegated by ${child.parentId}`,
 			`  task       ${one(child.task)}`,
 			`  session    ${child.session ? `${child.session.sessionId}${child.session.model ? ` (${child.session.model}${child.session.effort ? ` · ${child.session.effort}` : ""})` : ""}` : "(not started)"}`,
 			`  lock       ${holder(child.lock)}`,

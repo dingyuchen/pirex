@@ -812,3 +812,44 @@ test("ChildSupervisor.stop() + drain() settles promptly without relaunching duri
 	assert.ok(elapsed < 1000, `drain waited ${elapsed}ms instead of waking immediately on abort`);
 	assert.equal(buildLineageNodes(runDir, PARENT).length, 2);
 });
+
+test("nested lineage folds a branch and explicit exit stops only that subtree", async () => {
+	const { runDir, run } = makeRun("nested");
+	const owner = createChild(runDir, run, { task: "owner" });
+	const sibling = createChild(runDir, run, { task: "sibling" });
+	const middle = createChild(runDir, run, { task: "middle", parentId: owner.childId });
+	const leaf = createChild(runDir, run, { task: "leaf", parentId: middle.childId });
+	const nodes = buildLineageNodes(runDir, leaf.childId);
+	const rows = flattenLineage(nodes, new Set());
+	assert.deepEqual(
+		rows.filter(row => row.node.address !== sibling.childId).map(row => [row.node.address, row.depth]),
+		[
+			[PARENT, 0],
+			[owner.childId, 1],
+			[middle.childId, 2],
+			[leaf.childId, 3],
+		],
+	);
+	assert.equal(rows.find(r => r.node.current)?.node.address, leaf.childId);
+	assert.deepEqual(
+		flattenLineage(nodes, new Set([middle.childId])).map(r => r.node.address),
+		rows.map(r => r.node.address).filter(id => id !== leaf.childId),
+	);
+	const sessionId = run.rex.sessionId;
+	const { deps } = makeFakeRex({ "block:leaf": { sessionId } });
+	leaf.launches.push({
+		n: 1,
+		at: new Date().toISOString(),
+		sessionId,
+		label: "leaf",
+		placement: "placed",
+		blockId: "block:leaf",
+	});
+	writeJsonAtomic(childPaths(runDir, leaf.childId).manifest, leaf);
+	const branch = await stopDescendants(runDir, { parentId: owner.childId, rex: deps });
+	assert.deepEqual(branch, { stopped: [middle.childId, leaf.childId], closedPanes: ["block:leaf"] });
+	for (const child of [owner, sibling]) assert.ok(!fs.existsSync(childPaths(runDir, child.childId).cancel));
+	const other = createChild(runDir, run, { task: "other", parentId: sibling.childId });
+	const all = await stopDescendants(runDir, { parentId: PARENT, rex: deps });
+	assert.deepEqual(all.stopped.sort(), [owner.childId, sibling.childId, other.childId].sort());
+});
