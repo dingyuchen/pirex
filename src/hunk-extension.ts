@@ -1,11 +1,6 @@
 // The compiled Pirex binary writes this standalone ESM module into each launch's review directory.
-export const hunkExtensionSource = `import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import fs from "node:fs/promises";
+export const hunkExtensionSource = `import fs from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
-
-const run = promisify(execFile);
 
 async function submit() {
 	const dir = process.env.PIREX_REVIEW_DIR;
@@ -14,13 +9,21 @@ async function submit() {
 	}
 
 	// Multiple agents can review the same checkout. Only the PID identifies this particular window.
-	const { stdout } = await run(process.env.PIREX_HUNK_BIN || "hunk", ["session", "list", "--json"], {
+	const bin = process.env.PIREX_HUNK_BIN || "hunk";
+	const proc = Bun.spawn([bin, "session", "list", "--json"], {
+		env: { ...process.env }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
 		timeout: 10000, maxBuffer: 4 * 1024 * 1024,
 	});
+	const [stdout, stderr, code] = await Promise.all([
+		new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
+	]);
+	if (code !== 0 || proc.signalCode) {
+		throw new Error(stderr.trim() || "hunk session list failed: " + (proc.signalCode || code));
+	}
 	const sessionId = JSON.parse(stdout).sessions.find(s => s.pid === process.pid)?.sessionId;
 	if (!sessionId) throw new Error("This window is not registered with the Hunk daemon.");
 
-	const id = randomUUID();
+	const id = crypto.randomUUID();
 	const tmp = path.join(dir, "." + id + ".tmp");
 	try {
 		await fs.writeFile(tmp, JSON.stringify({ sessionId }), { flag: "wx", mode: 0o600 });
