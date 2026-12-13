@@ -12,13 +12,11 @@
 // `bun install` only fetches OpenTUI's native package for the host. For another target, this script downloads that
 // package from the npm registry, checks it against the integrity hash in bun.lock, and unpacks it under
 // dist/.opentui/, without touching node_modules.
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { BunPlugin } from "bun";
 
-const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const ROOT = path.resolve(import.meta.dir, "..");
 const DIST = path.join(ROOT, "dist");
 const TARGETS = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"] as const;
 type Target = (typeof TARGETS)[number];
@@ -47,8 +45,8 @@ function parseArgs(argv: readonly string[]): { targets: Target[]; host: boolean 
 }
 
 /** The version and integrity hash bun.lock records for `pkg`. */
-function lockedPackage(pkg: string): { version: string; integrity: string } {
-	const lock = fs.readFileSync(path.join(ROOT, "bun.lock"), "utf8");
+async function lockedPackage(pkg: string): Promise<{ version: string; integrity: string }> {
+	const lock = await Bun.file(path.join(ROOT, "bun.lock")).text();
 	const escaped = pkg.replace(/[/@-]/g, "\\$&");
 	const match = new RegExp(`"${escaped}": \\["${escaped}@([^"]+)", "[^"]*", \\{[^}]*\\}, "(sha512-[^"]+)"\\]`).exec(
 		lock,
@@ -60,33 +58,31 @@ function lockedPackage(pkg: string): { version: string; integrity: string } {
 /** A directory holding OpenTUI's native package for `target`: node_modules when installed, else a verified download. */
 async function opentuiPackage(target: Target): Promise<string> {
 	const pkg = `@opentui/core-${target}`;
-	const { version, integrity } = lockedPackage(pkg);
+	const { version, integrity } = await lockedPackage(pkg);
 	const installed = path.join(ROOT, "node_modules", pkg);
-	const installedVersion = (() => {
-		try {
-			return (JSON.parse(fs.readFileSync(path.join(installed, "package.json"), "utf8")) as { version?: string })
-				.version;
-		} catch {
-			return undefined;
-		}
-	})();
+	let installedVersion: string | undefined;
+	try {
+		installedVersion = ((await Bun.file(path.join(installed, "package.json")).json()) as { version?: string }).version;
+	} catch {}
 	if (installedVersion === version) return installed;
 
 	const staged = path.join(DIST, ".opentui", `core-${target}-${version}`);
-	if (fs.existsSync(path.join(staged, "package.json"))) return staged;
+	if (await Bun.file(path.join(staged, "package.json")).exists()) return staged;
 	const url = `https://registry.npmjs.org/${pkg}/-/core-${target}-${version}.tgz`;
 	console.log(`fetching ${pkg}@${version}`);
 	const response = await fetch(url);
 	if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
 	const tarball = new Uint8Array(await response.arrayBuffer());
-	const digest = `sha512-${createHash("sha512").update(tarball).digest("base64")}`;
+	const digest = `sha512-${new Bun.CryptoHasher("sha512").update(tarball).digest("base64")}`;
 	if (digest !== integrity)
 		throw new Error(`${pkg}@${version}: integrity mismatch (expected ${integrity}, got ${digest})`);
 	const archive = `${staged}.tgz`;
 	fs.mkdirSync(staged, { recursive: true });
-	fs.writeFileSync(archive, tarball);
+	await Bun.write(archive, tarball);
 	const untar = Bun.spawnSync(["tar", "-xzf", archive, "-C", staged, "--strip-components=1"], { stderr: "inherit" });
-	fs.rmSync(archive, { force: true });
+	await Bun.file(archive)
+		.delete()
+		.catch(() => {});
 	if (untar.exitCode !== 0) {
 		fs.rmSync(staged, { recursive: true, force: true });
 		throw new Error(`could not unpack ${pkg}@${version}`);
@@ -115,26 +111,40 @@ function opentuiPlugin(target: Target, dir: string): BunPlugin {
 	};
 }
 
+const bunBuildTemps = (): string[] =>
+	fs.readdirSync(ROOT).filter(name => name.startsWith(".") && name.endsWith(".bun-build"));
+
 async function compile(target: Target, outfile: string): Promise<void> {
 	const dir = await opentuiPackage(target);
-	const result = await Bun.build({
-		entrypoints: [path.join(ROOT, "bin", "pirex.ts")],
-		compile: {
-			target: `bun-${target}`,
-			outfile,
-			autoloadDotenv: false,
-			autoloadBunfig: false,
-			autoloadTsconfig: false,
-			autoloadPackageJson: false,
-		},
-		// Unminified, so stack traces from the binary stay readable without a separate source map.
-		plugins: [opentuiPlugin(target, dir)],
-	});
+	const before = new Set(bunBuildTemps());
+	let result: Awaited<ReturnType<typeof Bun.build>>;
+	try {
+		result = await Bun.build({
+			entrypoints: [path.join(ROOT, "bin", "pirex.ts")],
+			compile: {
+				target: `bun-${target}`,
+				outfile,
+				autoloadDotenv: false,
+				autoloadBunfig: false,
+				autoloadTsconfig: false,
+				autoloadPackageJson: false,
+			},
+			// Unminified, so stack traces from the binary stay readable without a separate source map.
+			plugins: [opentuiPlugin(target, dir)],
+		});
+	} finally {
+		for (const name of bunBuildTemps()) {
+			if (!before.has(name))
+				await Bun.file(path.join(ROOT, name))
+					.delete()
+					.catch(() => {});
+		}
+	}
 	if (!result.success) {
 		for (const log of result.logs) console.error(log);
 		throw new Error(`build for ${target} failed`);
 	}
-	const size = fs.statSync(outfile).size;
+	const size = Bun.file(outfile).size;
 	console.log(`${path.relative(ROOT, outfile)}  ${target}  ${(size / 1024 / 1024).toFixed(1)} MiB`);
 }
 
