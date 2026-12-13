@@ -1664,3 +1664,131 @@ test("parent and pirex messages render Markdown while user prompts stay literal"
 	assert.notDeepEqual(find("src/tui.ts").fg.toInts(), find("Check ").fg.toInts());
 	assert.notEqual(find("status").attributes, find("Check ").attributes);
 });
+
+test("wide Markdown tables ignore line wrap, show a thin draggable scrollbar, and pan via Alt-N/P + arrows or Ctrl+B/F", async () => {
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "wide-table-")), { width: 72, height: 24 });
+	const wideTable = [
+		"Intro prose that still wraps cleanly across multiple lines when the pane is narrow.",
+		"",
+		"| Service | Region | Build | Latency | Requests/min | Replicas | Owner | NextAction |",
+		"| --- | --- | --- | ---: | ---: | :---: | --- | --- |",
+		"| checkout | us-east-1 | v4.18.2 | 182 ms | 18,420 | 8 / 8 | Payments | Monitor15m |",
+		"| search | eu-west-1 | v3.10.1 | 245 ms | 26,810 | 6 / 6 | Discovery | WarmCache |",
+		"",
+		"Trailing prose below the table.",
+	].join("\n");
+	const narrowTable = [
+		"| A | B |",
+		"| - | - |",
+		"| 1 | 2 |",
+	].join("\n");
+
+	conversation.record({ kind: "message", text: narrowTable, phase: "final_answer" });
+	await frame(() => text().includes("A │ B"), "narrow table rendered");
+	assert.ok(!text().includes("━"), "fitting table shows no horizontal scrollbar");
+	// Fitting table is not selectable with Alt-P.
+	t.mockInput.pressKey("p", { meta: true });
+	await frame(() => !text().includes("table selected"), "fitting table is skipped by Alt-P");
+
+	conversation.record({ kind: "message", text: wideTable, phase: "final_answer" });
+	let screen = await frame(() => text().includes("Trailing prose below") && text().includes("━"), "wide table with thin scrollbar");
+	// Prose wraps while wide table stays single-line per row and clips right-edge columns.
+	assert.ok(text().includes("checkout"), "left columns visible initially");
+	assert.ok(!text().includes("Monitor15m"), "right columns clipped initially");
+	const thumbLine = () => text().split("\n").find((line) => line.includes("━")) ?? "";
+	const thumbStart = () => thumbLine().indexOf("━");
+	const initialThumb = thumbStart();
+	assert.ok(thumbLine().includes("─"), "thin track drawn alongside thumb");
+
+	// Select the overflowing table with Alt-P and verify header inverse highlight and status hint.
+	t.mockInput.pressKey("p", { meta: true });
+	screen = await frame(() => text().includes("table selected · Alt-N/P move · ←/→ pan · Esc back"), "table selected");
+	const blue = COLORS.blue.toInts();
+	const headerHighlighted = (f: CapturedFrame, needle: string) =>
+		f.lines.some((line) => line.spans.some((s) => s.text.includes(needle) && s.bg.toInts().every((v, i) => v === blue[i])));
+	assert.ok(headerHighlighted(screen, "Service"), "selected table header has inverse highlight");
+
+	// Right arrow pans right, and Ctrl+F pans right by the exact same step.
+	t.mockInput.pressArrow("right");
+	await frame(() => thumbStart() > initialThumb, "right arrow panned table");
+	const afterRightArrow = text().split("\n").find((line) => line.includes("us-east-1")) ?? "";
+	t.mockInput.pressKey("f", { ctrl: true });
+	await frame(() => (text().split("\n").find((line) => line.includes("us-east-1")) ?? "") !== afterRightArrow, "Ctrl+F panned table further right");
+	const afterCtrlF = text().split("\n").find((line) => line.includes("us-east-1")) ?? "";
+	// Ctrl+B steps back to the exact same offset as after the single right arrow.
+	t.mockInput.pressKey("b", { ctrl: true });
+	await frame(() => (text().split("\n").find((line) => line.includes("us-east-1")) ?? "") === afterRightArrow, "Ctrl+B is an exact alias for left arrow");
+	// Left arrow returns to column 0.
+	t.mockInput.pressArrow("left");
+	await frame(() => thumbStart() === initialThumb && text().includes("checkout"), "left arrow returned to start");
+	assert.notEqual(afterCtrlF, afterRightArrow);
+
+	// End jumps to the far right edge; Home returns to column 0.
+	t.mockInput.pressKey("\x1b[F");
+	await frame(() => text().includes("Monitor15m") && text().includes("WarmCache"), "End jumped to rightmost columns");
+	t.mockInput.pressKey("\x1b[H");
+	await frame(() => text().includes("checkout") && !text().includes("Monitor15m"), "Home returned to leftmost columns");
+
+	// Clicking the right half of the thin scrollbar jumps directly there.
+	const barY = text().split("\n").findIndex((line) => line.includes("━"));
+	const barLine = text().split("\n")[barY]!;
+	const trackEndX = barLine.lastIndexOf("─");
+	assert.ok(barY >= 0 && trackEndX > 0, "found thin scrollbar coordinates");
+	await t.mockMouse.click(trackEndX, barY);
+	await frame(() => text().includes("Monitor15m"), "clicking thin scrollbar jumped to right edge");
+
+	// Widening the terminal until the table fits hides the scrollbar and clears selection cleanly.
+	t.resize(140, 24);
+	await frame(() => !text().includes("━") && text().includes("checkout") && text().includes("Monitor15m"), "widened terminal fits full table");
+	await frame(() => !text().includes("table selected"), "selection cleared when table stopped overflowing");
+
+	// Narrowing again restores the thin scrollbar and selectability.
+	t.resize(72, 24);
+	await frame(() => text().includes("━") && !text().includes("Monitor15m"), "narrowed terminal restores thin scrollbar");
+	t.mockInput.pressKey("p", { meta: true });
+	await frame(() => text().includes("table selected"), "re-selected after narrowing");
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("table selected") && text().includes("Alt-P/N select"), "Esc returns to composer");
+});
+
+test("horizontal wheel pans only the table while vertical wheel bubbles to the transcript; child reply tables follow fold state", async () => {
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "table-wheel-")), { width: 64, height: 14 });
+	const wideTable = [
+		"| Alpha | Beta | Gamma | Delta | Epsilon | Zeta | Eta | Theta |",
+		"| --- | --- | --- | --- | --- | --- | --- | --- |",
+		"| a-val | b-val | c-val | d-val | e-val | f-val | g-val | z-end |",
+	].join("\n");
+	// A child reply with a wide table stays skipped while folded, then becomes selectable when opened.
+	conversation.send(await delivery("c-1", wideTable), "pirex", [], { from: "c-1", agent: "codex" });
+	conversation.record({ kind: "message", text: wideTable + "\n\n" + Array.from({ length: 12 }, (_, i) => `Filler line ${i}`).join("\n"), phase: "final_answer" });
+	await frame(() => text().includes("Filler line 11"), "long transcript rendered");
+
+	// Scroll transcript up so the agent's wide table is visible near the top.
+	const midX = 20;
+	const midY = 5;
+	for (let i = 0; i < 12; i++) await t.mockMouse.scroll(midX, midY, "up");
+	await frame(() => text().includes("a-val") && text().includes("━"), "wide table scrolled into view");
+	const rowY = text().split("\n").findIndex((line) => line.includes("a-val"));
+	const beforeLine = text().split("\n")[rowY]!;
+	// Horizontal wheel over the table pans the table without scrolling the transcript vertically.
+	await t.mockMouse.scroll(midX, rowY, "right");
+	await frame(() => text().split("\n")[rowY] !== beforeLine, "horizontal wheel panned table");
+	// Vertical wheel over the table bubbles to the outer transcript scrollbox.
+	await t.mockMouse.scroll(midX, rowY, "down");
+	await frame(() => text().split("\n")[rowY] !== beforeLine && !text().split("\n")[rowY]?.includes("b-val") || text().includes("Filler line"), "vertical wheel bubbled to transcript");
+
+	// Alt-N starts on c-1 result (skipping its closed inner table) and next steps straight to the top-level wide table.
+	t.mockInput.pressKey("n", { meta: true });
+	await frame(() => text().includes("c-1 result selected"), "selected closed child reply");
+	t.mockInput.pressKey("n", { meta: true });
+	await frame(() => text().includes("table selected"), "skipped closed reply table");
+	// Open c-1 result and step down into its inner wide table.
+	t.mockInput.pressKey("p", { meta: true });
+	await frame(() => text().includes("c-1 result selected"), "back on child reply");
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("Alpha") && text().includes("a-val"), "child reply opened");
+	t.mockInput.pressKey("n", { meta: true });
+	await frame(() => text().includes("table selected"), "stepped into child reply's wide table");
+	t.mockInput.pressKey("\x1b[F");
+	await frame(() => text().includes("z-end"), "panned child reply's wide table to end");
+});

@@ -4,7 +4,8 @@
 // saved transcript keep the whole delivery.
 import { BoxRenderable, type RenderContext, TextRenderable } from "@opentui/core";
 import type { parseDelivery } from "./tui-layout.js";
-import { markdown } from "./tui-markdown.js";
+import { markdownBlocks } from "./tui-markdown.js";
+import { ScrollableTable } from "./tui-tables.js";
 import { type ColorName, highlight, isVisible, type Selectable, span, type Span, styled } from "./tui-style.js";
 
 export type Delivery = NonNullable<ReturnType<typeof parseDelivery>>;
@@ -28,11 +29,12 @@ export class ChildReply extends BoxRenderable implements Selectable {
 	readonly #body: BoxRenderable;
 	readonly #label: readonly Span[];
 	readonly #media: BoxRenderable[] = [];
+	readonly tables: ScrollableTable[] = [];
 	readonly #onChange: (() => void) | undefined;
 	#choice: boolean | undefined;
 	#selected = false;
 
-	constructor(ctx: RenderContext, from: string, delivery: Delivery | undefined, text: string, onChange?: () => void) {
+	constructor(ctx: RenderContext, from: string, delivery: Delivery | undefined, text: string, width = 80, onChange?: () => void) {
 		super(ctx, { flexDirection: "column", flexShrink: 0 });
 		this.name = `${from} result`;
 		this.#onChange = onChange;
@@ -40,6 +42,7 @@ export class ChildReply extends BoxRenderable implements Selectable {
 		this.#body = new BoxRenderable(ctx, { flexDirection: "column", flexShrink: 0, paddingLeft: 2 });
 		this.add(this.#summary);
 		this.add(this.#body);
+		const bodyWidth = Math.max(1, width - 2);
 		if (delivery) {
 			const status = replyStatus(delivery.status);
 			const lines = delivery.answer.trim() ? delivery.answer.trim().split("\n").length : 0;
@@ -52,18 +55,36 @@ export class ChildReply extends BoxRenderable implements Selectable {
 			this.#text([span(`task: ${delivery.summary}`, "dim")]);
 			if (oneLine(delivery.status) !== status.word) this.#text([span(delivery.status, status.color)]);
 			if (delivery.warning) this.#text([span(delivery.warning, "yellow")]);
-			this.#text(delivery.answer ? markdown(delivery.answer) : [span("(no final message)", "faint")]);
+			if (delivery.answer) this.#markdown(delivery.answer, bodyWidth);
+			else this.#text([span("(no final message)", "faint")]);
 		} else {
 			// A delivery Pirex cannot read (an older format): its first line as the label, all of it in the body.
 			const first = oneLine(text.split("\n").find(line => line.trim()) ?? "");
 			this.#label = [span("● ", "green"), span("report", "green", { bold: true }), span(first ? ` · ${first}` : "", "text")];
-			if (text) this.#text(markdown(text));
+			if (text) this.#markdown(text, bodyWidth);
 		}
 		this.#draw(false);
 	}
 
-	#text(spans: readonly Span[]): void {
-		this.#body.add(new TextRenderable(this.ctx, { content: styled(spans), wrapMode: "word", flexShrink: 0 }));
+	#text(spans: readonly Span[], marginTop = 0): void {
+		this.#body.add(new TextRenderable(this.ctx, { content: styled(spans), wrapMode: "word", flexShrink: 0, ...(marginTop ? { marginTop } : {}) }));
+	}
+
+	#markdown(source: string, bodyWidth: number): void {
+		for (const part of markdownBlocks(source)) {
+			if (part.kind === "prose") {
+				this.#text(part.spans, part.gapBefore);
+			} else {
+				const table = new ScrollableTable(this.ctx, part, bodyWidth, { ...(this.#onChange ? { onChange: this.#onChange } : {}) });
+				this.#body.add(table);
+				this.tables.push(table);
+			}
+		}
+	}
+
+	refit(width: number): void {
+		const bodyWidth = Math.max(1, width - 2);
+		for (const table of this.tables) table.refit(bodyWidth);
 	}
 
 	get expanded(): boolean {

@@ -12,15 +12,80 @@ const width = (spans: readonly Span[]) => spans.reduce((n, s) => n + stringWidth
 const tint = (lines: Line[], color: ColorName): Line[] => lines.map((line) => line.map((s) => (s.color ? s : { ...s, color })));
 const indent = (lines: Line[], first: Span, rest: Span): Line[] => lines.map((line, i) => [i ? rest : first, ...line]);
 
+export type MarkdownProseBlock = { readonly kind: "prose"; readonly spans: Span[]; readonly gapBefore: number };
+export type MarkdownTableBlock = {
+	readonly kind: "table";
+	readonly header: Span[];
+	readonly body: Span[];
+	readonly width: number;
+	readonly rows: number;
+	readonly gapBefore: number;
+};
+export type MarkdownBlock = MarkdownProseBlock | MarkdownTableBlock;
+
+const joinLines = (lines: readonly Line[]): Span[] => lines.flatMap((line, i) => (i ? [span("\n"), ...line] : line));
+
 /** Render GFM markdown as styled spans; text is kept literal and URLs are shown, never loaded. */
 export function markdown(text: string): Span[] {
 	const source = clean(text);
 	try {
-		return blocks(lexer(source)).flatMap((line, i) => (i ? [span("\n"), ...line] : line));
+		return joinLines(blocks(lexer(source)));
 	} catch {
 		// A deeply nested model response should still be readable on replay.
 		return [span(source)];
 	}
+}
+
+/** Render GFM markdown split at top-level tables so prose wraps while tables scroll horizontally. */
+export function markdownBlocks(text: string): MarkdownBlock[] {
+	const source = clean(text);
+	let tokens: readonly Token[];
+	try {
+		tokens = lexer(source);
+	} catch {
+		return [{ kind: "prose", spans: [span(source)], gapBefore: 0 }];
+	}
+	const result: MarkdownBlock[] = [];
+	let prose: Line[] = [];
+	let proseGap = 0;
+	let gap = 0;
+	const flushProse = (): void => {
+		if (!prose.length) return;
+		result.push({ kind: "prose", spans: joinLines(prose), gapBefore: proseGap });
+		prose = [];
+		proseGap = 0;
+	};
+	for (const token of tokens) {
+		if (token.type === "space") {
+			gap += trailingNewlines(token.raw);
+			continue;
+		}
+		if (token.type === "checkbox" || token.type === "def") continue;
+		if (token.type === "table") {
+			flushProse();
+			const lines = table(token as Tokens.Table);
+			const [header = [], ...rest] = lines;
+			result.push({
+				kind: "table",
+				header,
+				body: joinLines(rest),
+				width: Math.max(1, ...lines.map(width)),
+				rows: lines.length,
+				gapBefore: result.length ? Math.max(0, gap - 1) : 0,
+			});
+			gap = trailingNewlines(token.raw);
+			continue;
+		}
+		if (prose.length) {
+			for (let i = 1; i < gap; i++) prose.push([]);
+		} else {
+			proseGap = result.length ? Math.max(0, gap - 1) : 0;
+		}
+		prose.push(...block(token));
+		gap = trailingNewlines(token.raw);
+	}
+	flushProse();
+	return result;
 }
 
 function split(spans: readonly Span[]): Line[] {

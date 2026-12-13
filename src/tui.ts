@@ -43,6 +43,7 @@ import { findEntries, gitReview } from "./review.js";
 import { homedir } from "node:os";
 import { agentLabel, attachmentKey } from "./tui-layout.js";
 import { trayItem, TranscriptAttachment } from "./tui-attachments.js";
+import { ScrollableTable, TABLE_PAN_STEP } from "./tui-tables.js";
 import { TranscriptView } from "./tui-groups.js";
 import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./tui-commands.js";
 import { COLORS, type ColorName, span, type Span, styled } from "./tui-style.js";
@@ -399,7 +400,15 @@ export class ChatUI {
 		let handled = true;
 		if (step) next = this.#transcript.step(item, step);
 		else if (!item) return false;
-		else if (!key.ctrl && !key.meta && (name === "z" || name === "space")) {
+		else if (item instanceof ScrollableTable && !key.ctrl && !key.meta && name === "left") {
+			item.pan(-TABLE_PAN_STEP);
+		} else if (item instanceof ScrollableTable && !key.ctrl && !key.meta && name === "right") {
+			item.pan(TABLE_PAN_STEP);
+		} else if (item instanceof ScrollableTable && !key.ctrl && !key.meta && name === "home") {
+			item.scrollTo(0);
+		} else if (item instanceof ScrollableTable && !key.ctrl && !key.meta && name === "end") {
+			item.scrollTo(Infinity);
+		} else if (!key.ctrl && !key.meta && (name === "z" || name === "space")) {
 			item.toggle();
 			next = this.#transcript.selected;
 		} else if (!key.ctrl && !key.meta && name === "a") {
@@ -709,10 +718,20 @@ export class ChatUI {
 		const picked = selected?.name;
 		const action = this.#answering ? "Answer pending" : busy && session.steering === "native" ? "Enter steers" : "Enter send";
 		const compact = this.#renderer.width < 65;
+		const itemAction = selected instanceof TranscriptAttachment
+			? "z fold · a attach"
+			: selected instanceof ScrollableTable
+				? (this.#renderer.width >= 84 ? "←/→ or ^B/^F pan" : "←/→ pan")
+				: "z open/close";
+		const compactAction = selected instanceof TranscriptAttachment
+			? "z/a"
+			: selected instanceof ScrollableTable
+				? "←/→"
+				: "z";
 		const hint = compact
-			? selected ? `${picked} selected · z${selected instanceof TranscriptAttachment ? "/a" : ""} · Esc` : "Alt-P select · /help"
+			? selected ? `${picked} selected · ${compactAction} · Esc` : "Alt-P select · /help"
 			: selected
-				? `${picked} selected · Alt-N/P move · ${selected instanceof TranscriptAttachment ? "z fold · a attach" : "z open/close"} · Esc back`
+				? `${picked} selected · Alt-N/P move · ${itemAction} · Esc back`
 				: action + " · Alt-P/N select · /help";
 		const state = wait
 			? span(`◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`, "yellow")

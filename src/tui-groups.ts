@@ -6,7 +6,8 @@ import { BoxRenderable, type BorderCharacters, type RenderContext, type Renderab
 import stringWidth from "string-width";
 import type { Attachment, TranscriptEntry } from "./domain.js";
 import type { Thumbnails } from "./images.js";
-import { markdown } from "./tui-markdown.js";
+import { markdown, markdownBlocks } from "./tui-markdown.js";
+import { ScrollableTable } from "./tui-tables.js";
 import { WorkGroup } from "./tui-work.js";
 import { ToolGroup, ToolCall } from "./tui-tools.js";
 import { TranscriptAttachment } from "./tui-attachments.js";
@@ -63,11 +64,12 @@ export class MessageGroup extends BoxRenderable {
 	}
 
 	/** Add word-wrapped text. */
-	text(spans: readonly Span[], { fullWidth = false } = {}): TextRenderable {
+	text(spans: readonly Span[], { fullWidth = false, marginTop = 0 } = {}): TextRenderable {
 		const line = new TextRenderable(this.#ctx, {
 			content: styled(spans),
 			wrapMode: "word",
 			flexShrink: 0,
+			...(marginTop ? { marginTop } : {}),
 			...(fullWidth ? { alignSelf: "stretch", textAlign: "left" } : this.rightAligned ? { textAlign: "right" } : {}),
 		});
 		this.add(line);
@@ -151,9 +153,10 @@ export class TranscriptView {
 	readonly #groups: MessageGroup[] = [];
 	readonly #singleLines = new Map<TextRenderable, number>();
 	readonly #tools: ToolGroup[] = [];
+	readonly #tables: ScrollableTable[] = [];
 	#batch: ToolGroup | undefined;
 	// Only infer progress from later tools when the message has no recognized phase.
-	readonly #pendingMessages: { line: TextRenderable; spans: Span[]; index: number }[] = [];
+	readonly #pendingMessages: { nodes: Renderable[]; tables: ScrollableTable[]; spans: Span[]; index: number }[] = [];
 	#divider: TextRenderable | undefined;
 	readonly #workGroups: WorkGroup[] = [];
 	#active: WorkGroup | undefined;
@@ -222,21 +225,38 @@ export class TranscriptView {
 		return work;
 	}
 
+	#markdown(group: MessageGroup, text: string): { nodes: Renderable[]; tables: ScrollableTable[] } {
+		const nodes: Renderable[] = [];
+		const tables: ScrollableTable[] = [];
+		for (const part of markdownBlocks(text)) {
+			if (part.kind === "prose") {
+				nodes.push(group.text(part.spans, { marginTop: part.gapBefore }));
+			} else {
+				const table = new ScrollableTable(this.#ctx, part, this.#inner, { onChange: () => this.#reconcileSelection() });
+				group.add(table);
+				nodes.push(table);
+				tables.push(table);
+				this.#tables.push(table);
+				this.items.push(table);
+			}
+		}
+		return { nodes, tables };
+	}
+
 	#message(group: MessageGroup, entry: TranscriptEntry, text: string): void {
 		if (entry.questions?.length) {
 			this.#endWork();
-			group.text(markdown(text || entry.questions.map(q => q.title).join("\n")));
+			this.#markdown(group, text || entry.questions.map(q => q.title).join("\n"));
 		} else if (entry.phase === "commentary") {
 			this.#work(group).update(markdown(text));
 		} else {
-			const spans = markdown(text);
 			if (this.#active) {
 				this.#active.setLive(false);
 				this.#divider ??= group.text([span("────────────", "faint")]);
 			}
-			const line = group.text(spans);
+			const { nodes, tables } = this.#markdown(group, text);
 			if (entry.phase === "final_answer") this.#endWork();
-			else this.#pendingMessages.push({ line, spans, index: this.#active?.body.getChildrenCount() ?? 0 });
+			else this.#pendingMessages.push({ nodes, tables, spans: markdown(text), index: this.#active?.body.getChildrenCount() ?? 0 });
 		}
 	}
 
@@ -245,11 +265,20 @@ export class TranscriptView {
 		this.#divider?.destroy();
 		this.#divider = undefined;
 		let inserted = 0;
-		for (const { line, spans, index } of this.#pendingMessages) {
-			line.destroy();
+		let removedSelected = false;
+		for (const { nodes, tables, spans, index } of this.#pendingMessages) {
+			for (const table of tables) {
+				if (this.#selected === table) removedSelected = true;
+				const tIdx = this.#tables.indexOf(table);
+				if (tIdx >= 0) this.#tables.splice(tIdx, 1);
+				const iIdx = this.items.indexOf(table);
+				if (iIdx >= 0) this.items.splice(iIdx, 1);
+			}
+			for (const node of nodes) node.destroy();
 			work.update(spans, index + inserted++);
 		}
 		this.#pendingMessages.length = 0;
+		if (removedSelected) this.select(work.canSelect() ? work : undefined);
 	}
 
 	#finish(id: string, ok: boolean, detail: string): ToolCall | undefined {
@@ -321,11 +350,11 @@ export class TranscriptView {
 			}
 			case "parent":
 				group = this.#group("parent", false, "blue", [span("parent", "blue", { bold: true }), span(` ${time}`, "dim")]);
-				if (text) group.text(markdown(text));
+				if (text) this.#markdown(group, text);
 				break;
 			case "pirex":
 				group = this.#group("pirex", false, "blue", [span("pirex", "blue", { bold: true }), span(` ${time}`, "dim")]);
-				if (text) group.text(markdown(text));
+				if (text) this.#markdown(group, text);
 				break;
 			case "peer": {
 				// A message or reply from another agent of the run, under its sender: the parent, or a child.
@@ -337,7 +366,7 @@ export class TranscriptView {
 					span(` · ${entry.name === "reply" ? "reply" : "message"} · ${time}`, "dim"),
 				]);
 				const body = messageBody(text);
-				if (body) group.text(markdown(body));
+				if (body) this.#markdown(group, body);
 				break;
 			}
 			case "child": {
@@ -350,10 +379,11 @@ export class TranscriptView {
 					span(` · ${time}`, "dim"),
 				]);
 				// Collapsed to one row; the person's open/closed choice stays with the reply.
-				const reply = new ChildReply(this.#ctx, from, parsed, text, () => this.#reconcileSelection());
+				const reply = new ChildReply(this.#ctx, from, parsed, text, this.#inner, () => this.#reconcileSelection());
 				group.add(reply);
 				this.replies.push(reply);
 				this.items.push(reply);
+				for (const table of reply.tables) this.items.push(table);
 				for (const attachment of entry.attachments ?? []) this.#attachment(reply, attachment, entry, 2);
 				return;
 			}
@@ -388,7 +418,7 @@ export class TranscriptView {
 						break;
 					case "media":
 						this.#endWork();
-						if (text) group.text(markdown(text));
+						if (text) this.#markdown(group, text);
 						if (entry.id !== undefined) indent = 2;
 						break;
 					default:
@@ -501,13 +531,15 @@ export class TranscriptView {
 		for (const work of this.#workGroups) work.expand(mode === "expand", false);
 	}
 
-	/** Apply a new transcript inner width: gutters on every group, pictures refit. */
+	/** Apply a new transcript inner width: gutters on every group, pictures and tables refit. */
 	relayout(width: number): void {
 		this.#width = width;
 		const g = gutter(width);
 		for (const group of this.#groups) group.setGutter(g);
 		for (const [line, cells] of this.#singleLines) line.textAlign = cells <= this.#inner ? "right" : "left";
 		for (const work of this.#workGroups) work.refit(this.#inner);
+		for (const table of this.#tables) table.refit(this.#inner);
+		for (const reply of this.replies) reply.refit(this.#inner);
 		for (const view of this.views) view.refit(this.#widthFor(view.parent));
 	}
 
