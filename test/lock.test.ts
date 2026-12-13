@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
 import { fileURLToPath } from "node:url";
+import { createJsonExclusive, readJson } from "../src/fsutil.js";
 import { acquireStoreLock, probeStoreLock, StoreLockedError } from "../src/lock.js";
 
 const LOCK_MODULE = fileURLToPath(new URL("../src/lock.ts", import.meta.url));
@@ -58,6 +59,26 @@ test("a lock held by another process is seen and refused; SIGKILL releases it", 
 	assert.equal(lock.owner.pid, process.pid);
 	lock.release();
 	assert.ok(!fs.existsSync(`${store}.owner.json`));
+});
+
+test("exclusive JSON creation preserves the first record and removes staging files", () => {
+	const dir = path.join(tmp, "exclusive");
+	const file = path.join(dir, "child.json");
+	assert.equal(createJsonExclusive(file, { task: "first" }), true);
+	assert.equal(createJsonExclusive(file, { task: "second" }), false);
+	assert.deepEqual(readJson(file), { task: "first" });
+	assert.deepEqual(fs.readdirSync(dir), ["child.json"]);
+});
+
+test("a failed owner write releases the lock for the next caller", () => {
+	const store = path.join(tmp, "owner-error");
+	const ownerPath = `${store}.owner.json`;
+	fs.mkdirSync(ownerPath); // Prevent the atomic rename after BEGIN EXCLUSIVE.
+	assert.throws(() => acquireStoreLock(store, { role: "parent" }));
+	fs.rmdirSync(ownerPath);
+	assert.ok(!fs.readdirSync(tmp).some((name) => name.startsWith("owner-error.owner.json.")));
+	assert.deepEqual(probeStoreLock(store), { held: false });
+	acquireStoreLock(store, { role: "parent" }).release();
 });
 
 test("waitMs waits for the holder to release the lock", async () => {

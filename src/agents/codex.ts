@@ -147,18 +147,7 @@ export class CodexSession extends SessionBase {
 
 	static async start(agent: string, options: StartOptions): Promise<CodexSession> {
 		const session = new CodexSession(agent, options);
-		const abort = () => { void session.close(); };
-		options.signal?.addEventListener("abort", abort, { once: true });
-		try {
-			options.signal?.throwIfAborted();
-			await session.#init();
-		} catch (error) {
-			await session.close();
-			throw error;
-		} finally {
-			options.signal?.removeEventListener("abort", abort);
-		}
-		return session;
+		return session.initialize(options.signal, () => session.#init());
 	}
 
 	async listModels(): Promise<ModelChoice[]> {
@@ -385,22 +374,7 @@ export class CodexSession extends SessionBase {
 
 	#approve(title: string, detail: string | undefined, tool: string): Promise<boolean> {
 		if (this.#options.access === "full") return Promise.resolve(true);
-		return new Promise((resolve) => {
-			let answered = false;
-			this.emit({
-				type: "approval",
-				request: {
-					title,
-					detail,
-					tool,
-					respond: (allow) => {
-						if (answered) return;
-						answered = true;
-						resolve(allow);
-					},
-				},
-			});
-		});
+		return this.requestApproval({ title, detail, tool });
 	}
 
 	async interrupt(): Promise<void> {

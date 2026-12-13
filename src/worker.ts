@@ -13,7 +13,7 @@ import { startAgent } from "./agents/registry.js";
 import type { AgentSession, TurnOutcome } from "./agents/types.js";
 import { approvalSummary, trackApprovals } from "./approvals.js";
 import { LIMITS } from "./attachments.js";
-import { Conversation, endsBusy, mediaSince, RECOVERY, readTranscript, resumeLabel } from "./conversation.js";
+import { Conversation, endsBusy, mediaSince, outcomeFromIdle, RECOVERY, readTranscript, resumeLabel } from "./conversation.js";
 import { type ChildManifest, type ChildResult, Records, type SessionRecord, type TranscriptEntry } from "./domain.js";
 import { appendEvent, appendLog, errorMessage, readRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
@@ -53,31 +53,21 @@ function fenced(manifest: ChildManifest, n: number): string | undefined {
 
 /** Where the delegated task (or its latest continuation) was sent in `entries`; -1 when it was not. */
 function taskSentAt(entries: readonly TranscriptEntry[]): number {
-	let sentAt = -1;
-	for (let i = 0; i < entries.length; i++) {
-		const entry = entries[i];
-		// Pirex's own recovery messages (retries, usage resumes) continue the work; they don't restart it.
-		if ((entry?.kind === "task" || entry?.kind === "pirex") && entry.name !== RECOVERY) sentAt = i;
-	}
-	return sentAt;
+	// Pirex's own recovery messages (retries, usage resumes) continue the work; they don't restart it.
+	return entries.findLastIndex((entry) => (entry.kind === "task" || entry.kind === "pirex") && entry.name !== RECOVERY);
 }
 
 /**
  * The outcome an earlier worker saw but did not record: the transcript has the task's work ending (an `idle` after the
  * last task or continuation was sent). Undefined when the work was cut off.
  */
-function recordedOutcome(entries: readonly TranscriptEntry[]): TurnOutcome | undefined {
-	if (endsBusy(entries)) return undefined;
-	const sentAt = taskSentAt(entries);
-	if (sentAt < 0) return undefined;
+function recordedOutcome(entries: readonly TranscriptEntry[], sentAt: number): TurnOutcome | undefined {
+	if (sentAt < 0 || endsBusy(entries)) return undefined;
 	let text = "";
 	for (let i = sentAt + 1; i < entries.length; i++) {
 		const entry = entries[i];
 		if (entry?.kind === "message") text = entry.text ?? "";
-		if (entry?.kind === "idle") {
-			const status = entry.status === "failed" || entry.status === "interrupted" ? entry.status : "completed";
-			return { status, text, ...(entry.text ? { error: entry.text } : {}), ...(entry.failure ? { failure: entry.failure } : {}) };
-		}
+		if (entry?.kind === "idle") return outcomeFromIdle(entry, text);
 	}
 	return undefined;
 }
@@ -268,10 +258,11 @@ export async function runWorker({
 	let initial: Promise<void> = Promise.resolve();
 	let resultLine: Span[] | undefined;
 	if (!recorded) {
-		const seen = started ? recordedOutcome(replay) : undefined;
+		const sentAt = taskSentAt(replay);
+		const seen = started ? recordedOutcome(replay, sentAt) : undefined;
 		// Images the agent sends back while it works on the task go to the parent with the result: those already in
 		// the transcript since the task was sent (an earlier launch), and those recorded from here on.
-		const earlierMedia = mediaSince(replay, taskSentAt(replay) + 1);
+		const earlierMedia = mediaSince(replay, sentAt + 1);
 		const record = (outcome: TurnOutcome, interrupted: boolean): void => {
 			pending = false;
 			clearInterval(cancelTimer);

@@ -15,6 +15,7 @@ import { formatInspection, inspectRun } from "../src/inspect.js";
 import { childPaths, runPaths } from "../src/layout.js";
 import { paneMcpServer } from "../src/mcp.js";
 import { PIREX_COMMAND } from "../src/pane.js";
+import { superviseChild } from "../src/supervise.js";
 
 const [pirex, ...pirexArgs] = PIREX_COMMAND;
 let tmp = "";
@@ -183,4 +184,18 @@ test("the limit options take whole numbers; bad values are usage errors before a
 		assert.match(result.stderr, new RegExp(`${option} takes a whole number`));
 	}
 	assert.equal(fs.existsSync(path.join(tmp, "cli-state")), false);
+});
+
+test("supervision uses the recorded worker exit even during the startup grace period", async () => {
+	const { runDir, run } = makeRun("worker-exit");
+	const child = createChild(runDir, run, { task: "test" });
+	const paths = childPaths(runDir, child.childId);
+	const at = new Date().toISOString();
+	child.launches.push({ n: 1, at, sessionId: run.rex.sessionId, label: "child", placement: "placed", blockId: "unused" });
+	writeJsonAtomic(paths.manifest, child);
+	writeJsonAtomic(paths.launchExit(1), { code: 7, at, pid: process.pid });
+
+	const result = await superviseChild({ runDir, run: { ...run, maxWorkerLaunches: 1 }, childId: child.childId });
+	assert.equal(result.status, "worker_missing");
+	assert.equal(result.reason, "no result after 1 worker launch(es): worker exited (code 7) without a result");
 });

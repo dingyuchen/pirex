@@ -156,6 +156,56 @@ function releaseAll(locks: readonly StoreLock[]): void {
 	}
 }
 
+/** Decide one run at a time. A dry run stops before acquiring locks or moving any files. */
+function pruneRun(runDir: string, cutoff: number, { stateDir, olderThan, dryRun }: PruneReport): KeptRun | PrunedRun {
+	const name = path.basename(runDir);
+	let runId = name;
+	try {
+		runId = readVersionedLenient(VERSIONED.run, runPaths(runDir).manifest)?.runId ?? name;
+	} catch {
+		// A newer Pirex's run keeps its directory name; `unfinished` keeps the run.
+	}
+	let latest: number;
+	try {
+		latest = lastActivity(runDir);
+	} catch (error) {
+		return { runId, runDir, lastActivity: null, reason: "unreadable", detail: errorMessage(error) };
+	}
+	const run = { runId, runDir, lastActivity: new Date(latest).toISOString() };
+	const keep = (reason: KeptRun["reason"], detail: string): KeptRun => ({ ...run, reason, detail });
+	if (latest > cutoff) return keep("recent", `active within ${olderThan}`);
+
+	// A held lock takes precedence over unfinished records while someone is using the run.
+	const held = probeHeld(runDir);
+	if (held) return keep("locked", held);
+	const why = unfinished(runDir);
+	if (why) return keep("unfinished", why);
+	if (dryRun) return { ...run, bytes: diskBytes(runDir) };
+
+	let locks: StoreLock[] | string;
+	try {
+		locks = lockAll(runDir, runId);
+	} catch (error) {
+		return keep("failed", `could not take its locks: ${errorMessage(error)}`);
+	}
+	if (typeof locks === "string") return keep("locked", locks);
+	try {
+		// Recheck under the locks in case the run changed since the probe.
+		const still = unfinished(runDir);
+		if (still) return keep("unfinished", still);
+		const bytes = diskBytes(runDir);
+		const moved = path.join(pruningDir(stateDir), name);
+		fs.mkdirSync(pruningDir(stateDir), { recursive: true });
+		fs.renameSync(runDir, moved);
+		fs.rmSync(moved, { recursive: true, force: true });
+		return { ...run, bytes };
+	} catch (error) {
+		return keep("failed", errorMessage(error));
+	} finally {
+		releaseAll(locks);
+	}
+}
+
 /**
  * Delete the finished runs under `stateDir` whose last activity is older than `olderThan` (an age such as `30d`).
  * With `dryRun`, report what would be deleted and change nothing.
@@ -174,71 +224,9 @@ export function pruneRuns(
 	const runsDir = path.join(root, "runs");
 	const entries = fs.existsSync(runsDir) ? fs.readdirSync(runsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
 	for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-		const runDir = path.join(runsDir, entry.name);
-		let runId = entry.name;
-		try {
-			runId = readVersionedLenient(VERSIONED.run, runPaths(runDir).manifest)?.runId ?? entry.name;
-		} catch {
-			// A newer Pirex's run keeps its directory name; `unfinished` keeps the run.
-		}
-		let latest: number;
-		try {
-			latest = lastActivity(runDir);
-		} catch (error) {
-			report.kept.push({ runId, runDir, lastActivity: null, reason: "unreadable", detail: errorMessage(error) });
-			continue;
-		}
-		const keep = (reason: KeptRun["reason"], detail: string): void => {
-			report.kept.push({ runId, runDir, lastActivity: new Date(latest).toISOString(), reason, detail });
-		};
-		if (latest > cutoff) {
-			keep("recent", `active within ${olderThan}`);
-			continue;
-		}
-		// A held lock is reported first: whatever the files say, someone is using the run.
-		const held = probeHeld(runDir);
-		if (held) {
-			keep("locked", held);
-			continue;
-		}
-		const why = unfinished(runDir);
-		if (why) {
-			keep("unfinished", why);
-			continue;
-		}
-		if (dryRun) {
-			report.deleted.push({ runId, runDir, lastActivity: new Date(latest).toISOString(), bytes: diskBytes(runDir) });
-			continue;
-		}
-		let locks: StoreLock[] | string;
-		try {
-			locks = lockAll(runDir, runId);
-		} catch (error) {
-			keep("failed", `could not take its locks: ${errorMessage(error)}`);
-			continue;
-		}
-		if (typeof locks === "string") {
-			keep("locked", locks);
-			continue;
-		}
-		try {
-			// Judged again under the locks: nothing can change the run from here on.
-			const still = unfinished(runDir);
-			if (still) {
-				keep("unfinished", still);
-				continue;
-			}
-			const bytes = diskBytes(runDir);
-			const moved = path.join(pruningDir(root), entry.name);
-			fs.mkdirSync(pruningDir(root), { recursive: true });
-			fs.renameSync(runDir, moved);
-			fs.rmSync(moved, { recursive: true, force: true });
-			report.deleted.push({ runId, runDir, lastActivity: new Date(latest).toISOString(), bytes });
-		} catch (error) {
-			keep("failed", errorMessage(error));
-		} finally {
-			releaseAll(locks);
-		}
+		const run = pruneRun(path.join(runsDir, entry.name), cutoff, report);
+		if ("reason" in run) report.kept.push(run);
+		else report.deleted.push(run);
 	}
 	if (!dryRun) fs.rmSync(pruningDir(root), { recursive: true, force: true });
 	return report;

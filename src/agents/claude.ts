@@ -232,22 +232,10 @@ export class ClaudeSession extends SessionBase {
 		return Promise.resolve(new ClaudeSession(agent, options));
 	}
 
-	#canUseTool: CanUseTool = (toolName, input) =>
-		new Promise<PermissionResult>((resolve) => {
-			let answered = false;
-			this.emit({
-				type: "approval",
-				request: {
-					title: `${toolName} ${describeInput(input)}`,
-					tool: toolName,
-					respond: (allow) => {
-						if (answered) return;
-						answered = true;
-						resolve(allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "The person declined this in Pirex." });
-					},
-				},
-			});
-		});
+	#canUseTool: CanUseTool = async (toolName, input): Promise<PermissionResult> => {
+		const allow = await this.requestApproval({ title: `${toolName} ${describeInput(input)}`, tool: toolName });
+		return allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "The person declined this in Pirex." };
+	};
 
 	send(text: string, attachments: readonly Attachment[] = []): void {
 		if (this.closed) throw new Error("the Claude session is closed");

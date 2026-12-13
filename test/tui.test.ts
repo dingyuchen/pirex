@@ -39,6 +39,9 @@ class FakeSession extends SessionBase {
 	ask(title: string): Promise<boolean> {
 		return new Promise(resolve => this.emit({ type: "approval", request: { title, respond: (allow) => { this.answers.push(allow); resolve(allow); } } }));
 	}
+	toolOutput(id: string, text: string): void {
+		this.emit({ type: "tool-output", id, text });
+	}
 	end(): void {
 		this.finish("completed");
 	}
@@ -492,6 +495,27 @@ test("tool rows collapse arguments, output and results without hiding status or 
 	await frame(() => text().includes("▸ ✗ Bash") && !text().includes("compiler failed"), "list without details");
 	await type("/tools collapse");
 	await frame(() => text().includes("7 tool calls") && !text().includes("source.ts"), "collapsed again");
+});
+
+test("streamed tool output buffers and truncates each call independently", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "stream-"));
+	const { session, conversation, type, text, frame } = await open(dir);
+	await type("/tools expand");
+	conversation.record({ kind: "tool", name: "Read", id: "a" });
+	conversation.record({ kind: "tool", name: "Build", id: "b" });
+	session.toolOutput("a", "par");
+	session.toolOutput("b", "step\n".repeat(12) + "overflow");
+	session.toolOutput("a", "tial\nlast");
+	await frame(() => text().includes("partial") && text().includes("step"), "complete lines");
+	assert.doesNotMatch(text(), /last|overflow|│ …/);
+	session.toolOutput("b", "\nextra\n");
+	conversation.record({ kind: "tool-done", id: "b" });
+	conversation.record({ kind: "tool-done", id: "a", text: "finished" });
+	await frame(() => text().includes("finished"), "flushed output");
+	assert.match(text(), /partial.*last.*finished.*Build/s);
+	assert.equal(text().match(/│ step/g)?.length, 12);
+	assert.equal(text().match(/│ …/g)?.length, 1);
+	assert.doesNotMatch(text(), /overflow|extra/);
 });
 
 test("scrollback remains accessible without a scrollbar", async () => {

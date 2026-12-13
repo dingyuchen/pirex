@@ -138,6 +138,27 @@ export async function superviseChild({
 			log(`child ${childId}: ${reason}`);
 		});
 
+	/** With the worker lock free, explain why a placed launch ended, or wait another poll. */
+	const missingReason = async (launch: Launch): Promise<string | undefined> => {
+		// The pane can stay open as a shell, so the wrapper's exit record takes precedence.
+		const exited = readRecord(Records.launchExit, paths.launchExit(launch.n));
+		if (exited) return `worker exited (code ${exited.code}) without a result`;
+
+		const released = lockSeenForLaunch === launch.n;
+		if (released && waitedForExit !== launch.n) {
+			// The OS releases the lock before the wrapper can publish its exit record.
+			waitedForExit = launch.n;
+			return undefined;
+		}
+
+		const proc = await rex.launchProcess(run.rex.sessionId, launch.blockId);
+		if (proc.state === "exited") return `worker pane exited (code ${proc.exitCode}) without a result`;
+		if (proc.state === "gone") return "worker pane is gone";
+		if (released) return "worker released its store without a result";
+		if (Date.now() - Date.parse(launch.at) < startupTimeoutMs) return undefined;
+		return `worker did not start within ${startupTimeoutMs} ms`;
+	};
+
 	for (;;) {
 		if (signal?.aborted) throw abortError(signal);
 		const result = readVersioned(VERSIONED.childResult, paths.result);
@@ -185,39 +206,9 @@ export async function superviseChild({
 		}
 
 		if (last && last.ended === undefined) {
-			// The pane goes on as a shell after its worker exits, so "running" says nothing about the worker. How the
-			// worker process ended comes from the exit record its pane wrapper writes; the pane's own state only tells
-			// a closed pane (or one whose wrapper died) apart from one still starting.
-			const exited = readRecord(Records.launchExit, paths.launchExit(last.n));
-			// The OS releases the worker lock before the shell can publish its exit record.
-			// Allow one poll for that atomic rename, then fall back to the pane/lock evidence.
-			if (!exited && lockSeenForLaunch === last.n && waitedForExit !== last.n) {
-				waitedForExit = last.n;
-				await sleep(pollMs);
-				continue;
-			}
-			const proc = exited ? undefined : await rex.launchProcess(run.rex.sessionId, last.blockId);
-			const age = Date.now() - Date.parse(last.at);
-			const starting =
-				!exited &&
-				lockSeenForLaunch !== last.n &&
-				(proc?.state === "running" || proc?.state === "unknown") &&
-				age < startupTimeoutMs;
-			if (starting) {
-				await sleep(pollMs);
-				continue;
-			}
-			const reason = exited
-				? `worker exited (code ${exited.code}) without a result`
-				: proc?.state === "exited"
-					? `worker pane exited (code ${proc.exitCode}) without a result`
-					: proc?.state === "gone"
-						? "worker pane is gone"
-						: lockSeenForLaunch === last.n
-							? "worker released its store without a result"
-							: `worker did not start within ${startupTimeoutMs} ms`;
-			// A worker that takes the lock after this sees its launch ended and refuses to run.
-			if ((await endLaunch(last.n, reason)) === LOCKED) await sleep(pollMs);
+			const reason = await missingReason(last);
+			// A worker that takes the lock after endLaunch sees its launch ended and refuses to run.
+			if (reason === undefined || (await endLaunch(last.n, reason)) === LOCKED) await sleep(pollMs);
 			continue;
 		}
 

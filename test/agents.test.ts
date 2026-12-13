@@ -153,6 +153,28 @@ test("ACP: a task runs to its outcome, with tool activity", async () => {
 	}
 });
 
+test("ACP: only the first approval answer counts, and full access bypasses the question", async () => {
+	for (const access of ["supervised", "full"] as const) {
+		const cwd = fs.mkdtempSync(path.join(tmp, "acp-"));
+		const session = await AcpSession.start("fake", fakeAcp, { cwd, access });
+		try {
+			const { events, idle } = collect(session);
+			session.on(event => {
+				if (event.type !== "approval") return;
+				event.request.respond(false);
+				event.request.respond(true);
+			});
+			const done = idle();
+			session.send("write [ask]");
+			assert.equal((await done).text, access === "full" ? "done: write" : "declined: write");
+			const tools = events.flatMap(event => event.type === "approval" ? [event.request.tool] : []);
+			assert.deepEqual(tools, access === "full" ? [] : ["edit"]);
+		} finally {
+			await session.close();
+		}
+	}
+});
+
 test("ACP: input sent while busy runs next, in the same busy period; interrupt cancels", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "acp-"));
 	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });

@@ -65,8 +65,6 @@ Exit codes: 0 answered, 1 error, 2 usage, 3 locked by another Pirex process, 4 r
 /** `parseArgs` defaults must be mutable arrays, so this is typed rather than an `as const` literal. */
 const noStrings: string[] = [];
 
-const COMMANDS = new Set(["run", "list", "attach", "resume", "inspect", "cancel", "prune", "agents", "doctor", "worker", "mcp"]);
-
 const common = {
 	"state-dir": { type: "string" },
 	workspace: { type: "string" },
@@ -191,27 +189,61 @@ async function agentsCommand(args: string[]): Promise<number> {
 	return usage(`unknown agents command "${sub}"`);
 }
 
+type SavedRunCommand = "resume" | "inspect" | "attach" | "cancel";
+
+function parseSavedRun(command: SavedRunCommand, args: string[]) {
+	const config = { args, allowPositionals: true } as const;
+	switch (command) {
+		case "resume":
+			return { command, ...parseArgs({ ...config, options: { ...common, continue: { type: "boolean", default: false } } }) };
+		case "inspect":
+			return { command, ...parseArgs({ ...config, options: { ...common, "no-rex": { type: "boolean", default: false } } }) };
+		case "attach":
+		case "cancel":
+			return { command, ...parseArgs({ ...config, options: { ...common, child: { type: "string" } } }) };
+	}
+}
+
+async function savedRunCommand({ command, values, positionals }: ReturnType<typeof parseSavedRun>): Promise<number> {
+	if (values.help) return usage();
+	const [target] = positionals;
+	if (target === undefined || positionals.length !== 1) return usage(`${command} takes one <run>`);
+	if (command === "attach" && !isTerminal()) return usage("attach is interactive and needs a terminal");
+
+	const { driveParent, interactiveParent, resolveRunDir } = await import("./parent.js");
+	const runDir = resolveRunDir(target, { stateDir: values["state-dir"], workspace: values.workspace });
+	if (command === "resume") {
+		console.error(`pirex: resuming ${runDir}`);
+		return printResult(await driveParent(runDir, { continueRun: values.continue }), values.json);
+	}
+	if (command === "inspect") {
+		const { formatInspection, inspectRun } = await import("./inspect.js");
+		const view = await inspectRun(runDir, { rexStatus: !values["no-rex"] });
+		console.log(values.json ? JSON.stringify(view, null, 2) : formatInspection(view));
+		return 0;
+	}
+	if (command === "attach") {
+		if (!values.child) return interactiveParent(runDir);
+		const { runWorker } = await import("./worker.js");
+		return runWorker({ runDir, childId: values.child, interactive: true });
+	}
+	const { cancelChildren } = await import("./children.js");
+	const requested = cancelChildren(runDir, values.child);
+	console.log(requested.length ? `cancellation requested for ${requested.join(", ")}` : "no unfinished children");
+	return 0;
+}
+
 async function main(argv: string[]): Promise<number> {
 	const [command, ...rest] = argv;
 	if (command === "help" || command === "--help" || command === "-h") return usage(), 0;
-	// Plain `pirex`, with run options or a task but no command: the interactive coding agent.
-	if (command === undefined || command.startsWith("-") || !COMMANDS.has(command)) {
-		if (command === undefined && !isTerminal()) return usage();
-		return runCommand(argv, { interactive: true });
-	}
-
 	switch (command) {
 		case "run":
 			return runCommand(rest, { interactive: false });
-		case "resume": {
-			const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, continue: { type: "boolean", default: false } } });
-			const [target] = positionals;
-			if (values.help || target === undefined || positionals.length !== 1) return usage(values.help ? undefined : "resume takes one <run>");
-			const { driveParent, resolveRunDir } = await import("./parent.js");
-			const runDir = resolveRunDir(target, { stateDir: values["state-dir"], workspace: values.workspace });
-			console.error(`pirex: resuming ${runDir}`);
-			return printResult(await driveParent(runDir, { continueRun: values.continue }), values.json);
-		}
+		case "resume":
+		case "inspect":
+		case "attach":
+		case "cancel":
+			return savedRunCommand(parseSavedRun(command, rest));
 		case "list": {
 			const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: common });
 			if (values.help) return usage(), 0;
@@ -223,28 +255,6 @@ async function main(argv: string[]): Promise<number> {
 				const task = displaySafe(run.task?.replace(/\s+/g, " ") || "(no task)", 100);
 				console.log(`${displaySafe(run.runId)}  ${run.status.padEnd(10)}  ${displaySafe(run.agent)}  ${task}`);
 			}
-			return 0;
-		}
-		case "inspect": {
-			const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, "no-rex": { type: "boolean", default: false } } });
-			const [target] = positionals;
-			if (values.help || target === undefined || positionals.length !== 1) return usage(values.help ? undefined : "inspect takes one <run>");
-			const { resolveRunDir } = await import("./parent.js");
-			const { formatInspection, inspectRun } = await import("./inspect.js");
-			const runDir = resolveRunDir(target, { stateDir: values["state-dir"], workspace: values.workspace });
-			const view = await inspectRun(runDir, { rexStatus: !values["no-rex"] });
-			console.log(values.json ? JSON.stringify(view, null, 2) : formatInspection(view));
-			return 0;
-		}
-		case "cancel": {
-			const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, child: { type: "string" } } });
-			const [target] = positionals;
-			if (values.help || target === undefined || positionals.length !== 1) return usage(values.help ? undefined : "cancel takes one <run>");
-			const { resolveRunDir } = await import("./parent.js");
-			const { cancelChildren } = await import("./children.js");
-			const runDir = resolveRunDir(target, { stateDir: values["state-dir"], workspace: values.workspace });
-			const requested = cancelChildren(runDir, values.child);
-			console.log(requested.length ? `cancellation requested for ${requested.join(", ")}` : "no unfinished children");
 			return 0;
 		}
 		case "prune": {
@@ -262,17 +272,6 @@ async function main(argv: string[]): Promise<number> {
 			const report = pruneRuns(stateDir, { olderThan, dryRun: values["dry-run"] });
 			console.log(values.json ? JSON.stringify(report, null, 2) : formatPrune(report));
 			return report.kept.some((run) => run.reason === "failed") ? 1 : 0;
-		}
-		case "attach": {
-			const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, child: { type: "string" } } });
-			const [target] = positionals;
-			if (values.help || target === undefined || positionals.length !== 1) return usage(values.help ? undefined : "attach takes one <run>");
-			if (!isTerminal()) return usage("attach is interactive and needs a terminal");
-			const { interactiveParent, resolveRunDir } = await import("./parent.js");
-			const runDir = resolveRunDir(target, { stateDir: values["state-dir"], workspace: values.workspace });
-			if (!values.child) return interactiveParent(runDir);
-			const { runWorker } = await import("./worker.js");
-			return runWorker({ runDir, childId: values.child, interactive: true });
 		}
 		case "agents":
 			return agentsCommand(rest);
@@ -309,7 +308,9 @@ async function main(argv: string[]): Promise<number> {
 			return serveMcp(values["run-dir"], values.child);
 		}
 		default:
-			return usage(`unknown command "${command}"`);
+			// Plain `pirex`, with run options or a task but no command.
+			if (command === undefined && !isTerminal()) return usage();
+			return runCommand(argv, { interactive: true });
 	}
 }
 

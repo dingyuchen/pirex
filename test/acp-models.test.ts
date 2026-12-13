@@ -26,6 +26,19 @@ function run(session: AcpSession, text: string): Promise<TurnOutcome> {
 	});
 }
 
+test("ACP models: cancellation applies only during startup", async () => {
+	const controller = new AbortController();
+	const options = { cwd: cwd(), access: "full", signal: controller.signal } as const;
+	const session = await AcpSession.start("fake", fake(), options);
+	try {
+		controller.abort(new Error("catalog dismissed"));
+		assert.equal((await run(session, "hello")).text, "done: hello");
+		await assert.rejects(AcpSession.start("fake", fake(), options), /catalog dismissed/);
+	} finally {
+		await session.close();
+	}
+});
+
 test("ACP models: lists the model config option and switches models", async () => {
 	const session = await AcpSession.start("fake", fake(), { cwd: cwd(), access: "full" });
 	try {
@@ -86,11 +99,14 @@ test("ACP models: the legacy models state and grouped config options are read", 
 		{ models: [{ id: "a", label: "A" }, { id: "b", label: "B", current: true }], current: "b" },
 	);
 	const grouped = acpModelCatalog({
+		models: { currentModelId: "old", availableModels: [{ modelId: "old" }] },
 		configOptions: [
 			{ id: "mode", category: "mode", type: "select", currentValue: "x", options: [{ value: "x", name: "X" }] },
-			{ id: "m", category: "model", type: "select", currentValue: "c", options: [{ group: "g", name: "G", options: [{ value: "c", name: "C" }] }] },
+			{ id: "m", category: "model", type: "select", currentValue: "c", options: [
+				{ value: "b" }, null, { group: "g", name: "G", options: [{ value: 1 }, { value: "c", name: "C" }] },
+			] },
 		],
 	});
-	assert.deepEqual(grouped, { configId: "m", models: [{ id: "c", label: "C", current: true }], current: "c" });
+	assert.deepEqual(grouped, { configId: "m", models: [{ id: "b", label: "b" }, { id: "c", label: "C", current: true }], current: "c" });
 	assert.deepEqual(acpModelCatalog({}), { models: [] });
 });

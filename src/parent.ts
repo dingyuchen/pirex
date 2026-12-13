@@ -14,7 +14,7 @@ import type { Access, AgentSession, FailureKind, TurnOutcome } from "./agents/ty
 import { approvalBadge, pendingApprovals } from "./approvals.js";
 import { importFile } from "./attachments.js";
 import { childUsage, describeChildUsage, listChildren } from "./children.js";
-import { attachmentsDir, Conversation, endsBusy, readTranscript, resumeLabel } from "./conversation.js";
+import { attachmentsDir, Conversation, endsBusy, outcomeFromIdle, readTranscript, resumeLabel } from "./conversation.js";
 import { type Attachment, DEFAULT_CHILD_LIMITS, type Delivery, type ParentResult, type RunManifest, type SessionRecord } from "./domain.js";
 import { appendEvent, appendLog, errorMessage, sleep, writeJsonAtomic } from "./fsutil.js";
 import { excludeStateDir } from "./git-exclude.js";
@@ -429,19 +429,10 @@ export async function driveParent(
 /** The outcome the transcript shows for the latest work, when this process saw none itself. */
 function lastOutcomeFromTranscript(runDir: string): TurnOutcome | undefined {
 	const entries = readTranscript(runPaths(runDir).transcript);
-	let text = "";
-	let status: TurnOutcome["status"] | undefined;
-	let error: string | undefined;
-	let failure: TurnOutcome["failure"];
-	for (const entry of entries) {
-		if (entry.kind === "message") text = entry.text ?? "";
-		if (entry.kind === "idle") {
-			status = entry.status === "failed" || entry.status === "interrupted" ? entry.status : "completed";
-			error = entry.text;
-			failure = entry.failure;
-		}
-	}
-	return status ? { status, text, ...(error ? { error } : {}), ...(failure ? { failure } : {}) } : undefined;
+	const idle = entries.findLast((entry) => entry.kind === "idle");
+	if (!idle) return undefined;
+	const message = entries.findLast((entry) => entry.kind === "message");
+	return outcomeFromIdle(idle, message?.text ?? "");
 }
 
 /**

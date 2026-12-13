@@ -183,6 +183,29 @@ export abstract class SessionBase implements AgentSession {
 		}
 	}
 
+	/** Close a newly created session on failure or cancellation. The signal only applies during startup. */
+	protected async initialize(signal: AbortSignal | undefined, init: () => Promise<void>): Promise<this> {
+		const abort = () => { void this.close(); };
+		signal?.addEventListener("abort", abort, { once: true });
+		try {
+			signal?.throwIfAborted();
+			await init();
+			return this;
+		} catch (error) {
+			await this.close();
+			throw error;
+		} finally {
+			signal?.removeEventListener("abort", abort);
+		}
+	}
+
+	protected requestApproval(request: Omit<ApprovalRequest, "respond">): Promise<boolean> {
+		// A promise settles only once, even if several listeners answer.
+		return new Promise<boolean>((respond) => {
+			this.emit({ type: "approval", request: { ...request, respond } });
+		});
+	}
+
 	protected begin(): void {
 		if (this.#busy) return;
 		this.#busy = true;

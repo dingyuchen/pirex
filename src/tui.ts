@@ -50,7 +50,6 @@ export function chatTitle(ref: string, model: string | undefined | null, workspa
 }
 
 const messagePlaceholder = "type a message, /help for commands";
-const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
 
 /** The line under an attachment in the transcript: `▣ shot.png · 1280×800 · 412 KB`. */
 export const attachmentCaption = (attachment: Attachment): Span[] => [
@@ -116,8 +115,6 @@ export class ChatUI {
 	#history: string[] = [];
 	#historyIndex = 0;
 	#draft = "";
-	#toolLines = new Map<string, number>();
-	#toolPartial = new Map<string, string>();
 	#approvals: ApprovalRequest[] = [];
 	/** Whether this pane told the terminal it is blocked on an approval. */
 	#blockedReported = false;
@@ -225,7 +222,7 @@ export class ChatUI {
 		for (const request of o.conversation.approvals) this.#ask(request);
 		this.#offConversation = o.conversation.on((event) => {
 			if (event.type === "entry") this.#show(event.entry);
-			else if (event.type === "tool-output") this.#toolOutput(event.id, event.text);
+			else if (event.type === "tool-output") this.#transcript.toolChunk(event.id, event.text);
 			else if (event.type === "approval") this.#ask(event.request);
 			else if (event.type === "session") this.#sessionChanged();
 			else if (event.type === "approval-settled") this.#settled(event.request, event.outcome);
@@ -251,10 +248,6 @@ export class ChatUI {
 			if (this.#picker?.active) {
 				key.preventDefault();
 				this.#picker.key(binding);
-			} else if (this.#selected < 0 && this.#suggestionKey(binding)) {
-				key.preventDefault();
-			} else if (this.#selected < 0 && this.#questionKey(binding)) {
-				key.preventDefault();
 			} else if (this.#navigation(binding)) {
 				key.preventDefault();
 			} else if (key.ctrl && key.name === "c") {
@@ -339,23 +332,32 @@ export class ChatUI {
 	}
 
 	#navigation(key: Shortcut): boolean {
-		const { name } = key;
-		if (this.#selected >= 0 || (key.meta && name === "up" && this.views.length)) {
-			const view = this.views[this.#selected];
-			let handled = true;
-			if (!view) this.#selected = this.views.length - 1;
-			else if (name === "up") this.#selected = Math.max(0, this.#selected - 1);
-			else if (name === "down") this.#selected = Math.min(this.views.length - 1, this.#selected + 1);
-			else if (name === "z" || name === "space") view.toggle();
-			else if (name === "a") this.#addPending(view.attachment);
-			else {
-				this.#selected = -1;
-				handled = ["escape", "return", "enter"].includes(name);
-			}
-			this.#transcript.select(this.#selected);
-			this.refresh();
-			return handled;
+		// A selected attachment owns navigation until a key returns focus to the composer.
+		if (this.#selected >= 0) return this.#attachmentKey(key.name);
+		if (this.#suggestionKey(key) || this.#questionKey(key)) return true;
+		if (key.meta && key.name === "up" && this.views.length) return this.#attachmentKey(key.name);
+		return this.#historyKey(key);
+	}
+
+	#attachmentKey(name: string): boolean {
+		const view = this.views[this.#selected];
+		let handled = true;
+		if (!view) this.#selected = this.views.length - 1;
+		else if (name === "up") this.#selected = Math.max(0, this.#selected - 1);
+		else if (name === "down") this.#selected = Math.min(this.views.length - 1, this.#selected + 1);
+		else if (name === "z" || name === "space") view.toggle();
+		else if (name === "a") this.#addPending(view.attachment);
+		else {
+			this.#selected = -1;
+			handled = ["escape", "return", "enter"].includes(name);
 		}
+		this.#transcript.select(this.#selected);
+		this.refresh();
+		return handled;
+	}
+
+	#historyKey(key: Shortcut): boolean {
+		const { name } = key;
 		if (key.ctrl || key.meta || key.shift || this.#approvals.length || !this.#history.length || (name !== "up" && name !== "down")) return false;
 		if (this.#historyIndex === this.#history.length) this.#draft = this.#input.value;
 		this.#historyIndex = Math.max(0, Math.min(this.#history.length, this.#historyIndex + (name === "up" ? -1 : 1)));
@@ -554,29 +556,10 @@ export class ChatUI {
 			this.#history.push(entry.text);
 			this.#historyIndex = this.#history.length;
 		}
-		if (entry.kind === "tool-done" && entry.id) {
-			const rest = this.#toolPartial.get(entry.id);
-			if (rest) this.#toolOutputLine(entry.id, rest);
-			this.#toolPartial.delete(entry.id);
-			this.#toolLines.delete(entry.id);
-		}
 		const count = this.#transcript.numbers.size;
 		this.#transcript.entry(entry);
 		if (this.#pending.length && count !== this.#transcript.numbers.size) this.#renderTray();
 		if (entry.kind === "busy" || entry.kind === "idle") this.refresh();
-	}
-
-	#toolOutput(id: string, text: string): void {
-		const buffered = (this.#toolPartial.get(id) ?? "") + text;
-		const lines = buffered.split("\n");
-		this.#toolPartial.set(id, (lines.pop() ?? "").slice(0, 401));
-		for (const line of lines) this.#toolOutputLine(id, line);
-	}
-
-	#toolOutputLine(id: string, line: string): void {
-		const shown = this.#toolLines.get(id) ?? 0;
-		this.#toolLines.set(id, shown + 1);
-		if (shown <= 12) this.#transcript.toolOutput(id, shown === 12 ? "…" : clip(line, 400));
 	}
 
 	#ask(request: ApprovalRequest): void {

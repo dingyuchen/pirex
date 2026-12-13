@@ -13,25 +13,40 @@ export function errorCode(error: unknown): string | undefined {
 /** The message of an error, or the value itself as text. */
 export const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** Write `value` as JSON to `file` atomically: a temp file in the same directory, fsync, then rename. */
-export function writeJsonAtomic(file: string, value: unknown): void {
+/** Stage JSON beside its destination so both rename and link publish a complete record atomically. */
+function stageJson(file: string, value: unknown, sync: boolean): string {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-	const fd = fs.openSync(tmp, "w");
+	const text = `${JSON.stringify(value, null, 2)}\n`;
+	const fd = fs.openSync(tmp, "wx");
 	try {
-		fs.writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`);
-		fs.fsyncSync(fd);
-	} finally {
-		fs.closeSync(fd);
+		try {
+			fs.writeFileSync(fd, text);
+			if (sync) fs.fsyncSync(fd);
+		} finally {
+			fs.closeSync(fd);
+		}
+		return tmp;
+	} catch (error) {
+		fs.rmSync(tmp, { force: true });
+		throw error;
 	}
-	fs.renameSync(tmp, file);
+}
+
+/** Write `value` as JSON to `file` atomically: a temp file in the same directory, fsync, then rename. */
+export function writeJsonAtomic(file: string, value: unknown): void {
+	const tmp = stageJson(file, value, true);
+	try {
+		fs.renameSync(tmp, file);
+	} catch (error) {
+		fs.rmSync(tmp, { force: true });
+		throw error;
+	}
 }
 
 /** Create `file` with `value` only if it does not exist. Returns true when this call created it. */
 export function createJsonExclusive(file: string, value: unknown): boolean {
-	fs.mkdirSync(path.dirname(file), { recursive: true });
-	const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-	fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
+	const tmp = stageJson(file, value, false);
 	try {
 		fs.linkSync(tmp, file); // atomic create-if-absent
 		return true;

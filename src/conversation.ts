@@ -123,6 +123,12 @@ export function endsBusy(entries: readonly TranscriptEntry[]): boolean {
 	return false;
 }
 
+/** An idle entry stores the error, if any. The answer comes from a separate message entry. */
+export function outcomeFromIdle(idle: TranscriptEntry, text: string): TurnOutcome {
+	const status = idle.status === "failed" || idle.status === "interrupted" ? idle.status : "completed";
+	return { status, text, ...(idle.text ? { error: idle.text } : {}), ...(idle.failure ? { failure: idle.failure } : {}) };
+}
+
 /** The attachments of the media an agent sent back since entry `from` of `entries` (images first, at most `max`). */
 export function mediaSince(entries: readonly TranscriptEntry[], from: number, max: number = LIMITS.maxResultImages): Attachment[] {
 	const found = entries.slice(Math.max(0, from)).flatMap((entry) => (entry.kind === "media" ? (entry.attachments ?? []) : []));

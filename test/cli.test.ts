@@ -1,6 +1,6 @@
 // The CLI entry point itself: output must be complete when the process exits.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -81,6 +81,21 @@ test("`pirex agents` lists the built-in agents and registered ACP agents", async
 	assert.deepEqual(JSON.parse(fs.readFileSync(agentsFile, "utf8")), { agents: { gem: { command: "gemini", args: ["--experimental-acp"], env: { A: "b" } } } });
 	assert.equal((await run(["agents", "remove", "gem"])).code, 0);
 	assert.equal((await run(["run", "--agent", "nope", "x"])).code, 2);
+});
+
+test("saved-run commands validate their own options and one target before opening a run", () => {
+	const usageError = (...args: string[]) => {
+		const result = spawnSync(pirex, [...pirexArgs, ...args], { encoding: "utf8" });
+		assert.equal(result.status, 2, result.stderr);
+		return result.stderr;
+	};
+	for (const command of ["resume", "inspect", "attach", "cancel"]) {
+		assert.ok(usageError(command, "one", "two").startsWith(`pirex: ${command} takes one <run>\n`));
+	}
+	assert.match(usageError("inspect", "--continue", "missing"), /^pirex: .*--continue/);
+	assert.match(usageError("attach", "--child", "id", "missing"), /^pirex: attach is interactive/);
+	assert.match(usageError("resume", "--help"), /^pirex —/);
+	assert.match(usageError("ordinary", "task"), /^pirex: plain .* is interactive/);
 });
 
 test("list searches saved tasks newest first without starting Rex or an agent", async () => {

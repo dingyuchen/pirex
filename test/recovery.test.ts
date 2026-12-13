@@ -11,7 +11,7 @@ import { registerAgent } from "../src/agents/registry.js";
 import { describeChild, listChildren } from "../src/children.js";
 import { readTranscript } from "../src/conversation.js";
 import type { ChildManifest, RunManifest, UsageWait } from "../src/domain.js";
-import { readEvents, writeJsonAtomic } from "../src/fsutil.js";
+import { appendJsonl, readEvents, writeJsonAtomic } from "../src/fsutil.js";
 import { childPaths, runPaths } from "../src/layout.js";
 import { readVersioned, VERSIONED } from "../src/migrate.js";
 import { driveParent } from "../src/parent.js";
@@ -69,6 +69,53 @@ function childRun(task: string, opts?: { autoResume?: boolean }): { runDir: stri
 	writeJsonAtomic(childPaths(runDir, childId).manifest, child);
 	return { runDir, childId, workspace };
 }
+
+test("worker: recover the delegated outcome before later interactive turns", async () => {
+	const { runDir, childId } = childRun("build it");
+	const paths = childPaths(runDir, childId);
+	const at = new Date().toISOString();
+	writeJsonAtomic(paths.started, { at, launch: 1, sessionId: "s-earlier" });
+	const failure = { kind: "auth", message: "sign in" };
+	for (const entry of [
+		{ kind: "task", text: "build it" },
+		{ kind: "busy" },
+		{ kind: "message", text: "partial answer" },
+		{ kind: "pirex", name: "recovery", text: "retry" },
+		{ kind: "idle", status: "failed", text: "access denied", failure },
+		{ kind: "user", text: "follow-up" },
+		{ kind: "busy" },
+		{ kind: "message", text: "later answer" },
+		{ kind: "idle", status: "completed" },
+	]) appendJsonl(paths.transcript, { at, ...entry });
+
+	assert.equal(await runWorker({ runDir, childId, interactive: false }), 0);
+	const result = readVersioned(VERSIONED.childResult, paths.result);
+	assert.equal(result?.status, "failed");
+	assert.equal(result?.answer, "partial answer");
+	assert.equal(result?.reason, "access denied");
+	assert.deepEqual(result?.failure, failure);
+});
+
+test("parent: recover the latest outcome without carrying over an earlier failure", async () => {
+	const { runDir } = fakeRun();
+	const paths = runPaths(runDir);
+	const at = new Date().toISOString();
+	for (const entry of [
+		{ kind: "task", text: "parent task" },
+		{ kind: "busy" },
+		{ kind: "idle", status: "failed", text: "error", failure: { kind: "auth", message: "sign in" } },
+		{ kind: "user", text: "try again" },
+		{ kind: "busy" },
+		{ kind: "message", text: "final answer" },
+		{ kind: "idle" },
+	]) appendJsonl(paths.transcript, { at, ...entry });
+
+	const result = await driveParent(runDir, { log: () => {} });
+	assert.equal(result.status, "done");
+	assert.equal(result.answer, "final answer");
+	assert.equal(result.reason, null);
+	assert.equal(result.failure, undefined);
+});
 
 test("worker: a usage limit leaves the child working until the reset, then it finishes on the same session", async () => {
 	const { runDir, childId, workspace } = childRun("build it [fail:usage_limit:2]");

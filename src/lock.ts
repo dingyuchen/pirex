@@ -70,8 +70,14 @@ export function acquireStoreLock(
 		throw error;
 	}
 	const owner: StoreOwner = { role, pid: process.pid, host: os.hostname(), acquiredAt: new Date().toISOString(), ...info };
+	try {
+		writeJsonAtomic(ownerPath, owner);
+	} catch (error) {
+		// No caller will receive a handle to release this transaction.
+		db.close();
+		throw error;
+	}
 	held.add(db);
-	writeJsonAtomic(ownerPath, owner);
 	let released = false;
 	return {
 		owner,

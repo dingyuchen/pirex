@@ -31,6 +31,8 @@ const bar = (glyph: string): BorderCharacters => ({
 const LEFT_BAR = bar("▏");
 const RIGHT_BAR = bar("▕");
 
+const maxOutputLines = 12;
+const maxOutputLength = 400;
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
 
 /** One run of consecutive entries from the same speaker: a bar box with a header line. */
@@ -120,6 +122,7 @@ export class TranscriptView {
 	readonly #tools: ToolGroup[] = [];
 	#batch: ToolGroup | undefined;
 	readonly #running = new Map<string, ToolCall>();
+	readonly #output = new Map<string, { shown: number; partial: string }>();
 	#toolMode: "collapse" | "list" | "expand" = "collapse";
 	#current: MessageGroup | undefined;
 	#width: number;
@@ -182,6 +185,8 @@ export class TranscriptView {
 			}
 		}
 		if (entry.kind === "tool-done" && entry.id) {
+			if (this.#output.get(entry.id)?.partial) this.toolChunk(entry.id, "\n");
+			this.#output.delete(entry.id);
 			const call = this.#running.get(entry.id);
 			if (call) {
 				call.finish(entry.ok !== false, clip(text, 300));
@@ -318,6 +323,25 @@ export class TranscriptView {
 	approval(spans: readonly Span[]): void {
 		this.#batch = undefined;
 		this.#agentGroup(new Date().toISOString()).text(spans);
+	}
+
+	/** Join chunks per call. Stop processing output after the first omitted line. */
+	toolChunk(id: string, text: string): void {
+		const stream = this.#output.get(id) ?? { shown: 0, partial: "" };
+		if (stream.shown > maxOutputLines) return;
+		this.#output.set(id, stream);
+		// Only split enough to detect overflow, including the trailing partial line.
+		const lines = (stream.partial + text).split("\n", maxOutputLines - stream.shown + 2);
+		// Keep one extra character so clip can distinguish an exact fit from a truncated line.
+		stream.partial = lines.pop()!.slice(0, maxOutputLength + 1);
+		for (const line of lines) {
+			if (stream.shown++ === maxOutputLines) {
+				this.toolOutput(id, "…");
+				stream.partial = "";
+				break;
+			}
+			this.toolOutput(id, clip(line, maxOutputLength));
+		}
 	}
 
 	/** One line of a tool's live output (already clipped and counted), in the group holding the tool's line. */

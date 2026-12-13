@@ -86,30 +86,39 @@ function imageBytes(value: unknown): Buffer | null | undefined {
 	return undefined;
 }
 
+function selectOption(response: unknown, category: string): Obj | undefined {
+	const options = obj(response)["configOptions"];
+	if (!Array.isArray(options)) return undefined;
+	return options.map(obj).find(o => o["category"] === category && o["type"] === "select");
+}
+
+/** ACP select options can be individual values or groups of values. */
+function selectValues(option: Obj): Obj[] {
+	const options = option["options"];
+	if (!Array.isArray(options)) return [];
+	return options.map(obj).flatMap(o => Array.isArray(o["options"]) ? o["options"].map(obj) : [o]);
+}
+
 /**
  * The models an ACP session offers: a `select` config option of category `model` (its ID is `configId`), else the
  * older unstable `models` state, else none.
  */
 export function acpModelCatalog(response: unknown): { configId?: string; models: ModelChoice[]; current?: string } {
-	const r = obj(response);
-	const option = (Array.isArray(r["configOptions"]) ? r["configOptions"] : []).map(obj).find((o) => o["category"] === "model" && o["type"] === "select");
-	if (option) {
-		const current = str(option["currentValue"]);
-		const flat = (Array.isArray(option["options"]) ? option["options"] : []).map(obj).flatMap((o) => (Array.isArray(o["options"]) ? o["options"].map(obj) : [o]));
-		const models = flat.flatMap((o) => {
-			const id = str(o["value"]);
-			return id ? [{ id, label: str(o["name"]) ?? id, ...(id === current ? { current: true } : {}) }] : [];
-		});
-		const configId = str(option["id"]);
+	function catalog(values: Obj[], idKey: "value" | "modelId", current: string | undefined, configId?: string) {
+		const models: ModelChoice[] = [];
+		for (const value of values) {
+			const id = str(value[idKey]);
+			if (id) models.push({ id, label: str(value["name"]) ?? id, ...(id === current ? { current: true } : {}) });
+		}
 		return { ...(configId ? { configId } : {}), models, ...(current ? { current } : {}) };
 	}
-	const legacy = obj(r["models"]);
-	const current = str(legacy["currentModelId"]);
-	const models = (Array.isArray(legacy["availableModels"]) ? legacy["availableModels"] : []).map(obj).flatMap((m) => {
-		const id = str(m["modelId"]);
-		return id ? [{ id, label: str(m["name"]) ?? id, ...(id === current ? { current: true } : {}) }] : [];
-	});
-	return { models, ...(current ? { current } : {}) };
+
+	const option = selectOption(response, "model");
+	if (option) return catalog(selectValues(option), "value", str(option["currentValue"]), str(option["id"]));
+
+	const legacy = obj(obj(response)["models"]);
+	const available = legacy["availableModels"];
+	return catalog(Array.isArray(available) ? available.map(obj) : [], "modelId", str(legacy["currentModelId"]));
 }
 
 /** ACP's "authentication required" error code. */
@@ -195,18 +204,7 @@ export class AcpSession extends SessionBase {
 
 	static async start(agent: string, command: AcpCommand, options: StartOptions): Promise<AcpSession> {
 		const session = new AcpSession(agent, command, options);
-		const abort = () => { void session.close(); };
-		options.signal?.addEventListener("abort", abort, { once: true });
-		try {
-			options.signal?.throwIfAborted();
-			await session.#init();
-		} catch (error) {
-			await session.close();
-			throw error;
-		} finally {
-			options.signal?.removeEventListener("abort", abort);
-		}
-		return session;
+		return session.initialize(options.signal, () => session.#init());
 	}
 
 	async #init(): Promise<void> {
@@ -258,14 +256,12 @@ export class AcpSession extends SessionBase {
 	}
 
 	#setCatalog(response: unknown): void {
-		const options = obj(response)["configOptions"];
-		const thought = Array.isArray(options) && options.map(obj).find(o => o["category"] === "thought_level" && o["type"] === "select");
+		const thought = selectOption(response, "thought_level");
 		this.#thought = undefined;
-		if (thought && Array.isArray(thought["options"])) {
+		if (thought) {
 			const id = str(thought["id"]);
 			const current = str(thought["currentValue"]);
-			const levels = thought["options"].map(obj).flatMap(o => Array.isArray(o["options"]) ? o["options"].map(obj) : [o])
-				.flatMap(o => str(o["value"]) || []);
+			const levels = selectValues(thought).flatMap(o => str(o["value"]) || []);
 			if (id && current && levels.includes(current)) this.#thought = { id, levels, current };
 		}
 		this.#catalog = acpModelCatalog(response);
@@ -484,24 +480,10 @@ export class AcpSession extends SessionBase {
 		const allowId = pick(["allow_once", "allow_always"]);
 		const rejectId = pick(["reject_once", "reject_always"]);
 		const toolCall = obj(params["toolCall"]);
-		let allow = true;
-		if (this.#options.access !== "full") {
-			allow = await new Promise<boolean>((resolve) => {
-				let answered = false;
-				this.emit({
-					type: "approval",
-					request: {
-						title: str(toolCall["title"]) ?? "a tool call",
-						tool: str(toolCall["kind"]),
-						respond: (value) => {
-							if (answered) return;
-							answered = true;
-							resolve(value);
-						},
-					},
-				});
-			});
-		}
+		const allow = this.#options.access === "full" || await this.requestApproval({
+			title: str(toolCall["title"]) ?? "a tool call",
+			tool: str(toolCall["kind"]),
+		});
 		const optionId = allow ? allowId : rejectId;
 		return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
 	}
