@@ -20,7 +20,8 @@ import {
 } from "../src/autoclose.js";
 import { hasPendingModelRequest, serveChildModels } from "../src/child-model.js";
 import { createChild } from "../src/children.js";
-import { Conversation, readTranscript } from "../src/conversation.js";
+import { Conversation } from "../src/conversation.js";
+import { readTranscript } from "../src/transcript.js";
 import { type ChildManifest, type ChildResult, Records, type RunManifest, type StoreOwner } from "../src/domain.js";
 import { readRecord, sleep, writeJsonAtomic } from "../src/fsutil.js";
 import { childPaths, inboxFiles, runPaths } from "../src/layout.js";
@@ -30,7 +31,7 @@ import { PARENT, postMessage, readInbox } from "../src/messages.js";
 import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "../src/migrate.js";
 import { workerPaneArgv } from "../src/pane.js";
 import { ChildSupervisor } from "../src/parent.js";
-import { ChatUI } from "../src/tui.js";
+import { ChatUI } from "../src/tui/index.js";
 import { runWorker } from "../src/worker.js";
 
 const FAKE_ACP = path.join(import.meta.dir, "fixtures/fake-acp-agent.ts");

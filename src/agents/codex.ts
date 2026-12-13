@@ -5,6 +5,7 @@
 // Attachments: an image goes as a `localImage` input item (Codex reads Pirex's stored copy and sends it to the model),
 // a small text file as a text item holding its content, anything else by the path in the attachment note. Images the
 // agent looks at (`imageView` items) or generates (`imageGeneration`) come back as media.
+import { type Obj, obj, str } from "./json.js";
 import { classifyFailure } from "./failures.js";
 import { accountLimits } from "./limits.js";
 import { decodeBase64, inlineText, textWithNotes } from "../attachments.js";
@@ -21,11 +22,6 @@ import {
 import { VERSION } from "../version.js";
 
 const CLIENT = { name: "pirex", title: "Pirex", version: VERSION };
-
-type Obj = Record<string, unknown>;
-const isObj = (value: unknown): value is Obj => typeof value === "object" && value !== null && !Array.isArray(value);
-const obj = (value: unknown): Obj => (isObj(value) ? value : {});
-const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 
 /** The binary Pirex runs as Codex: `$PIREX_CODEX_BIN`, else `codex` on PATH. */
 export const codexBin = (): string => process.env["PIREX_CODEX_BIN"] || "codex";

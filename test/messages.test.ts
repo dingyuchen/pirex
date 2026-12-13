@@ -10,7 +10,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { registerAgent } from "../src/agents/registry.js";
 import { SessionBase } from "../src/agents/types.js";
-import { Conversation, readTranscript } from "../src/conversation.js";
+import { Conversation } from "../src/conversation.js";
+import { readTranscript } from "../src/transcript.js";
 import { type ChildManifest, type ChildResult, MESSAGE_LIMIT, type RunManifest } from "../src/domain.js";
 import { readEvents, writeJsonAtomic } from "../src/fsutil.js";
 import { childPaths, inboxFiles, runPaths } from "../src/layout.js";
@@ -29,7 +30,7 @@ import {
 } from "../src/messages.js";
 import { readVersioned, VERSIONED } from "../src/migrate.js";
 import { ChildSupervisor, openParent, parentOutstanding } from "../src/parent.js";
-import { speakerOf } from "../src/tui-layout.js";
+import { speakerOf } from "../src/tui/layout.js";
 import { runWorker } from "../src/worker.js";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");

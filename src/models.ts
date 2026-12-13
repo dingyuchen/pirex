@@ -8,7 +8,8 @@
 // `/model PROVIDER --fresh` switches without one.
 import { saveModelPreference, listAgents, parseAgentRef, startAgent } from "./agents/registry.js";
 import type { ModelChoice, StartOptions } from "./agents/types.js";
-import { type Conversation, readTranscript } from "./conversation.js";
+import type { Conversation } from "./conversation.js";
+import { readTranscript } from "./transcript.js";
 import type { HandoffStrategy, PendingHandoff, SessionRecord } from "./domain.js";
 import { errorMessage, writeJsonAtomic } from "./fsutil.js";
 import { buildHandoff, type Handoff, transitionPolicy } from "./handoff.js";

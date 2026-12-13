@@ -19,8 +19,6 @@ import { PIREX_COMMAND } from "./pane.js";
 import { listAgents } from "./agents/registry.js";
 import {
 	cancelChildren,
-	ChildLimitError,
-	childLimits,
 	childUsage,
 	createChild,
 	describeChild,
@@ -29,7 +27,7 @@ import {
 } from "./children.js";
 import { appendEvent, errorMessage } from "./fsutil.js";
 import { childPaths, isChildId, runPaths } from "./layout.js";
-import { readVersionedLenient, requireVersioned, VERSIONED } from "./migrate.js";
+import { requireVersioned, VERSIONED } from "./migrate.js";
 import { agentOf, deliveryNote, isOpen, MessageError, PARENT, sendMessage } from "./messages.js";
 import { MESSAGE_LIMIT } from "./domain.js";
 import { VERSION } from "./version.js";
@@ -109,14 +107,6 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 		.map(agent => agent.name);
 	const server = new Server({ name: "pirex", version: VERSION }, { capabilities: { tools: {} } });
 
-	/** The run's limits on children, for `delegate`'s description (read when listed: the manifest is the truth). */
-	const limitsNote = (): string => {
-		const run = readVersionedLenient(VERSIONED.run, manifest);
-		if (!run) return "";
-		const limits = childLimits(run);
-		return ` This run may start ${limits.maxChildren} children in all, at most ${limits.maxConcurrentChildren} working at once; past either limit, new delegations are refused.`;
-	};
-
 	server.setRequestHandler(ListToolsRequestSchema, async () => ({
 		tools: childId
 			? [displayTool, sendMessageTool, agentsTool]
@@ -130,8 +120,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 							"even after result delivery. A switch reports applied or queued until work ends, without sending a prompt. " +
 							"A new child works on a self-contained task, in its own terminal pane in the shared workspace, where a person can " +
 							"watch and steer it. Returns at once with the child's ID; the child's result arrives later as a message from Pirex. " +
-							"Delegate independent tasks together so they run in parallel; don't delegate conflicting edits at the same time." +
-							limitsNote(),
+							"Delegate independent tasks together so they run in parallel; don't delegate conflicting edits at the same time.",
 						inputSchema: {
 							type: "object",
 							properties: {
@@ -263,15 +252,14 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 						type: "delegation_refused",
 						agent: agent ?? null,
 						reason: errorMessage(error),
-						...(error instanceof ChildLimitError ? { limit: error.limit } : {}),
 					});
 					return text(`Delegation refused: ${errorMessage(error)}. Nothing was started.`, true);
 				}
 			}
 			case "children": {
 				const states = listChildren(runDir);
-				const limits = `Limits: ${describeChildUsage(childUsage(requireVersioned(VERSIONED.run, manifest), states))}.`;
-				return text(states.length ? [...states.map(describeChild), limits].join("\n") : `No children yet. ${limits}`);
+				const usage = `Usage: ${describeChildUsage(childUsage(states))}.`;
+				return text(states.length ? [...states.map(describeChild), usage].join("\n") : `No children yet. ${usage}`);
 			}
 			case "cancel_child": {
 				const id = typeof args["child_id"] === "string" ? args["child_id"].trim() : "";

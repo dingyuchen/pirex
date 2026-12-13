@@ -26,14 +26,8 @@ import {
 } from "../src/agents/registry.js";
 import type { AgentEvent, AgentSession, TurnOutcome } from "../src/agents/types.js";
 import { importFile } from "../src/attachments.js";
-import {
-	Conversation,
-	endsBusy,
-	readTranscript,
-	RECOVERY,
-	type RecoveryEvent,
-	USAGE_RESUME_PROMPT,
-} from "../src/conversation.js";
+import { Conversation, RECOVERY, type RecoveryEvent, USAGE_RESUME_PROMPT } from "../src/conversation.js";
+import { endsBusy, readTranscript } from "../src/transcript.js";
 import type { Attachment, SessionRecord, TranscriptEntry } from "../src/domain.js";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { parseRecord, recordKind, Records } from "../src/domain.js";

@@ -52,9 +52,6 @@ run options:
   --attach FILE            attach a file or image to the task (repeatable; up to 10, each up to 20 MB). Interactive:
                            it waits in the composer until you send the first message
   --max-worker-launches N  launches per child before it is reported missing (default 2)
-  --max-children N         children the parent may delegate in this run, in all (default 8)
-  --max-concurrent-children N
-                           children that may work at once (default 4); a child stops counting once its result is in
   --close-worker-panes     close a child's pane when its worker exits, instead of leaving a shell in it
   --no-auto-resume         when an account hits its usage limit, fail the work instead of waiting for the reset and
                            carrying on (default: wait, when the reset time is known; /continue or /cancel in the pane)
@@ -98,8 +95,6 @@ const runOptions = {
 	"task-file": { type: "string" },
 	attach: { type: "string", multiple: true, default: noStrings },
 	"max-worker-launches": { type: "string" },
-	"max-children": { type: "string" },
-	"max-concurrent-children": { type: "string" },
 	"close-worker-panes": { type: "boolean", default: false },
 	"no-auto-resume": { type: "boolean", default: false },
 } as const;
@@ -126,14 +121,6 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 		return usage("plain `pirex` is interactive and needs a terminal; use `pirex run <task>`");
 	const access = values.access;
 	if (access !== undefined && !isAccess(access)) return usage(`--access is full or supervised, not "${access}"`);
-	const maxChildren = countOption(values["max-children"], 0);
-	if (Number.isNaN(maxChildren)) return usage(`--max-children takes a whole number, not "${values["max-children"]}"`);
-	const maxConcurrentChildren = countOption(values["max-concurrent-children"], 1);
-	if (Number.isNaN(maxConcurrentChildren)) {
-		return usage(
-			`--max-concurrent-children takes a whole number of at least 1, not "${values["max-concurrent-children"]}"`,
-		);
-	}
 	const maxWorkerLaunches = countOption(values["max-worker-launches"], 1);
 	if (Number.isNaN(maxWorkerLaunches)) {
 		return usage(`--max-worker-launches takes a whole number of at least 1, not "${values["max-worker-launches"]}"`);
@@ -149,8 +136,6 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 		rexSession: values["rex-session"],
 		sessionOfCaller: interactive,
 		maxWorkerLaunches,
-		maxChildren,
-		maxConcurrentChildren,
 		keepWorkerPanes: !values["close-worker-panes"],
 		autoResume: !values["no-auto-resume"],
 		// Interactive: the files go in the composer instead, with the first message.

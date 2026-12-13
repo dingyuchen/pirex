@@ -8,7 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
 import { registerAgent, startAgent, unregisterAgent } from "../src/agents/registry.js";
-import { Conversation, readTranscript } from "../src/conversation.js";
+import { Conversation } from "../src/conversation.js";
+import { readTranscript } from "../src/transcript.js";
 import type { SessionRecord, TranscriptEntry } from "../src/domain.js";
 import { writeJsonAtomic } from "../src/fsutil.js";
 import {

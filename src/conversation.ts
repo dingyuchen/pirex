@@ -30,7 +30,7 @@ import {
 	type TranscriptKind,
 	type UsageWait,
 } from "./domain.js";
-import { appendJsonl, errorCode, errorMessage, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
+import { appendJsonl, errorMessage, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
 import { capOutput, OUTPUT_CAP, withHandoff } from "./handoff.js";
 
 export type ConversationEvent =
@@ -112,59 +112,6 @@ type Wait = {
 	timer: NodeJS.Timeout | undefined;
 	readonly prompt: Held | undefined;
 };
-
-/** Every entry of a transcript file (none when it does not exist); malformed lines are skipped. */
-export function readTranscript(file: string, { strict = false } = {}): TranscriptEntry[] {
-	let text: string;
-	try {
-		text = fs.readFileSync(file, "utf8");
-	} catch (error) {
-		if (strict && errorCode(error) !== "ENOENT") throw error;
-		return [];
-	}
-	return text.split("\n").flatMap(line => {
-		if (!line.trim()) return [];
-		try {
-			const value: unknown = JSON.parse(line);
-			return Records.transcript.check(value) ? [value] : [];
-		} catch {
-			return [];
-		}
-	});
-}
-
-/** Whether the transcript ends inside a busy period: the work was cut off when the process ended. */
-export function endsBusy(entries: readonly TranscriptEntry[]): boolean {
-	for (let i = entries.length - 1; i >= 0; i--) {
-		const kind = entries[i]?.kind;
-		if (kind === "idle") return false;
-		if (kind === "busy") return true;
-	}
-	return false;
-}
-
-/** An idle entry stores the error, if any. The answer comes from a separate message entry. */
-export function outcomeFromIdle(idle: TranscriptEntry, text: string): TurnOutcome {
-	const status = idle.status === "failed" || idle.status === "interrupted" ? idle.status : "completed";
-	return {
-		status,
-		text,
-		...(idle.text ? { error: idle.text } : {}),
-		...(idle.failure ? { failure: idle.failure } : {}),
-	};
-}
-
-/** The attachments of the media an agent sent back since entry `from` of `entries` (images first, at most `max`). */
-export function mediaSince(
-	entries: readonly TranscriptEntry[],
-	from: number,
-	max: number = LIMITS.maxResultImages,
-): Attachment[] {
-	const found = entries
-		.slice(Math.max(0, from))
-		.flatMap(entry => (entry.kind === "media" ? (entry.attachments ?? []) : []));
-	return found.filter(attachment => attachment.kind === "image").slice(-max);
-}
 
 /**
  * Who a message from Pirex comes from, recorded on its transcript entry: the sending agent of the run (`parent` or a

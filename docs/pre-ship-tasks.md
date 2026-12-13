@@ -27,7 +27,7 @@ pane nobody is looking at; the parent and its header show nothing, so the run si
 **Done when.** An acceptance scenario has a supervised child request approval and the parent's header shows it before
 the child pane answers; answering clears it.
 
-**Touches.** `src/worker.ts`, `src/supervise.ts`, `src/tui.ts`/`src/tui-layout.ts` (header), `src/domain.ts`,
+**Touches.** `src/worker.ts`, `src/supervise.ts`, `src/tui/index.ts`/`src/tui/layout.ts` (header), `src/domain.ts`,
 `src/inspect.ts`, `test/acceptance.ts`, `test/fixtures/fake-acp-agent.ts`.
 
 ## 2. Classify provider failures and auto-resume after a usage-limit reset
@@ -58,19 +58,11 @@ and tests show the right `kind` for each; a test with a near-future reset shows 
 without user input; the wait is restored after a restart.
 
 **Touches.** `src/agents/{codex,claude,acp,types,limits}.ts`, `src/conversation.ts`, `src/worker.ts`,
-`src/parent.ts`, `src/domain.ts`, `src/tui.ts` (status line), `test/fixtures/fake-*-server.ts`, `test/agents.test.ts`.
+`src/parent.ts`, `src/domain.ts`, `src/tui/index.ts` (status line), `test/fixtures/fake-*-server.ts`, `test/agents.test.ts`.
 
-## 3. Limit how many children a run can start
+## 3. Track child activity
 
-**Why.** `delegate` has no cap. A looping parent can open dozens of Rex panes, each consuming the user's quota and
-editing the same workspace.
-
-**Scope.** `--max-children N` (total per run, default 8) and `--max-concurrent-children N` (default 4), stored in
-`run.json` (nullable/optional, so existing runs still load). Past either limit, `delegate` refuses with a clear,
-model-readable reason and records `delegation_refused`. `pirex inspect` and `/status` show the limits and usage.
-
-**Done when.** Tests cover refusal at each limit and that finishing a child frees a concurrent slot; the reference
-documents both options.
+Show started and working counts in `pirex inspect` and `/status`. Allow unlimited delegation even when reopening older runs with saved child limits.
 
 **Touches.** `src/cli.ts`, `src/children.ts`, `src/mcp.ts`, `src/domain.ts`, `src/inspect.ts`, tests.
 
@@ -177,10 +169,10 @@ without `/help`.
   `/model <provider>` (from the registry, no harness start), and file paths for `/attach`.
 - One command table drives `/help`, the parser and the suggestions, so they cannot drift.
 
-**Done when.** `test/tui.test.ts` covers fuzzy ranking, keyboard navigation, Tab/Enter behaviour, Esc, and that
+**Done when.** `test/tui/index.test.ts` covers fuzzy ranking, keyboard navigation, Tab/Enter behaviour, Esc, and that
 history recall still works with the list closed; a unit test covers the scorer.
 
-**Touches.** new `src/tui-commands.ts` (table + scorer), `src/tui.ts`, `src/tui-style.ts`, `test/tui.test.ts`,
+**Touches.** new `src/tui/commands.ts` (table + scorer), `src/tui/index.ts`, `src/tui/style.ts`, `test/tui/index.test.ts`,
 README command table.
 
 ## 9. Hand off context when switching provider
@@ -232,7 +224,7 @@ restart between the switch and the next prompt; an acceptance step switches prov
 line.
 
 **Touches.** new `src/handoff.ts`, `src/models.ts`, `src/conversation.ts`, `src/domain.ts` (session record),
-`src/tui.ts` / `src/tui-groups.ts`, `src/tui-models.ts`, tests, README, `docs/reference.md`. Overlaps task 8 on
+`src/tui/index.ts` / `src/tui/groups.ts`, `src/tui/models.ts`, tests, README, `docs/reference.md`. Overlaps task 8 on
 `/model` argument completion (small) and task 2 on `src/conversation.ts`.
 
 ## Order and merging

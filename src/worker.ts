@@ -4,7 +4,7 @@
 // starts the child's agent (or reopens its earlier session after a relaunch), sends the delegated task, and writes
 // the outcome to `result.json` atomically as soon as the agent's work on it ends.
 //
-// On a terminal (its Rex pane), the worker is also the child's interactive UI (tui.ts): the pane shows the task, the
+// On a terminal (its Rex pane), the worker is also the child's interactive UI (tui/index.ts): the pane shows the task, the
 // agent, and the conversation live, tool activity included; whatever the operator types steers the running work or,
 // once idle, starts the next turn. The parent gets the delegated task's result when its work ends, not when the
 // operator leaves. Without a terminal the worker runs the task to its outcome and exits.
@@ -19,15 +19,8 @@ import { approvalSummary, trackApprovals } from "./approvals.js";
 import { LIMITS } from "./attachments.js";
 import { isEligibleForAutoClose, markLaunchClose, SubagentAutoCloser } from "./autoclose.js";
 import { serveChildModels } from "./child-model.js";
-import {
-	Conversation,
-	endsBusy,
-	mediaSince,
-	outcomeFromIdle,
-	RECOVERY,
-	readTranscript,
-	resumeLabel,
-} from "./conversation.js";
+import { Conversation, RECOVERY, resumeLabel } from "./conversation.js";
+import { endsBusy, mediaSince, outcomeFromIdle, readTranscript } from "./transcript.js";
 import {
 	type ChildManifest,
 	type ChildResult,
@@ -37,7 +30,7 @@ import {
 	type TranscriptEntry,
 } from "./domain.js";
 import { appendEvent, appendLog, errorMessage, readRecord, sleep, writeJsonAtomic } from "./fsutil.js";
-import { hunkDiffLauncher } from "./hunk-launch.js";
+import { hunkDiffLauncher } from "./hunk/launch.js";
 import { childPaths, runPaths } from "./layout.js";
 import { currentPaneOwnerInfo, isStopRequested, runLineage, stopDescendants } from "./lineage.js";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
@@ -46,7 +39,7 @@ import { testHooks } from "./testhooks.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
 import { InboxPump } from "./messages.js";
 import { handoffAfterReopen, paneModels, sessionModel } from "./models.js";
-import { ChatUI, chatTitle, type Span, span } from "./tui.js";
+import { ChatUI, chatTitle, type Span, span } from "./tui/index.js";
 
 export const WORKER_INSTRUCTIONS =
 	"You are a coding agent working on a task that Pirex, a coordinating agent, delegated to you. Do the task in the " +

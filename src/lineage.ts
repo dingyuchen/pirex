@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { pendingApprovals } from "./approvals.js";
 import { type ChildState, listChildren } from "./children.js";
-import { endsBusy, readTranscript } from "./conversation.js";
+import { endsBusy, readTranscript } from "./transcript.js";
 import {
 	type ChildManifest,
 	type ChildResult,

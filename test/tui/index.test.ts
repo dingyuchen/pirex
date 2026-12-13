@@ -1,0 +1,2310 @@
+// Pirex's OpenTUI interface with attachments, in OpenTUI's headless test renderer: the composer's chips with their
+// previews, what is sent, the pictures in the transcript (sent, and sent back by the agent), reopening a conversation,
+// and resizing. Pictures are checked cell by cell: half-block glyphs, their truecolor, and an aspect-correct size.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, beforeAll, spyOn, test } from "bun:test";
+import { ImageRenderable, NativeImage, OptimizedBuffer, type CapturedFrame, type Renderable } from "@opentui/core";
+import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
+import { type IncomingMedia, SessionBase } from "../../src/agents/types.js";
+import { Conversation } from "../../src/conversation.js";
+import { readTranscript } from "../../src/transcript.js";
+import type { Attachment } from "../../src/domain.js";
+import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "../../src/images.js";
+import type { ModelSource } from "../../src/models.js";
+import { ChatUI, COLORS, span } from "../../src/tui/index.js";
+import { encodePng, redOverBlue } from "../fixtures/png.js";
+
+/** An agent that records what it is sent and does nothing until told. */
+class FakeSession extends SessionBase {
+	readonly agent = "fake";
+	readonly sessionId = "fake-session";
+	readonly model = undefined;
+	readonly steering = "native" as const;
+	sent: { text: string; attachments: readonly Attachment[] }[] = [];
+
+	send(text: string, attachments: readonly Attachment[] = []): void {
+		this.sent.push({ text, attachments });
+		this.begin();
+	}
+	/** The agent sends an image back (from a tool call when `toolId` is given), then ends its work. */
+	reply(text: string, media?: IncomingMedia, toolId?: string): void {
+		this.message(text);
+		if (media) this.emit({ type: "media", media, toolId });
+		this.finish("completed");
+	}
+	/** The agent asks for approval: resolves with the answer, which is also recorded in `answers`. */
+	answers: boolean[] = [];
+	ask(title: string): Promise<boolean> {
+		return new Promise(resolve =>
+			this.emit({
+				type: "approval",
+				request: {
+					title,
+					respond: allow => {
+						this.answers.push(allow);
+						resolve(allow);
+					},
+				},
+			}),
+		);
+	}
+	toolOutput(id: string, text: string): void {
+		this.emit({ type: "tool-output", id, text });
+	}
+	end(): void {
+		this.finish("completed");
+	}
+	async interrupt(): Promise<void> {}
+	async close(): Promise<void> {}
+}
+
+type Cell = { x: number; y: number; ch: string; fg: readonly number[]; bg: readonly number[] };
+type Rgb = readonly number[];
+
+function cells(frame: CapturedFrame): Cell[] {
+	const out: Cell[] = [];
+	frame.lines.forEach((line, y) => {
+		let x = 0;
+		for (const part of line.spans) {
+			for (const ch of part.text) out.push({ x: x++, y, ch, fg: part.fg.toInts(), bg: part.bg.toInts() });
+		}
+	});
+	return out;
+}
+
+const isRed = ([r = 0, g = 0, b = 0]: Rgb): boolean => r > 200 && g < 60 && b < 60;
+const isBlue = ([r = 0, g = 0, b = 0]: Rgb): boolean => b > 200 && r < 60 && g < 60;
+/** The upper and lower pixel of a half-block cell. */
+const pixels = (cell: Cell): { top: Rgb; bottom: Rgb } =>
+	cell.ch === "▄"
+		? { top: cell.bg, bottom: cell.fg }
+		: cell.ch === "▀"
+			? { top: cell.fg, bottom: cell.bg }
+			: { top: cell.fg, bottom: cell.fg };
+
+/** The pictures on screen: the bounding box of the half-block cells showing red or blue, within rows [from, to). */
+function picture(
+	frame: CapturedFrame,
+	from = 0,
+	to = Infinity,
+): { x: number; y: number; cols: number; rows: number; cells: Cell[] } | undefined {
+	const shown = cells(frame)
+		.filter(cell => cell.y >= from && cell.y < to && "▄▀█".includes(cell.ch))
+		.filter(cell => {
+			const { top, bottom } = pixels(cell);
+			return isRed(top) || isBlue(top) || isRed(bottom) || isBlue(bottom);
+		});
+	if (!shown.length) return undefined;
+	const xs = shown.map(cell => cell.x);
+	const ys = shown.map(cell => cell.y);
+	const x = Math.min(...xs);
+	const y = Math.min(...ys);
+	return { x, y, cols: Math.max(...xs) - x + 1, rows: Math.max(...ys) - y + 1, cells: shown };
+}
+
+/** The picture is red above and blue below, drawn with real half-blocks. */
+function assertRedOverBlue(found: NonNullable<ReturnType<typeof picture>>): void {
+	const at = (x: number, y: number) => found.cells.find(cell => cell.x === x && cell.y === y);
+	const topLeft = at(found.x, found.y);
+	const bottomRight = at(found.x + found.cols - 1, found.y + found.rows - 1);
+	assert.ok(topLeft && bottomRight, "the picture's corners are drawn");
+	assert.ok(isRed(pixels(topLeft).top), `top-left is red: ${JSON.stringify(topLeft)}`);
+	assert.ok(isBlue(pixels(bottomRight).bottom), `bottom-right is blue: ${JSON.stringify(bottomRight)}`);
+	assert.ok(
+		found.cells.every(cell => cell.ch === "▄" || cell.ch === "▀" || cell.ch === "█"),
+		"every cell is a half-block (or a full block where both halves match)",
+	);
+}
+
+let tmp = "";
+let setup: TestRendererSetup | undefined;
+let ui: ChatUI | undefined;
+beforeAll(() => {
+	process.env["PIREX_IMAGE_PROTOCOL"] = "blocks";
+	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-tui-"));
+});
+afterEach(async () => {
+	ui?.close();
+	ui = undefined;
+	await setup?.dispose().catch(() => {});
+	setup = undefined;
+});
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+async function open(
+	dir: string,
+	{
+		width = 80,
+		height = 40,
+		replay = false,
+		clipboard,
+		models,
+		taskLabel,
+	}: {
+		models?: ModelSource;
+		width?: number;
+		height?: number;
+		replay?: boolean;
+		clipboard?: Buffer;
+		taskLabel?: string;
+	} = {},
+) {
+	setup = await createTestRenderer({ width, height });
+	const session = new FakeSession();
+	const transcript = path.join(dir, "transcript.jsonl");
+	const conversation = new Conversation(session, transcript);
+	ui = await ChatUI.open(
+		{
+			header: { left: [span("pirex  fake")], right: () => [span("✓ 1 done")] },
+			details: [[span("test details")]],
+			conversation,
+			cwd: dir,
+			...(taskLabel ? { taskLabel } : {}),
+			...(models ? { models } : {}),
+			...(replay ? { replay: readTranscript(transcript) } : {}),
+			...(clipboard ? { clipboard: () => Promise.resolve({ bytes: clipboard, mime: "image/png" }) } : {}),
+		},
+		setup.renderer,
+	);
+	const t = setup;
+	const frame = async (until: (frame: CapturedFrame) => boolean, what: string): Promise<CapturedFrame> => {
+		for (let i = 0; i < 50; i++) {
+			await t.renderOnce();
+			const captured = t.captureSpans();
+			if (until(captured)) return captured;
+			await new Promise(resolve => setTimeout(resolve, 10));
+		}
+		throw new Error(`never rendered ${what}:\n${t.captureCharFrame()}`);
+	};
+	const type = async (text: string): Promise<void> => {
+		await t.mockInput.typeText(text);
+		t.mockInput.pressEnter();
+	};
+	return { t, session, conversation, transcript, ui, frame, type, text: () => t.captureCharFrame() };
+}
+
+test("fitCells keeps a picture's shape for the cell's aspect ratio", () => {
+	assert.deepEqual(fitCells(64, 32, 40, 8), { cols: 32, rows: 8 });
+	assert.deepEqual(fitCells(64, 32, 64, 16), { cols: 64, rows: 16 }, "2:1 pixels → 64×16 cells of 1:2");
+	assert.deepEqual(fitCells(1280, 800, 64, 16), { cols: 51, rows: 16 });
+	assert.deepEqual(fitCells(800, 1280, 64, 16), { cols: 20, rows: 16 }, "portrait: limited by rows");
+	assert.deepEqual(fitCells(4000, 100, 64, 16), { cols: 64, rows: 1 }, "very wide: at least one row");
+	assert.deepEqual(fitCells(100, 100, 20, 20, 1), { cols: 20, rows: 20 }, "square cells");
+	assert.deepEqual(fitCells(0, 10, 10, 10), { cols: 0, rows: 0 });
+	assert.deepEqual(fitCells(16, 8, 64, 16), { cols: 16, rows: 4 }, "a small picture keeps its natural size");
+	assert.deepEqual(fitCells(3, 1, 64, 16), { cols: 3, rows: 1 }, "a tiny picture still shows");
+});
+
+test("composer: /attach shows a chip with a real preview; Enter sends it; the transcript shows the picture", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "send-"));
+	const png = redOverBlue(64, 32);
+	fs.writeFileSync(path.join(dir, "shot.png"), png);
+	fs.writeFileSync(path.join(dir, "notes.md"), "# notes\n");
+	const { t, session, transcript, ui, frame, type, text } = await open(dir);
+	assert.equal(cellAspect(t.renderer), 2, "the test terminal reports no pixel size: cells are taken as 1:2");
+
+	await type("/attach shot.png notes.md");
+	let screen = await frame(f => picture(f) !== undefined, "the chip's preview");
+	assert.equal(ui.pending.length, 2);
+	const chip = picture(screen);
+	assert.ok(chip);
+	assert.deepEqual({ cols: chip.cols, rows: chip.rows }, fitCells(64, 32, 10, 3));
+	assertRedOverBlue(chip);
+	assert.match(text(), /attached/);
+	assert.match(text(), /#1 shot\.png/);
+	assert.match(text(), /64×32/);
+	assert.match(text(), /▤ #2 notes\.md ×/);
+	assert.match(text(), / message /);
+	const x = cells(screen).find(c => c.x === chip.x + chip.cols - 1 && c.y === chip.y);
+	assert.equal(x?.ch, "×");
+	assert.ok(x && x.fg[0]! > x.fg[1]!);
+	assert.ok(chip.y > 25, "the chip is in the composer, under the transcript");
+
+	await type("what is wrong here?");
+	screen = await frame(f => (picture(f)?.cols ?? 0) > 16, "the picture in the transcript");
+	assert.equal(session.sent.length, 1);
+	assert.equal(session.sent[0]?.text, "what is wrong here?");
+	assert.deepEqual(
+		session.sent[0]?.attachments.map(a => [a.name, a.kind, a.mime]),
+		[
+			["shot.png", "image", "image/png"],
+			["notes.md", "file", "text/markdown"],
+		],
+	);
+	assert.deepEqual(ui.pending, [], "the tray empties once sent");
+	const shown = picture(screen);
+	assert.ok(shown);
+	assert.deepEqual({ cols: shown.cols, rows: shown.rows }, { cols: 64, rows: 16 });
+	assertRedOverBlue(shown);
+	const captionRow = screen.lines.findIndex(l =>
+		l.spans
+			.map(s => s.text)
+			.join("")
+			.includes("▣ #1 shot.png"),
+	);
+	assert.ok(captionRow >= shown.y + shown.rows, "caption sits below the picture");
+	assert.match(text(), /^ +what is wrong here\? ▕/m);
+	assert.match(text(), /▣ #1 shot\.png/);
+	assert.match(text(), /64×32 · \d+ B/);
+	assert.match(text(), /▤ #2 notes\.md · text\/markdown · 8 B/);
+	const [entry] = readTranscript(transcript).filter(e => e.kind === "user");
+	assert.equal(entry?.attachments?.length, 2, "the transcript records what was sent");
+	assert.ok(
+		entry?.attachments?.every(a => a.path.startsWith(path.join(dir, "attachments"))),
+		"as Pirex's own copies",
+	);
+});
+
+test("composer: removing chips with /detach, Backspace on an empty line, and a click", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "remove-"));
+	for (const name of ["a.png", "b.png", "c.png"])
+		fs.writeFileSync(
+			path.join(dir, name),
+			encodePng(8, 4, () => [name.charCodeAt(0), 0, 0, 255]),
+		);
+	const { t, ui, frame, type, text } = await open(dir);
+	await type("/attach a.png b.png c.png");
+	await frame(() => ui.chips.length === 3, "three chips");
+	await type("/detach 2");
+	await frame(() => ui.pending.length === 2, "two chips");
+	assert.deepEqual(
+		ui.pending.map(a => a.name),
+		["a.png", "c.png"],
+	);
+	t.mockInput.pressBackspace();
+	await frame(() => ui.pending.length === 1, "one chip");
+	assert.deepEqual(
+		ui.pending.map(a => a.name),
+		["a.png"],
+	);
+	await frame(() => !/c\.png/.test(text()), "the chip gone");
+	const [chip] = ui.chips;
+	assert.ok(chip);
+	await t.mockMouse.click(chip.x + 1, chip.y + 1);
+	assert.equal(ui.pending.length, 1);
+	await t.mockMouse.click(chip.x + 7, chip.y);
+	await frame(() => ui.pending.length === 0, "no chips");
+	await type("/detach 3");
+	await frame(() => /no attachment 3/.test(text()), "the refusal");
+	await type("/attach missing.png");
+	await frame(() => /not attached: no such file/.test(text()), "the error");
+});
+
+test("composer: Ctrl-V attaches the clipboard's screenshot; a pasted path attaches the file", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "paste-"));
+	const dropped = path.join(dir, "dropped file.png");
+	fs.writeFileSync(dropped, redOverBlue(16, 8));
+	const { t, ui, frame, text } = await open(dir, { clipboard: redOverBlue(32, 16) });
+	t.mockInput.pressKey("v", { ctrl: true });
+	await frame(() => ui.pending.length === 1, "the clipboard chip");
+	assert.match(ui.pending[0]?.name ?? "", /^screenshot-\d{8}-\d{6}\.png$/);
+	assert.equal(ui.pending[0]?.source, "clipboard");
+	// A terminal pastes a dragged file as its path, spaces escaped.
+	t.renderer.keyInput.processPaste(new TextEncoder().encode(dropped.replace(/ /g, "\\ ")));
+	await frame(() => ui.pending.length === 2, "the dropped file's chip");
+	assert.equal(ui.pending[1]?.name, "dropped file.png");
+	// Ordinary text is typed as usual.
+	t.renderer.keyInput.processPaste(new TextEncoder().encode("just words"));
+	await frame(() => /just words/.test(text()), "the pasted text in the input");
+	assert.equal(ui.pending.length, 2);
+});
+
+test("an image the agent sends back is shown; reopening shows every picture again; resizing refits them", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "reopen-"));
+	fs.writeFileSync(path.join(dir, "shot.png"), redOverBlue(64, 32));
+	{
+		const { session, frame, type, text, transcript } = await open(dir);
+		await type("/attach shot.png");
+		await type("draw it smaller");
+		await frame(() => session.sent.length === 1, "the send");
+		session.reply("here it is", { data: redOverBlue(16, 8) });
+		await frame(() => /▣ #2/.test(text()), "the agent's image");
+		const media = readTranscript(transcript).filter(entry => entry.kind === "media");
+		assert.equal(media.length, 1);
+		assert.equal(media[0]?.attachments?.[0]?.source, "agent");
+		assert.equal(media[0]?.attachments?.[0]?.width, 16);
+		assert.ok(fs.existsSync(media[0]?.attachments?.[0]?.path ?? ""));
+		ui?.close();
+		ui = undefined;
+		await setup?.dispose();
+		setup = undefined;
+	}
+	// Reopen: a new terminal, the same transcript.
+	const { t, frame, text } = await open(dir, { replay: true, height: 60 });
+	let screen = await frame(f => (picture(f)?.rows ?? 0) > 16 + 1, "both pictures again");
+	assert.match(text(), /draw it smaller/);
+	assert.match(text(), /▣ #2/);
+	assert.match(text(), /── reopened ──/);
+	// The sent picture (64×32 pixels: its natural 64×16 cells) and the agent's (16×8 pixels: 16×4 cells) under it.
+	const sent = picture(screen, 0, screen.rows);
+	assert.ok(sent);
+
+	const rowsOf = (from: number, to: number) => picture(screen, from, to);
+	const first = rowsOf(0, sent.y + 16);
+	const second = rowsOf(sent.y + 16, screen.rows);
+	assert.deepEqual(first && { cols: first.cols, rows: first.rows }, { cols: 64, rows: 16 });
+	assert.deepEqual(
+		second && { cols: second.cols, rows: second.rows },
+		{ cols: 16, rows: 4 },
+		"the agent's 16×8 image at its natural size",
+	);
+	if (first) assertRedOverBlue(first);
+	if (second) assertRedOverBlue(second);
+
+	// A narrower terminal refits the picture to 100% of the group's inner width (48 - 2 gutter - 2 bar/pad = 44).
+	t.resize(50, 60);
+	screen = await frame(f => picture(f, 0, sent.y + 12)?.cols === 44, "refitted picture");
+	assert.equal(picture(screen, 0, sent.y + 12)?.rows, 11);
+});
+
+test("inline transcript images fit the group width and preserve their aspect ratio", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "full-width-"));
+	// Width 100: transcript width 98, gutter 6 (since 98 < 100), inner = 98 - 6 - 2 = 90.
+	const { t, conversation, ui, frame, text } = await open(dir, { width: 100, height: 80 });
+	const wide = conversation.attachBytes(redOverBlue(320, 180), "wide.png", "agent");
+	const square = conversation.attachBytes(redOverBlue(300, 300), "square.png", "agent");
+	const tiny = conversation.attachBytes(redOverBlue(8, 4), "tiny.png", "agent");
+	const tall = conversation.attachBytes(redOverBlue(100, 2000), "tall.png", "agent");
+	const imagesOf = (node: Renderable): ImageRenderable[] =>
+		node instanceof ImageRenderable ? [node] : node.getChildren().flatMap(imagesOf);
+
+	// 1. Wide 16:9 image (right-aligned user message): fills 100% of inner width (90 cols) with stacked right-aligned caption.
+	conversation.record({ kind: "user", text: "compare", attachments: [wide] });
+	let screen = await frame(f => picture(f)?.cols === 90, "full-width user image");
+	const widePic = picture(screen)!;
+	assert.deepEqual({ cols: widePic.cols, rows: widePic.rows }, { cols: 90, rows: 25 });
+	assertRedOverBlue(widePic);
+	const lines = text().split("\n");
+	const userCaptionY = lines.findIndex(l => l.includes("▣ #1 wide.png"));
+	assert.ok(userCaptionY >= widePic.y + widePic.rows, "user caption stacks below the image");
+	assert.match(lines[userCaptionY] ?? "", /▣ #1 wide\.png ▕/, "user caption stays right-aligned");
+
+	// Resize wider (width 140 → transcript 138, gutter 12, inner 124) and narrower (width 60 → transcript 58, gutter 2, inner 54).
+	t.resize(140, 80);
+	screen = await frame(f => picture(f)?.cols === 124, "widened to 100% inner width");
+	assert.equal(picture(screen)?.rows, 35, "16:9 aspect ratio preserved when widened");
+
+	t.resize(60, 80);
+	screen = await frame(f => picture(f)?.cols === 54, "narrowed to 100% inner width");
+	assert.equal(picture(screen)?.rows, 15, "16:9 aspect ratio preserved when narrowed");
+
+	// 2. Square 1:1, tiny 8×4, and extreme tall portrait 1:20 (left-aligned agent messages) at width 100 (inner 90).
+	t.resize(100, 120);
+	conversation.record({ kind: "media", attachments: [square, tiny, tall] });
+	await frame(() => ui.views.length === 4 && text().includes("tall.png"), "all four attachments");
+
+	const [wideImg, squareImg, tinyImg, tallImg] = ui.views.map(v => imagesOf(v)[0]!);
+	assert.deepEqual({ w: wideImg!.width, h: wideImg!.height }, { w: 90, h: 25 }, "16:9 spans 100% width");
+	assert.deepEqual(
+		{ w: squareImg!.width, h: squareImg!.height },
+		{ w: 90, h: 45 },
+		"1:1 square spans 100% width without shrinking to 8 rows",
+	);
+	assert.deepEqual({ w: tinyImg!.width, h: tinyImg!.height }, { w: 8, h: 2 }, "tiny 8×4 image does not upscale");
+	assert.deepEqual({ w: tallImg!.width, h: tallImg!.height }, { w: 90, h: 900 }, "a tall image scales by width");
+
+	// 3. Wide tool attachment inside a multi-tool WorkGroup fits cleanly inside the group without overflowing.
+	conversation.record({ kind: "tool", id: "t1", name: "Shot" });
+	conversation.record({ kind: "tool", id: "t2", name: "Check" });
+	conversation.record({ kind: "media", id: "t1", attachments: [wide] });
+	conversation.record({ kind: "tool-done", id: "t1", ok: true });
+	conversation.record({ kind: "tool-done", id: "t2", ok: true });
+	await frame(() => ui.views.length === 5, "tool attachment added");
+	const toolImg = imagesOf(ui.views[4]!)[0]!;
+	// inner = 90, WorkGroup.body paddingLeft = 2, ToolGroup gutter ("▾ 2 ") = 4, attachment indent = 2 → 82 cols.
+	assert.equal(toolImg.width, 82);
+	assert.equal(toolImg.height, 23);
+});
+
+test("Kitty transcript images use exact pixel dimensions once the terminal reports them", async () => {
+	const previous = process.env["PIREX_IMAGE_PROTOCOL"];
+	process.env["PIREX_IMAGE_PROTOCOL"] = "kitty";
+	const draw = spyOn(OptimizedBuffer.prototype, "drawImage");
+	try {
+		const { t, conversation, frame } = await open(fs.mkdtempSync(path.join(tmp, "kitty-pixels-")), { height: 80 });
+		const small = conversation.attachBytes(redOverBlue(123, 65), "small.png", "agent");
+		const wide = conversation.attachBytes(redOverBlue(803, 401), "wide.png", "agent");
+		const drew = (cols: number, rows: number, width: number, height: number) =>
+			draw.mock.calls.some(([, , , c, r, w, h]) => c === cols && r === rows && w === width && h === height);
+		conversation.record({ kind: "media", attachments: [small] });
+		await frame(() => drew(70, 18, 0, 0), "initial preview before the pixel-size reply");
+
+		Object.defineProperty(t.renderer, "resolution", { configurable: true, value: { width: 800, height: 1600 } });
+		await frame(() => drew(13, 4, 130, 80), "native-size preview padded to whole Kitty cells");
+		const padded = draw.mock.calls.find(([, , , c, r, w, h]) => c === 13 && r === 4 && w === 130 && h === 80)?.[0];
+		assert.ok(padded);
+		const { data, stride } = padded.raw();
+		const alpha = (x: number, y: number) => data[y * stride + x * 4 + 3];
+		assert.equal(alpha(122, 64), 255);
+		assert.equal(alpha(123, 64), 0);
+		assert.equal(alpha(122, 65), 0);
+		conversation.record({ kind: "media", attachments: [wide] });
+		await frame(() => drew(70, 18, 700, 360), "preview scaled to the inner width");
+
+		t.resize(60, 80);
+		Object.defineProperty(t.renderer, "resolution", { configurable: true, value: { width: 600, height: 1600 } });
+		await frame(() => drew(54, 14, 540, 280), "preview scaled to the narrower inner width");
+	} finally {
+		draw.mockRestore();
+		if (previous === undefined) delete process.env["PIREX_IMAGE_PROTOCOL"];
+		else process.env["PIREX_IMAGE_PROTOCOL"] = previous;
+	}
+});
+
+test("an image from a tool call is shown under the tool; an undecodable image says so", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "tool-"));
+	const broken = Buffer.concat([redOverBlue(8, 8).subarray(0, 40), Buffer.alloc(20)]);
+	fs.writeFileSync(path.join(dir, "broken.png"), broken);
+	const { session, frame, type, text } = await open(dir);
+	await type("/attach broken.png");
+	await frame(() => /#1 broken\.png/.test(text()), "the chip without a preview");
+	await type("look");
+	await frame(() => /no preview: /.test(text()), "the transcript's note");
+	session.reply("done", { data: redOverBlue(8, 4) }, "tool-1");
+	await frame(() => /\[▣ #2 .*8×4 ▸\]/.test(text()), "the folded image");
+	await type("/unfold 2");
+	await frame(f => picture(f) !== undefined, "the tool's picture");
+});
+
+test("tool starts fold earlier assistant prose within a turn, live and on replay", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "progress-"));
+	const live = await open(dir);
+	const { conversation } = live;
+	conversation.record({ kind: "message", text: "Previous answer" });
+	conversation.record({ kind: "idle", status: "completed" });
+	conversation.record({ kind: "busy" });
+	conversation.record({ kind: "message", text: "First update" });
+	conversation.record({ kind: "tool", name: "Read", id: "a" });
+	conversation.record({ kind: "tool-done", id: "a", ok: true });
+	conversation.record({ kind: "message", text: "Checking **details** in `source.ts`" });
+	await live.frame(
+		() => live.text().includes("Checking details in source.ts"),
+		"progress Markdown before the next tool",
+	);
+	conversation.record({ kind: "message", text: "Another update" });
+	conversation.record({ kind: "tool", name: "Build", id: "b" });
+	await live.frame(
+		() => live.text().includes("2 calls · 1 running") && live.text().includes("Another update"),
+		"latest inferred preview",
+	);
+	assert.doesNotMatch(live.text(), /First update|Checking|▏ ─/);
+	conversation.record({ kind: "tool-done", id: "b", ok: true });
+	conversation.record({ kind: "message", text: "Final answer" });
+	conversation.record({ kind: "idle", status: "completed" });
+
+	async function check(view: typeof live) {
+		await view.frame(() => view.text().includes("Final answer"), "completed turn");
+		assert.match(view.text(), /▸ ✓ Work · 2 calls · 3 updates *\n ▏ ──────────── *\n ▏ Final answer/);
+		assert.doesNotMatch(view.text(), /First update|Checking|Another update|Answer|Working/);
+		await view.type("/work expand");
+		const frame = await view.frame(() => view.text().includes("First update"), "inferred progress");
+		assert.match(view.text(), /First update.*Read.*Checking.*Another update.*Build.*Final answer/s);
+		const spans = frame.lines.flatMap(line => line.spans);
+		const part = (text: string) => {
+			const found = spans.find(s => s.text.includes(text));
+			assert.ok(found, text);
+			return found;
+		};
+		const color = (text: string) => part(text).fg.toInts();
+		assert.deepEqual(color("Previous answer"), color("Final answer"));
+		assert.notDeepEqual(color("Checking"), color("Final answer"));
+		for (const text of ["First update", "details", "Another update"]) assert.deepEqual(color(text), color("Checking"));
+		assert.notEqual(part("details").attributes, part("Checking").attributes);
+		assert.deepEqual(color("source.ts"), color("Checking"));
+	}
+	await check(live);
+	live.ui.close();
+	await live.t.dispose();
+	await check(await open(dir, { replay: true }));
+});
+
+test("explicit phases override tool inference live and on replay", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "phases-"));
+	const live = await open(dir);
+	const { conversation } = live;
+	conversation.record({ kind: "busy" });
+	conversation.record({ kind: "message", text: "Declared answer", phase: "final_answer" });
+	conversation.record({ kind: "message", text: "Null update", phase: null });
+	conversation.record({ kind: "message", text: "Future update", phase: "unknown" });
+	conversation.record({
+		kind: "message",
+		text: "Choose now",
+		phase: "commentary",
+		questions: [{ title: "Choose now", options: null }],
+	});
+	conversation.record({ kind: "tool", name: "Read", id: "read" });
+	conversation.record({ kind: "tool-done", id: "read", ok: true });
+	conversation.record({ kind: "message", text: "Ordinary answer" });
+	conversation.record({ kind: "message", text: "Reading **more** in `file.ts`", phase: "commentary" });
+
+	async function check(view: typeof live) {
+		await view.frame(() => view.text().includes("Ordinary answer"), "visible prose");
+		await view.type("/work expand");
+		const frame = await view.frame(() => view.text().includes("Reading more in file.ts"), "explicit commentary");
+		const spans = frame.lines.flatMap(line => line.spans);
+		const color = (text: string) => {
+			const part = spans.find(s => s.text.includes(text));
+			assert.ok(part, text);
+			return part.fg.toInts();
+		};
+		assert.deepEqual(color("Declared answer"), color("Ordinary answer"));
+		assert.deepEqual(color("Choose now"), color("Ordinary answer"));
+		assert.notDeepEqual(color("Reading"), color("Ordinary answer"));
+		for (const text of ["Null update", "Future update"]) assert.deepEqual(color(text), color("Ordinary answer"));
+		assert.deepEqual(color("file.ts"), color("Reading"));
+	}
+	await check(live);
+	conversation.record({ kind: "idle", status: "completed" });
+	live.ui.close();
+	await live.t.dispose();
+	await check(await open(dir, { replay: true }));
+});
+
+test("work previews clip to cells, then give way to a bright final reply and a chronological disclosure", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "work-"));
+	const { conversation, t, frame, text, type } = await open(dir, { width: 70 });
+	conversation.record({ kind: "user", text: "Check it" });
+	conversation.record({ kind: "busy" });
+	conversation.record({ kind: "reasoning", text: "Considering " + "paths ".repeat(54) + "\u202etail-marker" });
+	await frame(() => text().includes("∴ Considering"), "thought preview");
+	assert.doesNotMatch(text(), /tail-marker/);
+	conversation.record({
+		kind: "message",
+		phase: "commentary",
+		text: "Checking\n   `source.ts` " + "界".repeat(40) + " end",
+	});
+	conversation.record({ kind: "tool", name: "Read", id: "r", text: "argument" });
+	conversation.record({ kind: "reasoning", text: "Later thought" });
+	t.mockInput.pressKey("n", { ctrl: true });
+	let screen = await frame(
+		() => text().includes("work selected") && text().includes("Checking source.ts"),
+		"commentary wins",
+	);
+	assert.ok(highlighted(screen, "▸ ⚙ Working · 1 call · 1 running"));
+	assert.match(text(), /Checking source\.ts 界+…/);
+	assert.equal(
+		text()
+			.split("\n")
+			.filter(l => l.includes("▏")).length,
+		3,
+	);
+	assert.doesNotMatch(text(), /Later thought| end|argument/);
+	t.resize(50, 40);
+	await frame(() => text().includes("1 update") && !text().includes("2 thoughts"), "thought count dropped first");
+	t.resize(42, 40);
+	await frame(() => text().includes("1 running") && !text().includes("1 update"), "update count dropped next");
+	t.resize(100, 40);
+	conversation.record({ kind: "tool-done", id: "r", ok: true });
+	conversation.record({ kind: "message", phase: "final_answer", text: "Fixed `result.ts`" });
+	screen = await frame(() => text().includes("Fixed result.ts"), "final before idle");
+	assert.ok(highlighted(screen, "▸ ✓ Work · 1 call · 1 update · 2 thoughts"));
+	assert.match(text(), /2 thoughts *\n ▏ ──────────── *\n ▏ Fixed result.ts/);
+	assert.doesNotMatch(text(), /Working|Checking|Answer|∴/);
+	t.mockInput.pressKey("z");
+	conversation.record({ kind: "idle", status: "completed" });
+	screen = await frame(() => text().includes("tail-marker"), "full thought survives settlement");
+	assert.match(text(), /∴ Considering.*tail-marker.*Checking.*source.ts.*▸ ✓ Read.*∴ Later thought.*Fixed/s);
+	assert.doesNotMatch(text(), /\u202e|argument/);
+	const color = (part: string) =>
+		screen.lines
+			.flatMap(l => l.spans)
+			.find(s => s.text.includes(part))!
+			.fg.toInts();
+	assert.deepEqual(color("Checking"), color("source.ts"));
+	assert.notDeepEqual(color("Checking"), color("Fixed"));
+	assert.notDeepEqual(color("Fixed"), color("result.ts"));
+	t.mockInput.pressEscape();
+	await frame(() => text().includes("Ctrl-p/n select"), "back to composer");
+	await type("/work collapse");
+	await frame(() => !text().includes("Checking"), "fold by command");
+	await type("/tools expand");
+	await frame(() => text().includes("argument"), "tools opens work");
+	await type("/work auto");
+	await frame(() => !text().includes("argument"), "auto resets disclosures");
+	await type("/tools list");
+	await frame(() => text().includes("▸ ✓ Read") && !text().includes("argument"), "list opens work without details");
+});
+
+test("plain replies and questions stay outside work, and replay settles even an incomplete segment", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "work-questions-"));
+	const live = await open(dir);
+	const { conversation } = live;
+	conversation.record({ kind: "message", phase: "final_answer", text: "Plain reply" });
+	await live.frame(() => live.text().includes("Plain reply"), "plain reply");
+	assert.doesNotMatch(live.text(), /Work|▏ ─|Answer/);
+	conversation.record({ kind: "reasoning", text: "First thought" });
+	conversation.record({
+		kind: "message",
+		text: "Choose now",
+		phase: "commentary",
+		questions: [{ title: "Choose now", options: null }],
+	});
+	conversation.record({ kind: "message", phase: "commentary", text: "Still working" });
+	await live.frame(() => live.text().includes("Still working"), "new live segment");
+	assert.match(live.text(), /✓ Work · 1 thought.*▏ Choose now.*⚙ Working/s);
+	live.ui.close();
+	await live.t.dispose();
+	const replay = await open(dir, { replay: true });
+	await replay.frame(() => replay.text().includes("reopened"), "settled replay");
+	assert.match(replay.text(), /✓ Work · 1 thought.*▏ Choose now.*✓ Work · 1 update/s);
+	assert.doesNotMatch(replay.text(), /Still working|First thought|⚙ Working/);
+});
+
+test("parent tasks, peer messages, child results and steering each start independent work", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "work-speakers-"));
+	const { conversation, text, frame } = await open(dir, { taskLabel: "child pane", height: 70 });
+	const prompts = [
+		{ kind: "task", text: "Parent prompt" },
+		{ kind: "pirex", name: "message", from: "parent", text: "Peer prompt" },
+		{ kind: "pirex", name: "reply", from: "c-2", text: "Peer reply" },
+		{ kind: "pirex", from: "c-3", text: await delivery("c-3", "Report") },
+		{ kind: "steer", text: "Correction" },
+		{ kind: "user", text: "Continue" },
+	] as const;
+	for (const [i, prompt] of prompts.entries()) {
+		conversation.record(prompt);
+		conversation.record({ kind: "message", text: "Progress " + i, phase: i % 2 ? null : "unknown" });
+		conversation.record({ kind: "reasoning", text: "Processing" });
+		conversation.record({ kind: "tool", id: String(i), name: "Check" });
+		conversation.record({ kind: "tool-done", id: String(i), ok: true });
+		conversation.record({ kind: "message", text: "Reply " + i });
+	}
+	conversation.record({ kind: "idle", status: "completed" });
+	await frame(() => text().includes("Reply 5"), "all turns");
+	assert.match(text(), /▏ parent .*Parent prompt.*Peer prompt.*Peer reply.*finished.*Correction.*Continue/s);
+	assert.equal(
+		text().match(/▸ ✓ Work · 1 call · 1 update · 1 thought *\n ▏ ──────────── *\n ▏ Reply \d/g)?.length,
+		prompts.length,
+	);
+	assert.doesNotMatch(text(), /Progress|Processing|Working/);
+});
+
+test("edge bars, grouping, header, status and prompt history survive resizing", async () => {
+	const { t, conversation, text, frame, type } = await open(fs.mkdtempSync(path.join(tmp, "groups-")), { width: 100 });
+	conversation.record({ kind: "user", text: "right" });
+	conversation.record({ kind: "message", text: "left" });
+	conversation.record({ kind: "message", text: "second" });
+	conversation.record({ kind: "idle", status: "completed" });
+	conversation.record({ kind: "user", text: "again" });
+	conversation.record({ kind: "idle", status: "failed" });
+	await frame(() => text().includes("✗ work failed"), "failure");
+	assert.match(text(), /^pirex  fake +✓ 1 done *\n─{100}/);
+	for (const width of [100, 80, 50]) {
+		t.resize(width, 40);
+		await frame(
+			() =>
+				text()
+					.split("\n")
+					.some(line => line.indexOf("▕") === width - 2),
+			"right bar",
+		);
+		const lines = text().split("\n");
+		assert.equal(lines.filter(l => l.includes("▕")).length, 4);
+		assert.equal(lines.filter(l => l.includes("▏")).length, 3);
+		assert.ok(lines.filter(l => l.includes("▏")).every(l => l.startsWith(" ▏") && !l.includes("▕")));
+		assert.equal(lines.find(l => l.includes("right"))?.trimEnd(), "right ▕".padStart(width - 1));
+		assert.match(lines[lines.findIndex(l => l.includes("right")) - 1] ?? "", /\d\d:\d\d you ▕ *$/);
+		assert.equal(text().match(/fake \d\d:\d\d/g)?.length, 1);
+		assert.equal(text().match(/◇ idle/g)?.length, 1);
+		assert.match(text(), /right +▕ *\n *\n ▏ fake/);
+	}
+	await type("/status");
+	await frame(() => text().includes("test details"), "header details");
+	await t.mockInput.typeText("draft");
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => /│ again/.test(text()), "previous message");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => /│ draft/.test(text()), "restored draft");
+});
+
+test("user text switches alignment when a resize wraps or unwraps it", async () => {
+	const { t, conversation, text, frame } = await open(fs.mkdtempSync(path.join(tmp, "align-")), { width: 100 });
+	const prompt = "First line 012345678901234567890123456789 wraps here";
+	conversation.record({ kind: "user", text: prompt });
+	await frame(() => text().includes(prompt + " ▕"), "right aligned");
+	t.resize(50, 40);
+	await frame(() => text().includes("\n   wraps here "), "wrapped lines start at the left gutter");
+	t.resize(100, 40);
+	await frame(() => text().includes(prompt + " ▕"), "right aligned again");
+});
+
+test("multiline user prompts preserve indentation, blank lines and word wrapping", async () => {
+	const { conversation, text, frame } = await open(fs.mkdtempSync(path.join(tmp, "multiline-")), { width: 50 });
+	const firstLine = "First line 012345678901234567890123456789";
+	conversation.record({ kind: "user", text: `${firstLine} wraps here\n  indented\n\nLast line` });
+	await frame(() => text().includes("Last line"), "the multiline prompt");
+	const lines = text().split("\n");
+	const start = lines.findIndex(line => line.includes(firstLine));
+	assert.deepEqual(
+		lines.slice(start, start + 5).map(line => line.trimEnd()),
+		[firstLine, "wraps here", "  indented", "", "Last line"].map(line => `   ${line}`.padEnd(48) + "▕"),
+	);
+});
+
+test("mouse folding, numbered reuse and keyboard attachment selection", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "selection-"));
+	const { t, conversation, ui, text, frame, type } = await open(dir, { width: 100, height: 60 });
+	const a = conversation.attachBytes(redOverBlue(16, 8), "a.png", "agent");
+	const b = conversation.attachBytes(redOverBlue(8, 4), "b.png", "tool");
+	conversation.record({ kind: "media", attachments: [a] });
+	conversation.record({ kind: "media", id: "tool", attachments: [b] });
+	const folded = await frame(() => text().includes("[▣ #2"), "tool chip");
+	const cell = cells(folded).find(c => c.ch === "▸")!;
+	await t.mockMouse.click(cell.x, cell.y);
+	const expanded = await frame(() => !text().includes("[▣ #2"), "expanded");
+	const pic = picture(expanded, cell.y)!;
+	await t.mockMouse.click(pic.x, pic.y);
+	await frame(() => text().includes("[▣ #2"), "folded");
+	await type("/fold all");
+	await frame(f => !picture(f), "all folded");
+	await type("/unfold 2");
+	await frame(f => picture(f)?.cols === 8, "one image");
+	await type("/fold 9");
+	await frame(() => text().includes("no attachment #9"), "missing number");
+	const files = () => fs.readdirSync(path.join(dir, "attachments"));
+	const before = files();
+	await type("/attach #1");
+	assert.equal(ui.pending[0], a);
+	assert.deepEqual(files(), before);
+	await type("again");
+	await frame(() => ui.views.length === 3, "reuse");
+	assert.equal(ui.views[2]?.number, 1);
+	for (const key of ["ARROW_UP", "p", "n"]) {
+		t.mockInput.pressKey(key, { meta: true });
+		await t.renderOnce();
+		assert.doesNotMatch(text(), /selected/, `Alt-${key} leaves focus in the composer`);
+	}
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => text().includes("#1 selected"), "latest");
+	for (const key of ["p", "n"]) {
+		t.mockInput.pressKey(key, { meta: true });
+		await frame(() => text().includes("Ctrl-p/n select"), `Alt-${key} returns to the composer`);
+		t.mockInput.pressKey("p", { ctrl: true });
+		await frame(() => text().includes("#1 selected"), "latest again");
+	}
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => text().includes("#2 selected"), "previous");
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => text().includes("#1 selected"), "arrows move too");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => text().includes("#2 selected"), "back");
+	t.mockInput.pressKey("z");
+	t.mockInput.pressKey("a");
+	await frame(() => text().includes("[▣ #2") && ui.pending[0] === b, "folded and attached");
+	t.mockInput.pressEscape();
+	await frame(() => text().includes("Ctrl-p/n select"), "normal mode");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("#1 selected"), "Ctrl-n starts at the oldest");
+	t.mockInput.pressKey("x");
+	await frame(() => /│ x/.test(text()) && text().includes("Ctrl-p/n select"), "typed in input");
+});
+
+/** The text of a child result, as the parent pane receives it. */
+async function delivery(
+	childId: string,
+	answer: string,
+	more: { status?: "done" | "cancelled"; reason?: string; interrupted?: boolean; task?: string } = {},
+): Promise<string> {
+	const { deliveryText } = await import("../../src/parent.js");
+	return deliveryText(more.task ?? "check UI", "codex", childId, {
+		childId,
+		agent: "codex",
+		model: null,
+		finishedAt: new Date().toISOString(),
+		launch: 1,
+		status: more.status ?? "done",
+		answer,
+		reason: more.reason ?? null,
+		interrupted: more.interrupted ?? false,
+	});
+}
+
+/** The `▸`/`▾` arrow of the row that contains `label`. */
+function arrowOf(frame: CapturedFrame, label: string): Cell {
+	const lines = frame.lines.map(l => l.spans.map(s => s.text).join(""));
+	const y = lines.findIndex(line => line.includes(label));
+	const arrow = cells(frame).find(c => c.y === y && (c.ch === "▸" || c.ch === "▾"));
+	if (!arrow) throw new Error(`no disclosure row with ${label}:\n${lines.join("\n")}`);
+	return arrow;
+}
+
+test("child results collapse to a status row; model and saved transcript keep the full delivery", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "delivery-"));
+	const body = await delivery("c-1", "looks good\nsecond line");
+	const file = path.join(dir, "transcript.jsonl");
+	fs.writeFileSync(file, JSON.stringify({ kind: "pirex", at: new Date().toISOString(), text: body }) + "\n");
+	const { conversation, frame, text, type, session } = await open(dir, { replay: true });
+	const a = conversation.attachBytes(redOverBlue(8, 4), "image.png", "agent");
+	conversation.send(body, "pirex", [a], { from: "c-1", agent: "codex" });
+	await frame(() => text().includes("▣ 1"), "live reply row");
+	assert.equal(text().match(/c-1 codex · \d\d:\d\d/g)?.length, 2, "replayed and live replies share the child's header");
+	assert.equal(text().match(/▸ ✓ finished · check UI · 2 lines/g)?.length, 2);
+	assert.doesNotMatch(text(), /looks good|second line|from c-1|task: check UI/, "bodies and pictures stay folded");
+	assert.match(
+		session.sent[0]?.text ?? "",
+		/Its final message:\nlooks good\nsecond line$/,
+		"the model gets everything",
+	);
+	assert.equal(session.sent[0]?.attachments.length, 1);
+	const saved = readTranscript(file);
+	assert.equal(saved[1]?.from, "c-1");
+	assert.equal(saved[1]?.text, body, "the saved history keeps everything");
+	assert.equal(saved[1]?.attachments?.length, 1);
+	await type("/find good");
+	await frame(() => /pirex +.*looks good/.test(text()), "search reaches folded replies");
+	assert.equal(session.sent.length, 1);
+});
+
+test("each child result opens on click and keeps the person's choice through new entries and redraws", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "reply-choice-"));
+	const { t, conversation, frame, text, type } = await open(dir);
+	conversation.send(await delivery("c-1", "FIRST answer"), "pirex", [], { from: "c-1", agent: "codex" });
+	conversation.send(await delivery("c-1", "SECOND answer", { task: "fix tests" }), "pirex", [], {
+		from: "c-1",
+		agent: "codex",
+	});
+	let screen = await frame(() => text().includes("fix tests"), "two rows");
+	await t.mockMouse.click(arrowOf(screen, "check UI").x, arrowOf(screen, "check UI").y);
+	screen = await frame(() => text().includes("FIRST answer"), "first opened");
+	assert.match(
+		text(),
+		/▾ ✓ finished · check UI[\s\S]*task: check UI[\s\S]*FIRST answer[\s\S]*▸ ✓ finished · fix tests/,
+	);
+	assert.doesNotMatch(text(), /SECOND answer/, "replies open independently");
+
+	conversation.send(
+		await delivery("c-2", "THIRD answer", { status: "cancelled", reason: "stopped by user", interrupted: true }),
+		"pirex",
+		[],
+		{ from: "c-2", agent: "codex" },
+	);
+	conversation.record({ kind: "tool", name: "Read", id: "r", text: "file.ts" });
+	conversation.record({ kind: "tool-done", id: "r", ok: true });
+	await type("/tools expand");
+	await frame(() => text().includes("▸ ✗ cancelled · check UI · ⚠ · 1 line"), "a new, cancelled reply");
+	t.resize(70, 40);
+	screen = await frame(() => text().includes("▾ ✓ Read"), "tools expanded after a resize");
+	assert.match(text(), /FIRST answer/, "the opened reply stays open");
+	assert.doesNotMatch(text(), /SECOND answer|THIRD answer|stopped by user/, "the others stay closed");
+
+	await t.mockMouse.click(arrowOf(screen, "cancelled").x, arrowOf(screen, "cancelled").y);
+	screen = await frame(() => text().includes("THIRD answer"), "third opened");
+	assert.match(
+		text(),
+		/ended cancelled \(stopped by user\)[\s\S]*Warning: its worker stopped mid-task[\s\S]*THIRD answer/,
+	);
+	await t.mockMouse.click(arrowOf(screen, "check UI · 1 line").x, arrowOf(screen, "check UI · 1 line").y);
+	await frame(() => !text().includes("FIRST answer"), "first closed again");
+	assert.match(text(), /THIRD answer/);
+	await type("/tools collapse");
+	await frame(() => text().includes("▸ ✓ Read"), "tools collapsed");
+	assert.match(text(), /THIRD answer/, "/tools leaves replies alone");
+});
+
+test("Ctrl-n/p moves between child results; reaching a picture opens its reply; legacy replies fold", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "reply-media-"));
+	const { t, conversation, frame, text, type } = await open(dir);
+	conversation.send("[Pirex] an older result format\nwith BODY text", "pirex", [], { from: "c-9", agent: "claude" });
+	const a = conversation.attachBytes(redOverBlue(8, 4), "image.png", "agent");
+	const b = conversation.attachBytes(redOverBlue(8, 4), "other.png", "agent");
+	conversation.send(await delivery("c-1", "with pictures"), "pirex", [a], { from: "c-1", agent: "codex" });
+	conversation.send(await delivery("c-2", "more pictures"), "pirex", [b], { from: "c-2", agent: "codex" });
+	await frame(
+		() => text().includes("▸ ● report · [Pirex] an older result format") && text().match(/▣ 1/g)?.length === 2,
+		"rows",
+	);
+	assert.doesNotMatch(text(), /BODY|from c-1|from c-2/);
+	const select = async (key: "n" | "p", shows: string): Promise<void> => {
+		t.mockInput.pressKey(key, { ctrl: true });
+		await frame(() => text().includes(shows), shows);
+	};
+	await select("n", "c-9 result selected · Ctrl-n/p move · z open/close");
+	await select("n", "c-1 result selected");
+	await select("n", "c-2 result selected");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await t.renderOnce();
+	assert.match(text(), /c-2 result selected/, "pictures in closed results are skipped, and the last item stays");
+	assert.doesNotMatch(text(), /more pictures|from c-2/);
+	t.mockInput.pressKey("z");
+	await frame(
+		() => text().includes("▾ ✓ finished · check UI · 1 line · ▣ 1") && text().includes("more pictures"),
+		"z opens it",
+	);
+	await select("n", "#2 selected");
+	assert.match(text(), /from c-2/);
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("selected"), "back at the composer");
+	await type("/unfold 1");
+	await frame(() => text().includes("with pictures") && text().includes("from c-1"), "/unfold opens the reply");
+	assert.doesNotMatch(text(), /BODY/);
+	await select("p", "#2 selected");
+	await select("p", "c-2 result selected");
+	await select("p", "#1 selected");
+	await select("p", "c-1 result selected");
+	t.mockInput.pressKey(" ");
+	await frame(() => !text().includes("with pictures"), "Space closes it");
+	await select("p", "c-9 result selected");
+	t.mockInput.pressKey(" ");
+	await frame(() => text().includes("BODY"), "the legacy reply opens");
+});
+
+test("live images renumber the tray, and usage reports stay local", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "tray-number-"));
+	fs.writeFileSync(path.join(dir, "file.md"), "review");
+	const first = Promise.withResolvers<void>();
+	let reads = 0;
+	const models: ModelSource = {
+		providers: () => [],
+		open: async () => {
+			throw new Error("no model lookup expected");
+		},
+		usage: async () => {
+			if (++reads === 1) await first.promise;
+			return [
+				{ label: "Codex", limits: [{ window: "5h", used: reads * 20, reset: 1800000000 }] },
+				{ label: "Claude Code", limits: [], note: "Usage query timed out" },
+			];
+		},
+	};
+	const { session, conversation, ui, type, frame, text } = await open(dir, { models });
+	await type("/attach file.md");
+	await frame(() => text().includes("#1 file.md"), "first pending");
+	const a = conversation.attachBytes(redOverBlue(16, 8), "from-agent.png", "agent");
+	conversation.record({ kind: "media", attachments: [a] });
+	await frame(() => text().includes("#1 from-agent.png") && text().includes("#2 file.md"), "new number");
+	await type("/detach #2");
+	assert.equal(ui.pending.length, 0);
+	session.limits = [{ window: "5h", used: 91, reset: 1800000000 }];
+	ui.refresh();
+	await type("/usage");
+	await frame(() => text().includes("Checking usage…") && !text().includes("% left"), "query spinner");
+	first.resolve();
+	await frame(
+		() =>
+			text().includes("5h 91%") &&
+			text().includes("80% left") &&
+			text().includes("Resets") &&
+			!text().includes("Checking usage"),
+		"fresh account usage",
+	);
+	assert.match(text(), /Usage query timed out/);
+	await type("/usage");
+	await frame(() => text().includes("60% left"), "second fresh query");
+	assert.equal(reads, 2);
+	assert.deepEqual(session.sent, []);
+});
+
+test("tool rows collapse arguments, output and results without hiding status or stealing input", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "tools-"));
+	const { t, conversation, type, text, frame } = await open(dir);
+	conversation.record({ kind: "tool", name: "Read", id: "a", text: "source.ts" });
+	conversation.record({ kind: "tool", name: "Bash", id: "b", text: "npm run build" });
+	conversation.record({ kind: "tool-done", id: "a", ok: true, text: "file contents" });
+	conversation.record({ kind: "tool-done", id: "b", ok: false, text: "compiler failed" });
+	for (let i = 0; i < 5; i++) {
+		conversation.record({ kind: "tool", name: "Edit" + i, id: "e" + i });
+		conversation.record({ kind: "tool-done", id: "e" + i, ok: true });
+	}
+	conversation.record({ kind: "idle", status: "failed", text: "broken build" });
+	const folded = await frame(() => text().includes("▸ ✗ Work · 7 calls · 1 failed (Bash)"), "failed work");
+	assert.match(text(), /✗ work failed: broken build/);
+	assert.doesNotMatch(text(), /Read|Edit/);
+	const work = arrowOf(folded, "✗ Work");
+	await t.mockMouse.click(work.x, work.y);
+	const initial = await frame(() => text().includes("▸ ✗ 7 tool calls · 1 failed"), "one summary");
+	assert.doesNotMatch(text(), /source.ts|npm run|compiler failed|file contents/);
+	const arrow = cells(initial).find(c => c.ch === "▸")!;
+	await t.mockMouse.click(arrow.x, arrow.y);
+	const list = await frame(() => text().includes("▸ ✗ Bash"), "individual rows");
+	assert.equal(
+		text()
+			.split("\n")
+			.filter(line => line.includes("▸")).length,
+		7,
+	);
+	assert.match(text(), /▾ 7 ▸ ✓ Read/);
+	assert.doesNotMatch(text(), /source.ts|npm run|compiler failed|file contents/);
+	const read = cells(list).find(c => c.ch === "▸")!;
+	await t.mockMouse.click(read.x, read.y);
+	await frame(() => text().includes("source.ts") && text().includes("file contents"), "expanded call");
+	assert.doesNotMatch(text(), /compiler failed/);
+	await t.mockMouse.click(arrow.x, arrow.y);
+	await frame(() => text().includes("7 tool calls") && !text().includes("source.ts"), "closed list");
+	await type("/tools expand");
+	await frame(() => text().includes("compiler failed"), "all tools");
+	await type("/tools list");
+	await frame(() => text().includes("▸ ✗ Bash") && !text().includes("compiler failed"), "list without details");
+	await type("/tools collapse");
+	await frame(() => text().includes("7 tool calls") && !text().includes("source.ts"), "collapsed again");
+});
+
+test("streamed tool output buffers and truncates each call independently", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "stream-"));
+	const { session, conversation, type, text, frame } = await open(dir);
+	await type("/tools expand");
+	conversation.record({ kind: "tool", name: "Read", id: "a" });
+	conversation.record({ kind: "tool", name: "Build", id: "b" });
+	session.toolOutput("a", "par");
+	session.toolOutput("b", "step\n".repeat(12) + "overflow");
+	session.toolOutput("a", "tial\nlast");
+	await frame(() => text().includes("partial") && text().includes("step"), "complete lines");
+	assert.doesNotMatch(text(), /last|overflow|│ …/);
+	session.toolOutput("b", "\nextra\n");
+	conversation.record({ kind: "tool-done", id: "b" });
+	conversation.record({ kind: "tool-done", id: "a", text: "finished" });
+	await frame(() => text().includes("finished"), "flushed output");
+	assert.match(text(), /partial.*last.*finished.*Build/s);
+	assert.equal(text().match(/│ step/g)?.length, 12);
+	assert.equal(text().match(/│ …/g)?.length, 1);
+	assert.doesNotMatch(text(), /overflow|extra/);
+});
+
+test("scrollback remains accessible without a scrollbar", async () => {
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "scroll-")), {
+		height: 15,
+		width: 50,
+	});
+	for (let i = 0; i < 30; i++) conversation.record({ kind: "message", text: "row " + i });
+	await frame(() => text().includes("row 29"), "last row");
+	assert.doesNotMatch(text(), /row 10/);
+	assert.ok(
+		text()
+			.split("\n")
+			.slice(2, 11)
+			.every(row => !row[49]?.trim()),
+	);
+	t.mockInput.pressKey("\x1b[5~");
+	await frame(() => !text().includes("row 29"), "page up");
+	t.mockInput.pressKey("\x1b[6~");
+	await frame(() => text().includes("row 29"), "page down");
+});
+
+test("/new blocks sends during startup and clears scrollback and the tray on success", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "new-"));
+	fs.writeFileSync(path.join(dir, "notes.md"), "notes");
+	let ready!: () => void;
+	const models: ModelSource = {
+		providers: () => [],
+		open: async () => {
+			throw new Error("unexpected picker");
+		},
+		newSession: () =>
+			new Promise<void>(resolve => {
+				ready = resolve;
+			}),
+	};
+	const { t, frame, type, text, ui, session, conversation } = await open(dir, { models });
+	await type("old message");
+	session.reply("old reply");
+	conversation.record({ kind: "message", text: "Old question", questions: [{ title: "Continue?", options: null }] });
+	await type("/attach notes.md");
+	await type("/new");
+	await frame(() => text().includes("starting a new session"), "startup");
+	await type("new message");
+	assert.equal(session.sent.length, 1);
+	assert.equal(ui.pending.length, 1);
+	ready();
+	await frame(() => text().includes("new session · fresh context"), "new context divider");
+	assert.doesNotMatch(text(), /old reply/);
+	assert.doesNotMatch(text(), /Esc dismiss/);
+	assert.equal(ui.pending.length, 0);
+	t.mockInput.pressEnter();
+	assert.deepEqual(session.sent[1], { text: "new message", attachments: [] });
+});
+
+test("/new reports when the pane cannot start sessions", async () => {
+	const { frame, type, text, session } = await open(fs.mkdtempSync(path.join(tmp, "unavailable-")));
+	await type("/new");
+	await frame(() => text().includes("unavailable in this pane"), "unavailable command");
+	assert.equal(session.sent.length, 0);
+});
+
+test("/clear removes rendered messages and attachments but keeps the saved transcript", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "clear-"));
+	fs.writeFileSync(path.join(dir, "notes.md"), "notes");
+	const models: ModelSource = {
+		providers: () => [],
+		open: async () => {
+			throw new Error("unexpected picker");
+		},
+		newSession: async () => {},
+	};
+	const { frame, type, text, ui, session, transcript } = await open(dir, { models });
+	await type("/attach notes.md");
+	await type("old message");
+	session.reply("old reply");
+	await frame(() => text().includes("old reply"), "original conversation");
+	assert.equal(ui.views.length, 1);
+	await type("/clear");
+	await frame(() => text().includes("new session · fresh context"), "fresh context");
+	assert.doesNotMatch(text(), /old message|old reply|notes.md/);
+	assert.equal(ui.views.length, 0);
+	assert.ok(readTranscript(transcript).some(entry => entry.text === "old reply"));
+	await type("next message");
+	session.reply("next reply");
+	await frame(() => text().includes("next reply"), "new conversation");
+});
+
+test("/clear rejects arguments and reports a refused reset without losing attachments", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "clear-"));
+	fs.writeFileSync(path.join(dir, "notes.md"), "notes");
+	let calls = 0;
+	const models: ModelSource = {
+		providers: () => [],
+		open: async () => {
+			throw new Error("unexpected picker");
+		},
+		newSession: async () => {
+			calls++;
+			throw new Error("child still working");
+		},
+	};
+	const { frame, type, text, ui, session } = await open(dir, { models });
+	await type("/attach notes.md");
+	await type("/clear now");
+	await frame(() => text().includes("usage: /new"), "usage");
+	assert.equal(calls, 0);
+	await type("/clear");
+	await frame(() => text().includes("child still working"), "refusal");
+	assert.equal(calls, 1);
+	assert.doesNotMatch(text(), /fresh context/);
+	assert.equal(ui.pending.length, 1);
+	await type("continue");
+	assert.equal(session.sent[0]?.attachments.length, 1);
+});
+
+test("the picker selects the model default unless a saved effort takes precedence", async () => {
+	const selected: (string | undefined)[] = [];
+	const models: ModelSource = {
+		providers: () => [{ id: "fake", label: "Fake" }],
+		open: async provider => ({
+			provider,
+			context: "active",
+			handoff: undefined,
+			models: [
+				{
+					id: "smart",
+					label: "Smart",
+					current: true,
+					efforts: ["low", "medium", "high"],
+					defaultEffort: "medium",
+					...(selected.length ? { effort: "high" } : {}),
+				},
+			],
+			select: async (_, effort) => {
+				selected.push(effort);
+				return "applied";
+			},
+		}),
+	};
+	const { t, frame, type, text } = await open(fs.mkdtempSync(path.join(tmp, "effort-")), { models });
+	for (const track of [/◀ +●─+●─+○ +▶/, /◀ +●─+●─+● +▶/]) {
+		await type("/model fake");
+		await frame(() => track.test(text()), "effective effort highlighted");
+		assert.doesNotMatch(text(), /default +low/);
+		t.mockInput.pressEnter();
+		await frame(() => !text().includes("Switch Model"), "picked");
+	}
+	assert.deepEqual(selected, ["medium", "high"]);
+});
+
+test("the effort track scrolls with the selected level in a narrow pane", async () => {
+	const models: ModelSource = {
+		providers: () => [{ id: "fake", label: "Fake" }],
+		open: async provider => ({
+			provider,
+			context: "active",
+			handoff: undefined,
+			models: [
+				{
+					id: "smart",
+					label: "Smart",
+					current: true,
+					defaultEffort: "minimal",
+					efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
+				},
+			],
+			select: async () => "applied",
+		}),
+	};
+	const { t, frame, type, text } = await open(fs.mkdtempSync(path.join(tmp, "effort-")), { models, width: 42 });
+	await type("/model fake");
+	await frame(
+		() => /●─+○/.test(text()) && /minimal +low/.test(text()) && !text().includes("xhigh"),
+		"first stops visible",
+	);
+	t.mockInput.pressKey("ARROW_LEFT");
+	await frame(() => /high +xhigh +max/.test(text()) && !text().includes("minimal"), "last stops visible");
+	assert.doesNotMatch(text(), /Extended reasoning/);
+	t.mockInput.pressKey("f", { ctrl: true });
+	await frame(() => /●─+○/.test(text()) && /minimal +low/.test(text()), "Ctrl-F wraps to the first stop");
+	t.mockInput.pressEscape();
+});
+
+test("late and unavailable providers leave the highlighted model selectable and previews close", async () => {
+	const slow = Promise.withResolvers<void>();
+	const signals: AbortSignal[] = [];
+	const chosen: string[] = [];
+	const models: ModelSource = {
+		providers: () => ["slow", "broken", "fast"].map(id => ({ id, label: id })),
+		open: async (provider, signal) => {
+			signals.push(signal);
+			if (provider === "broken") throw new Error("offline");
+			if (provider === "slow") await slow.promise;
+			return {
+				provider,
+				context: "new",
+				handoff: "full_thread_summary",
+				models: [
+					{ id: "a", label: "First" },
+					{ id: "b", label: "Second" },
+				],
+				select: async choice => {
+					chosen.push(provider + ":" + choice.id);
+					return "applied";
+				},
+			};
+		},
+	};
+	const { t, frame, type, text } = await open(fs.mkdtempSync(path.join(tmp, "combined-")), { models });
+	await type("/model");
+	await frame(
+		() => text().includes("Unavailable: broken") && text().includes("Loading slow") && text().includes("First"),
+		"partial results",
+	);
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => /> +Second/.test(text()), "highlight fast model");
+	slow.resolve();
+	await frame(() => /Switch Model +4\/4/.test(text()) && /> +Second/.test(text()), "preserve highlight");
+	t.mockInput.pressEnter();
+	await frame(() => !text().includes("Switch Model"), "applied");
+	assert.deepEqual(chosen, ["fast:b"]);
+	assert.ok(signals.every(signal => signal.aborted));
+});
+
+test("model picker filters providers and models, cancels, handles direct picks, --fresh, and opens during busy turns", async () => {
+	const chosen: string[] = [];
+	const opened: { provider: string; fresh: boolean }[] = [];
+	const models: ModelSource = {
+		providers: () => [
+			{ id: "fake", label: "Fake", current: true },
+			{ id: "claude", label: "Claude Code" },
+		],
+		open: async (provider, _signal, options) => {
+			opened.push({ provider, fresh: options?.fresh === true });
+			return {
+				provider,
+				context: "new",
+				handoff: options?.fresh ? undefined : "full_thread_summary",
+				models: [
+					{ id: "quick", label: "Quick" },
+					{ id: "large", label: "Large model with a label wider than the entire terminal", efforts: ["low", "high"] },
+				],
+				select: async (choice, effort) => {
+					chosen.push(provider + ":" + choice.id + (effort ? ":" + effort : ""));
+					return "applied";
+				},
+			};
+		},
+	};
+	const { t, frame, type, text, session } = await open(fs.mkdtempSync(path.join(tmp, "model-")), { models, width: 50 });
+	await type("/model");
+	await frame(
+		() => /Switch Model +1\/4/.test(text()) && text().includes("Fake") && text().includes("Claude Code"),
+		"all models",
+	);
+	await t.mockInput.typeText("claude ");
+	await frame(() => /Switch Model +1\/2/.test(text()) && !text().includes("Fake"), "filter by provider");
+	assert.match(text(), /New session · the conversation is handed off/);
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(
+		() => /Effort +◀ +○─+○ +▶/.test(text()) && /low +high/.test(text()),
+		"Ctrl-n shows effort below a long model label",
+	);
+	t.mockInput.pressKey("ARROW_RIGHT");
+	await frame(() => /●─+○/.test(text()), "right changes effort");
+	t.mockInput.pressKey("b", { ctrl: true });
+	await frame(() => /●─+●/.test(text()), "Ctrl-B wraps to high");
+	t.mockInput.pressKey("ARROW_LEFT");
+	await frame(() => /●─+○/.test(text()), "left selects low");
+	t.mockInput.pressKey("ARROW_LEFT");
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => /Effort +Unavailable/.test(text()), "Ctrl-p moves to Quick");
+	await t.mockInput.typeText("larg");
+	await frame(() => text().includes("Large") && !text().includes("Quick"), "filtered models");
+	t.mockInput.pressEnter();
+	await frame(() => !text().includes("Switch Model"), "picked");
+	await type("/model fake");
+	await frame(() => text().includes("Quick"), "direct provider");
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("Quick"), "cancelled");
+	await type("/model fake:quick");
+	await frame(() => chosen.length === 2, "direct pick");
+	await type("/model fake:invalid");
+	await frame(() => text().includes("does not offer"), "unknown model");
+	assert.deepEqual(chosen, ["claude:large:high", "fake:quick"]);
+	await type("/model claude --fresh");
+	await frame(() => text().includes("no handoff (--fresh)"), "fresh");
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("no handoff"), "fresh cancelled");
+	await type("/model --bogus");
+	await frame(() => text().includes("Unknown option --bogus"), "unknown option");
+	assert.deepEqual(
+		opened.map(o => o.fresh),
+		[false, false, false, false, false, true],
+	);
+	assert.deepEqual(session.sent, []);
+	// While the pane works the picker still opens: the provider queues the choice until the work ends.
+	await type("work");
+	await type("/model");
+	await frame(() => /Switch Model +1\/4/.test(text()), "picker while busy");
+	t.mockInput.pressEscape();
+	assert.equal(session.sent.length, 1);
+});
+
+test("Rex uses Kitty for the tray and the transcript, keeping the remove button outside the image", async () => {
+	const old = { ...process.env };
+	try {
+		delete process.env["PIREX_IMAGE_PROTOCOL"];
+		delete process.env["TMUX"];
+		delete process.env["STY"];
+		process.env["TERM_PROGRAM"] = "rex";
+		const dir = fs.mkdtempSync(path.join(tmp, "kitty-"));
+		fs.writeFileSync(path.join(dir, "shot.png"), redOverBlue(320, 160));
+		const { ui, frame, type, text } = await open(dir);
+		function images(node: Renderable): ImageRenderable[] {
+			return node instanceof ImageRenderable ? [node] : node.getChildren().flatMap(images);
+		}
+		await type("/attach shot.png");
+		const screen = await frame(() => text().includes("img: kitty") && text().includes("#1 shot.png"), "kitty tray");
+		const thumb = images(ui.chips[0]!)[0]!;
+		assert.equal(thumb.effectiveProtocol, "kitty");
+		assert.equal(cells(screen).find(c => c.y === thumb.y && c.x === thumb.x + thumb.width)?.ch, "×");
+		await type("send");
+		await frame(() => ui.views.length === 1, "kitty picture");
+		const transcriptImg = images(ui.views[0]!)[0]!;
+		assert.equal(transcriptImg.effectiveProtocol, "kitty");
+		// Width 80 → transcript 78, gutter 6, inner = 70: full-width inline picture, while tray chip stayed compact (≤10×3).
+		assert.equal(thumb.width, 10);
+		assert.equal(thumb.height, 3);
+		assert.equal(transcriptImg.width, 70);
+		assert.equal(transcriptImg.height, 18);
+
+		// Kitty keeps high-resolution thumbnails sharp (up to thumbnailMax() = 2048px) while capping oversized images.
+		assert.equal(thumbnailMax(), 2048);
+		const thumbs = new Thumbnails();
+		try {
+			const hdPng = redOverBlue(1200, 16);
+			const hugePng = redOverBlue(2400, 16);
+			const hdPath = path.join(dir, "hd.png");
+			const hugePath = path.join(dir, "huge.png");
+			fs.writeFileSync(hdPath, hdPng);
+			fs.writeFileSync(hugePath, hugePng);
+			const hd = thumbs.get({
+				name: "hd.png",
+				path: hdPath,
+				sha256: "hd",
+				kind: "image",
+				mime: "image/png",
+				bytes: hdPng.length,
+				width: 1200,
+				height: 16,
+			});
+			const huge = thumbs.get({
+				name: "huge.png",
+				path: hugePath,
+				sha256: "huge",
+				kind: "image",
+				mime: "image/png",
+				bytes: hugePng.length,
+				width: 2400,
+				height: 16,
+			});
+			assert.ok(
+				hd instanceof NativeImage && hd.width === 1200 && hd.height === 16,
+				"1200px image stays full resolution on Kitty",
+			);
+			assert.ok(huge instanceof NativeImage && huge.width === 2048, "images over 2048px are downscaled to 2048px");
+		} finally {
+			thumbs.dispose();
+		}
+	} finally {
+		process.env = old;
+	}
+});
+
+test("tool images stay in their group while displays and Markdown replies split groups", async () => {
+	const { conversation, type, text, frame } = await open(fs.mkdtempSync(path.join(tmp, "tools-images-")), {
+		width: 50,
+	});
+	const image = conversation.attachBytes(redOverBlue(8, 4), "plot.png", "tool");
+	conversation.record({ kind: "tool", id: "a", name: "Read" });
+	conversation.record({ kind: "media", id: "a", attachments: [image] });
+	conversation.record({ kind: "tool-done", id: "a", ok: true });
+	conversation.record({ kind: "tool", id: "b", name: "Build" });
+	conversation.record({ kind: "media", text: "**Preview**" });
+	conversation.record({ kind: "tool", id: "c", name: "Test" });
+	conversation.record({ kind: "message", text: "## Report\n\n- *Passed* with `npm test`" });
+	await frame(() => text().includes("• Passed with npm test"), "formatted reply");
+	assert.match(text(), /Work · 2 calls.*Preview.*Work · 1 call/s);
+	assert.doesNotMatch(text(), /plot.png|Read|Build|\*\*|## Report/);
+	await type("/unfold 1");
+	await frame(f => !!picture(f) && text().includes("plot.png"), "unfold reveals the containing group and call");
+	assert.match(text(), /▾ ✓ Read/);
+});
+
+test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, Enter and Esc", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "suggest-"));
+	fs.writeFileSync(path.join(dir, "notes.md"), "# notes\n");
+	const { t, conversation, frame, type, text } = await open(dir, { width: 100 });
+	const open_ = () => text().includes("Tab complete");
+	const composer = () =>
+		text()
+			.split("\n")
+			.find(line => line.startsWith("│ ")) ?? "";
+
+	// Typing / lists every command; a fuzzy query ranks and highlights.
+	await t.mockInput.typeText("/");
+	await frame(open_, "the suggestion list");
+	assert.match(text(), /› \/model \[PROVIDER\[:MODEL\]\] \[--fresh\] +search models across providers/);
+	await t.mockInput.typeText("chg");
+	let screen = await frame(() => /› \/changes +show the Git branch/.test(text()), "/chg → /changes");
+	const row = screen.lines.find(line =>
+		line.spans
+			.map(s => s.text)
+			.join("")
+			.includes("/changes"),
+	);
+	assert.ok(row);
+	const color = (piece: string) =>
+		row.spans
+			.find(s => s.text === piece)
+			?.fg.toInts()
+			.join();
+	assert.ok(color("ch") && color("g"), "matched runs are drawn on their own: " + row.spans.map(s => s.text).join("|"));
+	assert.equal(color("ch"), color("g"), "matched characters share the highlight");
+	assert.notEqual(color("ch"), color("an"), "and differ from the unmatched ones");
+	assert.ok(text().indexOf("/changes") < text().indexOf("│ /chg"), "the list sits above the composer");
+
+	// ↑/↓ and Ctrl-p/Ctrl-n move; Enter runs the highlighted command.
+	for (let i = 0; i < "/chg".length; i++) t.mockInput.pressBackspace();
+	await t.mockInput.typeText("/f");
+	await frame(() => /› \/fold/.test(text()) && /  \/find/.test(text()), "/f → /fold, then /find");
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => /› \/find/.test(text()), "↓ moves");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => !/› \/find/.test(text()) && !/› \/fold/.test(text()), "Ctrl-n moves");
+	t.mockInput.pressKey("p", { ctrl: true });
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => /› \/fold/.test(text()), "Ctrl-p and ↑ move back");
+	t.mockInput.pressKey("ARROW_DOWN");
+	// /find needs an argument: Enter completes it instead of running it.
+	t.mockInput.pressEnter();
+	await frame(() => composer().startsWith("│ /find "), "Enter completes /find");
+	assert.ok(!text().includes("usage: /find"));
+	assert.ok(!open_(), "free text has no suggestions");
+	await type("nothing-here");
+	await frame(() => text().includes("No matches"), "/find ran");
+
+	await t.mockInput.typeText("/usa");
+	t.mockInput.pressEnter();
+	await frame(() => text().includes("Account usage unavailable"), "Enter runs /usage");
+	assert.match(composer(), /│ type a message/, "and clears the composer");
+
+	// Tab completes a command, then its argument from the known set.
+	await t.mockInput.typeText("/to");
+	t.mockInput.pressTab();
+	await frame(
+		() => composer().startsWith("│ /tools ") && /› collapse/.test(text()) && text().includes("expand"),
+		"/tools arguments",
+	);
+	await t.mockInput.typeText("li");
+	t.mockInput.pressTab();
+	await frame(() => composer().startsWith("│ /tools list ") && !open_(), "argument completed");
+	for (let i = 0; i < "/tools list ".length; i++) t.mockInput.pressBackspace();
+
+	// File paths complete for /attach; Enter takes the highlighted one and sends the line.
+	await t.mockInput.typeText("/attach no");
+	await frame(() => /› notes\.md/.test(text()), "path suggestion");
+	t.mockInput.pressEnter();
+	await frame(() => text().includes("#1 notes.md"), "attached from the suggestion");
+
+	// Esc closes the list and keeps the line; ↑/↓ then recall history; typing reopens it.
+	conversation.record({ kind: "user", text: "earlier prompt" });
+	await t.mockInput.typeText("/st");
+	await frame(open_, "the list for /st");
+	t.mockInput.pressEscape();
+	await frame(() => !open_() && composer().startsWith("│ /st"), "Esc closes");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => composer().startsWith("│ earlier prompt"), "↑ recalls history with the list closed");
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => composer().startsWith("│ /st") && !open_(), "↓ restores the draft without reopening the list");
+	await t.mockInput.typeText("a");
+	await frame(() => /› \/status/.test(text()), "typing reopens it");
+	t.mockInput.pressEnter();
+	await frame(() => text().includes("test details"), "/sta runs /status");
+
+	// Unknown commands still say so; aliases resolve through the table.
+	await type("/nope");
+	await frame(() => text().includes("unknown command /nope"), "unknown command");
+	await type("/help");
+	await frame(() => text().includes("Esc close)") && text().includes("/diff [--staged]"), "help from the table");
+});
+
+test("slash suggestions leave the model picker and approvals alone", async () => {
+	const models: ModelSource = {
+		providers: () => [
+			{ id: "fake", label: "Fake", current: true },
+			{ id: "claude", label: "Claude Code" },
+		],
+		open: async provider => ({
+			provider,
+			context: "active",
+			handoff: undefined,
+			models: [{ id: "quick", label: "Quick" }],
+			select: async () => "applied" as const,
+		}),
+	};
+	const { t, session, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "suggest-model-")), {
+		models,
+		width: 100,
+	});
+	const open_ = () => text().includes("Tab complete");
+	for (const key of ["TAB", "RETURN", "SPACE"]) {
+		await t.mockInput.typeText("/mo");
+		await frame(() => open_() && text().includes("› /model"), "model command highlighted");
+		if (key === "SPACE") {
+			await t.mockInput.typeText("del ");
+			await frame(
+				() => text().includes("│ /model ") && !open_(),
+				"trailing space leaves the composer free of provider suggestions",
+			);
+			t.mockInput.pressEnter();
+		} else if (key === "TAB") t.mockInput.pressTab();
+		else t.mockInput.pressEnter();
+		await frame(() => /Switch Model +1\/2/.test(text()) && !open_(), key + " opens models directly");
+		assert.doesNotMatch(text(), /› +fake +Fake|› +claude +Claude Code/);
+		t.mockInput.pressKey("ARROW_DOWN");
+		await frame(() => /Claude Code *\n +> +Quick/.test(text()), "↓ skips provider headings");
+		t.mockInput.pressEscape();
+		await frame(() => !text().includes("Switch Model") && !open_(), "picker closed");
+	}
+	assert.deepEqual(session.sent, []);
+
+	const answer = session.ask("run tests");
+	await frame(() => text().includes("allow run tests"), "approval");
+	await t.mockInput.typeText("/st");
+	await new Promise(resolve => setTimeout(resolve, 30));
+	await t.renderOnce();
+	assert.ok(!open_(), "no suggestions while an approval waits");
+	for (let i = 0; i < 3; i++) t.mockInput.pressBackspace();
+	await t.mockInput.typeText("y");
+	t.mockInput.pressEnter();
+	assert.equal(await answer, true);
+});
+
+test("approvals: y answers the oldest question; a question withdrawn when the work ends leaves the composer", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "approvals-"));
+	const { session, conversation, frame, type } = await open(dir);
+	conversation.send("go");
+	session.ask("run npm test");
+	session.ask("write a.txt");
+	await frame(
+		f => /approve\? y \/ n/.test(f.lines.map(l => l.spans.map(s => s.text).join("")).join("\n")),
+		"the approval prompt",
+	);
+	await type("y");
+	assert.deepEqual(session.answers, [true]);
+	assert.deepEqual(
+		conversation.approvals.map(r => r.title),
+		["write a.txt"],
+	);
+	session.end();
+	assert.deepEqual(session.answers, [true, false], "the unanswered question is withdrawn (declined to the runtime)");
+	const text = (f: CapturedFrame) => f.lines.map(l => l.spans.map(s => s.text).join("")).join("\n");
+	const shown = await frame(
+		f => /no longer asking: allow write a\.txt/.test(text(f)) && !/approve\? y \/ n/.test(text(f)),
+		"the withdrawn question",
+	);
+	assert.match(text(shown), / message /, "the composer takes messages again");
+	await type("hello");
+	assert.equal(session.sent.at(-1)?.text, "hello", "typed text is a message again, not an answer");
+});
+
+test("a handoff shows as one line that expands to the exact text sent; /handoff previews", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "handoff-"));
+	const previews: (string | undefined)[] = [];
+	const models: ModelSource = {
+		providers: () => [{ id: "fake", label: "Fake", current: true }],
+		open: async () => {
+			throw new Error("unused");
+		},
+		preview: provider => {
+			previews.push(provider);
+			return provider
+				? {
+						note: `Switching to ${provider} starts a new session`,
+						handoff: {
+							text: "PREVIEW-BODY of the history",
+							strategy: "full_thread_summary",
+							from: "fake",
+							to: provider,
+							items: 4,
+							omitted: 0,
+							bytes: 30,
+							tokens: 8,
+						},
+					}
+				: { note: "No handoff is pending" };
+		},
+	};
+	const { t, conversation, type, text, frame } = await open(dir, { models });
+	conversation.record({
+		kind: "handoff",
+		from: "codex",
+		status: "full_thread_summary",
+		items: 23,
+		omitted: 2,
+		text: "[Pirex handoff · full_thread_summary] SENT-BODY",
+	});
+	const initial = await frame(() => text().includes("⇄ handed off from codex · 23 items · 2 omitted"), "handoff line");
+	assert.doesNotMatch(text(), /SENT-BODY/, "collapsed by default");
+	const arrow = cells(initial).find(c => c.ch === "▸")!;
+	await t.mockMouse.click(arrow.x, arrow.y);
+	await frame(() => text().includes("SENT-BODY") && text().includes("▾ ⇄ handed off"), "expanded");
+	await t.mockMouse.click(arrow.x, arrow.y);
+	await frame(() => !text().includes("SENT-BODY"), "collapsed again");
+	await type("/handoff");
+	await frame(() => text().includes("No handoff is pending"), "nothing pending");
+	await type("/handoff claude");
+	await frame(
+		() => text().includes("preview for claude · 4 items · ~8 tokens") && text().includes("PREVIEW-BODY"),
+		"preview, expanded",
+	);
+	assert.deepEqual(previews, [undefined, "claude"]);
+	assert.equal(
+		readTranscript(path.join(dir, "transcript.jsonl")).filter(e => e.kind === "handoff").length,
+		1,
+		"previews are not recorded",
+	);
+});
+
+test("async questions stay by the composer after output and idle, then send one explicit reply", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "questions-"));
+	const { t, conversation, session, frame, text, type } = await open(dir, { height: 18 });
+	await type("start");
+	conversation.record({
+		kind: "message",
+		text: "Which? Red or Blue. Why?",
+		questions: [
+			{ title: "Which?", options: ["Red", "Blue"] },
+			{ title: "Why?", options: null },
+		],
+	});
+	for (let i = 0; i < 24; i++) conversation.record({ kind: "message", text: "progress " + i });
+	session.end();
+	await frame(() => text().includes("› Red") && text().includes("idle"), "persistent options");
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => text().includes("› Blue"), "moved selection");
+	t.mockInput.pressEnter();
+	await frame(() => text().includes("2/2  Why?"), "next question");
+	t.mockInput.pressEnter();
+	assert.equal(session.sent.length, 1);
+	await type("matches the sky");
+	assert.equal(session.sent[1]?.text, "Which? — Blue\nWhy? — matches the sky");
+	assert.equal(conversation.recorded.filter(e => e.kind === "user").length, 2);
+	await frame(() => !text().includes("Esc dismiss"), "questions cleared");
+});
+
+test("async questions preserve drafts, yield to approvals, and steer with a custom answer", async () => {
+	const { t, conversation, session, frame, text, type } = await open(fs.mkdtempSync(path.join(tmp, "draft-")));
+	await t.mockInput.typeText("my draft");
+	conversation.record({ kind: "message", text: "Where? Here", questions: [{ title: "Where?", options: ["Here"] }] });
+	await frame(() => text().includes("Finish your message first"), "draft preserved");
+	t.mockInput.pressEnter();
+	assert.equal(session.sent[0]?.text, "my draft");
+	await frame(() => text().includes("› Here"), "question ready");
+	await t.mockInput.typeText("elsewhere");
+	const approval = session.ask("run tests");
+	await frame(() => text().includes("approve?") && !text().includes("Esc dismiss"), "approval takes precedence");
+	await type("n");
+	assert.equal(await approval, false);
+	await frame(() => text().includes("│ elsewhere"), "answer restored");
+	t.mockInput.pressEnter();
+	assert.equal(session.sent[1]?.text, "Where? — elsewhere");
+	assert.ok(conversation.recorded.some(e => e.kind === "steer" && e.text === session.sent[1]?.text));
+});
+
+test("Esc dismisses only the current async request and replay leaves old questions in the transcript", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "dismiss-"));
+	const { t, conversation, session, frame, text, ui } = await open(dir);
+	for (const title of ["First?", "Second?"])
+		conversation.record({ kind: "message", text: title, questions: [{ title, options: null }] });
+	await frame(() => text().includes("1/1  First?"), "first request");
+	t.mockInput.pressEscape();
+	await frame(() => text().includes("1/1  Second?"), "second request");
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("Esc dismiss"), "all dismissed");
+	assert.equal(session.sent.length, 0);
+	ui.close();
+	await t.dispose();
+	const reopened = await open(dir, { replay: true });
+	await reopened.frame(() => reopened.text().includes("Second?"), "question transcript");
+	assert.ok(!reopened.text().includes("Esc dismiss"));
+});
+
+test("async option navigation leaves slash commands available and submits only on Enter", async () => {
+	const { t, conversation, session, frame, text, type } = await open(fs.mkdtempSync(path.join(tmp, "options-")), {
+		height: 16,
+	});
+	const options = ["one", "two", "three", "four", "five", "six", "/exit"];
+	conversation.record({ kind: "message", text: "Pick a label", questions: [{ title: "Label?", options }] });
+	await type("/usage");
+	await frame(() => text().includes("Account usage unavailable") && text().includes("› one"), "command and options");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => text().includes("› /exit"), "last option visible");
+	assert.equal(session.sent.length, 0);
+	t.mockInput.pressEnter();
+	assert.equal(session.sent[0]?.text, "Label? — /exit");
+});
+
+test("the question panel wraps the full prompt in narrow panes", async () => {
+	const { conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "wrap-question-")), { width: 50 });
+	const title = "Local main is 42 commits ahead of origin/main, including the slider itself. Where should I push?";
+	conversation.record({ kind: "message", text: "Push decision", questions: [{ title, options: ["Main", "Branch"] }] });
+	await frame(
+		() => text().replace(/\s+/g, "").includes(title.replace(/\s+/g, "")) && text().includes("› Main"),
+		"wrapped title and choices",
+	);
+});
+
+/** Whether a line in `frame` containing `snippet` has the selection highlight background. */
+function highlighted(frame: CapturedFrame, snippet: string): boolean {
+	const blue = COLORS.blue.toInts().join(",");
+	return frame.lines.some(line => line.spans.some(s => s.text.includes(snippet) && s.bg.toInts().join(",") === blue));
+}
+
+test("Ctrl-n/p selects a single tool call, toggles its details, and preserves highlight across updates", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "select-single-tool-"));
+	const { t, conversation, frame, text } = await open(dir, { width: 100 });
+	conversation.record({ kind: "tool", id: "t1", name: "Read", text: "src/app.ts" });
+	await frame(() => text().includes("▸ ⚙ Working"), "work summary");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("work selected"), "work selected");
+	t.mockInput.pressKey(" ");
+	await frame(() => text().includes("▸ ⚙ Read"), "running single tool");
+	assert.doesNotMatch(text(), /tool calls/, "single call has no group summary");
+
+	t.mockInput.pressKey("n", { ctrl: true });
+	let screen = await frame(
+		() => text().includes("Read selected · Ctrl-n/p move · z open/close · Esc back"),
+		"single tool selected",
+	);
+	assert.ok(highlighted(screen, "▸ ⚙ Read"), "running tool row is highlighted");
+
+	// Finishing while selected keeps the highlight on the updated row.
+	conversation.record({ kind: "tool-done", id: "t1", ok: true, text: "file contents" });
+	screen = await frame(() => text().includes("▸ ✓ Read"), "finished tool");
+	assert.ok(highlighted(screen, "▸ ✓ Read"), "highlight survives finish()");
+
+	// z expands details while keeping the summary highlighted.
+	t.mockInput.pressKey("z");
+	screen = await frame(
+		() => text().includes("▾ ✓ Read") && text().includes("src/app.ts") && text().includes("file contents"),
+		"expanded with z",
+	);
+	assert.ok(highlighted(screen, "▾ ✓ Read"), "highlight survives expand(true)");
+
+	// Space collapses details again while keeping selection.
+	t.mockInput.pressKey(" ");
+	screen = await frame(() => text().includes("▸ ✓ Read") && !text().includes("file contents"), "collapsed with Space");
+	assert.ok(highlighted(screen, "▸ ✓ Read"), "highlight survives expand(false)");
+
+	// Esc clears selection and removes the highlight.
+	t.mockInput.pressEscape();
+	screen = await frame(() => text().includes("Ctrl-p/n select"), "back to composer");
+	assert.ok(!highlighted(screen, "▸ ✓ Read"), "highlight removed on Esc");
+});
+
+test("Ctrl-n/p selects a multi-call tool group, steps into its calls and media when opened, and skips them when folded", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "select-tool-group-"));
+	const { t, conversation, ui, frame, text } = await open(dir, { width: 100, height: 50 });
+	const img = conversation.attachBytes(redOverBlue(8, 4), "plot.png", "tool");
+	conversation.record({ kind: "tool", id: "a", name: "Read", text: "first.ts" });
+	conversation.record({ kind: "media", id: "a", attachments: [img] });
+	conversation.record({ kind: "tool-done", id: "a", ok: true, text: "read ok" });
+	conversation.record({ kind: "tool", id: "b", name: "Bash", text: "bun test" });
+	conversation.record({ kind: "tool-done", id: "b", ok: true, text: "passed" });
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("work selected"), "work selected");
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("▸ ✓ 2 tool calls"), "folded 2-tool group");
+
+	// While folded, Ctrl-n selects the group and skips inner calls and hidden media.
+	t.mockInput.pressKey("n", { ctrl: true });
+	let screen = await frame(
+		() => text().includes("2 tool calls selected · Ctrl-n/p move · z open/close"),
+		"group selected",
+	);
+	assert.ok(highlighted(screen, "▸ ✓ 2 tool calls"), "folded group highlighted");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await t.renderOnce();
+	assert.match(text(), /2 tool calls selected/, "inner calls are skipped while folded");
+
+	// A 3rd call joining the batch updates the label and keeps the highlight.
+	conversation.record({ kind: "tool", id: "c", name: "Edit", text: "app.ts" });
+	screen = await frame(
+		() => text().includes("▸ ⚙ 3 tool calls · 1 running") && text().includes("3 tool calls selected"),
+		"3rd call joined",
+	);
+	assert.ok(highlighted(screen, "▸ ⚙ 3 tool calls · 1 running"), "highlight survives start() refresh");
+	conversation.record({ kind: "tool-done", id: "c", ok: true });
+	screen = await frame(() => text().includes("▸ ✓ 3 tool calls"), "3rd call finished");
+	assert.ok(highlighted(screen, "▸ ✓ 3 tool calls"), "highlight survives finish() refresh");
+
+	// z opens the group and keeps the group summary selected and highlighted.
+	t.mockInput.pressKey("z");
+	screen = await frame(
+		() => text().includes("▾ 3 ▸ ✓ Read ▣") && text().includes("▸ ✓ Bash") && text().includes("▸ ✓ Edit"),
+		"group opened",
+	);
+	assert.ok(highlighted(screen, "▾ 3"), "open group gutter highlighted");
+	assert.match(text(), /3 tool calls selected/);
+
+	// Step into Read; its hidden media is skipped while Read is collapsed.
+	t.mockInput.pressKey("n", { ctrl: true });
+	screen = await frame(() => text().includes("Read selected"), "Read selected");
+	assert.ok(highlighted(screen, "▸ ✓ Read ▣"));
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("Bash selected"), "hidden tool media skipped while Read is collapsed");
+
+	// Go back to Read, expand it to expose its media, then step into the media and fold/attach it.
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => text().includes("Read selected"), "back on Read");
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("first.ts") && text().includes("[▣ #1 plot.png"), "Read expanded with media chip");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("#1 selected · Ctrl-n/p move · z fold · a attach"), "media selected");
+	t.mockInput.pressKey("z");
+	await frame(f => picture(f) !== undefined, "media unfolded");
+	t.mockInput.pressKey("a");
+	await frame(() => ui.pending.length === 1, "media attached with a");
+
+	// Continue to Bash and Edit, then walk back up with ↑ to the group and fold it with Space.
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => text().includes("Bash selected"), "down to Bash");
+	t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => text().includes("Edit selected"), "down to Edit");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => text().includes("Bash selected"), "up to Bash");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => text().includes("#1 selected"), "up to media");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => text().includes("Read selected"), "up to Read");
+	t.mockInput.pressKey("ARROW_UP");
+	await frame(() => text().includes("3 tool calls selected"), "up to group");
+	t.mockInput.pressKey(" ");
+	screen = await frame(() => text().includes("▸ ✓ 3 tool calls") && !text().includes("Bash"), "folded back with Space");
+	assert.ok(highlighted(screen, "▸ ✓ 3 tool calls"), "group stays selected and highlighted after folding");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await t.renderOnce();
+	assert.match(text(), /3 tool calls selected/, "inner calls skipped again after folding");
+});
+
+test("Ctrl-n/p selects a handoff disclosure and toggles it with z and Space", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "select-handoff-"));
+	const { t, conversation, frame, text } = await open(dir, { width: 100 });
+	conversation.record({
+		kind: "handoff",
+		from: "codex",
+		status: "full_thread_summary",
+		items: 5,
+		omitted: 0,
+		text: "HANDOFF-DETAIL-TEXT",
+	});
+	await frame(() => text().includes("▸ ⇄ handed off from codex"), "collapsed handoff");
+	assert.doesNotMatch(text(), /HANDOFF-DETAIL-TEXT/);
+
+	t.mockInput.pressKey("n", { ctrl: true });
+	let screen = await frame(
+		() => text().includes("handoff selected · Ctrl-n/p move · z open/close"),
+		"handoff selected",
+	);
+	assert.ok(highlighted(screen, "▸ ⇄ handed off from codex"), "handoff row highlighted");
+
+	t.mockInput.pressKey("z");
+	screen = await frame(
+		() => text().includes("▾ ⇄ handed off from codex") && text().includes("HANDOFF-DETAIL-TEXT"),
+		"handoff expanded",
+	);
+	assert.ok(highlighted(screen, "▾ ⇄ handed off from codex"), "highlight survives expand");
+
+	t.mockInput.pressKey(" ");
+	screen = await frame(
+		() => text().includes("▸ ⇄ handed off from codex") && !text().includes("HANDOFF-DETAIL-TEXT"),
+		"handoff collapsed",
+	);
+	assert.ok(highlighted(screen, "▸ ⇄ handed off from codex"), "highlight survives collapse");
+
+	t.mockInput.pressEscape();
+	screen = await frame(() => text().includes("Ctrl-p/n select"), "back at composer");
+	assert.ok(!highlighted(screen, "▸ ⇄ handed off from codex"));
+});
+
+test("selection reconciles cleanly when the selected item becomes hidden", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "select-reconcile-"));
+	const { t, conversation, frame, text } = await open(dir, { width: 100, height: 50 });
+
+	// 1. A 2nd tool arrives while the 1st single call is selected: selection shifts to the visible ToolGroup.
+	conversation.record({ kind: "tool", id: "t1", name: "Read", text: "a.ts" });
+	t.mockInput.pressKey("n", { ctrl: true });
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("▸ ⚙ Read"), "first tool");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("Read selected"), "single Read selected");
+	conversation.record({ kind: "tool", id: "t2", name: "Bash", text: "ls" });
+	let screen = await frame(
+		() => text().includes("▸ ⚙ 2 tool calls") && text().includes("2 tool calls selected"),
+		"selection moved to group",
+	);
+	assert.ok(highlighted(screen, "▸ ⚙ 2 tool calls"), "group highlighted");
+
+	// Opening the group verifies Read did not keep a stale highlight.
+	t.mockInput.pressKey("z");
+	screen = await frame(() => text().includes("▾ 2 ▸ ⚙ Read"), "group opened");
+	assert.ok(!highlighted(screen, "▸ ⚙ Read"), "Read has no stale highlight");
+	assert.ok(highlighted(screen, "▾ 2"), "group remains highlighted");
+
+	// 2. Mouse click collapses the ToolGroup while an inner ToolCall is selected.
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("Read selected"), "Read selected inside open group");
+	const groupArrow = arrowOf(screen, "▾ 2");
+	await t.mockMouse.click(groupArrow.x, groupArrow.y);
+	screen = await frame(
+		() => text().includes("▸ ⚙ 2 tool calls") && text().includes("2 tool calls selected"),
+		"mouse fold moves selection to group",
+	);
+	assert.ok(highlighted(screen, "▸ ⚙ 2 tool calls"));
+
+	const workArrow = arrowOf(screen, "▾ ⚙ Working");
+	await t.mockMouse.click(workArrow.x, workArrow.y);
+	screen = await frame(() => text().includes("work selected"), "mouse fold moves selection to work");
+	assert.ok(highlighted(screen, "▸ ⚙ Working"));
+
+	// 3. Mouse click collapses a ChildReply while its attachment is selected.
+	const a = conversation.attachBytes(redOverBlue(8, 4), "pic.png", "agent");
+	conversation.send(await delivery("c-1", "done"), "pirex", [a], { from: "c-1", agent: "codex" });
+	await frame(() => text().includes("▸ ✓ finished · check UI"), "child reply added");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("c-1 result selected"), "child reply selected");
+	t.mockInput.pressKey("z");
+	screen = await frame(
+		() => text().includes("▾ ✓ finished · check UI") && text().includes("pic.png"),
+		"child reply opened",
+	);
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("#1 selected"), "child attachment selected");
+	const replyArrow = arrowOf(screen, "▾ ✓ finished");
+	await t.mockMouse.click(replyArrow.x, replyArrow.y);
+	screen = await frame(
+		() => text().includes("▸ ✓ finished") && text().includes("c-1 result selected"),
+		"mouse fold moves selection to reply",
+	);
+	assert.ok(highlighted(screen, "▸ ✓ finished"));
+});
+
+test("Ctrl-n/p selects mixed transcript items, scrolls nested items into view, and exits on typing", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "select-mixed-"));
+	const { t, conversation, frame, text } = await open(dir, { width: 100, height: 14 });
+	const a1 = conversation.attachBytes(redOverBlue(8, 4), "top.png", "agent");
+	const a2 = conversation.attachBytes(redOverBlue(8, 4), "tool.png", "tool");
+	const a3 = conversation.attachBytes(redOverBlue(8, 4), "child.png", "agent");
+
+	// 1. Standalone attachment #1
+	conversation.record({ kind: "media", attachments: [a1] });
+	// 2. Single tool call (no group summary)
+	conversation.record({ kind: "tool", id: "s1", name: "SingleTool", text: "solo" });
+	conversation.record({ kind: "tool-done", id: "s1", ok: true });
+	// Padding messages to force scrolling in the 14-row viewport
+	for (let i = 0; i < 6; i++) conversation.record({ kind: "message", text: `spacer line ${i}` });
+	// 3. Handoff disclosure
+	conversation.record({
+		kind: "handoff",
+		from: "claude",
+		status: "full_thread_summary",
+		items: 2,
+		omitted: 0,
+		text: "BODY",
+	});
+	// 4. Multi-call tool group where FirstTool emits media #2 AFTER SecondTool starts (must still stay right after FirstTool!)
+	conversation.record({ kind: "tool", id: "m1", name: "FirstTool", text: "one" });
+	conversation.record({ kind: "tool", id: "m2", name: "SecondTool", text: "two" });
+	conversation.record({ kind: "media", id: "m1", attachments: [a2] });
+	conversation.record({ kind: "tool-done", id: "m1", ok: true });
+	conversation.record({ kind: "tool-done", id: "m2", ok: true });
+	// 5. Child reply with attachment #3
+	conversation.send(await delivery("c-1", "child answer"), "pirex", [a3], { from: "c-1", agent: "codex" });
+	await frame(() => text().includes("▸ ✓ finished · check UI"), "bottom rendered");
+
+	const stepTo = async (key: "n" | "p", label: string): Promise<CapturedFrame> => {
+		t.mockInput.pressKey(key, { ctrl: true });
+		return frame(() => text().includes(`${label} selected`), `${label} selected`);
+	};
+
+	// Ctrl-n starts at the very top (scrolling #1 into view) and walks all top-level visible items in order.
+	let screen = await stepTo("n", "#1");
+	assert.match(text(), /top\.png/, "scrolled top attachment into view");
+	await stepTo("n", "work");
+	t.mockInput.pressKey("z");
+	screen = await stepTo("n", "SingleTool");
+	assert.ok(highlighted(screen, "▸ ✓ SingleTool"), "scrolled single tool into view");
+	screen = await stepTo("n", "handoff");
+	assert.ok(highlighted(screen, "▸ ⇄ handed off from claude"), "scrolled handoff into view");
+	await stepTo("n", "work");
+	t.mockInput.pressKey("z");
+	screen = await stepTo("n", "2 tool calls");
+	assert.ok(highlighted(screen, "▸ ✓ 2 tool calls"), "scrolled tool group into view");
+	screen = await stepTo("n", "c-1 result");
+	assert.ok(highlighted(screen, "▸ ✓ finished"), "scrolled child result into view");
+
+	// Open the child reply and the multi-call group + FirstTool, then verify full bottom-to-top order with Ctrl-p.
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("child answer"), "child reply opened");
+	await stepTo("p", "2 tool calls");
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("▸ ✓ FirstTool ▣"), "group opened");
+	await stepTo("n", "FirstTool");
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("tool.png"), "FirstTool opened");
+
+	// Exit to composer, then walk from the bottom (Ctrl-p) all the way to the top to verify exact visual order.
+	t.mockInput.pressEscape();
+	await frame(() => text().includes("Ctrl-p/n select"), "back to composer");
+	const expectedFromBottom = [
+		"#3",
+		"c-1 result",
+		"SecondTool",
+		"#2",
+		"FirstTool",
+		"2 tool calls",
+		"work",
+		"handoff",
+		"SingleTool",
+		"work",
+		"#1",
+	];
+	for (const expected of expectedFromBottom) await stepTo("p", expected);
+
+	// Typing a regular character exits selection and types into the composer.
+	t.mockInput.pressKey("h");
+	await frame(() => /│ h/.test(text()) && text().includes("Ctrl-p/n select"), "typing returns to composer");
+});
+
+test("parent and pirex messages render Markdown while user prompts stay literal", async () => {
+	const { conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "md-split-")), {
+		taskLabel: "task (from parent)",
+	});
+	conversation.record({ kind: "task", text: "Run `bun test` and **verify**\n- first item" });
+	conversation.record({ kind: "pirex", text: "Check `src/tui/index.ts` for **status**" });
+	conversation.record({ kind: "user", text: "keep `literal` and **stars**" });
+
+	const captured = await frame(
+		() => text().includes("keep `literal` and **stars**"),
+		"parent, pirex and user messages",
+	);
+	const rendered = text();
+	assert.match(rendered, /Run bun test and verify/);
+	assert.match(rendered, /• first item/);
+	assert.match(rendered, /Check src\/tui\/index\.ts for status/);
+	assert.doesNotMatch(rendered, /`bun test`|\*\*verify\*\*|`src\/tui\/index\.ts`|\*\*status\*\*/);
+
+	const spans = captured.lines.flatMap(line => line.spans);
+	const find = (needle: string) => {
+		const found = spans.find(s => s.text.includes(needle));
+		assert.ok(found, needle);
+		return found;
+	};
+	assert.notDeepEqual(find("bun test").fg.toInts(), find("Run ").fg.toInts());
+	assert.notEqual(find("verify").attributes, find("Run ").attributes);
+	assert.notDeepEqual(find("src/tui/index.ts").fg.toInts(), find("Check ").fg.toInts());
+	assert.notEqual(find("status").attributes, find("Check ").attributes);
+});
+
+test("wide Markdown tables ignore line wrap, show a thin draggable scrollbar, and pan via Ctrl-p + arrows or Ctrl+B/F", async () => {
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "wide-table-")), {
+		width: 72,
+		height: 24,
+	});
+	const wideTable = [
+		"Intro prose that still wraps cleanly across multiple lines when the pane is narrow.",
+		"",
+		"| Service | Region | Build | Latency | Requests/min | Replicas | Owner | NextAction |",
+		"| --- | --- | --- | ---: | ---: | :---: | --- | --- |",
+		"| checkout | us-east-1 | v4.18.2 | 182 ms | 18,420 | 8 / 8 | Payments | Monitor15m |",
+		"| search | eu-west-1 | v3.10.1 | 245 ms | 26,810 | 6 / 6 | Discovery | WarmCache |",
+		"",
+		"Trailing prose below the table.",
+	].join("\n");
+	const narrowTable = ["| A | B |", "| - | - |", "| 1 | 2 |"].join("\n");
+
+	conversation.record({ kind: "message", text: narrowTable, phase: "final_answer" });
+	await frame(() => text().includes("A │ B"), "narrow table rendered");
+	assert.ok(!text().includes("━"), "fitting table shows no horizontal scrollbar");
+	// Fitting table is not selectable with Ctrl-p.
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => !text().includes("table selected"), "fitting table is skipped by Ctrl-p");
+
+	conversation.record({ kind: "message", text: wideTable, phase: "final_answer" });
+	let screen = await frame(
+		() => text().includes("Trailing prose below") && text().includes("━"),
+		"wide table with thin scrollbar",
+	);
+	// Prose wraps while wide table stays single-line per row and clips right-edge columns.
+	assert.ok(text().includes("checkout"), "left columns visible initially");
+	assert.ok(!text().includes("Monitor15m"), "right columns clipped initially");
+	const thumbLine = () =>
+		text()
+			.split("\n")
+			.find(line => line.includes("━")) ?? "";
+	const thumbStart = () => thumbLine().indexOf("━");
+	const initialThumb = thumbStart();
+	assert.ok(thumbLine().includes("─"), "thin track drawn alongside thumb");
+
+	// Select the overflowing table with Ctrl-p and verify header inverse highlight and status hint.
+	t.mockInput.pressKey("p", { ctrl: true });
+	screen = await frame(() => text().includes("table selected · Ctrl-n/p move · ←/→ pan · Esc back"), "table selected");
+	const blue = COLORS.blue.toInts();
+	const headerHighlighted = (f: CapturedFrame, needle: string) =>
+		f.lines.some(line => line.spans.some(s => s.text.includes(needle) && s.bg.toInts().every((v, i) => v === blue[i])));
+	assert.ok(headerHighlighted(screen, "Service"), "selected table header has inverse highlight");
+
+	// Right arrow pans right, and Ctrl+F pans right by the exact same step.
+	t.mockInput.pressArrow("right");
+	await frame(() => thumbStart() > initialThumb, "right arrow panned table");
+	const afterRightArrow =
+		text()
+			.split("\n")
+			.find(line => line.includes("us-east-1")) ?? "";
+	t.mockInput.pressKey("f", { ctrl: true });
+	await frame(
+		() =>
+			(text()
+				.split("\n")
+				.find(line => line.includes("us-east-1")) ?? "") !== afterRightArrow,
+		"Ctrl+F panned table further right",
+	);
+	const afterCtrlF =
+		text()
+			.split("\n")
+			.find(line => line.includes("us-east-1")) ?? "";
+	// Ctrl+B steps back to the exact same offset as after the single right arrow.
+	t.mockInput.pressKey("b", { ctrl: true });
+	await frame(
+		() =>
+			(text()
+				.split("\n")
+				.find(line => line.includes("us-east-1")) ?? "") === afterRightArrow,
+		"Ctrl+B is an exact alias for left arrow",
+	);
+	// Left arrow returns to column 0.
+	t.mockInput.pressArrow("left");
+	await frame(() => thumbStart() === initialThumb && text().includes("checkout"), "left arrow returned to start");
+	assert.notEqual(afterCtrlF, afterRightArrow);
+
+	// End jumps to the far right edge; Home returns to column 0.
+	t.mockInput.pressKey("\x1b[F");
+	await frame(() => text().includes("Monitor15m") && text().includes("WarmCache"), "End jumped to rightmost columns");
+	t.mockInput.pressKey("\x1b[H");
+	await frame(() => text().includes("checkout") && !text().includes("Monitor15m"), "Home returned to leftmost columns");
+
+	// Clicking the right half of the thin scrollbar jumps directly there.
+	const barY = text()
+		.split("\n")
+		.findIndex(line => line.includes("━"));
+	const barLine = text().split("\n")[barY]!;
+	const trackEndX = barLine.lastIndexOf("─");
+	assert.ok(barY >= 0 && trackEndX > 0, "found thin scrollbar coordinates");
+	await t.mockMouse.click(trackEndX, barY);
+	await frame(() => text().includes("Monitor15m"), "clicking thin scrollbar jumped to right edge");
+
+	// Widening the terminal until the table fits hides the scrollbar and clears selection cleanly.
+	t.resize(140, 24);
+	await frame(
+		() => !text().includes("━") && text().includes("checkout") && text().includes("Monitor15m"),
+		"widened terminal fits full table",
+	);
+	await frame(() => !text().includes("table selected"), "selection cleared when table stopped overflowing");
+
+	// Narrowing again restores the thin scrollbar and selectability.
+	t.resize(72, 24);
+	await frame(
+		() => text().includes("━") && !text().includes("Monitor15m"),
+		"narrowed terminal restores thin scrollbar",
+	);
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => text().includes("table selected"), "re-selected after narrowing");
+	t.mockInput.pressEscape();
+	await frame(
+		() => !text().includes("table selected") && text().includes("Ctrl-p/n select"),
+		"Esc returns to composer",
+	);
+});
+
+test("horizontal wheel pans only the table while vertical wheel bubbles to the transcript; child reply tables follow fold state", async () => {
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "table-wheel-")), {
+		width: 64,
+		height: 14,
+	});
+	const wideTable = [
+		"| Alpha | Beta | Gamma | Delta | Epsilon | Zeta | Eta | Theta |",
+		"| --- | --- | --- | --- | --- | --- | --- | --- |",
+		"| a-val | b-val | c-val | d-val | e-val | f-val | g-val | z-end |",
+	].join("\n");
+	// A child reply with a wide table stays skipped while folded, then becomes selectable when opened.
+	conversation.send(await delivery("c-1", wideTable), "pirex", [], { from: "c-1", agent: "codex" });
+	conversation.record({
+		kind: "message",
+		text: wideTable + "\n\n" + Array.from({ length: 12 }, (_, i) => `Filler line ${i}`).join("\n"),
+		phase: "final_answer",
+	});
+	await frame(() => text().includes("Filler line 11"), "long transcript rendered");
+
+	// Scroll transcript up so the agent's wide table is visible near the top.
+	const midX = 20;
+	const midY = 5;
+	for (let i = 0; i < 12; i++) await t.mockMouse.scroll(midX, midY, "up");
+	await frame(() => text().includes("a-val") && text().includes("━"), "wide table scrolled into view");
+	const rowY = text()
+		.split("\n")
+		.findIndex(line => line.includes("a-val"));
+	const beforeLine = text().split("\n")[rowY]!;
+	// Horizontal wheel over the table pans the table without scrolling the transcript vertically.
+	await t.mockMouse.scroll(midX, rowY, "right");
+	await frame(() => text().split("\n")[rowY] !== beforeLine, "horizontal wheel panned table");
+	// Vertical wheel over the table bubbles to the outer transcript scrollbox.
+	await t.mockMouse.scroll(midX, rowY, "down");
+	await frame(
+		() =>
+			(text().split("\n")[rowY] !== beforeLine && !text().split("\n")[rowY]?.includes("b-val")) ||
+			text().includes("Filler line"),
+		"vertical wheel bubbled to transcript",
+	);
+
+	// Ctrl-n starts on c-1 result (skipping its closed inner table) and next steps straight to the top-level wide table.
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("c-1 result selected"), "selected closed child reply");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("table selected"), "skipped closed reply table");
+	// Open c-1 result and step down into its inner wide table.
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => text().includes("c-1 result selected"), "back on child reply");
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("Alpha") && text().includes("a-val"), "child reply opened");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("table selected"), "stepped into child reply's wide table");
+	t.mockInput.pressKey("\x1b[F");
+	await frame(() => text().includes("z-end"), "panned child reply's wide table to end");
+});

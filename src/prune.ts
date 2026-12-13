@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { listChildren } from "./children.js";
-import { endsBusy, readTranscript } from "./conversation.js";
+import { endsBusy, readTranscript } from "./transcript.js";
 import type { StoreOwner } from "./domain.js";
 import { errorMessage } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";

@@ -53,8 +53,6 @@ CI (`.github/workflows/ci.yml`) checks linting, formatting and types, runs the u
 | `--rex-session S` | Open child panes in this Rex session (ID, label, or a block ID in it) |
 | `--state-dir DIR` | Where runs live (default: `<workspace>/.pirex`) |
 | `--max-worker-launches N` | Launches per child before it is reported missing (default 2) |
-| `--max-children N` | Children the parent may delegate in this run, in all (default 8; `0` disables delegation). See [Limits on children](#limits-on-children) |
-| `--max-concurrent-children N` | Children that may work at once (default 4, at least 1) |
 | `--close-worker-panes` | Close a child's pane when its worker exits, instead of leaving a shell |
 | `--no-auto-resume` | When an account hits its usage limit, fail the work instead of waiting for the reset. See [Failures and usage limits](#failures-and-usage-limits) |
 | `--task-file FILE` | Read a task from a file. Batch runs accept `-` for standard input |
@@ -71,15 +69,11 @@ What `--access` maps to:
 
 Pirex's own MCP tools never need approval.
 
-### Limits on children
+### Child counts
 
-Each run caps how many children `delegate` may start, so a looping parent cannot open pane after pane, each using your quota and editing the same workspace.
+Pirex places no limit on the number of children a run can start or have working at once. Reopening an older run ignores both saved child limits.
 
-- `--max-children` counts every child the run has started, finished or not, including across `resume` and `attach`.
-- `--max-concurrent-children` counts the children still working. A child stops counting once its worker records a result (`done`, `failed` or `cancelled`), or once the parent is told its worker is missing.
-- Both are stored in `run.json` as `maxChildren` and `maxConcurrentChildren`. A run created by an older Pirex has neither and gets the defaults.
-- Past either limit, `delegate` refuses new tasks. Switches for existing children remain available. A refused task returns an error such as `Delegation refused: 4 children are already working, the most this run allows at once (--max-concurrent-children 4). Wait for a child's result to arrive before delegating again, or do this task yourself. Nothing was started.` Pirex appends a `delegation_refused` event with `limit: "max_children"` or `"max_concurrent_children"`.
-- `delegate`'s description gives the model both limits. The `children` tool, `/status` in the parent pane, and `pirex inspect` show usage, for example `3/8 started, 1/4 working`. `inspect --json` reports it under `childLimits`.
+The `children` tool, `/status` and `pirex inspect` show counts such as `12 started, 5 working`. A child stops counting as working when its worker records a result or the parent learns that the worker is missing. For compatibility, `inspect --json` keeps the counts under `childLimits`.
 
 ### Approvals in child panes
 
@@ -344,7 +338,7 @@ A problem with Codex or Claude Code fails only when that agent is the default; o
 
 ```text
 pirex list [query] [--json]     # search saved runs by ID, task or agent
-pirex inspect <run> [--json]     # the run, its child limits, the parent, each child: session, launches, panes, pending approvals, results, deliveries
+pirex inspect <run> [--json]     # the run, its child counts, the parent, each child: session, launches, panes, pending approvals, results, deliveries
 pirex resume <run>               # drive the run again, without a UI
 pirex attach <run> [--child ID]  # reopen the parent (or a child) in this terminal
 pirex cancel <run> [--child ID]  # ask unfinished children to stop
@@ -482,14 +476,14 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
 
 ## Testing
 
-- `test/tui-commands.test.ts` checks the slash-command table behind `/help`, the parser and the suggestions, the fuzzy scorer's ranking, and argument and path completion.
+- `test/tui/commands.test.ts` checks the slash-command table behind `/help`, the parser and the suggestions, the fuzzy scorer's ranking, and argument and path completion.
 - `test/child-model.test.ts` checks MCP permissions, validation, queued and immediate switches, handoff and closed workers.
 - `test/lineage.test.ts` checks tree navigation, focus, reopening, stale panes and shutdown races. It also verifies that switching threads leaves children running.
 - `test/autoclose.test.ts` checks delivery and idle conditions, pending work and drafts, model switches, pane ownership and reopening. It verifies that the supervisor leaves a completed worker closed.
 - `test/handoff.test.ts` checks the provider handoff. It covers selection order, the token and byte budgets, output truncation, naming omitted items, the transition policy and the delta strategy. It also switches a pane between two fake ACP providers: the history goes once, a switch-back carries only the delta, a switch chosen mid-turn waits for the turn to end, and `--fresh` sends nothing.
-- `test/tui-layout.test.ts` checks speaker selection, child delivery parsing, palette choices and signed OSC 7577 commands.
+- `test/tui/layout.test.ts` checks speaker selection, child delivery parsing, palette choices and signed OSC 7577 commands.
 - `test/review.test.ts` checks staged and unstaged changes in a temporary Git repository and local transcript search.
-- `test/hunk-launch.test.ts` and `test/tui-diff.test.ts` check focused Rex Hunk launches (`--watch`, `--staged`, `--extension`, `PIREX_REVIEW_DIR`), Git fallback when unavailable, review prompt routing and busy queueing without disrupting the composer, cleanup on UI exit and launch failure, and `/resume` isolation.
+- `test/hunk/launch.test.ts` and `test/tui/diff.test.ts` check focused Rex Hunk launches (`--watch`, `--staged`, `--extension`, `PIREX_REVIEW_DIR`), Git fallback when unavailable, review prompt routing and busy queueing without disrupting the composer, cleanup on UI exit and launch failure, and `/resume` isolation.
 - `test/limits.test.ts` checks the account windows reported by Claude and Codex.
 - `test/agents.test.ts` drives each runtime for real, and checks attachments on the wire:
   - ACP: the SDK-built fake agent (`test/fixtures/fake-acp-agent.ts`), covering a task with tool activity, input queued while busy, and interrupts. On the wire: the blocks the agent received, with full and with baseline prompt capabilities; an image queued with a steer; and images the agent sends back, stored and recorded.
@@ -498,7 +492,7 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
   - Claude, live: with `PIREX_LIVE=1`, your Claude Code login, covering a turn with a steer sent mid-turn.
   - Handoff: a pane moves from the fake ACP agent to Codex, which runs against the fake Responses API. Pirex restarts before the next prompt. The handoff reaches Codex exactly once, and the next turn does not repeat it.
 - `test/attachments.test.ts` covers the boundaries: type sniffing, header sizes, the stored copies, size limits, non-regular files, unsafe names, and pasted paths.
-- `test/tui.test.ts` runs the interface in OpenTUI's headless renderer and checks pictures cell by cell: half-block glyphs, their truecolor, and aspect-correct sizes. It covers approval questions answered or withdrawn, slash-command suggestions (ranking, highlights, keyboard navigation, Tab and Enter, Esc, and leaving history recall, the model picker and approvals alone), composer chips and their removal, Ctrl-V and pasted paths, pictures in the transcript (sent, from the agent, from a tool), reopening, and resizing.
+- `test/tui/index.test.ts` runs the interface in OpenTUI's headless renderer and checks pictures cell by cell: half-block glyphs, their truecolor, and aspect-correct sizes. It covers approval questions answered or withdrawn, slash-command suggestions (ranking, highlights, keyboard navigation, Tab and Enter, Esc, and leaving history recall, the model picker and approvals alone), composer chips and their removal, Ctrl-V and pasted paths, pictures in the transcript (sent, from the agent, from a tool), reopening, and resizing.
 - `test/migrate.test.ts` opens real run directories written by an earlier Pirex (`test/fixtures/runs/`, the workspace path replaced by `@WORKSPACE@`) with `inspect`, `list` and `resume`, also with a hypothetical v3 upgrade added, and checks that a record from a newer Pirex is refused and that only a lock holder rewrites upgraded files.
 - `test/approvals.test.ts` covers approval escalation: each question settled once (answered, or withdrawn when its work ends), `approval.json` and its events following the pending questions, stale files, the supervisor's notes, and `pirex inspect`.
 - `test/cli.test.ts` covers the entry point: large output reaching a slow reader whole, and the `agents` and `list` commands. `doctor` runs against stand-in `rex`, `codex` and `claude` scripts: everything in place (with the fake ACP agent), a missing `rex`, an unreachable Rex server, ACP agents that exit, hang or are missing, and sign-in failures that fail only for the default agent.

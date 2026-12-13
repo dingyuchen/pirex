@@ -11,7 +11,16 @@
 // messages or in tool call content, come back as media.
 import type { ContentBlock } from "@agentclientprotocol/sdk";
 import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
-import { asyncQuestions, type AsyncQuestion, type Attachment } from "../domain.js";
+import {
+	acpToolQuestions,
+	buildElicitationResponse,
+	isAskQuestionTool,
+	isQuestionTextDump,
+	parseElicitationForm,
+	type ParsedElicitation,
+} from "./acp/questions.js";
+import type { AsyncQuestion, Attachment } from "../domain.js";
+import { type Obj, obj, str } from "./json.js";
 import { classifyFailure } from "./failures.js";
 import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.js";
 import { type Failure, type ModelChoice, oneLine, SessionBase, type StartOptions } from "./types.js";
@@ -63,12 +72,9 @@ export type AcpCommand = {
 	readonly env: Readonly<Record<string, string>>;
 };
 
-type Obj = Record<string, unknown>;
-const isObj = (value: unknown): value is Obj => typeof value === "object" && value !== null && !Array.isArray(value);
-const obj = (value: unknown): Obj => (isObj(value) ? value : {});
-const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-
 export const PROTOCOL_VERSION = 1;
+
+const EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 /** The text of an ACP content block, or of a tool call content item wrapping one. */
 function contentText(value: unknown): string {
@@ -130,348 +136,6 @@ export function acpModelCatalog(response: unknown): { configId?: string; models:
 
 /** ACP's "authentication required" error code. */
 const AUTH_REQUIRED = -32000;
-
-const normalizeLabel = (text: string): string => text.replace(/\s+/g, " ").trim();
-
-/** Whether a tool_call / tool_call_update represents an interactive `ask_question` tool call. */
-export function isAskQuestionTool(update: Obj): boolean {
-	const name = str(update["name"]);
-	if (name === "ask_question" || name === "AskUserQuestion") return true;
-	const title = str(update["title"])?.trim();
-	return title === "Run ask_question" || title === "ask_question";
-}
-
-/** Extract `AsyncQuestion[]` from an `ask_question` tool call's `rawInput` or `args`. */
-export function acpToolQuestions(update: Obj): AsyncQuestion[] | undefined {
-	const rawInput = obj(update["rawInput"]);
-	const args = obj(update["args"]);
-	const source = Object.keys(rawInput).length ? rawInput : args;
-	const list = Array.isArray(source["questions"])
-		? source["questions"]
-		: str(source["question"]) || str(source["title"])
-			? [source]
-			: [];
-	const questions: AsyncQuestion[] = [];
-	for (const raw of list) {
-		const item = obj(raw);
-		const title = normalizeLabel(str(item["question"]) ?? str(item["title"]) ?? str(item["prompt"]) ?? "");
-		if (!title) continue;
-		const rawOptions = item["options"];
-		let options: string[] | null = null;
-		if (Array.isArray(rawOptions)) {
-			const labels = rawOptions
-				.map(opt => {
-					if (typeof opt === "string") return normalizeLabel(opt);
-					const o = obj(opt);
-					return normalizeLabel(str(o["label"]) ?? str(o["title"]) ?? str(o["value"]) ?? "");
-				})
-				.filter(Boolean);
-			if (labels.length) options = labels;
-		}
-		questions.push({ title, options });
-	}
-	return asyncQuestions.check(questions) ? questions : undefined;
-}
-
-/**
- * Whether `text` is a plain-text dump of `questions` (e.g. `Question?\n- [1] Option A\n- [2] Option B`) emitted by an
- * ACP agent that fell back to chat instead of `elicitation/create`.
- */
-export function isQuestionTextDump(text: string, questions: readonly AsyncQuestion[]): boolean {
-	const lines = text
-		.split(/\r?\n/)
-		.map(line => line.trim())
-		.filter(Boolean);
-	if (!lines.length) return true;
-	const expected = new Set<string>();
-	for (const q of questions) {
-		expected.add(normalizeLabel(q.title));
-		for (const opt of q.options ?? []) expected.add(normalizeLabel(opt));
-	}
-	return lines.every(line => {
-		const stripped = normalizeLabel(line.replace(/^(?:-\s*\[\d+\]|\[\d+\]|\d+[.)]|[-*])\s+/, ""));
-		return expected.has(normalizeLabel(line)) || expected.has(stripped);
-	});
-}
-
-export type ElicitationChoice = {
-	readonly value: string;
-	readonly label: string;
-};
-
-export type ElicitationField = {
-	readonly key: string;
-	readonly otherKey?: string;
-	readonly title: string;
-	readonly kind: "single" | "multi" | "text" | "boolean" | "number" | "integer";
-	readonly choices?: readonly ElicitationChoice[];
-};
-
-export type ParsedElicitation = {
-	readonly fields: readonly ElicitationField[];
-	readonly questions: readonly AsyncQuestion[];
-};
-
-function parseEnumChoices(prop: Obj): ElicitationChoice[] {
-	const choices: ElicitationChoice[] = [];
-	const oneOf = Array.isArray(prop["oneOf"]) ? prop["oneOf"] : Array.isArray(prop["anyOf"]) ? prop["anyOf"] : undefined;
-	if (oneOf) {
-		for (const raw of oneOf) {
-			const item = obj(raw);
-			const value = str(item["const"]);
-			const label = normalizeLabel(str(item["title"]) ?? value ?? "");
-			if (value !== undefined && label) choices.push({ value, label });
-		}
-		return choices;
-	}
-	if (Array.isArray(prop["enum"])) {
-		const names = Array.isArray(prop["enumNames"]) ? prop["enumNames"] : [];
-		prop["enum"].forEach((raw, index) => {
-			const value = str(raw);
-			const label = normalizeLabel(str(names[index]) ?? value ?? "");
-			if (value !== undefined && label) choices.push({ value, label });
-		});
-	}
-	return choices;
-}
-
-/**
- * Parse an ACP `elicitation/create` (`mode: "form"`) request into Pirex `AsyncQuestion[]` plus field descriptors so
- * answers submitted through `QuestionList` can be mapped back into the form's `content` object.
- *
- * Companion `<key>_other` string fields (used by Antigravity for write-in "Other" answers) are paired with `<key>`
- * instead of creating a duplicate question.
- */
-export function parseElicitationForm(params: Obj): ParsedElicitation | undefined {
-	const schema = obj(params["requestedSchema"]);
-	const properties = obj(schema["properties"]);
-	const keys = Object.keys(properties);
-	if (!keys.length) return undefined;
-	const fallbackMessage = normalizeLabel(str(params["message"]) ?? "");
-	const consumed = new Set<string>();
-	const fields: ElicitationField[] = [];
-	const questions: AsyncQuestion[] = [];
-
-	for (const key of keys) {
-		if (consumed.has(key)) continue;
-		const prop = obj(properties[key]);
-		const type = str(prop["type"]);
-		const rawTitle = str(prop["title"]) || str(prop["description"]) || (keys.length === 1 && fallbackMessage) || key;
-		const title = normalizeLabel(rawTitle);
-		if (!title) continue;
-
-		const companionKey = `${key}_other`;
-		const companion = isObj(properties[companionKey]) ? obj(properties[companionKey]) : undefined;
-		const hasOther =
-			companion !== undefined &&
-			str(companion["type"]) === "string" &&
-			!Array.isArray(companion["oneOf"]) &&
-			!Array.isArray(companion["enum"]);
-
-		if (type === "string" || (!type && (Array.isArray(prop["oneOf"]) || Array.isArray(prop["enum"])))) {
-			const choices = parseEnumChoices(prop);
-			if (choices.length) {
-				if (hasOther) consumed.add(companionKey);
-				fields.push({ key, ...(hasOther ? { otherKey: companionKey } : {}), title, kind: "single", choices });
-				questions.push({ title, options: choices.map(c => c.label) });
-				continue;
-			}
-			fields.push({ key, title, kind: "text" });
-			questions.push({ title, options: null });
-			continue;
-		}
-		if (type === "array") {
-			const choices = parseEnumChoices(obj(prop["items"]));
-			if (choices.length) {
-				if (hasOther) consumed.add(companionKey);
-				fields.push({ key, ...(hasOther ? { otherKey: companionKey } : {}), title, kind: "multi", choices });
-				questions.push({ title, options: choices.map(c => c.label) });
-				continue;
-			}
-			fields.push({ key, title, kind: "text" });
-			questions.push({ title, options: null });
-			continue;
-		}
-		if (type === "boolean") {
-			fields.push({ key, title, kind: "boolean" });
-			questions.push({ title, options: ["Yes", "No"] });
-			continue;
-		}
-		if (type === "number" || type === "integer") {
-			fields.push({ key, title, kind: type });
-			questions.push({ title, options: null });
-			continue;
-		}
-		fields.push({ key, title, kind: "text" });
-		questions.push({ title, options: null });
-	}
-	if (!asyncQuestions.check(questions)) return undefined;
-	return { fields, questions };
-}
-
-function matchChoice(input: string, choices: readonly ElicitationChoice[]): ElicitationChoice | undefined {
-	const trimmed = input.trim();
-	if (!trimmed) return undefined;
-	const exact = choices.find(c => c.label === trimmed);
-	if (exact) return exact;
-	const lower = trimmed.toLowerCase();
-	const ci = choices.find(c => c.label.toLowerCase() === lower);
-	if (ci) return ci;
-	const byValue = choices.find(c => c.value === trimmed);
-	if (byValue) return byValue;
-	if (/^\d+$/.test(trimmed)) {
-		const idx = Number(trimmed) - 1;
-		if (idx >= 0 && idx < choices.length) return choices[idx];
-	}
-	return undefined;
-}
-
-function matchMultiChoices(
-	input: string,
-	choices: readonly ElicitationChoice[],
-): { selected: string[]; others: string[] } {
-	const trimmed = input.trim();
-	if (!trimmed) return { selected: [], others: [] };
-	const whole = matchChoice(trimmed, choices);
-	if (whole) return { selected: [whole.value], others: [] };
-
-	const byLength = [...choices].sort((a, b) => b.label.length - a.label.length);
-	const selected: string[] = [];
-	const seen = new Set<string>();
-	const others: string[] = [];
-	let rest = trimmed;
-
-	while (rest.length > 0) {
-		const lower = rest.toLowerCase();
-		const prefix = byLength.find(choice => {
-			if (!lower.startsWith(choice.label.toLowerCase())) return false;
-			const next = rest[choice.label.length];
-			return next === undefined || next === "," || next === ";";
-		});
-		if (prefix) {
-			if (!seen.has(prefix.value)) {
-				seen.add(prefix.value);
-				selected.push(prefix.value);
-			}
-			rest = rest
-				.slice(prefix.label.length)
-				.replace(/^[,;\s]+/, "")
-				.trim();
-			continue;
-		}
-		const sep = rest.search(/[,;]/);
-		const token = (sep === -1 ? rest : rest.slice(0, sep)).trim();
-		rest = sep === -1 ? "" : rest.slice(sep + 1).trim();
-		if (!token) continue;
-		const matched = matchChoice(token, choices);
-		if (matched) {
-			if (!seen.has(matched.value)) {
-				seen.add(matched.value);
-				selected.push(matched.value);
-			}
-		} else {
-			others.push(token);
-		}
-	}
-	return { selected, others };
-}
-
-function extractAnswers(fields: readonly ElicitationField[], text: string): string[] {
-	const lines = text.split(/\r?\n/);
-	// 1. Match `QuestionList` output: `<title> — <answer>`, one per question in order.
-	const matched: string[] = [];
-	let cursor = 0;
-	let allMatched = true;
-	for (let i = 0; i < fields.length; i++) {
-		const prefix = `${fields[i]!.title} — `;
-		if (cursor >= lines.length || !lines[cursor]!.startsWith(prefix)) {
-			allMatched = false;
-			break;
-		}
-		const parts = [lines[cursor]!.slice(prefix.length)];
-		cursor++;
-		const nextPrefix = i + 1 < fields.length ? `${fields[i + 1]!.title} — ` : undefined;
-		while (cursor < lines.length && (!nextPrefix || !lines[cursor]!.startsWith(nextPrefix))) {
-			parts.push(lines[cursor]!);
-			cursor++;
-		}
-		matched.push(parts.join("\n").trim());
-	}
-	if (allMatched && matched.length === fields.length) return matched;
-
-	const trimmed = text.trim();
-	if (fields.length === 1) return [trimmed];
-
-	const nonEmpty = lines.map(l => l.trim()).filter(Boolean);
-	// 2. Numbered lines (`1. ...`, `Q1: ...`, `A1: ...`).
-	const numbered = new Map<number, string>();
-	for (const line of nonEmpty) {
-		const m = /^(?:[QqAa]?)(\d+)[.):-]\s*(.+)$/.exec(line);
-		if (!m) {
-			numbered.clear();
-			break;
-		}
-		numbered.set(Number(m[1]), m[2]!.trim());
-	}
-	if (numbered.size === fields.length && fields.every((_, i) => numbered.has(i + 1))) {
-		return fields.map((_, i) => numbered.get(i + 1)!);
-	}
-
-	// 3. One line per question.
-	if (nonEmpty.length === fields.length) return nonEmpty;
-
-	// 4. Plain-text fallback: deliver the reply to every question.
-	return fields.map(() => trimmed);
-}
-
-/** Map a user's reply (from `QuestionList` or plain text) into an ACP `elicitation/create` response. */
-export function buildElicitationResponse(
-	parsed: ParsedElicitation,
-	text: string,
-): { action: "accept"; content: Record<string, unknown> } {
-	const answers = extractAnswers(parsed.fields, text);
-	const content: Record<string, unknown> = {};
-
-	parsed.fields.forEach((field, index) => {
-		const answer = (answers[index] ?? "").trim();
-		if (!answer) return;
-		switch (field.kind) {
-			case "single": {
-				const choice = matchChoice(answer, field.choices ?? []);
-				if (choice) content[field.key] = choice.value;
-				else if (field.otherKey) content[field.otherKey] = answer;
-				else content[field.key] = answer;
-				break;
-			}
-			case "multi": {
-				const { selected, others } = matchMultiChoices(answer, field.choices ?? []);
-				if (selected.length) content[field.key] = selected;
-				if (others.length) {
-					if (field.otherKey) content[field.otherKey] = others.join(", ");
-					else if (!selected.length) content[field.key] = others;
-				}
-				break;
-			}
-			case "boolean": {
-				const low = answer.toLowerCase();
-				if (low === "yes" || low === "y" || low === "true" || low === "1") content[field.key] = true;
-				else if (low === "no" || low === "n" || low === "false" || low === "0") content[field.key] = false;
-				break;
-			}
-			case "number":
-			case "integer": {
-				const value = Number(answer);
-				if (Number.isFinite(value)) content[field.key] = field.kind === "integer" ? Math.round(value) : value;
-				break;
-			}
-			case "text":
-				content[field.key] = answer;
-				break;
-		}
-	});
-
-	return { action: "accept", content };
-}
 
 /**
  * The failure an ACP agent reported by failing `session/prompt`. ACP standardizes only "authentication required";
@@ -617,8 +281,43 @@ export class AcpSession extends SessionBase {
 			this.#variants = new Set(variants.flatMap(m => str(obj(m)["modelId"]) || []));
 		}
 		this.#setCatalog(response);
-		if (o.model && o.model !== this.#model) await this.#selectModel(o.model);
-		if (o.effort) await this.#setEffort(o.effort);
+		this.#log(
+			`acp session ${this.#sessionId}: model=${this.#model ?? "(none)"}` +
+				`${this.#thought ? ` effort=${this.#thought.current} (${this.#thought.levels.join(",")})` : ""}` +
+				` catalog=${this.#catalog.models.length}`,
+		);
+		const resolved = this.#resolveStartupModel(o.model, o.effort);
+		if (resolved.model && resolved.model !== this.#model) await this.#selectModel(resolved.model);
+		if (resolved.model && resolved.model !== o.model) this.agent = `${this.agent.split(":")[0]}:${resolved.model}`;
+		if (resolved.effort) await this.#setEffort(resolved.effort);
+	}
+
+	#log(line: string): void {
+		this.#options.log?.(`${this.agent}: ${line}`);
+	}
+
+	#resolveStartupModel(
+		model: string | undefined,
+		effort: string | undefined,
+	): { model: string | undefined; effort: string | undefined } {
+		if (!model) return { model, effort };
+		const { models } = this.#catalog;
+		if (!models.length || models.some(m => m.id === model)) return { model, effort };
+		// Antigravity's legacy catalog exposes `<base>-<effort>` variants; map them to base model + thought_level.
+		if (this.#variants?.has(model)) {
+			const sorted = [...models].sort((a, b) => b.id.length - a.id.length);
+			for (const base of sorted) {
+				if (!model.startsWith(`${base.id}-`)) continue;
+				const suffix = model.slice(base.id.length + 1);
+				if (!(EFFORT_LEVELS as readonly string[]).includes(suffix)) continue;
+				if (effort && effort !== suffix) {
+					throw new Error(`Conflicting effort "${effort}" for legacy model variant "${model}"`);
+				}
+				this.#log(`normalized legacy ACP model variant "${model}" to model=${base.id} effort=${suffix}`);
+				return { model: base.id, effort: effort ?? suffix };
+			}
+		}
+		throw new Error(`${this.agent} has no model "${model}" (known: ${models.map(m => m.id).join(", ")})`);
 	}
 
 	#setCatalog(response: unknown): void {
@@ -636,13 +335,25 @@ export class AcpSession extends SessionBase {
 
 	async #setEffort(value: string): Promise<void> {
 		if (this.#thought?.current === value) return;
-		if (!this.#thought?.levels.includes(value)) throw new Error(`Unsupported effort "${value}"`);
+		if (!this.#thought?.levels.includes(value)) {
+			const known = this.#thought?.levels.length ? ` (known: ${this.#thought.levels.join(", ")})` : "";
+			throw new Error(`Unsupported effort "${value}"${known}`);
+		}
 		const response = await this.#rpc.request("session/set_config_option", {
 			sessionId: this.#sessionId,
 			configId: this.#thought.id,
 			value,
 		});
-		this.#setCatalog(response);
+		if (Array.isArray(obj(response)["configOptions"])) {
+			this.#setCatalog(response);
+			if (this.#thought && this.#thought.current !== value) {
+				this.#log(`acp effort mismatch: requested=${value}, active=${this.#thought.current}`);
+				throw new Error(`${this.agent} did not switch to effort "${value}" (active: "${this.#thought.current}")`);
+			}
+		} else if (this.#thought) {
+			this.#thought = { ...this.#thought, current: value };
+		}
+		this.#log(`acp effort set: ${this.#thought?.current ?? value}`);
 	}
 
 	async #selectModel(id: string): Promise<void> {
@@ -653,12 +364,22 @@ export class AcpSession extends SessionBase {
 				configId,
 				value: id,
 			});
-			if (Array.isArray(obj(response)["configOptions"])) this.#setCatalog(response);
+			if (Array.isArray(obj(response)["configOptions"])) {
+				this.#setCatalog(response);
+				if (this.#catalog.current && this.#catalog.current !== id) {
+					this.#log(`acp model mismatch: requested=${id}, active=${this.#catalog.current}`);
+					throw new Error(`${this.agent} did not switch to model "${id}" (active: "${this.#catalog.current}")`);
+				}
+				if (!this.#catalog.current) this.#model = id;
+			} else {
+				this.#model = id;
+			}
 		} else {
 			// The older, unstable model selection; agents that lack it refuse the request.
 			await this.#rpc.request("session/set_model", { sessionId: this.#sessionId, modelId: id });
+			this.#model = id;
 		}
-		this.#model = id;
+		this.#log(`acp model set: ${this.#model ?? id}`);
 	}
 
 	/** The models this agent offers (empty when it publishes no catalog), marking the current one. */
@@ -671,7 +392,7 @@ export class AcpSession extends SessionBase {
 			const row: ModelChoice = { id, label, ...(current ? { current: true } : {}) };
 			const levels =
 				this.#variants && !current
-					? ["minimal", "low", "medium", "high", "xhigh", "max"].filter(level => this.#variants?.has(id + "-" + level))
+					? EFFORT_LEVELS.filter(level => this.#variants?.has(id + "-" + level))
 					: thought?.levels;
 			if (!levels?.length) return row;
 			const effort = thought && levels.includes(thought.current) ? thought.current : levels[0]!;
@@ -739,6 +460,7 @@ export class AcpSession extends SessionBase {
 			const response = obj(await this.#rpc.request("session/prompt", { sessionId: this.#sessionId, prompt }));
 			this.#acceptPrompt();
 			const stop = str(response["stopReason"]);
+			if (stop && stop !== "end_turn") this.#log(`acp session/prompt stopReason=${stop}`);
 			if (stop === "cancelled") this.#interrupted = true;
 			else if (stop === "refusal") this.#failure = "the agent refused";
 			else if (stop === "max_tokens" || stop === "max_turn_requests") this.#failure = `stopped: ${stop}`;
@@ -746,6 +468,9 @@ export class AcpSession extends SessionBase {
 		} catch (error) {
 			this.#failure = error instanceof Error ? error.message : String(error);
 			this.#failureKind = acpFailure(error);
+			this.#log(
+				`acp session/prompt failed (${this.#failureKind.kind}${error instanceof JsonRpcError ? ` code=${error.code}` : ""}): ${this.#failure}`,
+			);
 			if (!this.closed) this.emit({ type: "notice", level: "error", text: this.#failure });
 		}
 		this.#cancelElicitations();
@@ -857,9 +582,18 @@ export class AcpSession extends SessionBase {
 				this.#toolProgress(id, update);
 				break;
 			}
-			case "config_option_update":
+			case "config_option_update": {
+				const prevModel = this.#model;
+				const prevEffort = this.#thought?.current;
 				this.#setCatalog(update);
+				if (this.#model !== prevModel || this.#thought?.current !== prevEffort) {
+					this.#log(
+						`acp config_option_update: model=${prevModel ?? "(none)"}->${this.#model ?? "(none)"}` +
+							`${prevEffort || this.#thought?.current ? ` effort=${prevEffort ?? "(none)"}->${this.#thought?.current ?? "(none)"}` : ""}`,
+					);
+				}
 				break;
+			}
 			case "plan": {
 				const entries = Array.isArray(update["entries"]) ? update["entries"] : [];
 				const lines = entries.map(

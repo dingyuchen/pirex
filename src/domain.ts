@@ -98,10 +98,6 @@ export const RunManifestSchema = obj(
 		/** Null when the command line gave a value JSON cannot hold (NaN); the default then applies. */
 		maxWorkerLaunches: nullable(num()),
 		keepWorkerPanes: bool(),
-		/** Children `delegate` may start in this run, in all (`--max-children`); absent or null: the default. */
-		maxChildren: opt(nullable(int())),
-		/** Children that may work at once (`--max-concurrent-children`); absent or null: the default. */
-		maxConcurrentChildren: opt(nullable(int())),
 		/** False (`--no-auto-resume`): a usage limit fails the work instead of waiting for the reset. Absent means true. */
 		autoResume: opt(bool()),
 	},
@@ -156,14 +152,6 @@ export const SessionRecordSchema = obj(
 	open,
 );
 export type SessionRecord = Static<typeof SessionRecordSchema>;
-
-// ── child limits ───────────────────────────────────────────────────────────────────────────────────────────────────
-
-/** Which per-run limit on children a refused delegation hit. */
-export type ChildLimitKind = "max_children" | "max_concurrent_children";
-
-/** The limits a run applies when its manifest leaves them unset. */
-export const DEFAULT_CHILD_LIMITS = { maxChildren: 8, maxConcurrentChildren: 4 } as const;
 
 // ── children/<id>/child.json ───────────────────────────────────────────────────────────────────────────────────────
 
@@ -506,7 +494,10 @@ export type RunEvent =
 	| Event<"parent_opened", { pid: number; agent: string; sessionId: string; resumed: boolean }>
 	| Event<"parent_settled", { status: ParentResult["status"] }>
 	| Event<"cancel_requested", { childId: string; by?: "operator" | "parent" }>
-	| Event<"delegation_refused", { agent: string | null; reason: string; limit?: ChildLimitKind }>
+	| Event<
+			"delegation_refused",
+			{ agent: string | null; reason: string; limit?: "max_children" | "max_concurrent_children" }
+	  >
 	| Event<"child_created", { childId: string; agent: string }>
 	| Event<
 			"worker_launched" | "worker_relaunched",

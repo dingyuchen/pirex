@@ -7,14 +7,14 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { registerAgent } from "../src/agents/registry.js";
 import { createChild, listChildren } from "../src/children.js";
-import { readTranscript } from "../src/conversation.js";
+import { readTranscript } from "../src/transcript.js";
 import type { RunManifest } from "../src/domain.js";
 import { sleep, writeJsonAtomic } from "../src/fsutil.js";
 import { childPaths, runPaths } from "../src/layout.js";
 import { paneMcpServer } from "../src/mcp.js";
 import { readInbox } from "../src/messages.js";
 import { requireVersioned, VERSIONED } from "../src/migrate.js";
-import { ChatUI } from "../src/tui.js";
+import { ChatUI } from "../src/tui/index.js";
 import { runWorker } from "../src/worker.js";
 
 const name = "delegate";
@@ -69,7 +69,6 @@ test("only a parent can switch its own live child, during work and after deliver
 			rex: { sessionId: "none", created: false },
 			maxWorkerLaunches: 2,
 			keepWorkerPanes: true,
-			maxChildren: 2,
 		};
 		writeJsonAtomic(runPaths(dir).manifest, run);
 		const manifest = createChild(dir, run, { task: "work [slow:1200]" });
@@ -105,7 +104,6 @@ test("only a parent can switch its own live child, during work and after deliver
 			assert.equal(reply.isError, true);
 		}
 		assert.equal(listChildren(dir).length, 1);
-		writeJsonAtomic(runPaths(dir).manifest, { ...run, maxChildren: 1 });
 		worker = runWorker({ runDir: dir, childId, launch: 1, interactive: true });
 		await until(() => ui.mock.calls.length > 0);
 		assert.match(await call("fake:fake-smart", childId, parent, false), /queued/);

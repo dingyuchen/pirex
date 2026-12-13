@@ -16,25 +16,12 @@ import type { Access, AgentSession, FailureKind, TurnOutcome } from "./agents/ty
 import { approvalBadge, pendingApprovals } from "./approvals.js";
 import { importFile } from "./attachments.js";
 import { childUsage, describeChildUsage, listChildren } from "./children.js";
-import {
-	attachmentsDir,
-	Conversation,
-	endsBusy,
-	outcomeFromIdle,
-	readTranscript,
-	resumeLabel,
-} from "./conversation.js";
-import {
-	type Attachment,
-	DEFAULT_CHILD_LIMITS,
-	type Delivery,
-	type ParentResult,
-	type RunManifest,
-	type SessionRecord,
-} from "./domain.js";
+import { attachmentsDir, Conversation, resumeLabel } from "./conversation.js";
+import { endsBusy, outcomeFromIdle, readTranscript } from "./transcript.js";
+import { type Attachment, type Delivery, type ParentResult, type RunManifest, type SessionRecord } from "./domain.js";
 import { appendEvent, appendLog, errorMessage, sleep, writeJsonAtomic } from "./fsutil.js";
 import { excludeStateDir } from "./git-exclude.js";
-import { hunkDiffLauncher } from "./hunk-launch.js";
+import { hunkDiffLauncher } from "./hunk/launch.js";
 import { type ThreadHistory, workspaceThreads } from "./history.js";
 import { childPaths, defaultStateDir, inboxFiles, isChildId, newRunId, runPaths } from "./layout.js";
 import { currentPaneOwnerInfo, runLineage, stopDescendants, type StopDescendantsResult } from "./lineage.js";
@@ -45,10 +32,10 @@ import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./mi
 import * as rex from "./rex.js";
 import { testHooks } from "./testhooks.js";
 import { type SupervisorOptions, superviseChild } from "./supervise.js";
-export { parseDelivery } from "./tui-layout.js";
-import { clock } from "./tui-layout.js";
+export { parseDelivery } from "./tui/layout.js";
+import { clock } from "./tui/layout.js";
 import { handoffAfterReopen, paneModels, sessionModel, type ModelSource } from "./models.js";
-import { ChatUI, chatTitle, span } from "./tui.js";
+import { ChatUI, chatTitle, span } from "./tui/index.js";
 
 export function parentInstructions(run: RunManifest): string {
 	const agents = listAgents()
@@ -93,9 +80,6 @@ export type CreateRunOptions = {
 	/** False (`--no-auto-resume`): fail on a usage limit instead of waiting for its reset. */
 	autoResume?: boolean | undefined;
 	maxWorkerLaunches?: number | undefined;
-	/** Children `delegate` may start in all, and may have working at once (defaults: DEFAULT_CHILD_LIMITS). */
-	maxChildren?: number | undefined;
-	maxConcurrentChildren?: number | undefined;
 	keepWorkerPanes?: boolean;
 	/** Files to attach to the task (paths relative to the current directory), copied into the run. */
 	attachments?: readonly string[] | undefined;
@@ -150,8 +134,6 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 		rex: { sessionId, created },
 		maxWorkerLaunches: options.maxWorkerLaunches ?? 2,
 		keepWorkerPanes: options.keepWorkerPanes ?? true,
-		maxChildren: options.maxChildren ?? DEFAULT_CHILD_LIMITS.maxChildren,
-		maxConcurrentChildren: options.maxConcurrentChildren ?? DEFAULT_CHILD_LIMITS.maxConcurrentChildren,
 		...(options.autoResume === false ? { autoResume: false } : {}),
 	};
 	fs.mkdirSync(path.join(runDir, "children"), { recursive: true });
@@ -857,7 +839,7 @@ async function parentPane(
 				const children = listChildren(runDir);
 				return [
 					`run ${run.runId}: ${runDir}`,
-					`children: ${describeChildUsage(childUsage(run, children))}`,
+					`children: ${describeChildUsage(childUsage(children))}`,
 					...children.flatMap(state => {
 						const id = state.child.childId;
 						const status = state.result

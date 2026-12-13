@@ -3,7 +3,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { readApprovalState } from "./approvals.js";
 import { type ChildUsage, childUsage, describeChildUsage, listChildren } from "./children.js";
-import { endsBusy, readTranscript } from "./conversation.js";
+import { endsBusy, readTranscript } from "./transcript.js";
 import {
 	type ApprovalState,
 	type ChildResult,
@@ -60,7 +60,7 @@ export type RunView = {
 		result: ParentResult | null;
 	};
 	children: ChildView[];
-	/** The run's limits on children (defaults filled in) and how much of each is used. */
+	/** Started and working counts. Keep the original JSON key for existing clients. */
 	childLimits: ChildUsage;
 	events: LoggedEvent[];
 };
@@ -136,7 +136,7 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 			result: readVersionedLenient(VERSIONED.parentResult, paths.result) ?? null,
 		},
 		children,
-		childLimits: childUsage(run, states),
+		childLimits: childUsage(states),
 		events: fs.existsSync(paths.events) ? readEvents(paths.events) : [],
 	};
 }
@@ -157,7 +157,7 @@ export function formatInspection(view: RunView): string {
 		`  workspace  ${run.workspace}`,
 		`  agents     parent ${run.agent}, children ${run.childAgent ?? run.agent}; access ${run.access}`,
 		`  rex        ${run.rex.sessionId}${run.rex.created ? " (created for this run)" : ""}`,
-		`  children   ${describeChildUsage(view.childLimits)} (limits: --max-children, --max-concurrent-children)`,
+		`  children   ${describeChildUsage(view.childLimits)}`,
 		`  task       ${one(run.task) || "(none yet)"}`,
 		"",
 		"Parent",

@@ -29,8 +29,8 @@ import {
 import { acquireStoreLock, probeStoreLock, type StoreLock } from "../src/lock.js";
 import { PARENT } from "../src/messages.js";
 import { ChildSupervisor } from "../src/parent.js";
-import { ChatUI, span } from "../src/tui.js";
-import { flattenLineage } from "../src/tui-lineage.js";
+import { ChatUI, span } from "../src/tui/index.js";
+import { flattenLineage } from "../src/tui/lineage.js";
 import { EXIT_SUPERSEDED, runWorker } from "../src/worker.js";
 
 class FakeSession extends SessionBase {
