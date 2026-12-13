@@ -59,8 +59,8 @@ const KEYS = [
 	["/", "suggest commands (↑↓ move, Tab complete, Enter run, Esc close)"],
 	["↑↓", "recall sent messages, including after reopening"],
 	["Backspace", "remove the last attachment on an empty line, or click ×"],
-	["Alt-P/N", "select transcript items: work, tools, results, tables, handoffs, attachments (Alt-P/N or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)"],
-	["Ctrl-C", "clear the line"],
+	["Ctrl-n/p", "select transcript items: work, tools, results, tables, handoffs, attachments (Ctrl-p/n or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)"],
+	["Ctrl-c", "clear the line"],
 	["scroll", "mouse wheel, or PageUp/PageDown"],
 ] as const;
 

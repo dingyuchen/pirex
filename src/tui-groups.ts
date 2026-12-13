@@ -144,7 +144,7 @@ export class TranscriptView {
 	readonly handoffs: Disclosure[] = [];
 	/** Child results, in order; each collapsed until the person opens it. */
 	readonly replies: ChildReply[] = [];
-	/** What Alt-N/P walk through, in transcript order: attachments, work, tool groups/calls, handoffs, and child results. */
+	/** What Ctrl-n/p walk through, in transcript order: attachments, work, tool groups/calls, handoffs, and child results. */
 	readonly items: Selectable[] = [];
 	readonly numbers = new Map<string, number>();
 	readonly #ctx: RenderContext;

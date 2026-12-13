@@ -4,9 +4,9 @@
 // Enter sends or steers. Ctrl-C clears, Ctrl-D leaves, y/n answers an approval. Up/Down recall sent messages.
 // Typing / opens fuzzy command suggestions above the composer (see tui-commands.ts for the table).
 // /attach, path drops and Ctrl-V add previews to the tray. Click × or use Backspace to remove one.
-// Alt-P / Alt-N select transcript items (attachments, tool groups/calls, handoffs and child results) from the newest or
-// oldest, then step through them (↑↓ too). z or Space folds or opens, a reattaches an attachment, Esc returns. Pictures
-// and captions also accept clicks. Replaying a transcript restores numbers and default folds. Child results fold to one
+// From the composer, Ctrl-p selects the newest transcript item and Ctrl-n selects the oldest. Ctrl-p / Ctrl-n
+// and ↑↓ move through the selection. z or Space folds or opens, a reattaches an attachment, Esc returns.
+// Pictures and captions also accept clicks. Replaying a transcript restores numbers and default folds. Child results fold to one
 // clickable status row each (tui-replies.ts); hidden items inside closed groups, calls or results are skipped until opened.
 // /continue ends a usage wait or retry delay now (handing off to a provider queued with /model). /resume lists this
 // workspace's saved threads (tui-history.ts) and switches the pane to the chosen one: run() then resolves with it.
@@ -55,10 +55,6 @@ export function chatTitle(ref: string, model: string | undefined | null, workspa
 	const name = model || ref.split(":").slice(1).join(":");
 	return [span("pirex", "blue", { bold: true }), span("  " + agentLabel(ref) + (name ? " · " + name : "")), span("  " + displaySafe(dir, 500), "dim")];
 }
-
-/** Alt-N steps down the transcript's items, Alt-P up. */
-const stepOf = (key: Shortcut): 1 | -1 | undefined =>
-	!key.meta || key.ctrl || key.shift ? undefined : key.name === "n" ? 1 : key.name === "p" ? -1 : undefined;
 
 const messagePlaceholder = "type a message, /help for commands";
 
@@ -290,7 +286,7 @@ export class ChatUI {
 			} else if (this.#threads?.active) {
 				key.preventDefault();
 				this.#threads.key(binding);
-			} else if (this.#navigation(binding)) {
+			} else if (this.#navigation(key, binding)) {
 				key.preventDefault();
 			} else if (key.ctrl && key.name === "c") {
 				this.#historyIndex = this.#history.length;
@@ -384,18 +380,20 @@ export class ChatUI {
 		return true;
 	}
 
-	#navigation(key: Shortcut): boolean {
+	#navigation(key: Shortcut, binding: Shortcut): boolean {
 		// A selected item owns navigation until a key returns focus to the composer.
-		if (this.#transcript.selected) return this.#selectionKey(key);
-		if (this.#suggestionKey(key) || this.#questionKey(key)) return true;
-		if (stepOf(key) && this.#transcript.hasSelectable) return this.#selectionKey(key);
-		return this.#historyKey(key);
+		if (this.#transcript.selected) return this.#selectionKey(binding);
+		if (this.#suggestionKey(binding) || this.#questionKey(binding)) return true;
+		if (key.ctrl && !binding.ctrl && (binding.name === "up" || binding.name === "down") && this.#transcript.hasSelectable) {
+			return this.#selectionKey(binding);
+		}
+		return this.#historyKey(binding);
 	}
 
 	#selectionKey(key: Shortcut): boolean {
 		const item = this.#transcript.selected;
 		const { name } = key;
-		const step = stepOf(key) ?? (key.ctrl || key.meta ? undefined : name === "up" ? -1 : name === "down" ? 1 : undefined);
+		const step = key.ctrl || key.meta ? undefined : name === "up" ? -1 : name === "down" ? 1 : undefined;
 		let next = item;
 		let handled = true;
 		if (step) next = this.#transcript.step(item, step);
@@ -729,10 +727,10 @@ export class ChatUI {
 				? "←/→"
 				: "z";
 		const hint = compact
-			? selected ? `${picked} selected · ${compactAction} · Esc` : "Alt-P select · /help"
+			? selected ? `${picked} selected · ${compactAction} · Esc` : "Ctrl-p select · /help"
 			: selected
-				? `${picked} selected · Alt-N/P move · ${itemAction} · Esc back`
-				: action + " · Alt-P/N select · /help";
+				? `${picked} selected · Ctrl-n/p move · ${itemAction} · Esc back`
+				: action + " · Ctrl-p/n select · /help";
 		const state = wait
 			? span(`◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`, "yellow")
 			: conversation.retrying

@@ -26,7 +26,7 @@ pirex  claude · claude-opus-5-5  ~/app                   ✓ 1 done  5h 16%  7d
  ▏   All six browser tests passed. Here’s the focus state on the submit button.
  ▏   [▣ #2 focus.png · 1280×800 ▸]
 
- ◇ idle  Enter send · Alt-P/N select · /help                          img: kitty
+ ◇ idle  Enter send · Ctrl-p/n select · /help                          img: kitty
 ╭─ message ─────────────────────────────────────────────────────────────────────╮
 │ /attach #2                                                                    │
 ╰───────────────────────────────────────────────────────────────────────────────╯
@@ -80,7 +80,7 @@ The parent gets an MCP `delegate` tool. Each child opens in an unfocused Rex tab
 
 ### Switch models from the conversation
 
-Type **`/model`** and press Enter, or type `/mo` and press Tab to open the model list directly. Models appear under provider headings. Search by model or provider (for example, `agy opus`), move with ↑ / ↓ or Ctrl-P / Ctrl-N, and adjust effort with ← / → or Ctrl-B / Ctrl-F when available. Press Enter or click a row to select it. Esc cancels.
+Type **`/model`** and press Enter, or type `/mo` and press Tab to open the model list directly. Models appear under provider headings. Search by model or provider (for example, `agy opus`), move with ↑ / ↓ or Ctrl-p / Ctrl-n, and adjust effort with ← / → or Ctrl-B / Ctrl-F when available. Press Enter or click a row to select it. Esc cancels.
 
 New runs remember the last model and effort you selected in a parent pane. `--agent` and `PIREX_AGENT` take precedence.
 
@@ -117,7 +117,7 @@ Pirex uses your **terminal theme**, including the default foreground, background
 
 **Seven tool calls take one line.** Click `▸ ✓ 7 tool calls` to see all seven rows. Click any call to inspect its arguments, live output and result. Click the count on the left to fold the group again. Running and failed calls are counted in the summary. A message or inline display starts a fresh section.
 
-**Child results arrive folded too.** Each takes one row under the child's header, such as `▸ ✓ finished · fix the signup test · 12 lines · ▣ 1`, with a warning mark (`⚠`) when the worker was interrupted and a count of the images it sent back. Click a row, or select it with Alt-P / Alt-N and press **z** or Space, to read the task, full status, warning, final message and pictures; do it again to fold it. Each result keeps the state you chose while new messages, tool calls, `/tools` and resizes come and go. `/unfold N` on one of its pictures opens it too. Folding only changes the view: the parent model and the saved transcript get the whole result, and `/find` searches it.
+**Child results arrive folded too.** Each takes one row under the child's header, such as `▸ ✓ finished · fix the signup test · 12 lines · ▣ 1`, with a warning mark (`⚠`) when the worker was interrupted and a count of the images it sent back. Click a row, or select it from the composer with Ctrl-p / Ctrl-n and press **z** or Space, to read the task, full status, warning, final message and pictures; do it again to fold it. Each result keeps the state you chose while new messages, tool calls, `/tools` and resizes come and go. `/unfold N` on one of its pictures opens it too. Folding only changes the view: the parent model and the saved transcript get the whole result, and `/find` searches it.
 
 Replies and child reports render **Markdown** in your terminal colours. Headings, lists, quotes, tables, links and code blocks keep their structure. Your prompts and command output stay literal.
 
@@ -125,7 +125,7 @@ The header shows child progress and the percentage used in each account window w
 
 | In any pane | What you get |
 | --- | --- |
-| `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-P / Ctrl-N move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, `/handoff` providers, attachment numbers and `/attach` file paths |
+| `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-p / Ctrl-n move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, `/handoff` providers, attachment numbers and `/attach` file paths |
 | `/model` | Search models across providers. Add `--fresh` to switch provider without a handoff |
 | `/new` or `/clear` | Start a fresh session with the current model and keep scrollback |
 | `/resume [SEARCH]` | Pick a saved thread of this workspace, most recent first, and continue it in this pane. Type to search, ↑ / ↓ to move, Enter to open, Esc to stay |
@@ -158,7 +158,7 @@ Press Enter to send with or without a message. **Pictures appear inline** beside
 
 | Action | Mouse | Keyboard or command |
 | --- | --- | --- |
-| Select a picture, file or child result | | Alt-P selects the newest item and Alt-N the oldest. Alt-P / Alt-N (or ↑ / ↓) then step through them; Esc returns to the composer. Pictures in a folded child result are skipped until you open it |
+| Select a picture, file or child result | | Ctrl-p selects the newest item and Ctrl-n the oldest. Ctrl-p / Ctrl-n (or ↑ / ↓) then step through them; Esc returns to the composer. Pictures in a folded child result are skipped until you open it |
 | Fold or expand | Click the picture or its folded line | **z** or Space, `/fold 2`, `/unfold 2` |
 | Reuse an attachment | Click **[a]ttach** | **a** or `/attach #2` |
 | Fold or expand everything | | `/fold all` or `/unfold all` |
