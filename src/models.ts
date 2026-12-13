@@ -289,7 +289,9 @@ export function paneModels(pane: PaneOptions): ModelSource {
 								});
 							}
 						};
-						if (choice.current && context === "active" && effort === priorEffort) {
+						// A provider that reports its live effort (ACP) may have changed it since the record was written.
+						const unchanged = effort === priorEffort && (!choice.explicitEffort || !effort || effort === choice.effort);
+						if (choice.current && context === "active" && unchanged) {
 							if (queued) {
 								dropQueued();
 								conversation.record({ kind: "notice", level: "info", text: "Queued model switch cancelled" });

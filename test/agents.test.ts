@@ -173,6 +173,36 @@ test("a confirmed parent choice restores the model and effort on a new session",
 	}
 });
 
+test("selecting the recorded effort still applies it when the live ACP effort differs", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "model-live-effort-"));
+	const options = { cwd, access: "full" as const };
+	setEnv({ PIREX_AGENTS_FILE: path.join(cwd, "agents.json"), PIREX_AGENT: undefined });
+	let conversation: Conversation | undefined;
+	try {
+		registerAgent("fake", { ...fakeAcp, env: { FAKE_ACP_EFFORT: "1" } });
+		const session = await startAgent("fake", options);
+		conversation = new Conversation(session, path.join(cwd, "transcript.jsonl"));
+		// The record says high, but the agent itself runs on low (e.g. a config_option_update changed it).
+		const record: SessionRecord = {
+			agent: "fake",
+			sessionId: session.sessionId,
+			model: session.model ?? null,
+			effort: "high",
+			startedAt: "",
+			updatedAt: "",
+		};
+		const source = paneModels({ conversation, record, options, sessionFile: path.join(cwd, "session.json") });
+		const catalog = await source.open("fake", new AbortController().signal);
+		const current = catalog.models.find(m => m.current)!;
+		assert.equal(current.effort, "low");
+		assert.equal(await catalog.select(current, "high"), "applied");
+		assert.equal((await session.listModels?.())?.find(m => m.current)?.effort, "high");
+		assert.equal(record.effort, "high");
+	} finally {
+		await conversation?.close();
+	}
+});
+
 test("ACP: a task runs to its outcome, with tool activity", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "acp-"));
 	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full", instructions: "be brief" });

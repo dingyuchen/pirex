@@ -27,6 +27,9 @@
 //     required", or an overloaded provider (status 529).
 //   - Models: sessions offer a `model` config option with `fake-fast` (current at start) and `fake-smart`, set with
 //     `session/set_config_option`; answers end ` [model: ID]` once a model was changed. FAKE_ACP_NO_MODELS=1 offers none.
+//     Misbehaviour for rollback tests: FAKE_ACP_EXTRA_MODEL=1 also offers `fake-tiny`; FAKE_ACP_SUBSTITUTE=REQ=ACTUAL
+//     selects ACTUAL when asked for REQ; FAKE_ACP_EFFORT_MOVES_MODEL=ID selects ID whenever the effort is set;
+//     FAKE_ACP_MODEL_RESETS_EFFORT=1 drops the effort back to its default when the model changes.
 //   - A Pirex handoff before the prompt (`[Pirex handoff ...]` ... `User message:`) is read as context: the agent acts
 //     on the user message after it, and its answer ends ` [handoff]`.
 // Sessions can be loaded (any ID): the agent keeps no history of its own.
@@ -69,7 +72,14 @@ const MODELS =
 		: [
 				{ value: "fake-fast", name: "Fake Fast" },
 				{ value: "fake-smart", name: "Fake Smart" },
+				...(process.env["FAKE_ACP_EXTRA_MODEL"] === "1" ? [{ value: "fake-tiny", name: "Fake Tiny" }] : []),
 			];
+const [substituteFrom, substituteTo] = (process.env["FAKE_ACP_SUBSTITUTE"] ?? "").split("=");
+const effortMovesModel = process.env["FAKE_ACP_EFFORT_MOVES_MODEL"];
+const modelResetsEffort = process.env["FAKE_ACP_MODEL_RESETS_EFFORT"] === "1";
+const antigravity = process.env["FAKE_ACP_ANTIGRAVITY"] === "1";
+const ignoreModel = process.env["FAKE_ACP_IGNORE_MODEL"] === "1";
+const hasEffort = Boolean(process.env["FAKE_ACP_EFFORT"]) || antigravity;
 const configOptions = (session: Session) =>
 	MODELS.length
 		? [
@@ -81,7 +91,7 @@ const configOptions = (session: Session) =>
 					currentValue: session.model,
 					options: MODELS,
 				},
-				...(process.env["FAKE_ACP_EFFORT"]
+				...(hasEffort
 					? [
 							{
 								id: "thinking",
@@ -95,6 +105,18 @@ const configOptions = (session: Session) =>
 					: []),
 			]
 		: [];
+const antigravityMeta = (session: Session) =>
+	antigravity && MODELS.length
+		? {
+				_meta: { antigravity: true },
+				models: {
+					currentModelId: `${session.model}-${session.effort ?? "low"}`,
+					availableModels: MODELS.flatMap(m =>
+						["low", "high"].map(level => ({ modelId: `${m.value}-${level}`, name: `${m.name} (${level})` })),
+					),
+				},
+			}
+		: {};
 const newSession = (cwd: string, mcpServers: unknown): Session => ({
 	cwd,
 	mcpServers: mcpServers as McpServer[],
@@ -202,24 +224,29 @@ const app = agent({ name: "fake-acp-agent" })
 		const sessionId = crypto.randomUUID();
 		const session = newSession(params.cwd, params.mcpServers);
 		sessions.set(sessionId, session);
-		return { sessionId, configOptions: configOptions(session) };
+		return { sessionId, configOptions: configOptions(session), ...antigravityMeta(session) };
 	})
 	.onRequest(methods.agent.session.load, ({ params }) => {
 		const session = newSession(params.cwd, params.mcpServers);
 		sessions.set(params.sessionId, session);
-		return { configOptions: configOptions(session) };
+		return { configOptions: configOptions(session), ...antigravityMeta(session) };
 	})
 	.onRequest(methods.agent.session.setConfigOption, ({ params }) => {
 		const session = sessions.get(params.sessionId);
 		if (!session) throw new Error(`unknown session ${params.sessionId}`);
 		if (params.configId === "thinking") {
 			session.effort = String(params.value);
+			if (effortMovesModel) session.model = effortMovesModel;
 			return { configOptions: configOptions(session) };
 		}
 		if (params.configId !== "model" || !MODELS.some(m => m.value === params.value))
 			throw new Error(`bad config ${params.configId}=${String(params.value)}`);
-		session.model = String(params.value);
-		session.modelChanged = true;
+		if (!ignoreModel) {
+			const model = substituteFrom && params.value === substituteFrom ? substituteTo! : String(params.value);
+			if (modelResetsEffort && model !== session.model) delete session.effort;
+			session.model = model;
+			session.modelChanged = true;
+		}
 		return { configOptions: configOptions(session) };
 	})
 	.onNotification(methods.agent.session.cancel, ({ params }) => {
@@ -439,6 +466,19 @@ const app = agent({ name: "fake-acp-agent" })
 				});
 			}
 			await say("ran");
+			return { stopReason: "end_turn" };
+		}
+
+		if (text.includes("[emit-config-update]")) {
+			session.model = "fake-smart";
+			await client.notify(methods.client.session.update, {
+				sessionId: params.sessionId,
+				update: {
+					sessionUpdate: "config_option_update",
+					configOptions: configOptions(session),
+				},
+			});
+			await say("updated");
 			return { stopReason: "end_turn" };
 		}
 

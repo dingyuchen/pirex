@@ -290,6 +290,8 @@ export class AcpSession extends SessionBase {
 		if (resolved.model && resolved.model !== this.#model) await this.#selectModel(resolved.model);
 		if (resolved.model && resolved.model !== o.model) this.agent = `${this.agent.split(":")[0]}:${resolved.model}`;
 		if (resolved.effort) await this.#setEffort(resolved.effort);
+		if (resolved.model && this.#model !== resolved.model)
+			throw new Error(`${this.agent} did not keep model "${resolved.model}" (active: "${this.#model ?? "(none)"}")`);
 	}
 
 	#log(line: string): void {
@@ -334,14 +336,15 @@ export class AcpSession extends SessionBase {
 	}
 
 	async #setEffort(value: string): Promise<void> {
-		if (this.#thought?.current === value) return;
-		if (!this.#thought?.levels.includes(value)) {
-			const known = this.#thought?.levels.length ? ` (known: ${this.#thought.levels.join(", ")})` : "";
+		const before = this.#thought;
+		if (before?.current === value) return;
+		if (!before?.levels.includes(value)) {
+			const known = before?.levels.length ? ` (known: ${before.levels.join(", ")})` : "";
 			throw new Error(`Unsupported effort "${value}"${known}`);
 		}
 		const response = await this.#rpc.request("session/set_config_option", {
 			sessionId: this.#sessionId,
-			configId: this.#thought.id,
+			configId: before.id,
 			value,
 		});
 		if (Array.isArray(obj(response)["configOptions"])) {
@@ -350,8 +353,13 @@ export class AcpSession extends SessionBase {
 				this.#log(`acp effort mismatch: requested=${value}, active=${this.#thought.current}`);
 				throw new Error(`${this.agent} did not switch to effort "${value}" (active: "${this.#thought.current}")`);
 			}
-		} else if (this.#thought) {
-			this.#thought = { ...this.#thought, current: value };
+			// A response without the option does not say it went away: keep its levels, unconfirmed.
+			if (!this.#thought) {
+				this.#log(`acp effort ${value}: not confirmed (no thought_level option in the response)`);
+				this.#thought = { ...before, current: value };
+			}
+		} else {
+			this.#thought = { ...before, current: value };
 		}
 		this.#log(`acp effort set: ${this.#thought?.current ?? value}`);
 	}
@@ -407,16 +415,26 @@ export class AcpSession extends SessionBase {
 		const { models } = this.#catalog;
 		if (models.length && !models.some(m => m.id === id))
 			throw new Error(`${this.agent} has no model "${id}" (known: ${models.map(m => m.id).join(", ")})`);
-		const before = this.#model;
-		if (id) await this.#selectModel(id);
+		const before = { model: this.#model, effort: this.#thought?.current };
 		try {
+			if (id) await this.#selectModel(id);
 			if (effort) await this.#setEffort(effort);
+			// Setting the effort refreshes the whole catalog: it must not have moved the model.
+			if (id && this.#model !== id)
+				throw new Error(`${this.agent} did not keep model "${id}" (active: "${this.#model ?? "(none)"}")`);
 		} catch (error) {
-			// The effort's failure is what matters; a failed rollback must not hide it.
-			if (before && id && id !== before) await this.#selectModel(before).catch(() => {});
+			// The failure is what matters; a failed rollback is logged, never thrown over it.
+			await this.#restore(before).catch(rollback => this.#log(`acp rollback failed: ${String(rollback)}`));
 			throw error;
 		}
 		if (id) this.agent = `${this.agent.split(":")[0]}:${id}`;
+	}
+
+	/** Put the model and effort back as they were before a failed `setModel`. */
+	async #restore(before: { model: string | undefined; effort: string | undefined }): Promise<void> {
+		if (before.model && this.#model !== before.model) await this.#selectModel(before.model);
+		if (before.effort && this.#thought?.current !== before.effort && this.#thought?.levels.includes(before.effort))
+			await this.#setEffort(before.effort);
 	}
 
 	/** What this agent accepts in prompts (from `initialize`). */
