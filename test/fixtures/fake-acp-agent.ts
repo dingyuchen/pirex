@@ -32,7 +32,6 @@
 // Sessions can be loaded (any ID): the agent keeps no history of its own.
 import fs from "node:fs";
 import path from "node:path";
-import { Readable, Writable } from "node:stream";
 import { agent, type ContentBlock, methods, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -601,8 +600,11 @@ const app = agent({ name: "fake-acp-agent" })
 		return { stopReason: "end_turn" };
 	});
 
-const stream = ndJsonStream(
-	Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
-	Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
-);
-app.connect(stream);
+const stdout = Bun.stdout.writer();
+const output = new WritableStream<Uint8Array>({
+	async write(chunk) {
+		stdout.write(chunk);
+		await stdout.flush();
+	},
+});
+app.connect(ndJsonStream(output, Bun.stdin.stream()));

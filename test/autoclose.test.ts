@@ -4,11 +4,9 @@
 // post-result user follow-ups, inbox pending/unanswered messages, remote model-switch requests, real `pane.ts`
 // wrapper shell vs close behavior, `/lineage` & `attach` reopening without re-closing, and supervisor relaunch races.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { createTestRenderer } from "@opentui/core/testing";
 import { afterAll, beforeAll, onTestFinished, spyOn, test } from "bun:test";
 import { registerAgent } from "../src/agents/registry.js";
@@ -35,7 +33,7 @@ import { ChildSupervisor } from "../src/parent.js";
 import { ChatUI } from "../src/tui.js";
 import { runWorker } from "../src/worker.js";
 
-const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
+const FAKE_ACP = path.join(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";
 let savedAgentsFile: string | undefined;
 
@@ -643,7 +641,7 @@ exit 0
 		});
 		// Indices 0..9 are ["/bin/sh", "-c", SCRIPT, "pirex-pane", runDir, childId, n, exitRecord, mode, workspace].
 		const customArgv = [...argv.slice(0, 10), fakeWorker];
-		return spawnSync(customArgv[0]!, customArgv.slice(1), {
+		return Bun.spawnSync(customArgv, {
 			env: {
 				...process.env,
 				SHELL: fakeShell,
@@ -651,20 +649,20 @@ exit 0
 				[REX_SESSION_ENV]: "session:autoclose",
 				...extraEnv,
 			},
-			encoding: "utf8",
+			stderr: "pipe",
 		});
 	};
 
 	// 1. Autoclose: launch-1.close exists -> wrapper records code 0, removes marker, skips $SHELL, exits 0.
 	const autoRes = runWrapper({ FAKE_AUTOCLOSE: "1" }, 1);
-	assert.equal(autoRes.status, 0, autoRes.stderr);
+	assert.equal(autoRes.exitCode, 0, autoRes.stderr.toString());
 	assert.equal(fs.existsSync(shellRan), false, "login shell must NOT start when autoclose marker is present");
 	assert.equal(fs.existsSync(launchCloseMarkerPath(cp.dir, 1)), false, "autoclose marker cleaned up by wrapper");
 	assert.equal(readRecord(Records.launchExit, cp.launchExit(1))?.code, 0);
 
 	// 2. Normal exit (e.g. operator /exit): no marker and no stop.json -> wrapper execs $SHELL with env unset.
 	const normalRes = runWrapper({ FAKE_AUTOCLOSE: "0" }, 2);
-	assert.equal(normalRes.status, 0, normalRes.stderr);
+	assert.equal(normalRes.exitCode, 0, normalRes.stderr.toString());
 	assert.equal(fs.existsSync(shellRan), true, "normal exit drops into login shell");
 	assert.equal(fs.readFileSync(shellRan, "utf8"), "shell::", "owned-pane env cleared before exec $SHELL");
 	assert.equal(readRecord(Records.launchExit, cp.launchExit(2))?.code, 0);
@@ -673,7 +671,7 @@ exit 0
 	fs.rmSync(shellRan, { force: true });
 	writeJsonAtomic(cp.stop, { requestedAt: new Date().toISOString(), closePane: true });
 	const stopRes = runWrapper({ FAKE_AUTOCLOSE: "0" }, 3);
-	assert.equal(stopRes.status, 0, stopRes.stderr);
+	assert.equal(stopRes.exitCode, 0, stopRes.stderr.toString());
 	assert.equal(fs.existsSync(shellRan), false, "stop.json skips login shell");
 	assert.equal(fs.existsSync(cp.stop), true, "stop.json left intact for stopDescendants finally cleanup");
 });
