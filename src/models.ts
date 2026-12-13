@@ -51,13 +51,28 @@ type PaneOptions = {
 
 const providerOf = (agent: string): string => parseAgentRef(agent).name;
 
-/** If a pending delta's native session cannot reopen, the replacement needs the whole history. */
+/**
+ * What a reopened pane owes its session. A native session that cannot reopen (an ACP agent without `loadSession`, an
+ * expired thread) is replaced by an empty one, which needs the whole history: a pending delta becomes a full handoff,
+ * and a session that had already been used (with any handoff it got already injected) is owed one afresh.
+ */
 export function handoffAfterReopen(earlier: SessionRecord | undefined, resumed: boolean): PendingHandoff | undefined {
 	const handoff = earlier?.handoff;
-	if (!resumed && handoff?.state === "pending" && handoff.strategy === "delta_since_target_last_seen") {
-		return { ...handoff, strategy: "full_thread_summary", since: earlier?.contextStart ?? 0 };
+	if (resumed || !earlier) return handoff;
+	const since = earlier.contextStart ?? 0;
+	if (handoff?.state === "pending") {
+		return handoff.strategy === "delta_since_target_last_seen"
+			? { ...handoff, strategy: "full_thread_summary", since }
+			: handoff;
 	}
-	return handoff;
+	if (earlier.unused) return handoff;
+	return {
+		state: "pending",
+		strategy: "full_thread_summary",
+		from: earlier.agent,
+		since,
+		at: new Date().toISOString(),
+	};
 }
 
 /** Keep the resolved model even for a bare provider ref when reopening a reset pane. */
@@ -229,14 +244,20 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		if (!option) throw new Error(`Provider "${provider}" is unavailable. See pirex agents`);
 		const active = conversation.session;
 		const saved = option.current || fresh ? undefined : previousFor(provider);
+		const start = (resume: string | undefined) =>
+			startAgent(saved?.agent ?? provider, {
+				...pane.options,
+				model: undefined,
+				effort: saved?.effort,
+				signal,
+				resume,
+			});
+		// A saved session that cannot reopen is replaced by a new one, which is then handed the whole history.
 		const candidate = option.current
 			? active
-			: await startAgent(saved?.agent ?? provider, {
-					...pane.options,
-					model: undefined,
-					effort: saved?.effort,
-					signal,
-					resume: saved?.sessionId,
+			: await start(saved?.sessionId).catch((error: unknown) => {
+					if (!saved || signal.aborted) throw error;
+					return start(undefined);
 				});
 		let retained = candidate === active;
 		const discard = () => {

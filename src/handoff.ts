@@ -227,7 +227,9 @@ export type Handoff = {
 function preamble(strategy: HandoffStrategy, from: string, to: string, shown: number, total: number): string {
 	const intro =
 		strategy === "full_thread_summary"
-			? `This conversation moved to you (${to}) from ${from}. Pirex recorded its history below so you can carry on with the work.`
+			? from.split(":")[0] === to.split(":")[0]
+				? `Your earlier ${from} session of this conversation could not be reopened, so you (${to}) are in a new one. Pirex recorded its history below so you can carry on with the work.`
+				: `This conversation moved to you (${to}) from ${from}. Pirex recorded its history below so you can carry on with the work.`
 			: `You (${to}) worked on this conversation earlier. It then continued with ${from}; below is what happened since you last saw it.`;
 	const omitted = total - shown;
 	const partial = omitted

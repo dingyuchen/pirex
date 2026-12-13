@@ -10,7 +10,9 @@ import { afterAll, beforeAll, test } from "bun:test";
 import { registerAgent, startAgent, unregisterAgent } from "../src/agents/registry.js";
 import { Conversation } from "../src/conversation.js";
 import { readTranscript } from "../src/transcript.js";
-import type { SessionRecord, TranscriptEntry } from "../src/domain.js";
+import type { RunManifest, SessionRecord, TranscriptEntry } from "../src/domain.js";
+import { runPaths } from "../src/layout.js";
+import { openParent } from "../src/parent.js";
 import { writeJsonAtomic } from "../src/fsutil.js";
 import {
 	buildHandoff,
@@ -628,5 +630,60 @@ test("/new preserves the existing session on startup failure and refuses a queue
 		assert.equal(p.record.agent, "fake:fake-fast");
 	} finally {
 		await p.conversation.close();
+	}
+});
+
+test("a reopened thread whose handed-off session cannot be reloaded hands the whole history to its new session", async () => {
+	registerAgent("noload", { command: process.execPath, args: [FAKE_ACP], env: { FAKE_ACP_NO_LOAD: "1" } });
+	const workspace = fs.mkdtempSync(path.join(tmp, "reopen-"));
+	const runDir = path.join(workspace, ".pirex", "runs", "r1");
+	const run: RunManifest = {
+		version: 2,
+		runId: "r1",
+		createdAt: new Date().toISOString(),
+		workspace,
+		task: "parent task",
+		agent: "fake",
+		childAgent: null,
+		access: "full",
+		rex: { sessionId: "none", created: false },
+		maxWorkerLaunches: 2,
+		keepWorkerPanes: true,
+	};
+	writeJsonAtomic(runPaths(runDir).manifest, run);
+	const send = async (parent: Awaited<ReturnType<typeof openParent>>, text: string) => {
+		const idle = parent.conversation.nextIdle();
+		parent.conversation.send(text);
+		return idle;
+	};
+	let parent = await openParent(runDir, { log: () => {} });
+	try {
+		parent.start();
+		await send(parent, "ALPHA before the switch");
+		const catalog = await parent.models.open("noload", new AbortController().signal);
+		await catalog.select(catalog.models[0]!);
+		await send(parent, "BETA after the switch");
+		assert.match(promptText(readPromptLog(workspace).at(-1)!), /ALPHA before the switch[\s\S]*User message:\nBETA/);
+		assert.equal(readVersioned(VERSIONED.session, runPaths(runDir).session)?.handoff?.state, "injected");
+	} finally {
+		await parent.close();
+	}
+
+	// /resume reopens the thread: the agent cannot reload its session, so the new one gets the history again.
+	parent = await openParent(runDir, { log: () => {} });
+	try {
+		parent.start();
+		assert.equal(parent.resumed, false);
+		await send(parent, "GAMMA after reopening");
+		const sent = promptText(readPromptLog(workspace).at(-1)!);
+		assert.match(sent, /\[Pirex handoff · full_thread_summary\] Your earlier noload[^ ]* session/);
+		assert.match(sent, /ALPHA before the switch/);
+		assert.match(sent, /BETA after the switch/);
+		assert.match(sent, /\n\nUser message:\nGAMMA after reopening$/);
+		await send(parent, "DELTA once only");
+		assert.equal(promptText(readPromptLog(workspace).at(-1)!), "DELTA once only");
+	} finally {
+		await parent.close();
+		unregisterAgent("noload");
 	}
 });

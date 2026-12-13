@@ -216,7 +216,10 @@ const app = agent({ name: "fake-acp-agent" })
 		clientSupportsFormElicitation = Boolean(caps.elicitation?.form);
 		return {
 			protocolVersion: 1,
-			agentCapabilities: { loadSession: true, promptCapabilities: { image: !plain, embeddedContext: !plain } },
+			agentCapabilities: {
+				loadSession: process.env["FAKE_ACP_NO_LOAD"] !== "1",
+				promptCapabilities: { image: !plain, embeddedContext: !plain },
+			},
 			agentInfo: { name: "fake-acp-agent", version: "1.0.0" },
 		};
 	})
