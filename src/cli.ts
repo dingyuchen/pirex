@@ -33,8 +33,9 @@ Usage:
 <run> is a run directory or a run ID under <state-dir>/runs.
 
 Each delegated child opens in a Rex pane running its own interactive Pirex conversation: the task starts at once,
-and whatever you type there steers it (Enter sends). After the task the child stays at its prompt for more turns;
-/exit leaves it for a shell in the workspace. The parent gets each child's result as a message when its work ends.
+and whatever you type there steers it (Enter sends). Once its result reaches the parent, an idle delegated child
+and its pane close automatically while keeping its saved conversation reopenable via /lineage or \`pirex attach\`.
+If you follow up in the pane or reopen it later, /exit leaves it for a shell in the workspace.
 
 run options:
   --agent AGENT            parent agent: codex, claude, or a registered ACP agent, optionally :MODEL

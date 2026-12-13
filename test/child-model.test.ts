@@ -39,8 +39,12 @@ test("only a parent can switch its own live child, during work and after deliver
 	process.env["PIREX_AGENTS_FILE"] = path.join(dir, "agents.json");
 	const exit = Promise.withResolvers<void>();
 	const ui = spyOn(ChatUI, "open").mockResolvedValue({
+		// A draft keeps the original pane open for post-delivery model changes.
+		hasPendingInteraction: true,
 		line() {},
-		close() {},
+		close() {
+			exit.resolve();
+		},
 		run: () => exit.promise,
 	} as unknown as ChatUI);
 	let parent: Client | undefined;

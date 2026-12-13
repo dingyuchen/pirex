@@ -17,6 +17,7 @@ import { startAgent } from "./agents/registry.js";
 import type { AgentSession, TurnOutcome } from "./agents/types.js";
 import { approvalSummary, trackApprovals } from "./approvals.js";
 import { LIMITS } from "./attachments.js";
+import { isEligibleForAutoClose, markLaunchClose, SubagentAutoCloser } from "./autoclose.js";
 import { serveChildModels } from "./child-model.js";
 import {
 	Conversation,
@@ -246,9 +247,11 @@ export async function runWorker({
 		return 0;
 	}
 
+	const autoCloseEligible = isEligibleForAutoClose({ interactive, launchArg, taskDoneAtStart: taskDone });
 	if (!taskDone && !started && cancelRequested()) {
 		log("cancellation was requested before the child started; nothing was sent", { show: true });
 		writeResult({ status: "cancelled", answer: "", reason: "cancelled_before_start", interrupted: false }, null);
+		if (autoCloseEligible && paneOwner.ownedPane && launchArg !== undefined) markLaunchClose(paths.dir, launchArg);
 		lock.release();
 		return 0;
 	}
@@ -374,11 +377,24 @@ export async function runWorker({
 	let stopping = false;
 	let cancelTimer: NodeJS.Timeout | undefined;
 	let stopTimer: NodeJS.Timeout | undefined;
+	const autoCloser = new SubagentAutoCloser({
+		runDir,
+		childId,
+		owner: lock.owner,
+		conversation,
+		eligible: autoCloseEligible,
+		isTaskPending: () => pending,
+		hasUiInteraction: () => Boolean(ui?.hasPendingInteraction),
+		isStopping: () => stopping || closing,
+		onAutoClose: () => ui?.close(),
+		log: line => log(line, { show: false }),
+	});
 	const finish = async (code: number): Promise<number> => {
 		if (closing) return code;
 		closing = true;
 		clearInterval(cancelTimer);
 		clearInterval(stopTimer);
+		autoCloser.stop();
 		inbox.stop();
 		stopModels?.();
 		ui?.close();
@@ -404,6 +420,7 @@ export async function runWorker({
 		stopping = true;
 		clearInterval(stopTimer);
 		clearInterval(cancelTimer);
+		autoCloser.stop();
 		log("parent exited; stopping child worker", { show: false });
 		if (pending) {
 			await Promise.race([conversation.interrupt().catch(() => {}), sleep(1500)]);
@@ -459,7 +476,12 @@ export async function runWorker({
 				resultLine = [
 					span(status === "done" ? "✔ " : "! ", status === "done" ? "green" : "yellow", { bold: true }),
 					span(`delegated task ${status}; result sent to the parent. `, status === "done" ? "green" : "yellow"),
-					span("Keep talking to this agent, or /exit for a shell.", "dim"),
+					span(
+						autoCloseEligible
+							? "Pane closes once delivered to the parent; type to keep talking, or /exit for a shell."
+							: "Keep talking to this agent, or /exit for a shell.",
+						"dim",
+					),
 				];
 				// A task can end before the pane's UI is up; the UI then shows this line once it opens.
 				ui?.line(resultLine);
@@ -578,6 +600,7 @@ export async function runWorker({
 			ui.close();
 			return finish(0);
 		}
+		autoCloser.start();
 		await ui.run();
 	} catch (error) {
 		log(`worker UI error: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`, { show: false });
@@ -586,6 +609,11 @@ export async function runWorker({
 	}
 	if (stopping) {
 		log("stopped by parent exit", { show: false });
+		return finish(0);
+	}
+	if (autoCloser.triggered && !autoCloser.disarmed && ui.exitReason !== "exit") {
+		if (paneOwner.ownedPane && launchArg !== undefined) markLaunchClose(paths.dir, launchArg);
+		log("auto-closed completed subagent after parent delivery", { show: false });
 		return finish(0);
 	}
 	if (ui.exitReason === "exit") {

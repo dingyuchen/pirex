@@ -194,6 +194,22 @@ async function main(): Promise<void> {
 	const session = await rex.createSession(`pirex-acceptance-${Date.now()}`, { cwd: tmp });
 	const run = (ws: string, ...args: string[]) =>
 		pirex(["run", "--workspace", ws, "--rex-session", session, "--agent", "fake", ...args]);
+	const waitClosed = async (block: string) =>
+		until(
+			"completed worker pane to close",
+			async () => !(await rex.listBlocks(session)).some(b => b.block_id === block),
+		);
+	const reopen = async (dir: string, id: string) => {
+		await waitClosed(blockOf(dir, id)!);
+		const placed = await rex.runInSession(session, [...PIREX, "attach", dir, "--child", id], {
+			env,
+			cwd: readRecord(Records.child, childPaths(dir, id).manifest)!.workspace,
+		});
+		const block = placed.blockId;
+		assert.ok(block);
+		await until("reopened child", async () => (await rex.capture(session, block)).includes("reopened"));
+		return block;
+	};
 	console.log(`Rex session ${session}; temp ${tmp}`);
 	try {
 		const add = await pirex(["agents", "add", "fake", "--", process.execPath, FAKE]);
@@ -233,8 +249,13 @@ async function main(): Promise<void> {
 				);
 			});
 			const [first] = ids;
-			const block = first ? blockOf(runDir, first) : undefined;
-			const screen = block ? await rex.capture(session, block) : "";
+			const block = await reopen(runDir, first!);
+			await rex.send(session, block, "/tools list");
+			await rex.sendKey(session, block, "enter");
+			const screen = await until("replayed write tool", async () => {
+				const s = await rex.capture(session, block);
+				return s.includes("write pirex-fixture") && s;
+			});
 			check("a child pane shows the header, the task from the parent, the tool call, and the answer", () => {
 				assert.match(screen, /child c-/);
 				assert.match(screen, /parent \d\d:\d\d[\s\S]*?▏ create/);
@@ -267,7 +288,7 @@ async function main(): Promise<void> {
 			const runDir = runDirOf(ws);
 			const id = children(runDir)[0]!;
 			const entries = readTranscript(childPaths(runDir, id).transcript);
-			const screen = await rex.capture(session, blockOf(runDir, id)!);
+			const screen = await rex.capture(session, await reopen(runDir, id));
 			check("display in a delegated pane renders Markdown and an expanded image and delivers it to the parent", () => {
 				assert.equal(exit.code, 0, exit.stderr);
 				assert.equal(entries.find(e => e.kind === "media")?.text, "**Build** succeeded");
@@ -299,10 +320,9 @@ async function main(): Promise<void> {
 				assert.equal(childResult(runDir, id)?.answer, "done: also write the lexer"),
 			);
 			check("the parent saw it", () => assert.match(exit.stdout, /parent saw: done: also write the lexer/));
-			await rex.send(session, block, "/exit");
-			await rex.sendKey(session, block, "enter");
+			await waitClosed(block);
 			await until("the worker to exit", () => fs.existsSync(childPaths(runDir, id).launchExit(1)));
-			check("leaving the pane records the worker's exit and leaves a shell", () =>
+			check("delivery automatically closes the pane and records a clean exit", () =>
 				assert.equal(readRecord(Records.launchExit, childPaths(runDir, id).launchExit(1))?.code, 0),
 			);
 		}
@@ -609,11 +629,12 @@ async function main(): Promise<void> {
 					"drawn in truecolor half-blocks",
 				);
 			});
-			const childBlock = blockOf(runDir, id);
-			assert.ok(childBlock);
-			const childScreen = await until("the child's pane", async () => {
-				const text = await rex.capture(session, childBlock);
-				return /delegated task done/.test(text) && text;
+			const childBlock = await reopen(runDir, id);
+			await rex.send(session, childBlock, "/tools expand");
+			await rex.sendKey(session, childBlock, "enter");
+			const childScreen = await until("replayed reply", async () => {
+				const s = await rex.capture(session, childBlock);
+				return s.includes("agent-image") && s;
 			});
 			// The pane follows the end of the conversation and is too short to show all of it (the task's picture alone is
 			// up to 8 rows high): page through it from the top.
@@ -722,8 +743,7 @@ async function main(): Promise<void> {
 					assert.match(exit.stdout, /parent saw: done: also add captions \[got: image image\/png\]/);
 				},
 			);
-			await rex.send(session, block, "/exit");
-			await rex.sendKey(session, block, "enter");
+			await waitClosed(block);
 		}
 
 		console.log(
@@ -917,7 +937,7 @@ async function main(): Promise<void> {
 				},
 				20_000,
 			).catch(() => "");
-			const programStatusAfter = await rexOut(["block", "call", "-s", session, "-b", childBlock, "program_status"]);
+			await waitClosed(childBlock);
 			check(
 				"answering clears it: no approval.json, no header warning, an approval_answered event, and the work goes on",
 				() => {
@@ -930,10 +950,9 @@ async function main(): Promise<void> {
 					);
 					assert.equal(childResult(runDir, id)?.status, "done");
 					assert.equal(fixture(ws, "write-the-config"), "write the config [ask]\n");
-					assert.doesNotMatch(programStatusAfter, /blocked/, programStatusAfter);
 				},
 			);
-			await enter(childBlock, "/exit");
+
 			await enter(block, "/exit");
 		}
 		console.log("12. usage limits: a waiting child is visible in both panes and /continue continues on its session");
@@ -989,9 +1008,10 @@ async function main(): Promise<void> {
 				);
 				assert.equal(prompt?.sessionId, wait.sessionId);
 			});
-			await enter(child, "follow-up [fail:usage_limit:120]");
+			const reopened = await reopen(dir, id);
+			await enter(reopened, "follow-up [fail:usage_limit:120]");
 			await until("the follow-up usage wait", () => readRecord(Records.usageWait, paths.usageWait));
-			await enter(child, "/continue");
+			await enter(reopened, "/continue");
 			await until(
 				"the follow-up finishing",
 				() => readTranscript(paths.transcript).filter(entry => entry.kind === "idle").length === 2,
@@ -1000,7 +1020,7 @@ async function main(): Promise<void> {
 				assert.deepEqual(childResult(dir, id), result);
 				assert.equal(fs.existsSync(paths.usageWait), false);
 			});
-			await enter(child, "/exit");
+			await enter(reopened, "/exit");
 			await enter(parent, "/exit");
 		}
 		console.log(
@@ -1062,24 +1082,18 @@ async function main(): Promise<void> {
 			);
 			const [firstId, secondId] = ordered;
 			assert.ok(firstId && secondId);
-			const firstBlock = blockOf(dir, firstId)!;
 			const secondOldBlock = blockOf(dir, secondId)!;
-			const firstWindow = readRecord(Records.child, childPaths(dir, firstId).manifest)?.launches[0]?.windowId;
-			assert.ok(firstBlock && secondOldBlock && firstWindow);
-
-			// Exit the second child so its original pane becomes a leftover shell.
-			await enter(secondOldBlock, "/exit");
-			await until("the second child to exit into a shell", () =>
-				fs.existsSync(childPaths(dir, secondId).launchExit(1)),
-			);
-
+			await waitClosed(secondOldBlock);
+			const firstBlock = await reopen(dir, firstId);
+			const firstWindow = (await rex.listBlocks(session)).find(b => b.block_id === firstBlock)?.window_id;
+			assert.ok(firstWindow);
 			// Start a third child that stays actively working.
 			await enter(parent, "delegate: keep working gamma [slow:60000]");
 			const thirdId = await until("the third child", () => children(dir).find(id => id !== firstId && id !== secondId));
 			const thirdBlock = await until("the third child's pane", () => blockOf(dir, thirdId));
 			await until("the third child to start", () => fs.existsSync(childPaths(dir, thirdId).started));
 
-			// Open /lineage in parent: parent is selected, first & third are open, second (leftover shell) is closed.
+			// Open /lineage in parent: parent is selected, first & third are open, second (auto-closed) is closed.
 			await enter(parent, "/lineage");
 			const parentTree = await until("the parent's /lineage tree", async () => {
 				const text = await rex.capture(session, parent);
@@ -1136,36 +1150,30 @@ async function main(): Promise<void> {
 				const text = await rex.capture(session, secondReopenedBlock);
 				return text.includes("reopened") && text.includes("done: finish beta") && text;
 			});
-			check(
-				"Enter on a closed instance reopens it in a new focused pane with its transcript, not the stale shell",
-				() => {
-					assert.notEqual(secondReopenedBlock, secondOldBlock);
-					assert.match(reopenedText, /reopened/);
-					assert.match(reopenedText, /done: finish beta/);
-				},
-			);
+			check("Enter on a closed instance reopens it in a new focused pane with its saved transcript", () => {
+				assert.notEqual(secondReopenedBlock, secondOldBlock);
+				assert.match(reopenedText, /reopened/);
+				assert.match(reopenedText, /done: finish beta/);
+			});
 
-			// Explicit /exit in parent stops active & idle children, closes their owned panes, preserves leftover & unrelated shells.
+			// Explicit /exit in parent stops active & idle children, closes their owned panes, preserves unrelated shells.
 			await enter(parent, "/exit");
 			await parentLeft(session, parent);
 			await until("owned worker panes to close", async () => {
 				const ids = new Set((await rex.listBlocks(session)).map(b => b.block_id));
-				return !ids.has(firstBlock) && !ids.has(thirdBlock) && !ids.has(secondReopenedBlock);
+				return !ids.has(thirdBlock) && !ids.has(secondReopenedBlock);
 			});
 			const remainingBlocks = new Set((await rex.listBlocks(session)).map(b => b.block_id));
-			check(
-				"parent /exit stops active and idle subagents, closes their panes, and preserves leftover and unrelated shells",
-				() => {
-					assert.equal(childResult(dir, thirdId)?.status, "cancelled");
-					assert.equal(childResult(dir, firstId)?.status, "done");
-					assert.equal(childResult(dir, secondId)?.status, "done");
-					assert.equal(remainingBlocks.has(firstBlock), false, "idle child pane closed");
-					assert.equal(remainingBlocks.has(thirdBlock), false, "active child pane closed");
-					assert.equal(remainingBlocks.has(secondReopenedBlock), false, "reopened child pane closed");
-					assert.equal(remainingBlocks.has(secondOldBlock), true, "earlier leftover shell preserved");
-					assert.equal(remainingBlocks.has(unrelatedBlock), true, "unrelated shell preserved");
-				},
-			);
+			check("parent /exit stops active and idle subagents, closes their panes, and preserves unrelated shells", () => {
+				assert.equal(childResult(dir, thirdId)?.status, "cancelled");
+				assert.equal(childResult(dir, firstId)?.status, "done");
+				assert.equal(childResult(dir, secondId)?.status, "done");
+
+				assert.equal(remainingBlocks.has(thirdBlock), false, "active child pane closed");
+				assert.equal(remainingBlocks.has(secondReopenedBlock), false, "reopened child pane closed");
+				assert.equal(remainingBlocks.has(secondOldBlock), false, "completed pane stays closed");
+				assert.equal(remainingBlocks.has(unrelatedBlock), true, "unrelated shell preserved");
+			});
 		}
 	} finally {
 		if (!keep) {

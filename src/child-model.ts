@@ -14,6 +14,18 @@ import type { ModelSource } from "./models.js";
 const channel = (dir: string, owner: StoreOwner) =>
 	path.join(dir, `model-${owner.pid}-${Date.parse(owner.acquiredAt)}`);
 
+/** Read-only check for an in-flight remote model switch request in this worker's control channel (`child-model.ts`). */
+export function hasPendingModelRequest(childDir: string, owner: StoreOwner): boolean {
+	const dir = channel(childDir, owner);
+	let names: string[];
+	try {
+		names = fs.readdirSync(dir);
+	} catch {
+		return false;
+	}
+	return names.some(name => name.endsWith(".request"));
+}
+
 function target(value: unknown) {
 	if (typeof value !== "string" || !value.trim() || /\s/.test(value.trim()))
 		throw new Error("Expected agent in PROVIDER:MODEL form");
@@ -70,12 +82,7 @@ export function serveChildModels(dir: string, owner: StoreOwner, models: ModelSo
 	let active: AbortController | undefined;
 	let closed = false;
 	async function handle(file: string) {
-		let request: { model?: unknown; deadline?: unknown } | undefined;
-		try {
-			request = readJson(file + ".request") as typeof request;
-		} finally {
-			fs.rmSync(file + ".request", { force: true });
-		}
+		const request = readJson(file + ".request") as { model?: unknown; deadline?: unknown } | undefined;
 		if (typeof request?.deadline !== "number" || request.deadline <= Date.now()) return;
 		const controller = new AbortController();
 		active = controller;
@@ -104,7 +111,12 @@ export function serveChildModels(dir: string, owner: StoreOwner, models: ModelSo
 		while (!closed) {
 			const name = fs.readdirSync(root).find(n => /^[a-f0-9-]{36}\.request$/.test(n));
 			if (!name) return;
-			await handle(path.join(root, path.basename(name, ".request")));
+			// Keep the request visible to autoclose throughout lookup and selection.
+			try {
+				await handle(path.join(root, path.basename(name, ".request")));
+			} finally {
+				fs.rmSync(path.join(root, name), { force: true });
+			}
 		}
 	}
 	const report = (error: unknown) => log("Model control: " + errorMessage(error));

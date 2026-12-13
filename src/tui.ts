@@ -458,6 +458,22 @@ export class ChatUI {
 		return this.#exitReason;
 	}
 
+	/** Whether the operator has an unsent draft, tray attachment, open overlay, transcript selection, or local action. */
+	get hasPendingInteraction(): boolean {
+		return (
+			this.#input.value.length > 0 ||
+			(this.#approvalDraft !== undefined && this.#approvalDraft.length > 0) ||
+			this.#pending.length > 0 ||
+			this.#approvals.length > 0 ||
+			this.#overlay ||
+			this.#startingSession ||
+			this.#switching ||
+			this.#reviewQueue.length > 0 ||
+			this.#drainingReview ||
+			this.#reviewClosers.size > 0 ||
+			this.#transcript.selected !== undefined
+		);
+	}
 
 	get #answering(): boolean {
 		return this.#questions.pending && !this.#questions.deferred && !this.#approvals.length && !this.#overlay;

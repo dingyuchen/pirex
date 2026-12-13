@@ -69,8 +69,9 @@ export function parentInstructions(run: RunManifest): string {
 		`task (NAME or NAME:MODEL; available: ${agents}). Tools \`children\` and \`cancel_child\` list and stop children. ` +
 		"Use `delegate` with only child_id and agent (PROVIDER:MODEL) to change an open child's model without " +
 		"starting a turn, even after its result arrives. A queued switch waits for current work to end. " +
-		"`send_message` sends a child a message: a correction while it works, or a follow-up question after it finished " +
-		"(its pane stays open, so it keeps its context). A child may also message you mid-task with a question or a " +
+		"`send_message` sends a child a message: a correction while it works, or a follow-up while its pane is still open " +
+		"(completed child panes close automatically once their result reaches you, and can be reopened via `/lineage` or `attach`). " +
+		"A child may also message you mid-task with a question or a " +
 		"blocker. Messages and replies arrive as [Pirex] messages; when one asks you something, your final message of " +
 		"that turn goes back to the sender as the reply. Don't wait or poll for replies: carry on, or end your turn. " +
 		DISPLAY_INSTRUCTIONS

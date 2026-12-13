@@ -1,9 +1,11 @@
 // The program a delegated child's Rex pane runs.
 //
 // A small POSIX `sh` wrapper starts the interactive worker (`pirex worker`, which shows the child's own conversation
-// in Pirex's OpenTUI interface and takes keyboard input), waits for it, and records how it ended in `launch-<n>.exit.json`. Then, by
-// default, it replaces itself with the user's login shell in the child's workspace, so the pane stays a usable
-// terminal. With `--close-worker-panes` it exits with the worker's code instead and the pane closes.
+// in Pirex's OpenTUI interface and takes keyboard input), waits for it, and records how it ended in `launch-<n>.exit.json`.
+// Completed delegated workers close themselves and their pane automatically once their result reaches the parent (via
+// `launch-<n>.close`), and parent explicit exit closes owned panes via `stop.json`. Otherwise, by default, the wrapper
+// replaces itself with the user's login shell in the child's workspace, so the pane stays a usable terminal. With
+// `--close-worker-panes` it exits with the worker's code instead and the pane closes.
 //
 // Because the pane outlives the worker as a shell, the parent never judges the worker by the pane's process state:
 // it uses the child's result file, the child's worker lock, and this exit record.
@@ -37,13 +39,15 @@ shift 6
 "$@" worker --run-dir "$run" --child "$child" --launch "$launch"
 code=$?
 printf '{"code":%d,"at":"%s","pid":%d}\\n' "$code" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" > "$record.tmp" && mv -f "$record.tmp" "$record"
-if [ "$mode" = shell ] && [ ! -f "$run/children/$child/stop.json" ]; then
+close_marker="$run/children/$child/launch-$launch.close"
+if [ "$mode" = shell ] && [ ! -f "$run/children/$child/stop.json" ] && [ ! -f "$close_marker" ]; then
   printf '\\n[pirex] worker exited (code %d). Shell in %s. Re-enter the conversation: %s attach %s --child %s\\n' "$code" "$workspace" "$*" "$run" "$child"
   cd "$workspace" || cd
   trap - INT
   unset PIREX_OWNED_PANE PIREX_REX_SESSION
   exec "\${SHELL:-/bin/sh}" -l
 fi
+rm -f "$close_marker"
 exit "$code"`;
 
 /** argv for `rex run`: the worker for launch `n` of `childId`, then a shell in `workspace` unless `closeOnExit`. */
