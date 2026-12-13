@@ -6,10 +6,14 @@ type Line = Span[];
 type Style = Omit<Span, "text">;
 
 // Control characters (except tab and newline) and the bidi controls that can make text display as something else.
-export const clean = (text: string) => text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+export const clean = (text: string) =>
+	text
+		.replace(/\r\n?/g, "\n")
+		.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
 const trailingNewlines = (raw: string) => raw.length - raw.replace(/\n+$/, "").length;
 const width = (spans: readonly Span[]) => spans.reduce((n, s) => n + stringWidth(s.text), 0);
-const tint = (lines: Line[], color: ColorName): Line[] => lines.map((line) => line.map((s) => (s.color ? s : { ...s, color })));
+const tint = (lines: Line[], color: ColorName): Line[] =>
+	lines.map(line => line.map(s => (s.color ? s : { ...s, color })));
 const indent = (lines: Line[], first: Span, rest: Span): Line[] => lines.map((line, i) => [i ? rest : first, ...line]);
 
 export type MarkdownProseBlock = { readonly kind: "prose"; readonly spans: Span[]; readonly gapBefore: number };
@@ -126,7 +130,9 @@ function block(token: Token): Line[] {
 		}
 		case "code": {
 			const t = token as Tokens.Code;
-			const body = t.text.split("\n").map((line): Line => [span("│ ", "faint"), ...(line ? [span(line, "green")] : [])]);
+			const body = t.text
+				.split("\n")
+				.map((line): Line => [span("│ ", "faint"), ...(line ? [span(line, "green")] : [])]);
 			return t.lang ? [[span(`╭ ${t.lang}`, "faint")], ...body] : body;
 		}
 		case "blockquote":
@@ -152,17 +158,23 @@ function block(token: Token): Line[] {
 }
 
 function table(t: Tokens.Table): Line[] {
-	const header = t.header.map((cell) => inline(cell.tokens, { bold: true }));
-	const rows = t.rows.map((row) => row.map((cell) => inline(cell.tokens)));
+	const header = t.header.map(cell => inline(cell.tokens, { bold: true }));
+	const rows = t.rows.map(row => row.map(cell => inline(cell.tokens)));
 	// Bound padding so a single long value cannot inflate every other row.
-	const widths = header.map((cell, c) => Math.min(80, rows.reduce((w, row) => Math.max(w, width(row[c] ?? [])), width(cell))));
+	const widths = header.map((cell, c) =>
+		Math.min(
+			80,
+			rows.reduce((w, row) => Math.max(w, width(row[c] ?? [])), width(cell)),
+		),
+	);
 	const pad = (cell: Span[], c: number): Span[] => {
 		const extra = Math.max(0, widths[c]! - width(cell));
 		const left = t.align[c] === "right" ? extra : t.align[c] === "center" ? extra >> 1 : 0;
 		return [span(" ".repeat(left)), ...cell, span(" ".repeat(extra - left))];
 	};
-	const row = (cells: Span[][]): Line => cells.flatMap((cell, c) => [...(c ? [span(" │ ", "faint")] : []), ...pad(cell, c)]);
-	return [row(header), [span(widths.map((w) => "─".repeat(w)).join("─┼─"), "faint")], ...rows.map(row)];
+	const row = (cells: Span[][]): Line =>
+		cells.flatMap((cell, c) => [...(c ? [span(" │ ", "faint")] : []), ...pad(cell, c)]);
+	return [row(header), [span(widths.map(w => "─".repeat(w)).join("─┼─"), "faint")], ...rows.map(row)];
 }
 
 function inline(tokens: readonly Token[], style: Style = {}): Span[] {
@@ -185,7 +197,7 @@ function inline(tokens: readonly Token[], style: Style = {}): Span[] {
 			case "link": {
 				const t = token as Tokens.Link;
 				const label = inline(t.tokens, { ...style, color: "blue" });
-				const shown = label.map((s) => s.text).join("");
+				const shown = label.map(s => s.text).join("");
 				return shown === t.href || `mailto:${shown}` === t.href ? label : [...label, span(` (${t.href})`, "faint")];
 			}
 			case "image": {

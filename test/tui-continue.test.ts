@@ -49,25 +49,40 @@ async function waitingPane(name: string) {
 	const options = { cwd: dir, access: "full" as const };
 	const session = await startAgent("fake", options);
 	const now = new Date().toISOString();
-	const record: SessionRecord = { version: currentVersion(VERSIONED.session), agent: "fake", sessionId: session.sessionId, model: session.model ?? null, startedAt: now, updatedAt: now, unused: true };
+	const record: SessionRecord = {
+		version: currentVersion(VERSIONED.session),
+		agent: "fake",
+		sessionId: session.sessionId,
+		model: session.model ?? null,
+		startedAt: now,
+		updatedAt: now,
+		unused: true,
+	};
 	const sessionFile = path.join(dir, "session.json");
 	writeJsonAtomic(sessionFile, record);
-	const c = (conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { jitterMs: 0, waitFile: path.join(dir, "usage-wait.json") }));
+	const c = (conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), {
+		jitterMs: 0,
+		waitFile: path.join(dir, "usage-wait.json"),
+	}));
 	const models = paneModels({ conversation: c, sessionFile, record, options });
 	setup = await createTestRenderer({ width: 100, height: 40 });
-	ui = await ChatUI.open({ header: { left: [span("pirex  fake")] }, conversation: c, models, cwd: dir }, setup.renderer);
+	ui = await ChatUI.open(
+		{ header: { left: [span("pirex  fake")] }, conversation: c, models, cwd: dir },
+		setup.renderer,
+	);
 	const t = setup;
 	const type = async (line: string): Promise<void> => {
 		await t.mockInput.typeText(line);
 		t.mockInput.pressEnter();
 	};
 	await type("ORIGINAL write the parser [fail:usage_limit:3600]");
-	for (let i = 0; i < 300 && !c.usageWait; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+	for (let i = 0; i < 300 && !c.usageWait; i++) await new Promise(resolve => setTimeout(resolve, 10));
 	assert.ok(c.usageWait, "waiting for the usage reset");
 	return { dir, conversation: c, models, type, original: session };
 }
 
-const promptText = (record: { blocks: readonly { text?: string | undefined }[] }): string => record.blocks.map((block) => block.text ?? "").join("\n");
+const promptText = (record: { blocks: readonly { text?: string | undefined }[] }): string =>
+	record.blocks.map(block => block.text ?? "").join("\n");
 
 test("/continue during a usage wait carries on in the same session", async () => {
 	const p = await waitingPane("same");
@@ -79,7 +94,7 @@ test("/continue during a usage wait carries on in the same session", async () =>
 	assert.equal(p.conversation.usageWait, undefined);
 	assert.equal(fs.existsSync(path.join(p.dir, "usage-wait.json")), false);
 	const prompts = readPromptLog(p.dir);
-	assert.equal(new Set(prompts.map((prompt) => prompt.sessionId)).size, 1);
+	assert.equal(new Set(prompts.map(prompt => prompt.sessionId)).size, 1);
 	assert.match(promptText(prompts.at(-1)!), /usage limit[\s\S]*try again now/);
 	assert.doesNotMatch(promptText(prompts.at(-1)!), /Pirex handoff/);
 });
@@ -106,7 +121,7 @@ test("/continue after /model to another provider during a usage wait hands the w
 	assert.match(sent, /^\[Pirex handoff · full_thread_summary\][\s\S]*ORIGINAL write the parser/);
 	assert.ok(sent.endsWith("User message:\n" + HANDOFF_CONTINUE_PROMPT), sent);
 	const entries = readTranscript(path.join(p.dir, "transcript.jsonl"));
-	assert.equal(entries.filter((e) => e.kind === "handoff").length, 1);
-	assert.ok(entries.some((e) => e.kind === "notice" && e.text?.startsWith("Model changed to other")));
-	assert.ok(entries.some((e) => e.kind === "pirex" && e.text === HANDOFF_CONTINUE_PROMPT));
+	assert.equal(entries.filter(e => e.kind === "handoff").length, 1);
+	assert.ok(entries.some(e => e.kind === "notice" && e.text?.startsWith("Model changed to other")));
+	assert.ok(entries.some(e => e.kind === "pirex" && e.text === HANDOFF_CONTINUE_PROMPT));
 });

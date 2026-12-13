@@ -30,7 +30,11 @@ class FakeSession extends SessionBase {
 	}
 	/** The work stops on a usage limit that resets in an hour. */
 	limit(): void {
-		this.finish("failed", "usage limit", { kind: "usage_limit", message: "usage limit", resetsAt: new Date(Date.now() + 3_600_000).toISOString() });
+		this.finish("failed", "usage limit", {
+			kind: "usage_limit",
+			message: "usage limit",
+			resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
+		});
 	}
 	/** The agent asks for approval: resolves with the answer. */
 	ask(title: string): Promise<boolean> {
@@ -54,8 +58,17 @@ afterEach(async () => {
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const thread = (runId: string, title: string, extra: Partial<HistoryThread> = {}): HistoryThread => ({
-	runId, runDir: path.join(tmp, runId), title, agent: "codex", status: "open", createdAt: "2026-12-01T00:00:00.000Z",
-	activeAt: new Date(Date.now() - 3_600_000).toISOString(), current: false, locked: false, newer: false, ...extra,
+	runId,
+	runDir: path.join(tmp, runId),
+	title,
+	agent: "codex",
+	status: "open",
+	createdAt: "2026-12-01T00:00:00.000Z",
+	activeAt: new Date(Date.now() - 3_600_000).toISOString(),
+	current: false,
+	locked: false,
+	newer: false,
+	...extra,
 });
 
 async function open({ history, models }: { history?: ThreadHistory; models?: ModelSource } = {}) {
@@ -63,17 +76,23 @@ async function open({ history, models }: { history?: ThreadHistory; models?: Mod
 	const dir = fs.mkdtempSync(path.join(tmp, "pane-"));
 	const session = new FakeSession();
 	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { jitterMs: 0 });
-	ui = await ChatUI.open({
-		header: { left: [span("pirex  fake")] }, conversation, cwd: dir,
-		...(history ? { history } : {}), ...(models ? { models } : {}),
-	}, setup.renderer);
+	ui = await ChatUI.open(
+		{
+			header: { left: [span("pirex  fake")] },
+			conversation,
+			cwd: dir,
+			...(history ? { history } : {}),
+			...(models ? { models } : {}),
+		},
+		setup.renderer,
+	);
 	const t = setup;
 	const text = () => t.captureCharFrame();
 	const frame = async (until: (frame: CapturedFrame) => boolean, what: string): Promise<void> => {
 		for (let i = 0; i < 50; i++) {
 			await t.renderOnce();
 			if (until(t.captureSpans())) return;
-			await new Promise((resolve) => setTimeout(resolve, 10));
+			await new Promise(resolve => setTimeout(resolve, 10));
 		}
 		throw new Error(`never rendered ${what}:\n${t.captureCharFrame()}`);
 	};
@@ -81,7 +100,8 @@ async function open({ history, models }: { history?: ThreadHistory; models?: Mod
 		await t.mockInput.typeText(line);
 		t.mockInput.pressEnter();
 	};
-	const shows = (what: string | RegExp) => frame(() => typeof what === "string" ? text().includes(what) : what.test(text()), String(what));
+	const shows = (what: string | RegExp) =>
+		frame(() => (typeof what === "string" ? text().includes(what) : what.test(text())), String(what));
 	return { t, ui, session, conversation, text, frame, type, shows };
 }
 
@@ -91,7 +111,7 @@ function fakeHistory(threads: HistoryThread[], { released }: { released?: Promis
 	let settle: { resolve: (value: OpenedThread) => void; reject: (error: Error) => void } | undefined;
 	const history: ThreadHistory = {
 		threads: () => threads,
-		open: (chosen) => {
+		open: chosen => {
 			calls.opened.push(chosen.runId);
 			return new Promise<OpenedThread>((resolve, reject) => (settle = { resolve, reject }));
 		},
@@ -104,10 +124,15 @@ function fakeHistory(threads: HistoryThread[], { released }: { released?: Promis
 			await released;
 		},
 	});
-	return { history, calls, resolve: (runId: string) => settle?.resolve(opened(runId)), reject: (message: string) => settle?.reject(new Error(message)) };
+	return {
+		history,
+		calls,
+		resolve: (runId: string) => settle?.resolve(opened(runId)),
+		reject: (message: string) => settle?.reject(new Error(message)),
+	};
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const settle = () => new Promise(resolve => setTimeout(resolve, 20));
 
 test("/continue carries on a usage wait on the same session; nothing waiting says so", async () => {
 	const { session, conversation, type, shows } = await open();
@@ -129,7 +154,9 @@ test("/continue during a usage wait hands off to the provider queued with /model
 	let queued = false;
 	const models: ModelSource = {
 		providers: () => [],
-		open: async () => { throw new Error("unexpected picker"); },
+		open: async () => {
+			throw new Error("unexpected picker");
+		},
 		hasQueuedProvider: () => queued,
 	};
 	const { session, conversation, type } = await open({ models });
@@ -255,7 +282,9 @@ test("leaving while a thread given up with Esc still opens waits for it, and rel
 
 test("a thread given up with Esc is still switching until it is released: no new /resume, and leaving waits", async () => {
 	let release!: () => void;
-	const { history, calls, resolve } = fakeHistory([thread("r-one", "First thread")], { released: new Promise<void>((r) => (release = r)) });
+	const { history, calls, resolve } = fakeHistory([thread("r-one", "First thread")], {
+		released: new Promise<void>(r => (release = r)),
+	});
 	const { t, ui, type, shows, frame, text } = await open({ history });
 	const left = ui.run();
 	let done = false;

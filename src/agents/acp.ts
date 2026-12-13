@@ -25,7 +25,11 @@ export type AcpPromptCapabilities = { readonly image: boolean; readonly embedded
 const ACP_MAX_BLOB_BYTES = 5 * 1024 * 1024;
 
 /** The prompt blocks for a message: its text (with a note per attachment), then a block per attachment. */
-export function acpPrompt(text: string, attachments: readonly Attachment[], capabilities: AcpPromptCapabilities): ContentBlock[] {
+export function acpPrompt(
+	text: string,
+	attachments: readonly Attachment[],
+	capabilities: AcpPromptCapabilities,
+): ContentBlock[] {
 	const prompt: ContentBlock[] = [{ type: "text", text: textWithNotes(text, attachments) }];
 	for (const attachment of attachments) {
 		const uri = pathToFileURL(attachment.path).href;
@@ -41,7 +45,10 @@ export function acpPrompt(text: string, attachments: readonly Attachment[], capa
 				continue;
 			}
 			if (attachment.bytes <= ACP_MAX_BLOB_BYTES) {
-				prompt.push({ type: "resource", resource: { uri, mimeType: mime, blob: readAttachment(attachment).toString("base64") } });
+				prompt.push({
+					type: "resource",
+					resource: { uri, mimeType: mime, blob: readAttachment(attachment).toString("base64") },
+				});
 				continue;
 			}
 		}
@@ -97,7 +104,7 @@ function selectOption(response: unknown, category: string): Obj | undefined {
 function selectValues(option: Obj): Obj[] {
 	const options = option["options"];
 	if (!Array.isArray(options)) return [];
-	return options.map(obj).flatMap(o => Array.isArray(o["options"]) ? o["options"].map(obj) : [o]);
+	return options.map(obj).flatMap(o => (Array.isArray(o["options"]) ? o["options"].map(obj) : [o]));
 }
 
 /**
@@ -134,9 +141,12 @@ export function acpFailure(error: unknown): Failure {
 	const message = error instanceof Error ? error.message : String(error);
 	if (!(error instanceof JsonRpcError)) return classifyFailure({ message });
 	const data = obj(error.data);
-	const status = [data["status"], data["httpStatus"], data["statusCode"]].find((value) => typeof value === "number");
-	const code = error.code === AUTH_REQUIRED ? "auth_required" : [data["code"], data["type"], data["kind"]].map(str).find(Boolean);
-	const reset = [data["resetsAt"], data["resets_at"]].find((value) => typeof value === "number" || typeof value === "string");
+	const status = [data["status"], data["httpStatus"], data["statusCode"]].find(value => typeof value === "number");
+	const code =
+		error.code === AUTH_REQUIRED ? "auth_required" : [data["code"], data["type"], data["kind"]].map(str).find(Boolean);
+	const reset = [data["resetsAt"], data["resets_at"]].find(
+		value => typeof value === "number" || typeof value === "string",
+	);
 	return classifyFailure({
 		message,
 		...(typeof status === "number" ? { status } : {}),
@@ -184,13 +194,13 @@ export class AcpSession extends SessionBase {
 					if (method === "session/update") this.#update(obj(params));
 				},
 				request: (method, params) => this.#request(method, obj(params)),
-				exit: (reason) => {
+				exit: reason => {
 					if (this.closed) return;
 					this.emit({ type: "notice", level: "error", text: `${agent} stopped: ${reason}` });
 					this.#queue = [];
 					this.finish("failed", reason);
 				},
-				log: (line) => options.log?.(`${agent}: ${line}`),
+				log: line => options.log?.(`${agent}: ${line}`),
 			},
 		});
 	}
@@ -220,7 +230,7 @@ export class AcpSession extends SessionBase {
 		const capabilities = obj(init["agentCapabilities"]);
 		const prompt = obj(capabilities["promptCapabilities"]);
 		this.#capabilities = { image: prompt["image"] === true, embeddedContext: prompt["embeddedContext"] === true };
-		const mcpServers = (o.mcpServers ?? []).map((server) => ({
+		const mcpServers = (o.mcpServers ?? []).map(server => ({
 			name: server.name,
 			command: server.command,
 			args: [...server.args],
@@ -238,7 +248,11 @@ export class AcpSession extends SessionBase {
 			}
 		} else {
 			if (o.resume) {
-				this.emit({ type: "notice", level: "warn", text: `${this.agent} cannot reopen sessions over ACP; starting a new one` });
+				this.emit({
+					type: "notice",
+					level: "warn",
+					text: `${this.agent} cannot reopen sessions over ACP; starting a new one`,
+				});
 				this.#instructionsPending = Boolean(o.instructions);
 			}
 			response = obj(await this.#rpc.request("session/new", { cwd: o.cwd, mcpServers }));
@@ -272,14 +286,22 @@ export class AcpSession extends SessionBase {
 	async #setEffort(value: string): Promise<void> {
 		if (this.#thought?.current === value) return;
 		if (!this.#thought?.levels.includes(value)) throw new Error(`Unsupported effort "${value}"`);
-		const response = await this.#rpc.request("session/set_config_option", { sessionId: this.#sessionId, configId: this.#thought.id, value });
+		const response = await this.#rpc.request("session/set_config_option", {
+			sessionId: this.#sessionId,
+			configId: this.#thought.id,
+			value,
+		});
 		this.#setCatalog(response);
 	}
 
 	async #selectModel(id: string): Promise<void> {
 		const { configId } = this.#catalog;
 		if (configId) {
-			const response = await this.#rpc.request("session/set_config_option", { sessionId: this.#sessionId, configId, value: id });
+			const response = await this.#rpc.request("session/set_config_option", {
+				sessionId: this.#sessionId,
+				configId,
+				value: id,
+			});
 			if (Array.isArray(obj(response)["configOptions"])) this.#setCatalog(response);
 		} else {
 			// The older, unstable model selection; agents that lack it refuse the request.
@@ -296,9 +318,10 @@ export class AcpSession extends SessionBase {
 		return rows.map(({ id, label }) => {
 			const current = !id || id === this.#model;
 			const row: ModelChoice = { id, label, ...(current ? { current: true } : {}) };
-			const levels = this.#variants && !current
-				? ["minimal", "low", "medium", "high", "xhigh", "max"].filter(level => this.#variants?.has(id + "-" + level))
-				: thought?.levels;
+			const levels =
+				this.#variants && !current
+					? ["minimal", "low", "medium", "high", "xhigh", "max"].filter(level => this.#variants?.has(id + "-" + level))
+					: thought?.levels;
 			if (!levels?.length) return row;
 			const effort = thought && levels.includes(thought.current) ? thought.current : levels[0]!;
 			return { ...row, efforts: levels, effort, explicitEffort: true };
@@ -310,7 +333,8 @@ export class AcpSession extends SessionBase {
 		if (this.closed) throw new Error(`the ${this.agent} session is closed`);
 		if (this.busy || this.#prompting) throw new Error(`${this.agent} is working; change the model when it is idle`);
 		const { models } = this.#catalog;
-		if (models.length && !models.some((m) => m.id === id)) throw new Error(`${this.agent} has no model "${id}" (known: ${models.map((m) => m.id).join(", ")})`);
+		if (models.length && !models.some(m => m.id === id))
+			throw new Error(`${this.agent} has no model "${id}" (known: ${models.map(m => m.id).join(", ")})`);
 		const before = this.#model;
 		if (id) await this.#selectModel(id);
 		try {
@@ -349,7 +373,10 @@ export class AcpSession extends SessionBase {
 		let prompt = blocks;
 		const [first, ...rest] = blocks;
 		if (this.#instructionsPending && this.#options.instructions && first?.type === "text") {
-			prompt = [{ ...first, text: `<instructions>\n${this.#options.instructions}\n</instructions>\n\n${first.text}` }, ...rest];
+			prompt = [
+				{ ...first, text: `<instructions>\n${this.#options.instructions}\n</instructions>\n\n${first.text}` },
+				...rest,
+			];
 			this.#instructionsPending = false;
 		}
 		try {
@@ -392,7 +419,10 @@ export class AcpSession extends SessionBase {
 	#update(params: Obj): void {
 		if (this.#loading || str(params["sessionId"]) !== this.#sessionId) return;
 		const update = obj(params["update"]);
-		if (["agent_message_chunk", "agent_thought_chunk", "tool_call", "plan"].includes(str(update["sessionUpdate"]) ?? "")) this.#acceptPrompt();
+		if (
+			["agent_message_chunk", "agent_thought_chunk", "tool_call", "plan"].includes(str(update["sessionUpdate"]) ?? "")
+		)
+			this.#acceptPrompt();
 		switch (update["sessionUpdate"]) {
 			case "agent_message_chunk": {
 				const image = imageBytes(update["content"]);
@@ -416,7 +446,13 @@ export class AcpSession extends SessionBase {
 				const kind = str(update["kind"]);
 				const edit = kind === "edit" || kind === "delete" || kind === "move";
 				this.#tools.set(id, { title, shown: 0, ...(edit ? { changedPaths: new Set<string>() } : {}) });
-				this.emit({ type: "tool", id, name: oneLine(title, 100), detail: kind && kind !== "other" ? `(${kind})` : "", ...(edit ? { changedPaths: [] } : {}) });
+				this.emit({
+					type: "tool",
+					id,
+					name: oneLine(title, 100),
+					detail: kind && kind !== "other" ? `(${kind})` : "",
+					...(edit ? { changedPaths: [] } : {}),
+				});
 				this.#toolProgress(id, update);
 				break;
 			}
@@ -428,7 +464,9 @@ export class AcpSession extends SessionBase {
 				break;
 			case "plan": {
 				const entries = Array.isArray(update["entries"]) ? update["entries"] : [];
-				const lines = entries.map((entry) => `${str(obj(entry)["status"]) === "completed" ? "✓" : "·"} ${str(obj(entry)["content"]) ?? ""}`);
+				const lines = entries.map(
+					entry => `${str(obj(entry)["status"]) === "completed" ? "✓" : "·"} ${str(obj(entry)["content"]) ?? ""}`,
+				);
 				if (lines.length) this.emit({ type: "reasoning", text: `plan: ${lines.join("  ")}` });
 				break;
 			}
@@ -438,7 +476,12 @@ export class AcpSession extends SessionBase {
 	}
 
 	#media(image: Buffer | null, toolId: string | undefined): void {
-		if (image) this.emit({ type: "media", media: { data: image, name: toolId === undefined ? "agent-image" : "tool-image" }, toolId });
+		if (image)
+			this.emit({
+				type: "media",
+				media: { data: image, name: toolId === undefined ? "agent-image" : "tool-image" },
+				toolId,
+			});
 		else this.emit({ type: "notice", level: "warn", text: `an image from ${this.agent} was too large to keep` });
 	}
 
@@ -473,7 +516,13 @@ export class AcpSession extends SessionBase {
 			this.#tools.delete(id);
 			// Output already shown isn't repeated as the result.
 			const detail = tool.shown ? undefined : oneLine(text.split("\n")[0] ?? "", 300) || undefined;
-			this.emit({ type: "tool-done", id, ok: status === "completed", detail, ...(tool.changedPaths ? { changedPaths: [...tool.changedPaths] } : {}) });
+			this.emit({
+				type: "tool-done",
+				id,
+				ok: status === "completed",
+				detail,
+				...(tool.changedPaths ? { changedPaths: [...tool.changedPaths] } : {}),
+			});
 		}
 	}
 
@@ -481,14 +530,19 @@ export class AcpSession extends SessionBase {
 		if (method !== "session/request_permission") throw new Error(`Pirex does not offer ${method}`);
 		const options = (Array.isArray(params["options"]) ? params["options"] : []).map(obj);
 		const pick = (kinds: string[]): string | undefined =>
-			kinds.map((kind) => options.find((option) => option["kind"] === kind)).map((option) => str(option?.["optionId"])).find(Boolean);
+			kinds
+				.map(kind => options.find(option => option["kind"] === kind))
+				.map(option => str(option?.["optionId"]))
+				.find(Boolean);
 		const allowId = pick(["allow_once", "allow_always"]);
 		const rejectId = pick(["reject_once", "reject_always"]);
 		const toolCall = obj(params["toolCall"]);
-		const allow = this.#options.access === "full" || await this.requestApproval({
-			title: str(toolCall["title"]) ?? "a tool call",
-			tool: str(toolCall["kind"]),
-		});
+		const allow =
+			this.#options.access === "full" ||
+			(await this.requestApproval({
+				title: str(toolCall["title"]) ?? "a tool call",
+				tool: str(toolCall["kind"]),
+			}));
 		const optionId = allow ? allowId : rejectId;
 		return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
 	}

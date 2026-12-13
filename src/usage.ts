@@ -11,7 +11,7 @@ import type { ModelChoice } from "./agents/types.js";
 export type UsageReport = { label: string; limits: Limit[]; note?: string };
 type Reading = Omit<UsageReport, "label">;
 const fields = (value: unknown): Record<string, unknown> =>
-	typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
+	typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 
 function windowLimit(window: string, used: number, reset: unknown): Limit {
 	const seconds = typeof reset === "string" ? Date.parse(reset) / 1000 : NaN;
@@ -43,9 +43,12 @@ export function codexPlan(data: unknown): Reading {
 	const raw = fields(data);
 	const buckets = { ...fields(raw["rateLimitsByLimitId"]) };
 	if (!buckets["codex"] && raw["rateLimits"]) buckets["codex"] = raw["rateLimits"];
-	const limits = Object.entries(buckets).flatMap(([id, bucket]) => accountLimits("codex", bucket).map(limit => ({
-		...limit, window: (id === "codex" ? "" : id + " · ") + (limit.window === "7d" ? "Week" : limit.window),
-	})));
+	const limits = Object.entries(buckets).flatMap(([id, bucket]) =>
+		accountLimits("codex", bucket).map(limit => ({
+			...limit,
+			window: (id === "codex" ? "" : id + " · ") + (limit.window === "7d" ? "Week" : limit.window),
+		})),
+	);
 	const credits = fields(raw["rateLimitResetCredits"])["availableCount"];
 	const notes = [];
 	if (raw["ordinaryUsageAllowed"] === false) notes.push("No included usage left");
@@ -74,27 +77,37 @@ export function antigravityPlan(data: unknown): Reading {
 
 export async function queryUsage(providers: ModelChoice[], cwd: string, cancel: AbortSignal): Promise<UsageReport[]> {
 	const agents = acpAgents();
-	return Promise.all(providers.map(async ({ id, label }): Promise<UsageReport> => {
-		const signal = AbortSignal.any([cancel, AbortSignal.timeout(15000)]);
-		const command = agents.get(id);
-		const read = async (): Promise<Reading> => {
-			if (id === "claude") return claudePlan(await claudeUsage(cwd, signal));
-			if (id === "codex") return codexPlan(await codexUsage(cwd, signal));
-			if (command && path.basename(command.command) === "agy") {
-				const { stdout } = await promisify(execFile)(command.command, ["usage", "--json"], {
-					cwd, signal, env: { ...process.env, ...command.env },
-				});
-				return antigravityPlan(JSON.parse(stdout));
+	return Promise.all(
+		providers.map(async ({ id, label }): Promise<UsageReport> => {
+			const signal = AbortSignal.any([cancel, AbortSignal.timeout(15000)]);
+			const command = agents.get(id);
+			const read = async (): Promise<Reading> => {
+				if (id === "claude") return claudePlan(await claudeUsage(cwd, signal));
+				if (id === "codex") return codexPlan(await codexUsage(cwd, signal));
+				if (command && path.basename(command.command) === "agy") {
+					const { stdout } = await promisify(execFile)(command.command, ["usage", "--json"], {
+						cwd,
+						signal,
+						env: { ...process.env, ...command.env },
+					});
+					return antigravityPlan(JSON.parse(stdout));
+				}
+				return { limits: [], note: "Account quotas unavailable over ACP" };
+			};
+			try {
+				signal.throwIfAborted();
+				const aborted = new Promise<never>((_, reject) =>
+					signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+				);
+				const result = await Promise.race([read(), aborted]);
+				return { label, ...result };
+			} catch {
+				return {
+					label,
+					limits: [],
+					note: signal.aborted ? "Usage query timed out" : "Unable to read usage · check CLI login and version",
+				};
 			}
-			return { limits: [], note: "Account quotas unavailable over ACP" };
-		};
-		try {
-			signal.throwIfAborted();
-			const aborted = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
-			const result = await Promise.race([read(), aborted]);
-			return { label, ...result };
-		} catch {
-			return { label, limits: [], note: signal.aborted ? "Usage query timed out" : "Unable to read usage · check CLI login and version" };
-		}
-	}));
+		}),
+	);
 }

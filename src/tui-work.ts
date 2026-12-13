@@ -52,8 +52,12 @@ export class WorkGroup extends BoxRenderable implements Selectable {
 		this.add(this.body);
 	}
 
-	get hasTools(): boolean { return this.#calls > 0; }
-	canSelect(): boolean { return isVisible(this); }
+	get hasTools(): boolean {
+		return this.#calls > 0;
+	}
+	canSelect(): boolean {
+		return isVisible(this);
+	}
 
 	toggle(): void {
 		this.expand(!this.body.visible);
@@ -87,9 +91,13 @@ export class WorkGroup extends BoxRenderable implements Selectable {
 		const safe = clean(text);
 		this.#thoughts++;
 		this.#thought = "∴ " + (oneLine(safe) || "Thinking…");
-		this.body.add(new TextRenderable(this.ctx, {
-			content: styled([span("∴ " + safe, "faint", { italic: true })]), wrapMode: "word", flexShrink: 0,
-		}));
+		this.body.add(
+			new TextRenderable(this.ctx, {
+				content: styled([span("∴ " + safe, "faint", { italic: true })]),
+				wrapMode: "word",
+				flexShrink: 0,
+			}),
+		);
 		this.#draw();
 	}
 
@@ -100,9 +108,14 @@ export class WorkGroup extends BoxRenderable implements Selectable {
 			this.#latestIndex = index;
 			this.#update = oneLine(spans.map(s => s.text).join(""));
 		} else this.#latestIndex++;
-		this.body.add(new TextRenderable(this.ctx, {
-			content: styled(spans.map(s => ({ ...s, color: "dim" }))), wrapMode: "word", flexShrink: 0,
-		}), index);
+		this.body.add(
+			new TextRenderable(this.ctx, {
+				content: styled(spans.map(s => ({ ...s, color: "dim" }))),
+				wrapMode: "word",
+				flexShrink: 0,
+			}),
+			index,
+		);
 		this.#draw();
 	}
 
@@ -137,7 +150,10 @@ export class WorkGroup extends BoxRenderable implements Selectable {
 			row.push(span(` (${this.#failure})`, "red"));
 			remaining -= stringWidth(this.#failure) + 3;
 		}
-		for (const [n, noun] of [[this.#updates, "update"], [this.#thoughts, "thought"]] as const) {
+		for (const [n, noun] of [
+			[this.#updates, "update"],
+			[this.#thoughts, "thought"],
+		] as const) {
 			if (!n) continue;
 			const part = count(n, noun);
 			remaining -= stringWidth(part.text);
@@ -146,6 +162,7 @@ export class WorkGroup extends BoxRenderable implements Selectable {
 		}
 		this.scrollTarget.content = this.#selected ? highlight(row) : styled(row);
 		this.#preview.visible = this.#live && !this.body.visible;
-		if (this.#preview.visible) this.#preview.content = styled([span("  " + preview(this.#update || this.#thought, this.#cells - 2), "dim")]);
+		if (this.#preview.visible)
+			this.#preview.content = styled([span("  " + preview(this.#update || this.#thought, this.#cells - 2), "dim")]);
 	}
 }

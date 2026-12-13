@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "useTabs": true,
+  "printWidth": 120,
+  "arrowParens": "avoid",
+  "sortPackageJson": false,
+  "ignorePatterns": ["*.md", "test/fixtures/runs/**", "bun.lock"],
+  "overrides": [
+    {
+      "files": ["*.json", "*.yml", "*.yaml", "*.toml"],
+      "options": { "useTabs": false }
+    }
+  ]
+}

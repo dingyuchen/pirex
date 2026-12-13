@@ -35,7 +35,7 @@ export type JsonObject = { [key: string]: JsonValue };
 const open = { open: true } as const;
 
 /** Any JSON value (an opaque payload). */
-export const JsonValueSchema: Schema<JsonValue> = recursive<JsonValue>("pirex:json", (self) =>
+export const JsonValueSchema: Schema<JsonValue> = recursive<JsonValue>("pirex:json", self =>
 	union([nul(), bool(), num(), str(), arr(self), map(self)]),
 );
 
@@ -138,12 +138,19 @@ export const SessionRecordSchema = obj(
 	{
 		/** The record's version (migrate.ts); absent in records written before records carried one. */
 		version: opt(int()),
-		agent: str(), sessionId: str(), effort: opt(str()), model: nullable(str()), startedAt: str(), updatedAt: str(),
+		agent: str(),
+		sessionId: str(),
+		effort: opt(str()),
+		model: nullable(str()),
+		startedAt: str(),
+		updatedAt: str(),
 		/** Absolute transcript entry count at the last /new. Earlier entries are archival only. */
 		contextStart: opt(int()),
 		unused: opt(bool()),
 		/** `seen`: how many transcript entries that session had seen when the pane switched away from it. */
-		previous: opt(arr(obj({ agent: str(), effort: opt(str()), sessionId: str(), startedAt: str(), seen: opt(int()) }, open))),
+		previous: opt(
+			arr(obj({ agent: str(), effort: opt(str()), sessionId: str(), startedAt: str(), seen: opt(int()) }, open)),
+		),
 		handoff: opt(PendingHandoffSchema),
 	},
 	open,
@@ -275,7 +282,10 @@ export type PendingApproval = Static<typeof PendingApprovalSchema>;
  * the worker while at least one request is pending, removed once none is. Only meaningful while a worker holds the
  * child's lock: a worker that died leaves it behind, and the next one removes it.
  */
-export const ApprovalStateSchema = obj({ childId: str(), launch: int(), pid: int(), requests: arr(PendingApprovalSchema) }, open);
+export const ApprovalStateSchema = obj(
+	{ childId: str(), launch: int(), pid: int(), requests: arr(PendingApprovalSchema) },
+	open,
+);
 export type ApprovalState = Static<typeof ApprovalStateSchema>;
 
 // ── result.json (the run's) ────────────────────────────────────────────────────────────────────────────────────────
@@ -478,7 +488,10 @@ export type RunEvent =
 	| Event<"cancel_requested", { childId: string; by?: "operator" | "parent" }>
 	| Event<"delegation_refused", { agent: string | null; reason: string; limit?: ChildLimitKind }>
 	| Event<"child_created", { childId: string; agent: string }>
-	| Event<"worker_launched" | "worker_relaunched", { childId: string; launch: number; windowId?: string; blockId?: string }>
+	| Event<
+			"worker_launched" | "worker_relaunched",
+			{ childId: string; launch: number; windowId?: string; blockId?: string }
+	  >
 	| Event<"worker_adopted", { childId: string; launch: number; blockId: string }>
 	| Event<"worker_missing", { childId: string; launch: number; reason: string }>
 	| Event<"result_delivered", { childId: string; status: Delivery["status"] }>
@@ -488,9 +501,15 @@ export type RunEvent =
 	| Event<"message_delivered", { id: string; from: string; to: string; kind: MessageKind }>
 	/** `send_message` refused a message (bad address, the run's message limit, an attachment). */
 	| Event<"message_refused", { from: string; to: string; reason: string; limit?: "max_messages" }>
-	| Event<"worker_started", { childId: string; pid: number; launch: number; interactive: boolean; sessionId: string; resumed: boolean }>
+	| Event<
+			"worker_started",
+			{ childId: string; pid: number; launch: number; interactive: boolean; sessionId: string; resumed: boolean }
+	  >
 	| Event<"worker_refused", { childId: string; launch: number; reason: string }>
-	| Event<"approval_requested", { childId: string; launch: number; requestId: string; summary: string; tool: string | null }>
+	| Event<
+			"approval_requested",
+			{ childId: string; launch: number; requestId: string; summary: string; tool: string | null }
+	  >
 	| Event<"approval_answered", { childId: string; launch: number; requestId: string; outcome: ApprovalOutcome }>
 	| Event<"child_result", { childId: string; status: ChildStatus; failure?: FailureKind }>
 	/** A conversation (the parent's, or a child's with `childId`) started or stopped waiting for a usage reset. */
@@ -517,13 +536,13 @@ export type RecordKind<T> = {
 const describe = (validator: Validator<unknown>, value: unknown): string =>
 	validator
 		.errors(value)
-		.map((error) => `${error.path || "/"} ${error.message}`)
+		.map(error => `${error.path || "/"} ${error.message}`)
 		.join("; ");
 
 /** The record kind of a schema. */
 export function recordKind<T>(name: string, schema: Schema<T>): RecordKind<T> {
 	const validator = compile(schema);
-	return { name, check: validator.check, problems: (value) => describe(validator, value) };
+	return { name, check: validator.check, problems: value => describe(validator, value) };
 }
 
 const jsonObject = compile(JsonObjectSchema);
@@ -534,7 +553,7 @@ export function jsonObjectKind<T>(name: string, schema: Schema<T>): RecordKind<T
 	return {
 		name,
 		check: (value: unknown): value is T & JsonObject => jsonObject.check(value) && validator.check(value),
-		problems: (value) => (jsonObject.check(value) ? describe(validator, value) : describe(jsonObject, value)),
+		problems: value => (jsonObject.check(value) ? describe(validator, value) : describe(jsonObject, value)),
 	};
 }
 

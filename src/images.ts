@@ -30,11 +30,15 @@ const PROTOCOLS: readonly ImageRenderProtocol[] = ["auto", "kitty", "sixel", "bl
 export function imageProtocol(): ImageRenderProtocol {
 	const wanted = process.env["PIREX_IMAGE_PROTOCOL"];
 	const rex = process.env["TERM_PROGRAM"]?.toLowerCase() === "rex" && !process.env["TMUX"] && !process.env["STY"];
-	return PROTOCOLS.find((protocol) => protocol === wanted) ?? (rex ? "kitty" : "auto");
+	return PROTOCOLS.find(protocol => protocol === wanted) ?? (rex ? "kitty" : "auto");
 }
 
 export function effectiveProtocol(ctx: RenderContext): Exclude<ImageRenderProtocol, "auto"> {
-	return resolveImageRenderProtocol(imageProtocol(), ctx.capabilities, Boolean(ctx.resolution?.width && ctx.resolution.height));
+	return resolveImageRenderProtocol(
+		imageProtocol(),
+		ctx.capabilities,
+		Boolean(ctx.resolution?.width && ctx.resolution.height),
+	);
 }
 
 /** What cellAspect reads of a renderer. */
@@ -44,7 +48,11 @@ export type TerminalGeometry = {
 	readonly terminalHeight?: number | undefined;
 };
 
-export function cellPixels({ resolution, terminalWidth, terminalHeight }: TerminalGeometry): { width: number; height: number } | undefined {
+export function cellPixels({
+	resolution,
+	terminalWidth,
+	terminalHeight,
+}: TerminalGeometry): { width: number; height: number } | undefined {
 	if (!resolution || !terminalWidth || !terminalHeight || resolution.width <= 0 || resolution.height <= 0) return;
 	return { width: resolution.width / terminalWidth, height: resolution.height / terminalHeight };
 }
@@ -61,7 +69,13 @@ export function cellAspect(ctx: TerminalGeometry): number {
  * The cells a `width`×`height` picture takes, keeping its shape on screen: at most `maxCols`×`maxRows`, and never
  * larger than its natural size (one picture pixel per half-block pixel: `width` columns, `height / aspect` rows).
  */
-export function fitCells(width: number, height: number, maxCols: number, maxRows: number, aspect = 2): { cols: number; rows: number } {
+export function fitCells(
+	width: number,
+	height: number,
+	maxCols: number,
+	maxRows: number,
+	aspect = 2,
+): { cols: number; rows: number } {
 	if (width <= 0 || height <= 0 || maxCols <= 0 || maxRows <= 0) return { cols: 0, rows: 0 };
 	maxCols = Math.min(maxCols, width);
 	maxRows = Math.min(maxRows, Math.max(1, Math.round(height / aspect)));
@@ -113,11 +127,13 @@ export class Thumbnails {
 	}
 
 	#make(attachment: Attachment): NativeImage | Error {
-		if (attachment.kind !== "image" || !(IMAGE_MIMES as readonly string[]).includes(attachment.mime)) return new Error("not an image Pirex can show");
+		if (attachment.kind !== "image" || !(IMAGE_MIMES as readonly string[]).includes(attachment.mime))
+			return new Error("not an image Pirex can show");
 		try {
 			const bytes = readAttachment(attachment);
 			const info = imageInfo(bytes);
-			if (info.width * info.height > LIMITS.maxImagePixels) return new Error(`${info.width}×${info.height} is too large to preview`);
+			if (info.width * info.height > LIMITS.maxImagePixels)
+				return new Error(`${info.width}×${info.height} is too large to preview`);
 			const full = NativeImage.decode(bytes);
 			const longer = Math.max(full.width, full.height);
 			const max = thumbnailMax();
@@ -159,7 +175,11 @@ export async function readClipboardImage(): Promise<ClipboardImage | string> {
 			return `test clipboard: ${errorMessage(error)}`;
 		}
 	}
-	const clipboard = createHostClipboard({ timeoutMs: 3000, maxReadBytes: LIMITS.maxBytes, maxImagePixels: LIMITS.maxImagePixels });
+	const clipboard = createHostClipboard({
+		timeoutMs: 3000,
+		maxReadBytes: LIMITS.maxBytes,
+		maxImagePixels: LIMITS.maxImagePixels,
+	});
 	try {
 		const result = await clipboard.read({ preferredTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"] });
 		switch (result.status) {

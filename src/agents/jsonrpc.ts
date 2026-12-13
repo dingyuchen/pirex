@@ -46,13 +46,18 @@ export class JsonRpcProcess {
 	constructor(
 		command: string,
 		args: readonly string[],
-		{ cwd, env, handlers, jsonrpc2 = false }: { cwd: string; env?: NodeJS.ProcessEnv; handlers: JsonRpcHandlers; jsonrpc2?: boolean },
+		{
+			cwd,
+			env,
+			handlers,
+			jsonrpc2 = false,
+		}: { cwd: string; env?: NodeJS.ProcessEnv; handlers: JsonRpcHandlers; jsonrpc2?: boolean },
 	) {
 		this.#handlers = handlers;
-		this.#gone = new Promise((resolve) => (this.#markGone = resolve));
+		this.#gone = new Promise(resolve => (this.#markGone = resolve));
 		this.#version = jsonrpc2 ? { jsonrpc: "2.0" } : {};
 		this.child = spawn(command, args, { cwd, env: env ?? process.env, stdio: ["pipe", "pipe", "pipe"] });
-		this.child.on("error", (error) => {
+		this.child.on("error", error => {
 			this.#exit(`could not start ${command}: ${error.message}`);
 			if (this.child.pid === undefined) this.#markGone();
 		});
@@ -61,8 +66,8 @@ export class JsonRpcProcess {
 			this.#markGone();
 		});
 		this.child.stdin.on("error", () => {});
-		createInterface({ input: this.child.stdout }).on("line", (line) => this.#line(line));
-		createInterface({ input: this.child.stderr }).on("line", (line) => {
+		createInterface({ input: this.child.stdout }).on("line", line => this.#line(line));
+		createInterface({ input: this.child.stderr }).on("line", line => {
 			this.#stderrTail.push(line);
 			if (this.#stderrTail.length > 20) this.#stderrTail.shift();
 			this.#handlers.log?.(`stderr: ${line}`);
@@ -94,7 +99,7 @@ export class JsonRpcProcess {
 	request<T = unknown>(method: string, params: unknown): Promise<T> {
 		const id = this.#next++;
 		return new Promise<T>((resolve, reject) => {
-			this.#pending.set(id, { resolve: (value) => resolve(value as T), reject, method });
+			this.#pending.set(id, { resolve: value => resolve(value as T), reject, method });
 			try {
 				this.#write({ id, method, params });
 			} catch (error) {
@@ -131,7 +136,9 @@ export class JsonRpcProcess {
 			const error = message["error"];
 			if (isObject(error)) {
 				const code = typeof error["code"] === "number" ? error["code"] : -32000;
-				pending.reject(new JsonRpcError(`${pending.method}: ${String(error["message"] ?? "error")}`, code, error["data"]));
+				pending.reject(
+					new JsonRpcError(`${pending.method}: ${String(error["message"] ?? "error")}`, code, error["data"]),
+				);
 			} else pending.resolve(message["result"]);
 		}
 	}

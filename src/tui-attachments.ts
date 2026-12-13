@@ -2,7 +2,16 @@
 // chip; files are always one line) and the item of the pending tray above the input (thumbnail with a `×`).
 // Folding toggles `visible` on prebuilt renderables, so nothing is rebuilt.
 import path from "node:path";
-import { BoxRenderable, ImageRenderable, type ImageRenderableOptions, NativeImage, type OptimizedBuffer, type RenderContext, type StyledText, TextRenderable } from "@opentui/core";
+import {
+	BoxRenderable,
+	ImageRenderable,
+	type ImageRenderableOptions,
+	NativeImage,
+	type OptimizedBuffer,
+	type RenderContext,
+	type StyledText,
+	TextRenderable,
+} from "@opentui/core";
 import { displaySafe, formatBytes } from "./attachments.js";
 import type { Attachment } from "./domain.js";
 import { cellAspect, cellPixels, effectiveProtocol, fitCells, imageProtocol, type Thumbnails } from "./images.js";
@@ -39,7 +48,7 @@ class InlineImage extends ImageRenderable {
 		const cell = this.effectiveProtocol === "blocks" ? undefined : cellPixels(this._ctx);
 		if (cell) {
 			const width = Math.max(1, Math.min(source.width, Math.floor(maxCols * cell.width)));
-			const height = Math.max(1, Math.round(source.height * width / source.width));
+			const height = Math.max(1, Math.round((source.height * width) / source.width));
 			this.#pixels = { width, height };
 			this.width = Math.min(maxCols, Math.ceil(width / cell.width));
 			this.height = Math.ceil(height / cell.height);
@@ -74,11 +83,30 @@ class InlineImage extends ImageRenderable {
 			}
 		}
 		const [x, y] = this._paintOrigin(buffer);
-		buffer.drawImage(image, x, y, this._paintWidth, this._paintHeight, width, height, 0, 0, image.width, image.height, this.protocol);
+		buffer.drawImage(
+			image,
+			x,
+			y,
+			this._paintWidth,
+			this._paintHeight,
+			width,
+			height,
+			0,
+			0,
+			image.width,
+			image.height,
+			this.protocol,
+		);
 	}
 
 	/** Kitty scales to the placement's cell rectangle. Fill its fractional edge cells with transparency. */
-	#pad(image: NativeImage, width: number, height: number, boxWidth: number, boxHeight: number): NativeImage | undefined {
+	#pad(
+		image: NativeImage,
+		width: number,
+		height: number,
+		boxWidth: number,
+		boxHeight: number,
+	): NativeImage | undefined {
 		const extraWidth = Math.max(0, boxWidth - width);
 		const bottom = Math.max(0, boxHeight - height);
 		let resized: NativeImage | undefined;
@@ -166,7 +194,13 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 				span(` · ${joined(attachment.mime, formatBytes(attachment.bytes))}`, "dim"),
 				...(typeof thumbnail === "string" ? [span(`  (no preview: ${displaySafe(thumbnail, 120)})`, "faint")] : []),
 			]);
-			this.#nameLine = new TextRenderable(ctx, { content: this.#nameContent, maxWidth: "100%", textAlign: right ? "right" : "left", wrapMode: "none", flexShrink: 0 });
+			this.#nameLine = new TextRenderable(ctx, {
+				content: this.#nameContent,
+				maxWidth: "100%",
+				textAlign: right ? "right" : "left",
+				wrapMode: "none",
+				flexShrink: 0,
+			});
 			this.add(this.#nameLine);
 			return;
 		}
@@ -175,27 +209,44 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 		this.#source = { width: attachment.width ?? thumbnail.width, height: attachment.height ?? thumbnail.height };
 		const edge = right ? "flex-end" : "flex-start";
 		this.#expanded = new BoxRenderable(ctx, { flexDirection: "column", alignItems: edge, flexShrink: 0 });
-		this.#image = new InlineImage(ctx, {
-			source: thumbnail,
-			width: 1,
-			height: 1,
-			protocol: imageProtocol(),
-			fit: "fill",
-			flexShrink: 0,
-			onMouseDown: () => this.setFolded(true),
-		}, right);
+		this.#image = new InlineImage(
+			ctx,
+			{
+				source: thumbnail,
+				width: 1,
+				height: 1,
+				protocol: imageProtocol(),
+				fit: "fill",
+				flexShrink: 0,
+				onMouseDown: () => this.setFolded(true),
+			},
+			right,
+		);
 		this.#caption = new BoxRenderable(ctx, { flexDirection: "column", alignItems: edge, flexShrink: 0 });
 		this.#nameText = `▣ #${number} ${name}`;
 		this.#nameContent = styled([span(`▣ #${number} `, "cyan"), span(name, "text")]);
-		this.#nameLine = new TextRenderable(ctx, { content: this.#nameContent, maxWidth: "100%", textAlign: right ? "right" : "left", wrapMode: "none", flexShrink: 0 });
+		this.#nameLine = new TextRenderable(ctx, {
+			content: this.#nameContent,
+			maxWidth: "100%",
+			textAlign: right ? "right" : "left",
+			wrapMode: "none",
+			flexShrink: 0,
+		});
 		const meta = new TextRenderable(ctx, {
-			maxWidth: "100%", textAlign: right ? "right" : "left",
+			maxWidth: "100%",
+			textAlign: right ? "right" : "left",
 			content: styled([span(joined(dims(attachment), formatBytes(attachment.bytes), displaySafe(origin)), "dim")]),
 			wrapMode: "none",
 			flexShrink: 0,
 		});
 		const actions = new BoxRenderable(ctx, { flexDirection: "row", flexShrink: 0 });
-		actions.add(new TextRenderable(ctx, { content: styled([span("[a]ttach", "dim")]), wrapMode: "none", onMouseDown: () => attach() }));
+		actions.add(
+			new TextRenderable(ctx, {
+				content: styled([span("[a]ttach", "dim")]),
+				wrapMode: "none",
+				onMouseDown: () => attach(),
+			}),
+		);
 		actions.add(
 			new TextRenderable(ctx, {
 				content: styled([span("[z] fold", "dim")]),
@@ -213,7 +264,9 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 		this.#foldedText = `[▣ #${number} ${joined(name, dims(attachment))} ▸]`;
 		this.#foldedContent = styled([span(this.#foldedText, "cyan")]);
 		this.#foldedLine = new TextRenderable(ctx, {
-			content: this.#foldedContent, maxWidth: "100%", textAlign: right ? "right" : "left",
+			content: this.#foldedContent,
+			maxWidth: "100%",
+			textAlign: right ? "right" : "left",
 			wrapMode: "none",
 			flexShrink: 0,
 			onMouseDown: () => this.setFolded(false),
@@ -283,7 +336,13 @@ function trayOrigin(attachment: Attachment): string {
 }
 
 /** One pending attachment in the tray: a thumbnail with a clickable `×`, and a two-line caption (or one line). */
-export function trayItem(ctx: RenderContext, attachment: Attachment, n: number, thumbnails: Thumbnails, remove: () => void): BoxRenderable {
+export function trayItem(
+	ctx: RenderContext,
+	attachment: Attachment,
+	n: number,
+	thumbnails: Thumbnails,
+	remove: () => void,
+): BoxRenderable {
 	const item = new BoxRenderable(ctx, { flexDirection: "row", flexShrink: 0, alignItems: "flex-start" });
 	const name = displaySafe(attachment.name, 22);
 	const cross = (absolute: boolean): TextRenderable =>
@@ -310,13 +369,34 @@ export function trayItem(ctx: RenderContext, attachment: Attachment, n: number, 
 	const source = { width: attachment.width ?? thumbnail.width, height: attachment.height ?? thumbnail.height };
 	const { cols, rows } = fitCells(source.width, source.height, CHIP_IMAGE.cols, CHIP_IMAGE.rows, cellAspect(ctx));
 	const blocks = effectiveProtocol(ctx) === "blocks";
-	const wrapper = new BoxRenderable(ctx, { position: "relative", width: blocks ? cols : cols + 1, height: rows, flexShrink: 0 });
-	wrapper.add(new ImageRenderable(ctx, { source: thumbnail, width: cols, height: rows, protocol: imageProtocol(), fit: "fit", flexShrink: 0 }));
+	const wrapper = new BoxRenderable(ctx, {
+		position: "relative",
+		width: blocks ? cols : cols + 1,
+		height: rows,
+		flexShrink: 0,
+	});
+	wrapper.add(
+		new ImageRenderable(ctx, {
+			source: thumbnail,
+			width: cols,
+			height: rows,
+			protocol: imageProtocol(),
+			fit: "fit",
+			flexShrink: 0,
+		}),
+	);
 	wrapper.add(cross(true));
 	item.add(wrapper);
 	const caption = new BoxRenderable(ctx, { flexDirection: "column", flexShrink: 0, marginLeft: 2 });
-	caption.add(new TextRenderable(ctx, { content: styled([span(`#${n} `, "cyan"), span(name, "text")]), wrapMode: "none" }));
-	caption.add(new TextRenderable(ctx, { content: styled([span(joined(trayOrigin(attachment), dims(attachment)), "dim")]), wrapMode: "none" }));
+	caption.add(
+		new TextRenderable(ctx, { content: styled([span(`#${n} `, "cyan"), span(name, "text")]), wrapMode: "none" }),
+	);
+	caption.add(
+		new TextRenderable(ctx, {
+			content: styled([span(joined(trayOrigin(attachment), dims(attachment)), "dim")]),
+			wrapMode: "none",
+		}),
+	);
 	item.add(caption);
 	return item;
 }

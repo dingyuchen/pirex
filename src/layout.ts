@@ -98,7 +98,7 @@ export const childPaths = (runDir: string, childId: string): ChildPaths => {
 		usageWait: path.join(dir, "usage-wait.json"),
 		inbox: path.join(dir, "inbox"),
 		log: path.join(dir, "worker.log"),
-		launchExit: (n) => path.join(dir, `launch-${n}.exit.json`),
+		launchExit: n => path.join(dir, `launch-${n}.exit.json`),
 	};
 };
 

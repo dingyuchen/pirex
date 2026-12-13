@@ -22,7 +22,10 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const AgentsFileKind = recordKind(
 	"agents file",
-	obj({ agents: map(obj({ command: str(), args: opt(arr(str())), env: opt(map(str())) }, { open: true })) }, { open: true }),
+	obj(
+		{ agents: map(obj({ command: str(), args: opt(arr(str())), env: opt(map(str())) }, { open: true })) },
+		{ open: true },
+	),
 );
 
 export class AgentRefError extends Error {
@@ -88,30 +91,50 @@ export { findExecutable };
 /** Prefer an explicit ACP registration, including an alias for Antigravity. */
 export function acpAgents(): Map<string, AcpCommand> {
 	const agents = registeredAgents();
-	if (!agents.has("agy") && ![...agents.values()].some(a => path.basename(a.command) === "agy") && findExecutable("agy")) {
+	if (
+		!agents.has("agy") &&
+		![...agents.values()].some(a => path.basename(a.command) === "agy") &&
+		findExecutable("agy")
+	) {
 		agents.set("agy", { command: "agy", args: ["acp"], env: {} });
 	}
 	return agents;
 }
 
-export type AgentInfo = { name: string; kind: "codex app-server" | "Claude Agent SDK" | "ACP"; command: string; available: boolean };
+export type AgentInfo = {
+	name: string;
+	kind: "codex app-server" | "Claude Agent SDK" | "ACP";
+	command: string;
+	available: boolean;
+};
 
 export function listAgents(): AgentInfo[] {
 	const claude = claudeBin();
 	const unbundled = claudeUnavailable() !== undefined;
 	const list: AgentInfo[] = [
-		{ name: "codex", kind: "codex app-server", command: `${codexBin()} app-server`, available: Boolean(findExecutable(codexBin())) },
+		{
+			name: "codex",
+			kind: "codex app-server",
+			command: `${codexBin()} app-server`,
+			available: Boolean(findExecutable(codexBin())),
+		},
 		// Without a `claude` on PATH the SDK runs the Claude Code it bundles (which still needs a login), except in the
 		// compiled binary, which cannot reach it.
 		{
 			name: "claude",
 			kind: "Claude Agent SDK",
-			command: claude ?? (unbundled ? "(not found: put claude on PATH or set PIREX_CLAUDE_BIN)" : "(bundled Claude Code)"),
+			command:
+				claude ?? (unbundled ? "(not found: put claude on PATH or set PIREX_CLAUDE_BIN)" : "(bundled Claude Code)"),
 			available: claude ? Boolean(findExecutable(claude)) : !unbundled,
 		},
 	];
 	for (const [name, command] of acpAgents()) {
-		list.push({ name, kind: "ACP", command: [command.command, ...command.args].join(" "), available: Boolean(findExecutable(command.command)) });
+		list.push({
+			name,
+			kind: "ACP",
+			command: [command.command, ...command.args].join(" "),
+			available: Boolean(findExecutable(command.command)),
+		});
 	}
 	return list;
 }
@@ -121,7 +144,9 @@ export function resolveAgentRef(ref: string): string {
 	const parsed = parseAgentRef(ref);
 	if (!(BUILTIN_AGENTS as readonly string[]).includes(parsed.name) && !acpAgents().has(parsed.name)) {
 		const known = [...BUILTIN_AGENTS, ...acpAgents().keys()].join(", ");
-		throw new AgentRefError(`unknown agent "${parsed.name}" (known: ${known}; register ACP agents with \`pirex agents add\`)`);
+		throw new AgentRefError(
+			`unknown agent "${parsed.name}" (known: ${known}; register ACP agents with \`pirex agents add\`)`,
+		);
 	}
 	return formatAgentRef(parsed);
 }

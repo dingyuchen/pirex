@@ -16,8 +16,22 @@ import type { Access, AgentSession, FailureKind, TurnOutcome } from "./agents/ty
 import { approvalBadge, pendingApprovals } from "./approvals.js";
 import { importFile } from "./attachments.js";
 import { childUsage, describeChildUsage, listChildren } from "./children.js";
-import { attachmentsDir, Conversation, endsBusy, outcomeFromIdle, readTranscript, resumeLabel } from "./conversation.js";
-import { type Attachment, DEFAULT_CHILD_LIMITS, type Delivery, type ParentResult, type RunManifest, type SessionRecord } from "./domain.js";
+import {
+	attachmentsDir,
+	Conversation,
+	endsBusy,
+	outcomeFromIdle,
+	readTranscript,
+	resumeLabel,
+} from "./conversation.js";
+import {
+	type Attachment,
+	DEFAULT_CHILD_LIMITS,
+	type Delivery,
+	type ParentResult,
+	type RunManifest,
+	type SessionRecord,
+} from "./domain.js";
 import { appendEvent, appendLog, errorMessage, sleep, writeJsonAtomic } from "./fsutil.js";
 import { excludeStateDir } from "./git-exclude.js";
 import { type ThreadHistory, workspaceThreads } from "./history.js";
@@ -36,8 +50,8 @@ import { ChatUI, chatTitle, span } from "./tui.js";
 
 export function parentInstructions(run: RunManifest): string {
 	const agents = listAgents()
-		.filter((agent) => agent.available)
-		.map((agent) => agent.name)
+		.filter(agent => agent.available)
+		.map(agent => agent.name)
 		.join(", ");
 	return (
 		"You are Pirex, a coordinator of coding agents. You have Pirex's `delegate` tool (from the `pirex` MCP server): it " +
@@ -85,8 +99,11 @@ export type CreateRunOptions = {
 /** Create a run: check the agents, pick the explicit Rex session, write the manifest. Returns the run directory. */
 export async function createRun(options: CreateRunOptions): Promise<string> {
 	const workspace = path.resolve(options.workspace ?? process.cwd());
-	if (!fs.statSync(workspace, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Workspace ${workspace} is not a directory`);
-	const { agent, effort } = options.agent ? { agent: resolveAgentRef(options.agent), effort: undefined } : defaultModel();
+	if (!fs.statSync(workspace, { throwIfNoEntry: false })?.isDirectory())
+		throw new Error(`Workspace ${workspace} is not a directory`);
+	const { agent, effort } = options.agent
+		? { agent: resolveAgentRef(options.agent), effort: undefined }
+		: defaultModel();
 	const childAgent = options.childAgent ? resolveAgentRef(options.childAgent) : null;
 
 	const runId = newRunId();
@@ -96,7 +113,9 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 	// Attachments first: a missing or oversized file stops the run before anything else is created.
 	let taskAttachments: Attachment[] = [];
 	try {
-		taskAttachments = (options.attachments ?? []).map((spec) => importFile(spec, attachmentsDir(runPaths(runDir).transcript)));
+		taskAttachments = (options.attachments ?? []).map(spec =>
+			importFile(spec, attachmentsDir(runPaths(runDir).transcript)),
+		);
 	} catch (error) {
 		fs.rmSync(runDir, { recursive: true, force: true });
 		throw error;
@@ -133,7 +152,14 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 	fs.mkdirSync(path.join(runDir, "children"), { recursive: true });
 	excludeStateDir(workspace, stateDir);
 	writeJsonAtomic(runPaths(runDir).manifest, manifest);
-	appendEvent(runPaths(runDir).events, { at: manifest.createdAt, type: "run_created", runId, agent, childAgent, rexSessionId: sessionId });
+	appendEvent(runPaths(runDir).events, {
+		at: manifest.createdAt,
+		type: "run_created",
+		runId,
+		agent,
+		childAgent,
+		rexSessionId: sessionId,
+	});
 	return runDir;
 }
 
@@ -150,9 +176,13 @@ const FAILURE_ADVICE: Record<FailureKind, string> = {
 /** The text Pirex sends the parent when a child's work ends. */
 export function deliveryText(task: string, agent: string, childId: string, result: Delivery): string {
 	const summary = task.replace(/\s+/g, " ").trim();
-	const lines = [`[Pirex] Child ${childId} (${agent}), task: ${summary.length > 200 ? `${summary.slice(0, 200)}…` : summary}`];
+	const lines = [
+		`[Pirex] Child ${childId} (${agent}), task: ${summary.length > 200 ? `${summary.slice(0, 200)}…` : summary}`,
+	];
 	if (result.status === "worker_missing") {
-		lines.push(`Its worker went missing and was not relaunched again: ${result.reason}. Nothing more will come from it.`);
+		lines.push(
+			`Its worker went missing and was not relaunched again: ${result.reason}. Nothing more will come from it.`,
+		);
 		return lines.join("\n");
 	}
 	if (result.status === "done") lines.push("Finished.");
@@ -160,10 +190,14 @@ export function deliveryText(task: string, agent: string, childId: string, resul
 		const failure = result.status === "failed" ? result.failure : undefined;
 		const reason = result.reason?.replace(/\s+/g, " ").trim();
 		const detail = failure ? `${failure.kind}: ${reason || failure.message}` : reason;
-		lines.push(`Ended ${result.status}${detail ? ` (${detail})` : ""}.${failure ? ` ${FAILURE_ADVICE[failure.kind]}` : ""}`);
+		lines.push(
+			`Ended ${result.status}${detail ? ` (${detail})` : ""}.${failure ? ` ${FAILURE_ADVICE[failure.kind]}` : ""}`,
+		);
 	}
 	if (result.interrupted) {
-		lines.push("Warning: its worker stopped mid-task and the agent continued afterwards; check the workspace for partial changes.");
+		lines.push(
+			"Warning: its worker stopped mid-task and the agent continued afterwards; check the workspace for partial changes.",
+		);
 	}
 	const images = result.attachments?.length ?? 0;
 	if (images) lines.push(`It sent back ${images} image${images === 1 ? "" : "s"}, attached to this message.`);
@@ -203,7 +237,7 @@ export class ChildSupervisor {
 			// A result is recorded delivered (`delivered.json`) only once the agent was sent it: one held back for a model
 			// change and then dropped (the conversation closed, /cancel) or failed is tried again, here or when the thread
 			// reopens.
-			delivered: (message) => {
+			delivered: message => {
 				if (message.kind !== "result" || !isChildId(message.from)) return;
 				const delivered = childPaths(runDir, message.from).delivered;
 				if (fs.existsSync(delivered)) return;
@@ -296,7 +330,7 @@ function postResult(runDir: string, childId: string, task: string, agent: string
 		return;
 	}
 	const images = result.status === "worker_missing" ? [] : (result.attachments ?? []);
-	const attachments = images.map((image) => importFile(image.path, attachmentsDir(paths.transcript)));
+	const attachments = images.map(image => importFile(image.path, attachmentsDir(paths.transcript)));
 	postMessage(runDir, {
 		id,
 		from: childId,
@@ -312,8 +346,8 @@ function postResult(runDir: string, childId: string, task: string, agent: string
 /** Whether the parent still awaits anything: a child's result, a message in its inbox, or a reply to its message. */
 export function parentOutstanding(runDir: string): boolean {
 	return (
-		listChildren(runDir).some((state) => !state.delivered) ||
-		readInbox(runPaths(runDir).inbox).some((item) => !item.delivered) ||
+		listChildren(runDir).some(state => !state.delivered) ||
+		readInbox(runPaths(runDir).inbox).some(item => !item.delivered) ||
 		awaitingReplies(runDir) > 0
 	);
 }
@@ -346,7 +380,10 @@ type OpenParent = {
  * Open the run's parent conversation under its lock. Nothing of the thread's work is taken up until `start`, so a
  * `/resume` that opens a thread and then abandons it leaves the thread as it found it.
  */
-export async function openParent(runDir: string, { log, supervisorOptions }: { log: Log; supervisorOptions?: SupervisorOptions | undefined }): Promise<OpenParent> {
+export async function openParent(
+	runDir: string,
+	{ log, supervisorOptions }: { log: Log; supervisorOptions?: SupervisorOptions | undefined },
+): Promise<OpenParent> {
 	const paths = runPaths(runDir);
 	const { runId } = requireVersioned(VERSIONED.run, paths.manifest);
 	const lock: StoreLock = acquireStoreLock(paths.lock, { role: "parent", info: { runId } });
@@ -363,7 +400,8 @@ export async function openParent(runDir: string, { log, supervisorOptions }: { l
 	const replay = readTranscript(paths.transcript);
 	const effort = earlier ? earlier.effort : run.effort;
 	const options = {
-		cwd: run.workspace, effort,
+		cwd: run.workspace,
+		effort,
 		model: sessionModel(earlier),
 		instructions: parentInstructions(run),
 		access: run.access,
@@ -414,7 +452,7 @@ export async function openParent(runDir: string, { log, supervisorOptions }: { l
 		const conversation = new Conversation(session, paths.transcript, {
 			waitFile: paths.usageWait,
 			autoResume: run.autoResume !== false,
-			event: (event) => appendEvent(paths.events, { at: new Date().toISOString(), ...event }),
+			event: event => appendEvent(paths.events, { at: new Date().toISOString(), ...event }),
 			jitterMs: testHooks().usageJitterMs,
 		});
 		opened = conversation;
@@ -428,7 +466,14 @@ export async function openParent(runDir: string, { log, supervisorOptions }: { l
 			// The thread's records change only now: an abandoned `/resume` leaves its session, manifest and events alone.
 			writeJsonAtomic(paths.session, record);
 			if (run.agent !== agent || run.effort !== effort) updateRun(agent, effort);
-			appendEvent(paths.events, { at: new Date().toISOString(), type: "parent_opened", pid: process.pid, agent, sessionId: session.sessionId, resumed });
+			appendEvent(paths.events, {
+				at: new Date().toISOString(),
+				type: "parent_opened",
+				pid: process.pid,
+				agent,
+				sessionId: session.sessionId,
+				resumed,
+			});
 			// A usage wait recorded before a restart carries on: the parent stays busy until the reset.
 			const task = recoveryTask(run, replay, record.contextStart);
 			const fallback = !resumed && task ? { text: restartPrompt(task.text), attachments: task.attachments } : undefined;
@@ -444,14 +489,28 @@ export async function openParent(runDir: string, { log, supervisorOptions }: { l
 			lock.release();
 		};
 		const models = paneModels({
-			conversation, sessionFile: paths.session, record, options,
+			conversation,
+			sessionFile: paths.session,
+			record,
+			options,
 			hasOutstandingChildren: () => parentOutstanding(runDir),
 			updateRun,
 		});
 		return {
-			runDir, run, conversation, models, supervisor, replay, contextStart: record.contextStart, resumed,
-			get waiting() { return waiting; },
-			start, lastOutcome: () => conversation.lastOutcome, close,
+			runDir,
+			run,
+			conversation,
+			models,
+			supervisor,
+			replay,
+			contextStart: record.contextStart,
+			resumed,
+			get waiting() {
+				return waiting;
+			},
+			start,
+			lastOutcome: () => conversation.lastOutcome,
+			close,
 		};
 	} catch (error) {
 		await (opened ?? session).close().catch(() => {});
@@ -497,18 +556,23 @@ const restartPrompt = (task: string): string =>
 
 /** Recover interrupted work only from the current context, including its attachments. */
 function recoveryTask(run: RunManifest, replay: OpenParent["replay"], contextStart: number | undefined) {
-	if (contextStart === undefined) return run.task ? { text: run.task, attachments: run.taskAttachments ?? [] } : undefined;
+	if (contextStart === undefined)
+		return run.task ? { text: run.task, attachments: run.taskAttachments ?? [] } : undefined;
 	const latest = replay.slice(contextStart).findLast(entry => entry.kind === "user" || entry.kind === "task");
 	return latest?.text ? { text: latest.text, attachments: latest.attachments ?? [] } : undefined;
 }
 
 /** What the parent should be sent when its conversation is (re)opened, if anything. */
-function openingMessage(parent: OpenParent): { text: string; kind: "task" | "pirex"; attachments: readonly Attachment[] } | undefined {
+function openingMessage(
+	parent: OpenParent,
+): { text: string; kind: "task" | "pirex"; attachments: readonly Attachment[] } | undefined {
 	const task = recoveryTask(parent.run, parent.replay, parent.contextStart);
 	if (!task || parent.waiting) return undefined;
 	const { text, attachments } = task;
-	if (parent.contextStart === undefined && !parent.replay.some((entry) => entry.kind === "task")) return { text, kind: "task", attachments };
-	if (endsBusy(parent.replay.slice(parent.contextStart))) return { text: restartPrompt(text), kind: "pirex", attachments };
+	if (parent.contextStart === undefined && !parent.replay.some(entry => entry.kind === "task"))
+		return { text, kind: "task", attachments };
+	if (endsBusy(parent.replay.slice(parent.contextStart)))
+		return { text: restartPrompt(text), kind: "pirex", attachments };
 	return undefined;
 }
 
@@ -519,13 +583,22 @@ function openingMessage(parent: OpenParent): { text: string; kind: "task" | "pir
  */
 export async function driveParent(
 	runDir: string,
-	{ continueRun = false, log = (line) => console.error(`pirex: ${line}`), supervisorOptions }: { continueRun?: boolean; log?: Log; supervisorOptions?: SupervisorOptions } = {},
+	{
+		continueRun = false,
+		log = line => console.error(`pirex: ${line}`),
+		supervisorOptions,
+	}: { continueRun?: boolean; log?: Log; supervisorOptions?: SupervisorOptions } = {},
 ): Promise<ParentResult> {
 	const paths = runPaths(runDir);
 	const run = requireVersioned(VERSIONED.run, paths.manifest);
 	if (!run.task) throw new Error(`Run ${run.runId} has no task yet; open it with: pirex attach ${runDir}`);
 	const recorded = readVersioned(VERSIONED.parentResult, paths.result);
-	if (recorded && !parentOutstanding(runDir) && !endsBusy(readTranscript(paths.transcript)) && !(continueRun && recorded.status !== "done")) {
+	if (
+		recorded &&
+		!parentOutstanding(runDir) &&
+		!endsBusy(readTranscript(paths.transcript)) &&
+		!(continueRun && recorded.status !== "done")
+	) {
 		return recorded;
 	}
 	const parent = await openParent(runDir, { log, supervisorOptions });
@@ -533,12 +606,12 @@ export async function driveParent(
 		log(`${signal}: stopping; children keep working. Carry on with: pirex resume ${runDir}`);
 		void parent.close().then(() => process.exit(130));
 	};
-	const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((signal) => {
+	const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(signal => {
 		const handler = (): void => shutdown(signal);
 		process.once(signal, handler);
 		return [signal, handler] as const;
 	});
-	parent.conversation.on((event) => {
+	parent.conversation.on(event => {
 		if (event.type !== "entry") return;
 		const { entry } = event;
 		if (entry.kind === "tool") log(`parent ⚙ ${entry.name ?? "tool"} ${(entry.text ?? "").slice(0, 160)}`);
@@ -548,10 +621,15 @@ export async function driveParent(
 		parent.start();
 		const opening = openingMessage(parent);
 		if (opening) parent.conversation.send(opening.text, opening.kind, opening.attachments);
-		else if (!parent.waiting && continueRun && recorded && recorded.status !== "done") parent.conversation.send("[Pirex] Continue the user's request.", "pirex");
+		else if (!parent.waiting && continueRun && recorded && recorded.status !== "done")
+			parent.conversation.send("[Pirex] Continue the user's request.", "pirex");
 		// Closed by a signal: shutdown ends the process, and the run has no result yet.
 		if (!(await quiescent(parent))) return await new Promise<never>(() => {});
-		return writeParentResult(runDir, parent.run, parent.lastOutcome() ?? lastOutcomeFromTranscript(runDir, parent.contextStart));
+		return writeParentResult(
+			runDir,
+			parent.run,
+			parent.lastOutcome() ?? lastOutcomeFromTranscript(runDir, parent.contextStart),
+		);
 	} finally {
 		for (const [signal, handler] of handlers) process.removeListener(signal, handler);
 		await parent.close();
@@ -561,9 +639,9 @@ export async function driveParent(
 /** The outcome the transcript shows for the latest work, when this process saw none itself. */
 function lastOutcomeFromTranscript(runDir: string, contextStart: number | undefined): TurnOutcome | undefined {
 	const entries = readTranscript(runPaths(runDir).transcript).slice(contextStart);
-	const idle = entries.findLast((entry) => entry.kind === "idle");
+	const idle = entries.findLast(entry => entry.kind === "idle");
 	if (!idle) return undefined;
-	const message = entries.findLast((entry) => entry.kind === "message");
+	const message = entries.findLast(entry => entry.kind === "message");
 	return outcomeFromIdle(idle, message?.text ?? "");
 }
 
@@ -577,7 +655,11 @@ function lastOutcomeFromTranscript(runDir: string, contextStart: number | undefi
  */
 export async function interactiveParent(
 	runDir: string,
-	{ task, attach = [], supervisorOptions }: { task?: string | undefined; attach?: readonly string[]; supervisorOptions?: SupervisorOptions } = {},
+	{
+		task,
+		attach = [],
+		supervisorOptions,
+	}: { task?: string | undefined; attach?: readonly string[]; supervisorOptions?: SupervisorOptions } = {},
 ): Promise<number> {
 	let log = paneLog();
 	let parent = await openParent(runDir, { log: log.write, supervisorOptions });
@@ -591,15 +673,19 @@ export async function interactiveParent(
 			await parent.close();
 		}
 		if (!next) {
-			console.log(`Left the parent conversation; children keep working in their panes. Reopen: pirex attach ${parent.runDir}`);
+			console.log(
+				`Left the parent conversation; children keep working in their panes. Reopen: pirex attach ${parent.runDir}`,
+			);
 			return 0;
 		}
-		const waiting = listChildren(parent.runDir).filter((state) => !state.delivered).length;
+		const waiting = listChildren(parent.runDir).filter(state => !state.delivered).length;
 		start = {
 			attach: [],
-			left: `left run ${parent.run.runId}` + (waiting
-				? `; its ${waiting} unfinished child${waiting === 1 ? "" : "ren"} keep${waiting === 1 ? "s" : ""} working, and the results arrive when you open it again (/resume)`
-				: ""),
+			left:
+				`left run ${parent.run.runId}` +
+				(waiting
+					? `; its ${waiting} unfinished child${waiting === 1 ? "" : "ren"} keep${waiting === 1 ? "s" : ""} working, and the results arrive when you open it again (/resume)`
+					: ""),
 		};
 		({ parent, log } = next);
 	}
@@ -611,8 +697,8 @@ function paneLog(): PaneLog {
 	let ui: ChatUI | undefined;
 	const early: string[] = [];
 	return {
-		write: (line) => (ui ? ui.note(line) : early.push(line)),
-		show: (pane) => {
+		write: line => (ui ? ui.note(line) : early.push(line)),
+		show: pane => {
 			ui = pane;
 			for (const line of early.splice(0)) pane.note(line);
 		},
@@ -640,7 +726,7 @@ async function parentPane(
 	let ui: ChatUI | undefined;
 	const history: ThreadHistory = {
 		threads: () => workspaceThreads(path.dirname(path.dirname(runDir)), run.workspace, { current: runDir }),
-		open: async (thread) => {
+		open: async thread => {
 			const nextLog = paneLog();
 			const opened = await openParent(thread.runDir, { log: nextLog.write, supervisorOptions });
 			return {
@@ -674,7 +760,9 @@ async function parentPane(
 			header: {
 				left: chatTitle(run.agent, conversation.session.model, run.workspace),
 				right: () => {
-					let working = 0, done = 0, failed = 0;
+					let working = 0,
+						done = 0,
+						failed = 0;
 					const asking: string[] = [];
 					const waits: string[] = [];
 					for (const state of listChildren(runDir)) {
@@ -691,7 +779,9 @@ async function parentPane(
 					return [
 						...(badge ? [span(`${badge}  `, "yellow", { bold: true })] : []),
 						...(working ? [span(`◐ ${working} working`, "yellow")] : []),
-						...(next ? [span(`${working ? " " : ""}◷ ${waits.length} waiting · resumes ${resumeLabel(next)}`, "yellow")] : []),
+						...(next
+							? [span(`${working ? " " : ""}◷ ${waits.length} waiting · resumes ${resumeLabel(next)}`, "yellow")]
+							: []),
 						...(done ? [span(`${working || next ? " " : ""}✓ ${done} done`, "green")] : []),
 						...(failed ? [span(`${working || next || done ? " " : ""}✗ ${failed} failed`, "red")] : []),
 					];
@@ -706,7 +796,11 @@ async function parentPane(
 					span(`   children: ${run.childAgent ?? run.agent}   access: ${run.access}`, "dim"),
 				],
 				[span("workspace ", "dim"), span(run.workspace)],
-				[span("rex       ", "dim"), span(run.rex.sessionId), span("  (each delegated child opens its own tab here)", "faint")],
+				[
+					span("rex       ", "dim"),
+					span(run.rex.sessionId),
+					span("  (each delegated child opens its own tab here)", "faint"),
+				],
 			],
 			conversation,
 			replay: parent.replay,
@@ -725,15 +819,18 @@ async function parentPane(
 				return [
 					`run ${run.runId}: ${runDir}`,
 					`children: ${describeChildUsage(childUsage(run, children))}`,
-					...children.flatMap((state) => {
+					...children.flatMap(state => {
 						const id = state.child.childId;
 						const status = state.result
 							? `${state.result.status}${state.result.failure ? ` (${state.result.failure.kind})` : ""}`
-							: state.usageWait ? `waiting for usage reset, resumes ${resumeLabel(state.usageWait.resumeAt)}` : "working";
+							: state.usageWait
+								? `waiting for usage reset, resumes ${resumeLabel(state.usageWait.resumeAt)}`
+								: "working";
 						return [
 							`child ${id}: ${status}${state.delivered ? ", delivered" : ""}`,
 							...pendingApprovals(runDir, id).map(
-								(request) => `  ⚠ needs approval since ${clock(request.requestedAt)}: ${request.summary}${request.tool ? ` [${request.tool}]` : ""}; answer y or n in its pane`,
+								request =>
+									`  ⚠ needs approval since ${clock(request.requestedAt)}: ${request.summary}${request.tool ? ` [${request.tool}]` : ""}; answer y or n in its pane`,
 							),
 						];
 					}),
@@ -774,7 +871,10 @@ async function parentPane(
 }
 
 /** Resolve a `<run>` argument: a run directory, or a run ID under the state directory. */
-export function resolveRunDir(target: string, { stateDir, workspace }: { stateDir?: string | undefined; workspace?: string | undefined } = {}): string {
+export function resolveRunDir(
+	target: string,
+	{ stateDir, workspace }: { stateDir?: string | undefined; workspace?: string | undefined } = {},
+): string {
 	if (fs.existsSync(path.join(target, "run.json"))) return path.resolve(target);
 	const base = path.resolve(stateDir ?? defaultStateDir(path.resolve(workspace ?? process.cwd())));
 	const candidate = path.join(base, "runs", target);

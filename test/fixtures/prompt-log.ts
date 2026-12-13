@@ -8,7 +8,15 @@ import { parseRecord, recordKind } from "../../src/domain.js";
 const open = { open: true } as const;
 
 export const PromptBlockSchema = obj(
-	{ type: str(), mimeType: opt(str()), bytes: opt(num()), sha256: opt(str()), uri: opt(str()), name: opt(str()), text: opt(str()) },
+	{
+		type: str(),
+		mimeType: opt(str()),
+		bytes: opt(num()),
+		sha256: opt(str()),
+		uri: opt(str()),
+		name: opt(str()),
+		text: opt(str()),
+	},
 	open,
 );
 export type PromptBlock = Static<typeof PromptBlockSchema>;

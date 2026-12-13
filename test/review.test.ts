@@ -59,7 +59,22 @@ test("findEntries searches text, names and attachments, oldest first", () => {
 	const entries: TranscriptEntry[] = [
 		{ at, kind: "user", text: "Please fix the Parser bug" },
 		{ at, kind: "message", text: "unrelated" },
-		{ at, kind: "user", text: "see", attachments: [{ name: "parser.png", path: "/p.png", sha256: "x", kind: "image", mime: "image/png", bytes: 1, source: "clipboard" }] },
+		{
+			at,
+			kind: "user",
+			text: "see",
+			attachments: [
+				{
+					name: "parser.png",
+					path: "/p.png",
+					sha256: "x",
+					kind: "image",
+					mime: "image/png",
+					bytes: 1,
+					source: "clipboard",
+				},
+			],
+		},
 		{ at, kind: "message", text: `${"x".repeat(60)} parser   at the\nend` },
 	];
 	const found = findEntries(entries, "PARSER");

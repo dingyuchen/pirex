@@ -1,4 +1,14 @@
-import { RGBA, type Renderable, StyledText, type TextChunk, bg, bold as boldChunk, fg, italic, strikethrough } from "@opentui/core";
+import {
+	RGBA,
+	type Renderable,
+	StyledText,
+	type TextChunk,
+	bg,
+	bold as boldChunk,
+	fg,
+	italic,
+	strikethrough,
+} from "@opentui/core";
 
 // Keep ANSI indices and default color intents intact so live terminal theme changes repaint existing rows.
 // Snapshots are fallbacks for renderers that need RGB (e.g. headless tests).
@@ -17,7 +27,13 @@ export const COLORS = {
 export type ColorName = keyof typeof COLORS;
 
 /** A piece of a line: text in a color, with optional text attributes. */
-export type Span = { readonly text: string; readonly color?: ColorName; readonly bold?: boolean; readonly italic?: boolean; readonly strike?: boolean };
+export type Span = {
+	readonly text: string;
+	readonly color?: ColorName;
+	readonly bold?: boolean;
+	readonly italic?: boolean;
+	readonly strike?: boolean;
+};
 export const span = (text: string, color?: ColorName, style: Pick<Span, "bold" | "italic" | "strike"> = {}): Span => ({
 	text,
 	...(color ? { color } : {}),
@@ -25,7 +41,7 @@ export const span = (text: string, color?: ColorName, style: Pick<Span, "bold" |
 });
 
 export function styled(spans: readonly Span[], defaultColor: ColorName = "text"): StyledText {
-	const chunks: TextChunk[] = spans.map((part) => {
+	const chunks: TextChunk[] = spans.map(part => {
 		let chunk = fg(COLORS[part.color ?? defaultColor])(part.text);
 		if (part.bold) chunk = boldChunk(chunk);
 		if (part.italic) chunk = italic(chunk);

@@ -19,21 +19,54 @@ export type FailureSignals = {
 };
 
 const CODES: Record<FailureKind, readonly string[]> = {
-	usage_limit: ["usagelimitexceeded", "usage_limit_reached", "usage_limit", "rate_limit", "rate_limit_error", "rate_limit_exceeded", "quota_exceeded", "resource_exhausted"],
+	usage_limit: [
+		"usagelimitexceeded",
+		"usage_limit_reached",
+		"usage_limit",
+		"rate_limit",
+		"rate_limit_error",
+		"rate_limit_exceeded",
+		"quota_exceeded",
+		"resource_exhausted",
+	],
 	auth: [
-		"unauthorized", "authentication_failed", "authentication_error", "auth_required", "permission_error", "invalid_api_key",
-		"oauth_org_not_allowed", "account_on_hold", "verification_required", "cloud_credential_error", "not_logged_in",
+		"unauthorized",
+		"authentication_failed",
+		"authentication_error",
+		"auth_required",
+		"permission_error",
+		"invalid_api_key",
+		"oauth_org_not_allowed",
+		"account_on_hold",
+		"verification_required",
+		"cloud_credential_error",
+		"not_logged_in",
 	],
 	transient: [
-		"serveroverloaded", "internalservererror", "responsestreamdisconnected", "responsestreamconnectionfailed", "httpconnectionfailed",
-		"overloaded", "overloaded_error", "server_error", "api_error", "service_unavailable", "timeout",
+		"serveroverloaded",
+		"internalservererror",
+		"responsestreamdisconnected",
+		"responsestreamconnectionfailed",
+		"httpconnectionfailed",
+		"overloaded",
+		"overloaded_error",
+		"server_error",
+		"api_error",
+		"service_unavailable",
+		"timeout",
 	],
 	other: [],
 };
 
 const TEXT: readonly (readonly [FailureKind, RegExp])[] = [
-	["usage_limit", /usage limit|rate.?limit|quota|too many requests|hit your (?:session |weekly )?limit|limit reached|\b429\b/i],
-	["auth", /unauthori[sz]ed|authenticat|invalid (?:x-)?api.?key|not (?:signed|logged) in|log ?in again|sign ?in again|credentials? (?:expired|invalid)|\b401\b|\b403\b/i],
+	[
+		"usage_limit",
+		/usage limit|rate.?limit|quota|too many requests|hit your (?:session |weekly )?limit|limit reached|\b429\b/i,
+	],
+	[
+		"auth",
+		/unauthori[sz]ed|authenticat|invalid (?:x-)?api.?key|not (?:signed|logged) in|log ?in again|sign ?in again|credentials? (?:expired|invalid)|\b401\b|\b403\b/i,
+	],
 	[
 		"transient",
 		/overloaded|temporar(?:y|ily)|unavailable|timed? ?out|econnreset|econnrefused|epipe|etimedout|enotfound|eai_again|socket hang up|network|connection (?:reset|refused|closed|error|failed)|stream disconnected|\b5\d\d\b/i,
@@ -59,13 +92,20 @@ export function resetDate(value: number | string | undefined): string | undefine
 export function classifyFailure(signals: FailureSignals, now = Date.now()): Failure {
 	const message = signals.message.trim() || "the agent failed";
 	const code = signals.code?.toLowerCase();
-	const byCode = code ? (Object.keys(CODES) as FailureKind[]).find((kind) => CODES[kind].includes(code)) : undefined;
+	const byCode = code ? (Object.keys(CODES) as FailureKind[]).find(kind => CODES[kind].includes(code)) : undefined;
 	const byStatus = signals.status ? statusKind(signals.status) : undefined;
 	// A connection failure's code says little; the status it carries says more.
-	const kind = (byCode === "transient" && byStatus ? byStatus : byCode) ?? byStatus ?? TEXT.find(([, pattern]) => pattern.test(message))?.[0] ?? "other";
+	const kind =
+		(byCode === "transient" && byStatus ? byStatus : byCode) ??
+		byStatus ??
+		TEXT.find(([, pattern]) => pattern.test(message))?.[0] ??
+		"other";
 	if (kind !== "usage_limit") return { kind, message };
 	// Claude Code's older usage-limit text ends with the reset time: `...usage limit reached|1767225600`.
 	const inText = /\|(\d{10,13})\b/.exec(message)?.[1];
-	const resetsAt = resetDate(signals.resetsAt) ?? resetDate(inText === undefined ? undefined : Number(inText)) ?? resetDate(exhaustedReset(signals.limits ?? [], now));
+	const resetsAt =
+		resetDate(signals.resetsAt) ??
+		resetDate(inText === undefined ? undefined : Number(inText)) ??
+		resetDate(exhaustedReset(signals.limits ?? [], now));
 	return { kind, message, ...(resetsAt ? { resetsAt } : {}) };
 }

@@ -2,7 +2,14 @@
  * The transcript as message groups with edge bars: your groups on the right (magenta `▕` bar on the right edge),
  * everyone else on the left (coloured `▏` bar on the left edge), system lines full width.
  */
-import { BoxRenderable, type BorderCharacters, type RenderContext, type Renderable, type ScrollBoxRenderable, TextRenderable } from "@opentui/core";
+import {
+	BoxRenderable,
+	type BorderCharacters,
+	type RenderContext,
+	type Renderable,
+	type ScrollBoxRenderable,
+	TextRenderable,
+} from "@opentui/core";
 import stringWidth from "string-width";
 import type { Attachment, TranscriptEntry } from "./domain.js";
 import type { Thumbnails } from "./images.js";
@@ -12,7 +19,16 @@ import { WorkGroup } from "./tui-work.js";
 import { ToolGroup, ToolCall } from "./tui-tools.js";
 import { TranscriptAttachment } from "./tui-attachments.js";
 import { ChildReply } from "./tui-replies.js";
-import { agentLabel, attachmentKey, clock, foldedByDefault, gutter, originOf, parseDelivery, speakerOf } from "./tui-layout.js";
+import {
+	agentLabel,
+	attachmentKey,
+	clock,
+	foldedByDefault,
+	gutter,
+	originOf,
+	parseDelivery,
+	speakerOf,
+} from "./tui-layout.js";
 import { handoffSummary } from "./handoff.js";
 import { messageBody } from "./messages.js";
 import { COLORS, highlight, isVisible, type Selectable, span, type Span, styled } from "./tui-style.js";
@@ -47,14 +63,19 @@ export class MessageGroup extends BoxRenderable {
 	readonly key: string;
 	readonly #ctx: RenderContext;
 
-	constructor(ctx: RenderContext, opts: { key: string; right: boolean; color: Color; header: readonly Span[]; gutter: number; first: boolean }) {
+	constructor(
+		ctx: RenderContext,
+		opts: { key: string; right: boolean; color: Color; header: readonly Span[]; gutter: number; first: boolean },
+	) {
 		super(ctx, {
 			flexDirection: "column",
 			flexShrink: 0,
 			border: [opts.right ? "right" : "left"],
 			customBorderChars: opts.right ? RIGHT_BAR : LEFT_BAR,
 			borderColor: COLORS[opts.color],
-			...(opts.right ? { paddingRight: 1, marginLeft: opts.gutter, alignItems: "flex-end" as const } : { paddingLeft: 1, marginRight: opts.gutter }),
+			...(opts.right
+				? { paddingRight: 1, marginLeft: opts.gutter, alignItems: "flex-end" as const }
+				: { paddingLeft: 1, marginRight: opts.gutter }),
 			marginTop: opts.first ? 0 : 1,
 		});
 		this.#ctx = ctx;
@@ -94,8 +115,18 @@ export class Disclosure extends BoxRenderable implements Selectable {
 		super(ctx, { flexDirection: "column", flexShrink: 0 });
 		this.name = name;
 		this.#label = label;
-		this.#summary = new TextRenderable(ctx, { wrapMode: "word", flexShrink: 0, onMouseDown: () => this.expand(!this.expanded) });
-		this.#details = new TextRenderable(ctx, { content: styled([span(text, "faint")]), wrapMode: "word", flexShrink: 0, paddingLeft: 2, visible: expanded });
+		this.#summary = new TextRenderable(ctx, {
+			wrapMode: "word",
+			flexShrink: 0,
+			onMouseDown: () => this.expand(!this.expanded),
+		});
+		this.#details = new TextRenderable(ctx, {
+			content: styled([span(text, "faint")]),
+			wrapMode: "word",
+			flexShrink: 0,
+			paddingLeft: 2,
+			visible: expanded,
+		});
 		this.add(this.#summary);
 		this.add(this.#details);
 		this.#draw();
@@ -192,7 +223,14 @@ export class TranscriptView {
 	#group(key: string, right: boolean, color: Color, header: readonly Span[]): MessageGroup {
 		if (this.#current?.key === key) return this.#current;
 		this.#endWork();
-		const group = new MessageGroup(this.#ctx, { key, right, color, header, gutter: gutter(this.#width), first: this.#empty });
+		const group = new MessageGroup(this.#ctx, {
+			key,
+			right,
+			color,
+			header,
+			gutter: gutter(this.#width),
+			first: this.#empty,
+		});
 		this.#add(group);
 		this.#groups.push(group);
 		this.#current = group;
@@ -201,7 +239,10 @@ export class TranscriptView {
 
 	#agentGroup(at: string, agent = this.#opts.agent): MessageGroup {
 		const label = agentLabel(agent);
-		return this.#group("agent:" + agent, false, "cyan", [span(label, "cyan", { bold: true }), span(` ${clock(at)}`, "dim")]);
+		return this.#group("agent:" + agent, false, "cyan", [
+			span(label, "cyan", { bold: true }),
+			span(` ${clock(at)}`, "dim"),
+		]);
 	}
 
 	#endWork(): void {
@@ -256,7 +297,13 @@ export class TranscriptView {
 			}
 			const { nodes, tables } = this.#markdown(group, text);
 			if (entry.phase === "final_answer") this.#endWork();
-			else this.#pendingMessages.push({ nodes, tables, spans: markdown(text), index: this.#active?.body.getChildrenCount() ?? 0 });
+			else
+				this.#pendingMessages.push({
+					nodes,
+					tables,
+					spans: markdown(text),
+					index: this.#active?.body.getChildrenCount() ?? 0,
+				});
 		}
 	}
 
@@ -305,8 +352,10 @@ export class TranscriptView {
 		const text = entry.text ?? "";
 		if (speaker === "system") {
 			if (entry.kind === "handoff") this.handoff([span("⇄ ", "blue"), span(handoffSummary(entry), "dim")], text);
-			else if (entry.kind === "notice") this.system([span(`! ${text}`, entry.level === "error" ? "red" : entry.level === "warn" ? "yellow" : "dim")]);
-			else if (entry.kind === "idle") this.system([span(`✗ work ${entry.status ?? "failed"}${text ? `: ${clip(text, 300)}` : ""}`, "red")]);
+			else if (entry.kind === "notice")
+				this.system([span(`! ${text}`, entry.level === "error" ? "red" : entry.level === "warn" ? "yellow" : "dim")]);
+			else if (entry.kind === "idle")
+				this.system([span(`✗ work ${entry.status ?? "failed"}${text ? `: ${clip(text, 300)}` : ""}`, "red")]);
 			else if (text) this.system([span(text, "dim")]);
 			return;
 		}
@@ -414,7 +463,10 @@ export class TranscriptView {
 					case "tool-done":
 						this.#endWork();
 						// A result can be the first entry after a restart.
-						group.text([span(entry.ok === false ? "✗ " : "✓ ", entry.ok === false ? "red" : "green"), span(clip(text, 300), "dim")]);
+						group.text([
+							span(entry.ok === false ? "✗ " : "✓ ", entry.ok === false ? "red" : "green"),
+							span(clip(text, 300), "dim"),
+						]);
 						break;
 					case "media":
 						this.#endWork();
@@ -429,7 +481,12 @@ export class TranscriptView {
 		for (const attachment of entry.attachments ?? []) this.#attachment(group, attachment, entry, indent);
 	}
 
-	#attachment(group: MessageGroup | ToolCall | ChildReply, attachment: Attachment, entry: TranscriptEntry, indent: number): void {
+	#attachment(
+		group: MessageGroup | ToolCall | ChildReply,
+		attachment: Attachment,
+		entry: TranscriptEntry,
+		indent: number,
+	): void {
 		const key = attachmentKey(attachment);
 		let number = this.numbers.get(key);
 		if (number === undefined) {

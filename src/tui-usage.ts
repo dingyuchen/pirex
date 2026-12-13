@@ -21,17 +21,24 @@ export function usageLines(reports: UsageReport[], width: number, now = Date.now
 		for (const limit of report.limits) {
 			const left = Math.max(0, Math.min(100, 100 - limit.used));
 			const color = left <= 10 ? "red" : left <= 25 ? "yellow" : "green";
-			const filled = Math.round(left * cells / 100);
+			const filled = Math.round((left * cells) / 100);
 			const label = displaySafe(limit.window);
 			const meter = [
 				span("  " + label.padEnd(compact ? label.length : labelWidth) + "  "),
-				span("█".repeat(filled), color), span("░".repeat(cells - filled), "dim"),
+				span("█".repeat(filled), color),
+				span("░".repeat(cells - filled), "dim"),
 				span(`  ${String(left).padStart(3)}% left`, color),
 			];
 			lines.push(meter);
 			if (limit.reset) {
 				const time = new Date(limit.reset * 1000);
-				const date = time.toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+				const date = time.toLocaleString("en-US", {
+					month: "short",
+					day: "numeric",
+					hour: "2-digit",
+					minute: "2-digit",
+					hourCycle: "h23",
+				});
 				const timing = span(`  Resets ${date} · ${countdown(time.getTime() - now)}`, "dim");
 				if (compact) lines.push([timing]);
 				else meter.push(timing);

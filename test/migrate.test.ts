@@ -13,7 +13,14 @@ import { readJson, writeJsonAtomic } from "../src/fsutil.js";
 import { formatInspection, inspectRun, listRuns } from "../src/inspect.js";
 import { childPaths, runPaths } from "../src/layout.js";
 import { acquireStoreLock } from "../src/lock.js";
-import { currentVersion, NewerRecordError, readVersioned, readVersionedLenient, requireVersioned, VERSIONED } from "../src/migrate.js";
+import {
+	currentVersion,
+	NewerRecordError,
+	readVersioned,
+	readVersionedLenient,
+	requireVersioned,
+	VERSIONED,
+} from "../src/migrate.js";
 import { driveParent } from "../src/parent.js";
 import { PIREX_COMMAND } from "../src/pane.js";
 
@@ -64,13 +71,14 @@ const snapshot = (dir: string): Map<string, string> =>
 	new Map(
 		fs
 			.readdirSync(dir, { recursive: true, encoding: "utf8" })
-			.filter((file) => fs.statSync(path.join(dir, file)).isFile())
-			.map((file) => [file, fs.readFileSync(path.join(dir, file), "utf8")]),
+			.filter(file => fs.statSync(path.join(dir, file)).isFile())
+			.map(file => [file, fs.readFileSync(path.join(dir, file), "utf8")]),
 	);
 
 const quiet = (): void => {};
 /** A field the current schema does not know (records are open). */
-const extra = (record: object | null | undefined, name: string): unknown => (record ? Object.entries(record).find(([key]) => key === name)?.[1] : undefined);
+const extra = (record: object | null | undefined, name: string): unknown =>
+	record ? Object.entries(record).find(([key]) => key === name)?.[1] : undefined;
 
 test("v2 runs written by an earlier Pirex open with inspect, list and resume", async () => {
 	const { stateDir, runDir } = workspace();
@@ -91,7 +99,10 @@ test("v2 runs written by an earlier Pirex open with inspect, list and resume", a
 
 	assert.deepEqual(
 		listRuns(stateDir, "").map(({ runId, status }) => [runId, status]),
-		[[INTERRUPTED.runId, "open"], [FINISHED.runId, "done"]],
+		[
+			[INTERRUPTED.runId, "open"],
+			[FINISHED.runId, "done"],
+		],
 	);
 
 	// The interrupted run was cut off mid-turn: resume reopens its session and carries on.
@@ -110,8 +121,8 @@ test("v2 runs written by an earlier Pirex open with inspect, list and resume", a
 test("a hypothetical v3 upgrade carries the v2 runs through inspect, list and resume", async () => {
 	const { stateDir, runDir } = workspace();
 	// v3 groups the run's limits; a v3 child result notes the Pirex that recorded it.
-	VERSIONED.run.upgrades.push((run) => ({ ...run, limits: { workerLaunches: run["maxWorkerLaunches"] ?? null } }));
-	VERSIONED.childResult.upgrades.push((result) => ({ ...result, recordedBy: "pirex v2" }));
+	VERSIONED.run.upgrades.push(run => ({ ...run, limits: { workerLaunches: run["maxWorkerLaunches"] ?? null } }));
+	VERSIONED.childResult.upgrades.push(result => ({ ...result, recordedBy: "pirex v2" }));
 	assert.equal(currentVersion(VERSIONED.run), 3);
 	const finished = runDir(FINISHED);
 	const interrupted = runDir(INTERRUPTED);
@@ -125,7 +136,10 @@ test("a hypothetical v3 upgrade carries the v2 runs through inspect, list and re
 	assert.equal(view.children[0]?.result?.status, "done");
 	assert.deepEqual(snapshot(finished), before, "without the lock nothing is rewritten");
 
-	assert.deepEqual(listRuns(stateDir, "alpha").map(({ runId, status }) => [runId, status]), [[FINISHED.runId, "done"]]);
+	assert.deepEqual(
+		listRuns(stateDir, "alpha").map(({ runId, status }) => [runId, status]),
+		[[FINISHED.runId, "done"]],
+	);
 
 	// Resume holds the parent's lock, so it upgrades the run's own records on disk.
 	const result = await driveParent(interrupted, { log: quiet });
@@ -140,7 +154,10 @@ test("a hypothetical v3 upgrade carries the v2 runs through inspect, list and re
 	await assert.rejects(inspectRun(interrupted, { rexStatus: false }), NEWER);
 	assert.deepEqual(
 		listRuns(stateDir, "").map(({ runId, status }) => [runId, status]),
-		[[INTERRUPTED.runId, "newer"], [FINISHED.runId, "done"]],
+		[
+			[INTERRUPTED.runId, "newer"],
+			[FINISHED.runId, "done"],
+		],
 	);
 });
 
@@ -153,15 +170,18 @@ test("a record from a newer Pirex is refused by inspect, resume and list", async
 
 	await assert.rejects(inspectRun(interrupted, { rexStatus: false }), NEWER);
 	await assert.rejects(driveParent(interrupted, { log: quiet }), NEWER);
-	assert.throws(() => requireVersioned(VERSIONED.run, manifest), (error: unknown) => {
-		assert.ok(error instanceof NewerRecordError);
-		assert.equal(error.version, 99);
-		assert.match(error.message, /run manifest version 99; this Pirex reads up to version 2/);
-		return true;
-	});
+	assert.throws(
+		() => requireVersioned(VERSIONED.run, manifest),
+		(error: unknown) => {
+			assert.ok(error instanceof NewerRecordError);
+			assert.equal(error.version, 99);
+			assert.match(error.message, /run manifest version 99; this Pirex reads up to version 2/);
+			return true;
+		},
+	);
 	assert.throws(() => readVersionedLenient(VERSIONED.run, manifest), NEWER, "lenient reads still refuse");
 	assert.deepEqual(snapshot(interrupted), before, "nothing was rewritten");
-	const listed = listRuns(stateDir, "").find((run) => run.runId === INTERRUPTED.runId);
+	const listed = listRuns(stateDir, "").find(run => run.runId === INTERRUPTED.runId);
 	assert.equal(listed?.status, "newer");
 	assert.equal(listed?.task, "write the release notes [slow:30000]");
 
@@ -172,11 +192,11 @@ test("a record from a newer Pirex is refused by inspect, resume and list", async
 	await assert.rejects(inspectRun(finished, { rexStatus: false }), NEWER);
 
 	// The command line says so, and fails.
-	const cli = await new Promise<{ code: number | null; stderr: string }>((resolve) => {
+	const cli = await new Promise<{ code: number | null; stderr: string }>(resolve => {
 		const child = spawn(pirex, [...pirexArgs, "resume", interrupted], { stdio: ["ignore", "pipe", "pipe"] });
 		let stderr = "";
 		child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
-		child.on("close", (code) => resolve({ code, stderr }));
+		child.on("close", code => resolve({ code, stderr }));
 	});
 	assert.equal(cli.code, 1, cli.stderr);
 	assert.match(cli.stderr, NEWER);
@@ -191,8 +211,8 @@ test("readVersioned upgrades in order, validates, and rewrites only under a held
 
 	const steps: number[] = [];
 	VERSIONED.parentResult.upgrades.push(
-		(record) => (steps.push(record["version"] as number), { ...record, answer: `${String(record["answer"])} (v3)` }),
-		(record) => (steps.push(record["version"] as number), { ...record, answer: `${String(record["answer"])} (v4)` }),
+		record => (steps.push(record["version"] as number), { ...record, answer: `${String(record["answer"])} (v3)` }),
+		record => (steps.push(record["version"] as number), { ...record, answer: `${String(record["answer"])} (v4)` }),
 	);
 	const upgraded = readVersioned(VERSIONED.parentResult, file);
 	assert.deepEqual(steps, [2, 3], "each upgrade sees the version it upgrades from");
@@ -212,8 +232,11 @@ test("readVersioned upgrades in order, validates, and rewrites only under a held
 	assert.deepEqual(steps, [], "a current record is not upgraded again");
 
 	// An upgrade that produces an invalid record is an error naming the file and the version it came from.
-	VERSIONED.parentResult.upgrades.push((record) => ({ ...record, status: 42 }));
-	assert.throws(() => readVersioned(VERSIONED.parentResult, file), /result\.json is not a valid run result \(upgraded from version 4\): \/status/);
+	VERSIONED.parentResult.upgrades.push(record => ({ ...record, status: 42 }));
+	assert.throws(
+		() => readVersioned(VERSIONED.parentResult, file),
+		/result\.json is not a valid run result \(upgraded from version 4\): \/status/,
+	);
 	VERSIONED.parentResult.upgrades.length = 0;
 
 	for (const [version, message] of [

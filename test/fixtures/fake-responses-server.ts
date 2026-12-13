@@ -30,7 +30,9 @@ export type FakeResponsesServer = {
 
 /** `value[key]` when `value` is an object that has it. */
 const field = (value: unknown, key: string): unknown =>
-	typeof value === "object" && value !== null && key in value ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
+	typeof value === "object" && value !== null && key in value
+		? Object.getOwnPropertyDescriptor(value, key)?.value
+		: undefined;
 
 /** `value` as a list, or empty when it is not one. */
 const list = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
@@ -41,7 +43,7 @@ function lastUserText(body: unknown): string {
 		const item = input[i];
 		if (field(item, "role") !== "user") continue;
 		const text = list(field(item, "content"))
-			.map((part) => {
+			.map(part => {
 				const value = field(part, "text");
 				return typeof value === "string" ? value : "";
 			})
@@ -54,10 +56,10 @@ function lastUserText(body: unknown): string {
 
 /** Every content part of every user message in the request. */
 function userParts(body: unknown): FakePart[] {
-	return list(field(body, "input")).flatMap((item) =>
+	return list(field(body, "input")).flatMap(item =>
 		field(item, "role") !== "user"
 			? []
-			: list(field(item, "content")).map((part) => {
+			: list(field(item, "content")).map(part => {
 					const text = field(part, "text");
 					const imageUrl = field(part, "image_url");
 					return {
@@ -88,11 +90,25 @@ function failWith(res: http.ServerResponse, status: number, resetIn: number): vo
 			"x-codex-primary-window-minutes": "300",
 			"x-codex-primary-reset-at": String(reset),
 		});
-		res.end(JSON.stringify({ error: { type: "usage_limit_reached", message: "You've hit your usage limit", plan_type: "plus", resets_at: reset, resets_in_seconds: resetIn } }));
+		res.end(
+			JSON.stringify({
+				error: {
+					type: "usage_limit_reached",
+					message: "You've hit your usage limit",
+					plan_type: "plus",
+					resets_at: reset,
+					resets_in_seconds: resetIn,
+				},
+			}),
+		);
 	} else if (status === 401) {
-		res.writeHead(401, json).end(JSON.stringify({ error: { type: "invalid_api_key", message: "Incorrect API key provided" } }));
+		res
+			.writeHead(401, json)
+			.end(JSON.stringify({ error: { type: "invalid_api_key", message: "Incorrect API key provided" } }));
 	} else {
-		res.writeHead(status, json).end(JSON.stringify({ error: { type: "server_error", message: "The server is overloaded" } }));
+		res
+			.writeHead(status, json)
+			.end(JSON.stringify({ error: { type: "server_error", message: "The server is overloaded" } }));
 	}
 }
 
@@ -108,7 +124,12 @@ export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
 				return;
 			}
 			const body = parseBody(raw);
-			requests.push({ url, model: field(body, "model"), effort: field(field(body, "reasoning"), "effort"), userParts: userParts(body) });
+			requests.push({
+				url,
+				model: field(body, "model"),
+				effort: field(field(body, "reasoning"), "effort"),
+				userParts: userParts(body),
+			});
 			const last = lastUserText(body);
 			const quoted = last.slice(0, 80);
 			const id = `resp_${requests.length}`;
@@ -150,7 +171,7 @@ export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
 			setTimeout(answer, delay);
 		});
 	});
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
 	const address = server.address();
 	if (address === null || typeof address === "string") throw new Error("fake Responses server has no TCP address");
 	const { port } = address;
@@ -158,7 +179,7 @@ export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
 		port,
 		requests,
 		model: "pirex-fake-model",
-		codexHome: (home) => {
+		codexHome: home => {
 			fs.mkdirSync(home, { recursive: true });
 			fs.writeFileSync(
 				path.join(home, "config.toml"),
@@ -178,6 +199,6 @@ export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
 			);
 			return { CODEX_HOME: home, PIREX_FAKE_UPSTREAM_KEY: "offline-dummy" };
 		},
-		close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+		close: () => new Promise<void>(resolve => server.close(() => resolve())),
 	};
 }

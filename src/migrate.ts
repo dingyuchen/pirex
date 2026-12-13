@@ -16,7 +16,18 @@
 // To change a record's shape: make the schema in domain.ts describe the new shape, append an upgrade to the record's
 // `upgrades` below that turns the previous version into it, and update the writers. The current version is the first
 // version plus the number of upgrades, so it moves with the list.
-import { type AgentMessage, type ChildManifest, type ChildResult, type JsonObject, JsonObjectSchema, type ParentResult, type RecordKind, Records, type RunManifest, type SessionRecord } from "./domain.js";
+import {
+	type AgentMessage,
+	type ChildManifest,
+	type ChildResult,
+	type JsonObject,
+	JsonObjectSchema,
+	type ParentResult,
+	type RecordKind,
+	Records,
+	type RunManifest,
+	type SessionRecord,
+} from "./domain.js";
 import { readJson, writeJsonAtomic } from "./fsutil.js";
 import type { StoreLock } from "./lock.js";
 import { compile } from "@earendil-works/pi-schema";
@@ -76,7 +87,11 @@ export class NewerRecordError extends Error {
 const jsonObject = compile(JsonObjectSchema);
 
 /** `value` as the current version of `record`: upgraded and validated. Says whether it was upgraded. */
-export function upgradeRecord<T>(record: VersionedRecord<T>, value: unknown, where: string): { value: T; upgraded: boolean } {
+export function upgradeRecord<T>(
+	record: VersionedRecord<T>,
+	value: unknown,
+	where: string,
+): { value: T; upgraded: boolean } {
 	const { kind, first, upgrades } = record;
 	if (!jsonObject.check(value)) throw new Error(`${where} is not a valid ${kind.name}: not a JSON object`);
 	const current = first + upgrades.length;
@@ -87,7 +102,9 @@ export function upgradeRecord<T>(record: VersionedRecord<T>, value: unknown, whe
 	}
 	if (version > current) throw new NewerRecordError(where, kind.name, version, current);
 	if (version < first) {
-		throw new Error(`${where} is a ${kind.name} of version ${version}, older than this Pirex reads (${first} to ${current})`);
+		throw new Error(
+			`${where} is a ${kind.name} of version ${version}, older than this Pirex reads (${first} to ${current})`,
+		);
 	}
 	let upgraded: JsonObject = { ...value, version };
 	for (let from = version; from < current; from++) {
@@ -114,7 +131,11 @@ export type ReadVersionedOptions = {
  * The current version of the record of `record`'s kind in `file`, or undefined when the file does not exist. Throws
  * when it is malformed, invalid, or newer than this Pirex.
  */
-export function readVersioned<T>(record: VersionedRecord<T>, file: string, { lock }: ReadVersionedOptions = {}): T | undefined {
+export function readVersioned<T>(
+	record: VersionedRecord<T>,
+	file: string,
+	{ lock }: ReadVersionedOptions = {},
+): T | undefined {
 	const raw = readJson(file);
 	if (raw === undefined) return undefined;
 	const { value, upgraded } = upgradeRecord(record, raw, file);
@@ -133,7 +154,11 @@ export function requireVersioned<T>(record: VersionedRecord<T>, file: string, op
  * Like `readVersioned`, for views that skip what they cannot read: undefined also when the file is malformed or
  * invalid. A record from a newer Pirex is still refused (thrown), never mistaken for a missing one.
  */
-export function readVersionedLenient<T>(record: VersionedRecord<T>, file: string, options?: ReadVersionedOptions): T | undefined {
+export function readVersionedLenient<T>(
+	record: VersionedRecord<T>,
+	file: string,
+	options?: ReadVersionedOptions,
+): T | undefined {
 	try {
 		return readVersioned(record, file, options);
 	} catch (error) {

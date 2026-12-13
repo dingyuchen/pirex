@@ -17,7 +17,16 @@ import type { McpServerSpec } from "./agents/types.js";
 import { postDisplay } from "./display.js";
 import { PIREX_COMMAND } from "./pane.js";
 import { listAgents } from "./agents/registry.js";
-import { cancelChildren, ChildLimitError, childLimits, childUsage, createChild, describeChild, describeChildUsage, listChildren } from "./children.js";
+import {
+	cancelChildren,
+	ChildLimitError,
+	childLimits,
+	childUsage,
+	createChild,
+	describeChild,
+	describeChildUsage,
+	listChildren,
+} from "./children.js";
 import { appendEvent, errorMessage } from "./fsutil.js";
 import { childPaths, isChildId, runPaths } from "./layout.js";
 import { readVersionedLenient, requireVersioned, VERSIONED } from "./migrate.js";
@@ -66,7 +75,8 @@ const sendMessageTool = {
 			attachments: {
 				type: "array",
 				items: { type: "string" },
-				description: "Optional files to send with it (images as images): paths, absolute or relative to the workspace. At most 10, each up to 20 MB.",
+				description:
+					"Optional files to send with it (images as images): paths, absolute or relative to the workspace. At most 10, each up to 20 MB.",
 			},
 		},
 		required: ["to", "text"],
@@ -75,7 +85,8 @@ const sendMessageTool = {
 
 const agentsTool = {
 	name: "agents",
-	description: "List the other agents of this run you can message: the parent, and the sibling children with their task and status.",
+	description:
+		"List the other agents of this run you can message: the parent, and the sibling children with their task and status.",
 	inputSchema: { type: "object", properties: {} },
 };
 
@@ -94,8 +105,8 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 	const transcript = childId ? childPaths(runDir, childId).transcript : runPaths(runDir).transcript;
 	const manifest = runPaths(runDir).manifest;
 	const agents = listAgents()
-		.filter((agent) => agent.available)
-		.map((agent) => agent.name);
+		.filter(agent => agent.available)
+		.map(agent => agent.name);
 	const server = new Server({ name: "pirex", version: VERSION }, { capabilities: { tools: {} } });
 
 	/** The run's limits on children, for `delegate`'s description (read when listed: the manifest is the truth). */
@@ -107,55 +118,57 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 	};
 
 	server.setRequestHandler(ListToolsRequestSchema, async () => ({
-		tools: childId ? [displayTool, sendMessageTool, agentsTool] : [
-			displayTool,
-			sendMessageTool,
-			{
-				name: "delegate",
-				description:
-					"Start a coding agent on a self-contained task, in its own terminal pane in the shared workspace, where a person can " +
-					"watch and steer it. Returns at once with the child's ID; the child's result arrives later as a message from Pirex. " +
-					"Delegate independent tasks together so they run in parallel; don't delegate conflicting edits at the same time." +
-					limitsNote(),
-				inputSchema: {
-					type: "object",
-					properties: {
-						task: { type: "string", description: "Complete, self-contained instruction for the child agent" },
-						agent: {
-							type: "string",
-							description:
-								`Optional agent for this task, NAME or NAME:MODEL (available: ${agents.join(", ")}). ` +
-								"Omit to use the run’s current child agent.",
-						},
-						attachments: {
-							type: "array",
-							items: { type: "string" },
-							description:
-								"Optional files for the child, sent with the task (images as images): paths, absolute or relative to the " +
-								"workspace, such as the paths Pirex gave for the user's attachments. At most 10, each up to 20 MB.",
+		tools: childId
+			? [displayTool, sendMessageTool, agentsTool]
+			: [
+					displayTool,
+					sendMessageTool,
+					{
+						name: "delegate",
+						description:
+							"Start a coding agent on a self-contained task, in its own terminal pane in the shared workspace, where a person can " +
+							"watch and steer it. Returns at once with the child's ID; the child's result arrives later as a message from Pirex. " +
+							"Delegate independent tasks together so they run in parallel; don't delegate conflicting edits at the same time." +
+							limitsNote(),
+						inputSchema: {
+							type: "object",
+							properties: {
+								task: { type: "string", description: "Complete, self-contained instruction for the child agent" },
+								agent: {
+									type: "string",
+									description:
+										`Optional agent for this task, NAME or NAME:MODEL (available: ${agents.join(", ")}). ` +
+										"Omit to use the run’s current child agent.",
+								},
+								attachments: {
+									type: "array",
+									items: { type: "string" },
+									description:
+										"Optional files for the child, sent with the task (images as images): paths, absolute or relative to the " +
+										"workspace, such as the paths Pirex gave for the user's attachments. At most 10, each up to 20 MB.",
+								},
+							},
+							required: ["task"],
 						},
 					},
-					required: ["task"],
-				},
-			},
-			{
-				name: "children",
-				description: "List this run's delegated children and whether each is still working.",
-				inputSchema: { type: "object", properties: {} },
-			},
-			{
-				name: "cancel_child",
-				description: "Stop a delegated child that is still working. Its result (cancelled) arrives as a message.",
-				inputSchema: {
-					type: "object",
-					properties: { child_id: { type: "string", description: "The child's ID, e.g. c-1a2b3c4d5e" } },
-					required: ["child_id"],
-				},
-			},
-		],
+					{
+						name: "children",
+						description: "List this run's delegated children and whether each is still working.",
+						inputSchema: { type: "object", properties: {} },
+					},
+					{
+						name: "cancel_child",
+						description: "Stop a delegated child that is still working. Its result (cancelled) arrives as a message.",
+						inputSchema: {
+							type: "object",
+							properties: { child_id: { type: "string", description: "The child's ID, e.g. c-1a2b3c4d5e" } },
+							required: ["child_id"],
+						},
+					},
+				],
 	}));
 
-	server.setRequestHandler(CallToolRequestSchema, async (request) => {
+	server.setRequestHandler(CallToolRequestSchema, async request => {
 		const args = request.params.arguments ?? {};
 		if (request.params.name === "display") {
 			try {
@@ -194,10 +207,13 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 			return text(`Sent to ${to} (${id}). ${note} Carry on or end your turn. Replies arrive as [Pirex] messages.`);
 		}
 		if (childId) {
-			if (request.params.name !== "agents") return text(`${request.params.name} is not available in a child pane.`, true);
+			if (request.params.name !== "agents")
+				return text(`${request.params.name} is not available in a child pane.`, true);
 			const open = (address: string) => (isOpen(runDir, address) ? "pane open" : "pane closed");
 			const parentAgent = agentOf(runDir, PARENT);
-			const lines = [`parent${parentAgent ? ` [${parentAgent}]` : ""} — the coordinator that delegated your task (${open(PARENT)})`];
+			const lines = [
+				`parent${parentAgent ? ` [${parentAgent}]` : ""} — the coordinator that delegated your task (${open(PARENT)})`,
+			];
 			for (const state of listChildren(runDir)) {
 				const id = state.child.childId;
 				if (id !== childId) lines.push(`${describeChild(state)} (${open(id)})`);
@@ -207,18 +223,23 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 		switch (request.params.name) {
 			case "delegate": {
 				// Agents used to Agent-style tools sometimes say `prompt`; take it as the task.
-				const given = [args["task"], args["prompt"]].find((value) => typeof value === "string" && value.trim());
+				const given = [args["task"], args["prompt"]].find(value => typeof value === "string" && value.trim());
 				const task = typeof given === "string" ? given.trim() : "";
 				const agent = typeof args["agent"] === "string" ? args["agent"] : undefined;
 				const attachments = pathList(args["attachments"]);
 				if (!attachments) return text("delegate's `attachments` is a list of file paths. Nothing was started.", true);
 				if (!task) {
 					const keys = Object.keys(args).join(", ") || "none";
-					return text(`delegate needs \`task\`: the complete, self-contained instruction for the child (got: ${keys}). Nothing was started.`, true);
+					return text(
+						`delegate needs \`task\`: the complete, self-contained instruction for the child (got: ${keys}). Nothing was started.`,
+						true,
+					);
 				}
 				try {
 					const child = createChild(runDir, requireVersioned(VERSIONED.run, manifest), { task, agent, attachments });
-					const files = child.attachments?.length ? ` with ${child.attachments.length} attachment${child.attachments.length === 1 ? "" : "s"}` : "";
+					const files = child.attachments?.length
+						? ` with ${child.attachments.length} attachment${child.attachments.length === 1 ? "" : "s"}`
+						: "";
 					return text(
 						`Delegated to ${child.childId} (${child.agent})${files}. It opens in its own pane and works there; its result will ` +
 							"arrive as a message from Pirex when it finishes. Don't wait or poll for it: carry on, or end your turn.",
@@ -242,7 +263,11 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 			case "cancel_child": {
 				const id = typeof args["child_id"] === "string" ? args["child_id"].trim() : "";
 				// Always one child: with no ID, cancelChildren would stop them all.
-				if (!isChildId(id)) return text(`cancel_child needs \`child_id\`, a child ID such as c-1a2b3c4d5e (got: ${JSON.stringify(id)}). Nothing was cancelled.`, true);
+				if (!isChildId(id))
+					return text(
+						`cancel_child needs \`child_id\`, a child ID such as c-1a2b3c4d5e (got: ${JSON.stringify(id)}). Nothing was cancelled.`,
+						true,
+					);
 				const asked = cancelChildren(runDir, id, "parent");
 				return text(asked.length ? `Asked ${id} to stop.` : `${id} is not a working child of this run.`, !asked.length);
 			}
@@ -253,7 +278,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 
 	const transport = new StdioServerTransport();
 	await server.connect(transport);
-	await new Promise<void>((resolve) => {
+	await new Promise<void>(resolve => {
 		transport.onclose = () => resolve();
 		process.stdin.once("end", () => resolve());
 	});

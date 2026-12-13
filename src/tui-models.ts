@@ -24,7 +24,9 @@ function effortBar(levels: readonly string[], value: string | undefined, width: 
 	const header = [span("  Effort  "), span("◀  ", "blue")];
 	const end = span("  ▶", "blue");
 	if (gap < 1 || (first === last && levels.length > 1)) {
-		return [[span("Effort "), span("◀ ", "blue"), span(displaySafe(value ?? "—"), "red", { bold: true }), span(" ▶", "blue")]];
+		return [
+			[span("Effort "), span("◀ ", "blue"), span(displaySafe(value ?? "—"), "red", { bold: true }), span(" ▶", "blue")],
+		];
 	}
 	const track = [...header];
 	const names = [span(" ".repeat(13))];
@@ -65,12 +67,19 @@ export class ModelPicker {
 		this.#source = source;
 		this.#done = done;
 		this.panel = new BoxRenderable(ctx, {
-			visible: false, flexDirection: "column", flexShrink: 0, border: ["top"], borderColor: COLORS.blue,
-			paddingLeft: 1, onMouseDown: event => event.preventDefault(),
+			visible: false,
+			flexDirection: "column",
+			flexShrink: 0,
+			border: ["top"],
+			borderColor: COLORS.blue,
+			paddingLeft: 1,
+			onMouseDown: event => event.preventDefault(),
 		});
 	}
 
-	get active(): boolean { return this.panel.visible; }
+	get active(): boolean {
+		return this.panel.visible;
+	}
 
 	show(arg = ""): void {
 		try {
@@ -88,7 +97,8 @@ export class ModelPicker {
 			const providers = this.#source.providers();
 			if (!providers.length) throw new Error("No providers available. See pirex agents");
 			const target = name === "claudecode" ? "claude" : name;
-			this.#lookups = providers.filter(p => !target || p.id === target)
+			this.#lookups = providers
+				.filter(p => !target || p.id === target)
 				.map(p => ({ provider: p.id, label: p.label, controller: new AbortController() }));
 			if (!this.#lookups.length) throw new Error(`Unknown or unavailable provider "${name}". See pirex agents`);
 			for (const lookup of this.#lookups) void this.#load(lookup, name ? model.join(":") : "");
@@ -115,7 +125,9 @@ export class ModelPicker {
 			if (controller.signal.aborted) return;
 			clearTimeout(timeout);
 			if (direct) {
-				const choice = catalog.models.find(m => m.id === direct) ?? catalog.models.find(m => m.resolved === direct && m.id !== "default");
+				const choice =
+					catalog.models.find(m => m.id === direct) ??
+					catalog.models.find(m => m.resolved === direct && m.id !== "default");
 				if (!choice) throw new Error(`${provider} does not offer "${direct}". Try /model ${provider}`);
 				await this.#pick(catalog, choice);
 				return;
@@ -124,9 +136,14 @@ export class ModelPicker {
 			const selected = this.#matches()[this.#index];
 			lookup.catalog = catalog;
 			const rows = this.#matches();
-			this.#index = Math.max(0, rows.findIndex(({ choice, catalog }) =>
-				this.#moved && selected ? choice === selected.choice && catalog === selected.catalog
-					: choice.current && (catalog.context === "active" || this.#lookups.length === 1)));
+			this.#index = Math.max(
+				0,
+				rows.findIndex(({ choice, catalog }) =>
+					this.#moved && selected
+						? choice === selected.choice && catalog === selected.catalog
+						: choice.current && (catalog.context === "active" || this.#lookups.length === 1),
+				),
+			);
 			this.draw();
 		} catch (error) {
 			if (controller.signal.aborted) return;
@@ -166,10 +183,12 @@ export class ModelPicker {
 		const terms = this.#filter.toLowerCase().split(/\s+/);
 		return this.#lookups.flatMap(({ catalog, label }) => {
 			if (!catalog) return [];
-			return catalog.models.filter(row => {
-				const text = `${catalog.provider}:${row.id} ${row.label} ${row.resolved ?? ""} ${label}`.toLowerCase();
-				return terms.every(term => text.includes(term));
-			}).map(choice => ({ catalog, label, choice }));
+			return catalog.models
+				.filter(row => {
+					const text = `${catalog.provider}:${row.id} ${row.label} ${row.resolved ?? ""} ${label}`.toLowerCase();
+					return terms.every(term => text.includes(term));
+				})
+				.map(choice => ({ catalog, label, choice }));
 		});
 	}
 
@@ -213,9 +232,15 @@ export class ModelPicker {
 		if (!this.active) return;
 		const panel = this.panel;
 		for (const child of panel.getChildren()) child.destroyRecursively();
-		const line = (parts: Span[], click?: () => void) => panel.add(new TextRenderable(panel.ctx, {
-			content: styled(parts), height: 1, wrapMode: "none", ...(click ? { onMouseDown: click } : {}),
-		}));
+		const line = (parts: Span[], click?: () => void) =>
+			panel.add(
+				new TextRenderable(panel.ctx, {
+					content: styled(parts),
+					height: 1,
+					wrapMode: "none",
+					...(click ? { onMouseDown: click } : {}),
+				}),
+			);
 		if (this.#loading) {
 			line([span(displaySafe(this.#loading), "yellow"), span(this.#applying ? "" : "  Esc cancel", "dim")]);
 			return;
@@ -249,9 +274,11 @@ export class ModelPicker {
 		if (roomy) line([span("          ────────────────────", "dim")]);
 		if (catalog && catalog.context !== "active") {
 			const how = catalog.context === "new" ? "New session" : "Resumes this provider’s own session";
-			const handoff = !catalog.handoff ? "no handoff (--fresh)"
-				: catalog.handoff === "full_thread_summary" ? "the conversation is handed off with your next message"
-				: "what it missed is handed off with your next message";
+			const handoff = !catalog.handoff
+				? "no handoff (--fresh)"
+				: catalog.handoff === "full_thread_summary"
+					? "the conversation is handed off with your next message"
+					: "what it missed is handed off with your next message";
 			line([span(`${how} · ${handoff}`, "yellow")]);
 		}
 		if (pending.length) line([span("Loading " + pending.map(l => l.provider).join(", ") + "…", "dim")]);
@@ -262,11 +289,16 @@ export class ModelPicker {
 				line([span(displaySafe(label), "cyan", { bold: true })]);
 			}
 			const selected = first + offset === this.#index;
-			line([
-				span(selected ? "> " : "  ", "blue"),
-				span(displaySafe(row.label), selected ? "blue" : "text", { bold: selected }),
-				span(row.current && catalog.context === "active" ? "    (current)" : "", "dim"),
-			], () => { void this.#pick(catalog, row); });
+			line(
+				[
+					span(selected ? "> " : "  ", "blue"),
+					span(displaySafe(row.label), selected ? "blue" : "text", { bold: selected }),
+					span(row.current && catalog.context === "active" ? "    (current)" : "", "dim"),
+				],
+				() => {
+					void this.#pick(catalog, row);
+				},
+			);
 		}
 		const row = rows[this.#index]?.choice;
 		if (catalog && row) {

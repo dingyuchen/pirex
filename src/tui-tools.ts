@@ -17,10 +17,17 @@ export class ToolCall extends BoxRenderable implements Selectable {
 		this.name = name;
 		this.#group = group;
 		this.#summary = new TextRenderable(ctx, {
-			height: 1, wrapMode: "none", onMouseDown: () => this.expand(!this.#details.visible),
+			height: 1,
+			wrapMode: "none",
+			onMouseDown: () => this.expand(!this.#details.visible),
 		});
 		this.add(this.#summary);
-		this.#details = new BoxRenderable(ctx, { flexDirection: "column", flexShrink: 0, paddingLeft: 2, visible: expanded });
+		this.#details = new BoxRenderable(ctx, {
+			flexDirection: "column",
+			flexShrink: 0,
+			paddingLeft: 2,
+			visible: expanded,
+		});
 		this.add(this.#details);
 		if (detail) this.#line(span(detail, "dim"));
 		this.#draw();
@@ -55,10 +62,16 @@ export class ToolCall extends BoxRenderable implements Selectable {
 		}
 	}
 
-	get expanded(): boolean { return this.#details.visible; }
+	get expanded(): boolean {
+		return this.#details.visible;
+	}
 	/** Extra horizontal indent from the surrounding WorkGroup body and open ToolGroup gutter. */
-	get ancestorIndent(): number { return 2 + this.#group.gutter; }
-	canSelect(): boolean { return isVisible(this); }
+	get ancestorIndent(): number {
+		return 2 + this.#group.gutter;
+	}
+	canSelect(): boolean {
+		return isVisible(this);
+	}
 
 	toggle(): void {
 		this.expand(!this.expanded);
@@ -79,7 +92,9 @@ export class ToolCall extends BoxRenderable implements Selectable {
 
 	#draw(): void {
 		const row = [
-			span(this.expanded ? "▾ " : "▸ ", "dim"), this.#status, span(this.name, "text", { bold: true }),
+			span(this.expanded ? "▾ " : "▸ ", "dim"),
+			this.#status,
+			span(this.name, "text", { bold: true }),
 			...(this.#group.multiple && this.#media.length ? [span(" ▣", "cyan")] : []),
 		];
 		this.#summary.content = this.#selected ? highlight(row) : styled(row);
@@ -103,19 +118,34 @@ export class ToolGroup extends BoxRenderable implements Selectable {
 		this.#open = expanded;
 		this.#onChange = onChange;
 		this.#summary = new TextRenderable(ctx, {
-			height: 1, wrapMode: "none", flexShrink: 0, onMouseDown: () => this.showCalls(!this.#open),
+			height: 1,
+			wrapMode: "none",
+			flexShrink: 0,
+			onMouseDown: () => this.showCalls(!this.#open),
 		});
 		this.#list = new BoxRenderable(ctx, { flexDirection: "column", flexGrow: 1, minWidth: 0 });
 		this.add(this.#summary);
 		this.add(this.#list);
 	}
 
-	get name(): string { return `${this.#calls.length} tool calls`; }
-	get multiple(): boolean { return this.#calls.length > 1; }
-	get gutter(): number { return this.multiple ? ("▾ " + this.#calls.length).length + 1 : 0; }
-	get open(): boolean { return this.#open; }
-	canSelect(): boolean { return this.multiple && isVisible(this.#summary); }
-	get scrollTarget(): Renderable { return this.#summary; }
+	get name(): string {
+		return `${this.#calls.length} tool calls`;
+	}
+	get multiple(): boolean {
+		return this.#calls.length > 1;
+	}
+	get gutter(): number {
+		return this.multiple ? ("▾ " + this.#calls.length).length + 1 : 0;
+	}
+	get open(): boolean {
+		return this.#open;
+	}
+	canSelect(): boolean {
+		return this.multiple && isVisible(this.#summary);
+	}
+	get scrollTarget(): Renderable {
+		return this.#summary;
+	}
 
 	toggle(): void {
 		this.showCalls(!this.#open);
@@ -172,13 +202,15 @@ export class ToolGroup extends BoxRenderable implements Selectable {
 		this.#summary.flexGrow = this.#open ? 0 : 1;
 		this.#summary.flexShrink = this.#open ? 0 : 1;
 		this.#summary.marginRight = this.#open ? 1 : 0;
-		const row = this.#open ? [span("▾ " + count, "dim")] : [
-			span("▸ ", "dim"),
-			this.#failed ? span("✗ ", "red") : this.#pending ? span("⚙ ", "yellow") : span("✓ ", "green"),
-			span(count + " tool calls", "text", { bold: true }),
-			...(this.#failed ? [span(" · " + this.#failed + " failed", "red")] : []),
-			...(this.#pending ? [span(" · " + this.#pending + " running", "yellow")] : []),
-		];
+		const row = this.#open
+			? [span("▾ " + count, "dim")]
+			: [
+					span("▸ ", "dim"),
+					this.#failed ? span("✗ ", "red") : this.#pending ? span("⚙ ", "yellow") : span("✓ ", "green"),
+					span(count + " tool calls", "text", { bold: true }),
+					...(this.#failed ? [span(" · " + this.#failed + " failed", "red")] : []),
+					...(this.#pending ? [span(" · " + this.#pending + " running", "yellow")] : []),
+				];
 		this.#summary.content = this.#selected ? highlight(row) : styled(row);
 	}
 }

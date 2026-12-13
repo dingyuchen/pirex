@@ -55,7 +55,11 @@ function mtime(file: string): number {
 export function workspaceThreads(
 	stateDir: string,
 	workspace: string,
-	{ current, limit = 200, probe = (dir: string) => probeStoreLock(runPaths(dir).lock).held }: { current?: string | undefined; limit?: number; probe?: (runDir: string) => boolean } = {},
+	{
+		current,
+		limit = 200,
+		probe = (dir: string) => probeStoreLock(runPaths(dir).lock).held,
+	}: { current?: string | undefined; limit?: number; probe?: (runDir: string) => boolean } = {},
 ): HistoryThread[] {
 	const root = path.resolve(stateDir, "runs");
 	// Paths compare as the files they name: a run made through a symlinked workspace (/tmp, /private/tmp) is still this one's.
@@ -65,7 +69,7 @@ export function workspaceThreads(
 	const workspaces = new Map<string, string>();
 	const real = (dir: string): string => workspaces.get(dir) ?? workspaces.set(dir, realish(dir)).get(dir)!;
 	return listRuns(stateDir, "")
-		.flatMap((listing) => {
+		.flatMap(listing => {
 			const runDir = path.join(root, listing.runId);
 			const isCurrent = path.join(realRoot, listing.runId) === self;
 			if (listing.workspace && real(listing.workspace) !== here) return [];
@@ -75,22 +79,24 @@ export function workspaceThreads(
 			const created = Date.parse(listing.createdAt) || 0;
 			// An interactive run keeps the result of its last finished turn while a later turn waits for a usage reset.
 			const waiting = listing.status !== "newer" && fs.existsSync(paths.usageWait);
-			return [{
-				runId: listing.runId,
-				runDir,
-				title: listing.task ? oneLine(listing.task) || "(no task yet)" : "(no task yet)",
-				agent: listing.agent,
-				status: waiting ? "waiting" : listing.status,
-				createdAt: listing.createdAt,
-				activeAt: new Date(Math.max(changed, created)).toISOString(),
-				current: isCurrent,
-				locked: false,
-				newer: listing.status === "newer",
-			}];
+			return [
+				{
+					runId: listing.runId,
+					runDir,
+					title: listing.task ? oneLine(listing.task) || "(no task yet)" : "(no task yet)",
+					agent: listing.agent,
+					status: waiting ? "waiting" : listing.status,
+					createdAt: listing.createdAt,
+					activeAt: new Date(Math.max(changed, created)).toISOString(),
+					current: isCurrent,
+					locked: false,
+					newer: listing.status === "newer",
+				},
+			];
 		})
 		.sort((a, b) => b.activeAt.localeCompare(a.activeAt) || b.createdAt.localeCompare(a.createdAt))
 		.slice(0, limit)
-		.map((thread) => {
+		.map(thread => {
 			if (thread.current || thread.newer) return thread;
 			let locked = false;
 			try {
@@ -103,9 +109,9 @@ export function workspaceThreads(
 /** The threads matching every word of `query` (task, run ID, agent or status), keeping their order. */
 export function filterThreads(threads: readonly HistoryThread[], query: string): HistoryThread[] {
 	const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-	return threads.filter((thread) => {
+	return threads.filter(thread => {
 		const text = `${thread.title} ${thread.runId} ${thread.agent} ${thread.status}`.toLowerCase();
-		return terms.every((term) => text.includes(term));
+		return terms.every(term => text.includes(term));
 	});
 }
 

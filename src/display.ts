@@ -34,11 +34,16 @@ export function drainDisplays(transcript: string, show: (entry: TranscriptEntry)
 		if (!/^\d+-\d+-\d+\.json$/.test(name)) continue;
 		const file = path.join(dir, name);
 		const entry = readRecordLenient(Records.transcript, file);
-		if (entry?.kind !== "media" || entry.attachments?.some(a => a.kind !== "image" || path.dirname(a.path) !== attachmentsDir(transcript))) continue;
+		if (
+			entry?.kind !== "media" ||
+			entry.attachments?.some(a => a.kind !== "image" || path.dirname(a.path) !== attachmentsDir(transcript))
+		)
+			continue;
 		show(entry);
 		fs.unlinkSync(file);
 	}
 }
 
 // Claude Code, Codex and ACP use different spellings for MCP tools.
-export const isDisplay = (name: string): boolean => /^(?:display$|(?:mcp__)?pirex(?:__|[.:/ ]\s*)display(?:$|[ (]))/i.test(name.trim());
+export const isDisplay = (name: string): boolean =>
+	/^(?:display$|(?:mcp__)?pirex(?:__|[.:/ ]\s*)display(?:$|[ (]))/i.test(name.trim());

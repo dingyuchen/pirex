@@ -29,22 +29,79 @@ export type CommandSpec = {
 };
 
 export const COMMANDS = [
-	{ name: "model", args: "[PROVIDER[:MODEL]] [--fresh]", description: "search models across providers (use --fresh to skip handoff)" },
+	{
+		name: "model",
+		args: "[PROVIDER[:MODEL]] [--fresh]",
+		description: "search models across providers (use --fresh to skip handoff)",
+	},
 	{ name: "new", aliases: ["clear"], description: "start a fresh session with the same model" },
-	{ name: "resume", args: "[SEARCH]", description: "pick a saved thread of this workspace and continue it in this pane" },
-	{ name: "handoff", args: "[PROVIDER]", source: "providers", description: "preview the handoff the next message carries, or what switching to PROVIDER would send" },
-	{ name: "work", args: "collapse|expand|auto", required: true, values: ["collapse", "expand", "auto"], description: "fold or open work logs, or restore automatic folding" },
-	{ name: "tools", args: "[list|expand|collapse]", values: ["collapse", "list", "expand"], description: "toggle all tool details, or pick a level" },
-	{ name: "attach", args: "PATH…|#N", required: true, source: "paths", multiple: true, description: "attach files or images (quote paths with spaces), or #N to reuse one" },
+	{
+		name: "resume",
+		args: "[SEARCH]",
+		description: "pick a saved thread of this workspace and continue it in this pane",
+	},
+	{
+		name: "handoff",
+		args: "[PROVIDER]",
+		source: "providers",
+		description: "preview the handoff the next message carries, or what switching to PROVIDER would send",
+	},
+	{
+		name: "work",
+		args: "collapse|expand|auto",
+		required: true,
+		values: ["collapse", "expand", "auto"],
+		description: "fold or open work logs, or restore automatic folding",
+	},
+	{
+		name: "tools",
+		args: "[list|expand|collapse]",
+		values: ["collapse", "list", "expand"],
+		description: "toggle all tool details, or pick a level",
+	},
+	{
+		name: "attach",
+		args: "PATH…|#N",
+		required: true,
+		source: "paths",
+		multiple: true,
+		description: "attach files or images (quote paths with spaces), or #N to reuse one",
+	},
 	{ name: "paste", description: "attach the screenshot on the clipboard (also Ctrl-V)" },
-	{ name: "detach", args: "[N|#N|all]", values: ["all"], source: "tray", description: "remove by tray position or displayed number, or clear the tray" },
-	{ name: "fold", args: "[N|all]", values: ["all"], source: "transcript", description: "fold one picture or all pictures" },
-	{ name: "unfold", args: "[N|all]", values: ["all"], source: "transcript", description: "expand one picture or all pictures" },
+	{
+		name: "detach",
+		args: "[N|#N|all]",
+		values: ["all"],
+		source: "tray",
+		description: "remove by tray position or displayed number, or clear the tray",
+	},
+	{
+		name: "fold",
+		args: "[N|all]",
+		values: ["all"],
+		source: "transcript",
+		description: "fold one picture or all pictures",
+	},
+	{
+		name: "unfold",
+		args: "[N|all]",
+		values: ["all"],
+		source: "transcript",
+		description: "expand one picture or all pictures",
+	},
 	{ name: "changes", description: "show the Git branch and changed files" },
 	{ name: "diff", args: "[--staged]", values: ["--staged"], description: "review unstaged or staged edits" },
-	{ name: "find", args: "TEXT", required: true, description: "search the last 20 matching entries in this conversation" },
+	{
+		name: "find",
+		args: "TEXT",
+		required: true,
+		description: "search the last 20 matching entries in this conversation",
+	},
 	{ name: "cancel", description: "stop the work in progress or cancel a usage wait" },
-	{ name: "continue", description: "carry on now during a usage wait or retry delay (on the provider queued with /model, if any)" },
+	{
+		name: "continue",
+		description: "carry on now during a usage wait or retry delay (on the provider queued with /model, if any)",
+	},
 	{ name: "usage", description: "check remaining quota and resets across providers" },
 	{ name: "status", description: "show what this pane is attached to" },
 	{ name: "help", description: "list the commands and shortcuts" },
@@ -59,7 +116,10 @@ const KEYS = [
 	["/", "suggest commands (↑↓ move, Tab complete, Enter run, Esc close)"],
 	["↑↓", "recall sent messages, including after reopening"],
 	["Backspace", "remove the last attachment on an empty line, or click ×"],
-	["Ctrl-n/p", "select transcript items: work, tools, results, tables, handoffs, attachments (Ctrl-p/n or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)"],
+	[
+		"Ctrl-n/p",
+		"select transcript items: work, tools, results, tables, handoffs, attachments (Ctrl-p/n or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)",
+	],
 	["Ctrl-c", "clear the line"],
 	["scroll", "mouse wheel, or PageUp/PageDown"],
 ] as const;
@@ -79,7 +139,13 @@ export function usage(name: CommandName): string {
 
 /** The lines /help prints. */
 export function helpLines(): string[] {
-	const commands = specs.map(c => [`/${c.name}${c.args ? " " + c.args : ""}`, c.description + (c.aliases?.length ? ` (or /${c.aliases.join(", /")})` : "")] as const);
+	const commands = specs.map(
+		c =>
+			[
+				`/${c.name}${c.args ? " " + c.args : ""}`,
+				c.description + (c.aliases?.length ? ` (or /${c.aliases.join(", /")})` : ""),
+			] as const,
+	);
 	const rows = [...commands, ...KEYS];
 	const width = Math.min(24, Math.max(...rows.map(([key]) => key.length)));
 	return rows.map(([key, text]) => `${key.padEnd(width)}  ${text}`);
@@ -114,8 +180,8 @@ export function fuzzyMatch(query: string, target: string): Match | undefined {
 	const best: number[][] = [];
 	const from: number[][] = [];
 	for (let i = 0; i < n; i++) {
-		const row = new Array<number>(m).fill(NONE);
-		const back = new Array<number>(m).fill(-1);
+		const row = Array.from({ length: m }, () => NONE);
+		const back = Array.from({ length: m }, () => -1);
 		for (let j = i; j < m; j++) {
 			if (t[j] !== q[i]) continue;
 			const bonus = 1 + (j === 0 ? 10 : isWordStart(target, j) ? 7 : 0);
@@ -159,7 +225,9 @@ export function rank<T>(query: string, items: readonly T[], key: (item: T) => st
 		const match = fuzzyMatch(query, key(item));
 		if (match) scored.push({ item, match, index });
 	});
-	return scored.sort((a, b) => b.match.score - a.match.score || a.index - b.index).map(({ item, match }) => ({ item, match }));
+	return scored
+		.sort((a, b) => b.match.score - a.match.score || a.index - b.index)
+		.map(({ item, match }) => ({ item, match }));
 }
 
 // ── Suggestions ───────────────────────────────────────────────────────────
@@ -209,9 +277,15 @@ export function lastWord(text: string): { start: number; raw: string; word: stri
 			if (ch === quote) quote = undefined;
 		} else if (ch === "'" || ch === '"') {
 			quote = ch;
-			if (!inWord) (start = i), (inWord = true);
+			if (!inWord) {
+				start = i;
+				inWord = true;
+			}
 		} else if (ch === "\\") {
-			if (!inWord) (start = i), (inWord = true);
+			if (!inWord) {
+				start = i;
+				inWord = true;
+			}
 			i++;
 		} else if (/\s/.test(ch)) {
 			if (inWord) words++;
@@ -251,7 +325,8 @@ function pathSuggestions(word: string, cwd: string): Suggestion[] {
 		const dir = fs.opendirSync(dirPath);
 		entries = [];
 		try {
-			for (let entry = dir.readSync(); entry && entries.length < MAX_ENTRIES; entry = dir.readSync()) entries.push(entry);
+			for (let entry = dir.readSync(); entry && entries.length < MAX_ENTRIES; entry = dir.readSync())
+				entries.push(entry);
 		} finally {
 			dir.closeSync();
 		}
@@ -268,13 +343,20 @@ function pathSuggestions(word: string, cwd: string): Suggestion[] {
 			return false;
 		}
 	};
-	const ranked = rank(base, visible.sort((a, b) => a.name.localeCompare(b.name)), e => e.name);
+	const ranked = rank(
+		base,
+		visible.sort((a, b) => a.name.localeCompare(b.name)),
+		e => e.name,
+	);
 	return ranked.map(({ item, match }) => {
 		const dir = isDir(item);
 		const full = dirPart + item.name + (dir ? "/" : "");
 		return {
-			label: item.name + (dir ? "/" : ""), positions: match.positions, insert: quotePath(full, dir),
-			description: dir ? "directory" : "", ...(dir ? { partial: true } : {}),
+			label: item.name + (dir ? "/" : ""),
+			positions: match.positions,
+			insert: quotePath(full, dir),
+			description: dir ? "directory" : "",
+			...(dir ? { partial: true } : {}),
 		};
 	});
 }
@@ -291,8 +373,12 @@ export function suggest(line: string, sources: SuggestionSources): Suggestions |
 			return [command.name, ...aliases].map(name => ({ name, command }));
 		});
 		const items = rank(query, names, c => c.name).map(({ item: { name, command }, match }): Suggestion => ({
-			label: "/" + name, positions: match.positions.map(p => p + 1), insert: "/" + name,
-			...(command.args ? { hint: command.args } : {}), description: command.description, command,
+			label: "/" + name,
+			positions: match.positions.map(p => p + 1),
+			insert: "/" + name,
+			...(command.args ? { hint: command.args } : {}),
+			description: command.description,
+			command,
 		}));
 		return items.length ? { kind: "command", start: 0, word: query, items } : undefined;
 	}
@@ -308,7 +394,8 @@ export function suggest(line: string, sources: SuggestionSources): Suggestions |
 	}
 	const choices: { value: string; description?: string }[] = (command.values ?? []).map(value => ({ value }));
 	if (command.source === "providers") {
-		for (const p of sources.providers?.() ?? []) choices.push({ value: p.id, description: p.label + (p.current ? " (current)" : "") });
+		for (const p of sources.providers?.() ?? [])
+			choices.push({ value: p.id, description: p.label + (p.current ? " (current)" : "") });
 	}
 	if (command.source === "transcript") {
 		for (const a of sources.transcript?.() ?? []) choices.push({ value: String(a.number), description: a.name });
@@ -323,7 +410,10 @@ export function suggest(line: string, sources: SuggestionSources): Suggestions |
 		for (const a of sources.transcript?.() ?? []) choices.push({ value: "#" + a.number, description: a.name });
 	}
 	const items = rank(word, choices, c => c.value).map(({ item, match }): Suggestion => ({
-		label: item.value, positions: match.positions, insert: item.value, ...(item.description ? { description: item.description } : {}),
+		label: item.value,
+		positions: match.positions,
+		insert: item.value,
+		...(item.description ? { description: item.description } : {}),
 	}));
 	return items.length ? { kind: "argument", start: at, word, items } : undefined;
 }
@@ -348,19 +438,37 @@ export class SuggestionList {
 	constructor(ctx: RenderContext, pick: (index: number) => void) {
 		this.#pick = pick;
 		this.panel = new BoxRenderable(ctx, {
-			visible: false, flexDirection: "column", flexShrink: 0, border: ["top"], borderColor: COLORS.faint,
-			paddingLeft: 1, onMouseDown: event => event.preventDefault(),
+			visible: false,
+			flexDirection: "column",
+			flexShrink: 0,
+			border: ["top"],
+			borderColor: COLORS.faint,
+			paddingLeft: 1,
+			onMouseDown: event => event.preventDefault(),
 		});
 	}
 
-	get open(): boolean { return this.panel.visible && this.#found !== undefined; }
-	get found(): Suggestions | undefined { return this.#found; }
-	get index(): number { return this.#index; }
-	get selected(): Suggestion | undefined { return this.#found?.items[this.#index]; }
+	get open(): boolean {
+		return this.panel.visible && this.#found !== undefined;
+	}
+	get found(): Suggestions | undefined {
+		return this.#found;
+	}
+	get index(): number {
+		return this.#index;
+	}
+	get selected(): Suggestion | undefined {
+		return this.#found?.items[this.#index];
+	}
 
 	/** Show `found` (or hide when undefined). The highlight stays put while the typed word is unchanged. */
 	show(found: Suggestions | undefined): void {
-		const same = found && this.#found && found.kind === this.#found.kind && found.word === this.#found.word && found.start === this.#found.start;
+		const same =
+			found &&
+			this.#found &&
+			found.kind === this.#found.kind &&
+			found.word === this.#found.word &&
+			found.start === this.#found.start;
 		this.#found = found;
 		if (!same) {
 			// What was typed changed: the best match leads again.
@@ -399,7 +507,8 @@ export class SuggestionList {
 			let run = "";
 			let runMarked = false;
 			const flush = () => {
-				if (run) parts.push(span(run, runMarked ? "cyan" : selected ? "blue" : "text", { bold: runMarked || selected }));
+				if (run)
+					parts.push(span(run, runMarked ? "cyan" : selected ? "blue" : "text", { bold: runMarked || selected }));
 				run = "";
 			};
 			[...label].forEach((ch, i) => {
@@ -417,14 +526,28 @@ export class SuggestionList {
 				const left = room - used - pad.length;
 				parts.push(span(pad + (text.length > left ? text.slice(0, Math.max(0, left - 1)) + "…" : text), "dim"));
 			}
-			panel.add(new TextRenderable(panel.ctx, {
-				content: styled(parts), height: 1, wrapMode: "none", onMouseDown: () => this.#pick(first + offset),
-			}));
+			panel.add(
+				new TextRenderable(panel.ctx, {
+					content: styled(parts),
+					height: 1,
+					wrapMode: "none",
+					onMouseDown: () => this.#pick(first + offset),
+				}),
+			);
 		});
 		const more = rows.length > count ? `${this.#index + 1}/${rows.length} · ` : "";
-		const enter = found.kind === "command" && this.selected?.command?.required ? "Enter complete" : found.kind === "command" ? "Enter run" : "Enter accept";
-		panel.add(new TextRenderable(panel.ctx, {
-			content: styled([span(`${more}↑↓ move · Tab complete · ${enter} · Esc close`, "faint")]), height: 1, wrapMode: "none",
-		}));
+		const enter =
+			found.kind === "command" && this.selected?.command?.required
+				? "Enter complete"
+				: found.kind === "command"
+					? "Enter run"
+					: "Enter accept";
+		panel.add(
+			new TextRenderable(panel.ctx, {
+				content: styled([span(`${more}↑↓ move · Tab complete · ${enter} · Esc close`, "faint")]),
+				height: 1,
+				wrapMode: "none",
+			}),
+		);
 	}
 }

@@ -8,16 +8,20 @@ import { clock } from "./tui-layout.js";
 const exec = promisify(execFile);
 
 export async function gitReview(cwd: string, action: "changes" | "diff", staged = false): Promise<string[]> {
-	const args = action === "changes"
-		? ["status", "--short", "--branch"]
-		: ["diff", "--no-ext-diff", "--no-textconv", "--no-color", ...(staged ? ["--cached"] : []), "--"];
+	const args =
+		action === "changes"
+			? ["status", "--short", "--branch"]
+			: ["diff", "--no-ext-diff", "--no-textconv", "--no-color", ...(staged ? ["--cached"] : []), "--"];
 	const { stdout } = await exec("git", ["--no-pager", "--no-optional-locks", ...args], {
-		cwd, timeout: 10000, maxBuffer: 4 * 1024 * 1024,
+		cwd,
+		timeout: 10000,
+		maxBuffer: 4 * 1024 * 1024,
 	});
 	if (!stdout) return [staged ? "No staged changes" : "No unstaged changes to tracked files"];
 	const lines = stdout.trimEnd().split("\n");
 	const shown = lines.slice(0, 200).map(line => displaySafe(line.replaceAll("\t", "    "), 400));
-	if (lines.length > shown.length) shown.push(`… ${lines.length - shown.length} more lines (open Git for the full output)`);
+	if (lines.length > shown.length)
+		shown.push(`… ${lines.length - shown.length} more lines (open Git for the full output)`);
 	return shown;
 }
 

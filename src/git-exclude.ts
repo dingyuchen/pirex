@@ -7,7 +7,11 @@ import path from "node:path";
 import { leavesDir } from "./fsutil.js";
 
 const git = (cwd: string, args: readonly string[]): { status: number | null; stdout: string } => {
-	const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+	const result = spawnSync("git", ["-C", cwd, ...args], {
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "ignore"],
+		timeout: 5000,
+	});
 	return { status: result.error ? null : result.status, stdout: result.stdout ?? "" };
 };
 
@@ -33,7 +37,7 @@ export function excludeStateDir(workspace: string, stateDir: string): string | u
 		const exclude = path.join(path.resolve(workspace, common), "info", "exclude");
 		const current = fs.existsSync(exclude) ? fs.readFileSync(exclude, "utf8") : "";
 		// Listed but not ignored (a `.gitignore` re-includes it): the user decided; don't add it again.
-		if (current.split("\n").some((entry) => entry.trim() === line)) return undefined;
+		if (current.split("\n").some(entry => entry.trim() === line)) return undefined;
 		fs.mkdirSync(path.dirname(exclude), { recursive: true });
 		const separator = current === "" || current.endsWith("\n") ? "" : "\n";
 		fs.appendFileSync(exclude, `${separator}# Pirex run state\n${line}\n`);

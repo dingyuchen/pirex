@@ -69,7 +69,13 @@ export function acquireStoreLock(
 		if (isBusy(error)) throw new StoreLockedError(store, readOwner(store));
 		throw error;
 	}
-	const owner: StoreOwner = { role, pid: process.pid, host: os.hostname(), acquiredAt: new Date().toISOString(), ...info };
+	const owner: StoreOwner = {
+		role,
+		pid: process.pid,
+		host: os.hostname(),
+		acquiredAt: new Date().toISOString(),
+		...info,
+	};
 	try {
 		writeJsonAtomic(ownerPath, owner);
 	} catch (error) {

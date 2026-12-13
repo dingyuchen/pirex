@@ -35,8 +35,17 @@ test("stdio display posts to the correct conversation, survives reopening and re
 	const childId = "c-0123456789";
 	fs.mkdirSync(runDir, { recursive: true });
 	const manifest: RunManifest = {
-		version: 2, runId: "test", workspace, agent: "fake", childAgent: null, createdAt: new Date().toISOString(), task: null,
-		rex: { sessionId: "test", created: false }, access: "supervised", maxWorkerLaunches: null, keepWorkerPanes: true,
+		version: 2,
+		runId: "test",
+		workspace,
+		agent: "fake",
+		childAgent: null,
+		createdAt: new Date().toISOString(),
+		task: null,
+		rex: { sessionId: "test", created: false },
+		access: "supervised",
+		maxWorkerLaunches: null,
+		keepWorkerPanes: true,
 	};
 	const paths = runPaths(runDir);
 	fs.writeFileSync(paths.manifest, JSON.stringify(manifest));
@@ -68,13 +77,23 @@ test("stdio display posts to the correct conversation, survives reopening and re
 	session.call("pirex.display");
 	session.call("display", false);
 	session.call("another.display");
-	assert.deepEqual(chat.recorded.map(e => [e.kind, e.text]), [
-		["media", "**Plot**"], ["media", "caption only"], ["notice", "bad image"], ["tool", "args"], ["tool-done", undefined],
-	]);
+	assert.deepEqual(
+		chat.recorded.map(e => [e.kind, e.text]),
+		[
+			["media", "**Plot**"],
+			["media", "caption only"],
+			["notice", "bad image"],
+			["tool", "args"],
+			["tool-done", undefined],
+		],
+	);
 	assert.deepEqual(fs.readFileSync(chat.recorded[0]!.attachments![0]!.path), png);
 	assert.deepEqual(readTranscript(paths.transcript), chat.recorded);
 	const child = await connect(childId);
-	assert.deepEqual((await child.listTools()).tools.map(tool => tool.name), ["display", "send_message", "agents"]);
+	assert.deepEqual(
+		(await child.listTools()).tools.map(tool => tool.name),
+		["display", "send_message", "agents"],
+	);
 	assert.ok((await child.callTool({ name: "delegate", arguments: { task: "no" } })).isError);
 	await child.callTool({ name: "display", arguments: { markdown: "child only" } });
 	assert.equal(new Conversation(new Session(), paths.transcript).recorded.length, 0);

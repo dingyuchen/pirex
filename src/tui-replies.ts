@@ -17,7 +17,8 @@ export function replyStatus(status: string): { mark: string; word: string; color
 	if (status === "finished") return { mark: "✓ ", word: "finished", color: "green" };
 	if (status.startsWith("worker missing")) return { mark: "✗ ", word: "worker missing", color: "red" };
 	const ended = /^ended (\w+)/.exec(status)?.[1];
-	if (ended === "cancelled" || ended === "cancelled_before_start") return { mark: "✗ ", word: "cancelled", color: "yellow" };
+	if (ended === "cancelled" || ended === "cancelled_before_start")
+		return { mark: "✗ ", word: "cancelled", color: "yellow" };
 	return { mark: "✗ ", word: ended ?? oneLine(status), color: "red" };
 }
 
@@ -34,11 +35,23 @@ export class ChildReply extends BoxRenderable implements Selectable {
 	#choice: boolean | undefined;
 	#selected = false;
 
-	constructor(ctx: RenderContext, from: string, delivery: Delivery | undefined, text: string, width = 80, onChange?: () => void) {
+	constructor(
+		ctx: RenderContext,
+		from: string,
+		delivery: Delivery | undefined,
+		text: string,
+		width = 80,
+		onChange?: () => void,
+	) {
 		super(ctx, { flexDirection: "column", flexShrink: 0 });
 		this.name = `${from} result`;
 		this.#onChange = onChange;
-		this.#summary = new TextRenderable(ctx, { height: 1, wrapMode: "none", flexShrink: 0, onMouseDown: () => this.expand(!this.expanded) });
+		this.#summary = new TextRenderable(ctx, {
+			height: 1,
+			wrapMode: "none",
+			flexShrink: 0,
+			onMouseDown: () => this.expand(!this.expanded),
+		});
 		this.#body = new BoxRenderable(ctx, { flexDirection: "column", flexShrink: 0, paddingLeft: 2 });
 		this.add(this.#summary);
 		this.add(this.#body);
@@ -47,7 +60,8 @@ export class ChildReply extends BoxRenderable implements Selectable {
 			const status = replyStatus(delivery.status);
 			const lines = delivery.answer.trim() ? delivery.answer.trim().split("\n").length : 0;
 			this.#label = [
-				span(status.mark, status.color), span(status.word, status.color, { bold: true }),
+				span(status.mark, status.color),
+				span(status.word, status.color, { bold: true }),
 				span(` · ${delivery.summary}`, "text"),
 				...(delivery.warning ? [span(" · ⚠", "yellow")] : []),
 				span(lines ? ` · ${lines} line${lines === 1 ? "" : "s"}` : " · no final message", "dim"),
@@ -60,14 +74,25 @@ export class ChildReply extends BoxRenderable implements Selectable {
 		} else {
 			// A delivery Pirex cannot read (an older format): its first line as the label, all of it in the body.
 			const first = oneLine(text.split("\n").find(line => line.trim()) ?? "");
-			this.#label = [span("● ", "green"), span("report", "green", { bold: true }), span(first ? ` · ${first}` : "", "text")];
+			this.#label = [
+				span("● ", "green"),
+				span("report", "green", { bold: true }),
+				span(first ? ` · ${first}` : "", "text"),
+			];
 			if (text) this.#markdown(text, bodyWidth);
 		}
 		this.#draw(false);
 	}
 
 	#text(spans: readonly Span[], marginTop = 0): void {
-		this.#body.add(new TextRenderable(this.ctx, { content: styled(spans), wrapMode: "word", flexShrink: 0, ...(marginTop ? { marginTop } : {}) }));
+		this.#body.add(
+			new TextRenderable(this.ctx, {
+				content: styled(spans),
+				wrapMode: "word",
+				flexShrink: 0,
+				...(marginTop ? { marginTop } : {}),
+			}),
+		);
 	}
 
 	#markdown(source: string, bodyWidth: number): void {
@@ -75,7 +100,12 @@ export class ChildReply extends BoxRenderable implements Selectable {
 			if (part.kind === "prose") {
 				this.#text(part.spans, part.gapBefore);
 			} else {
-				const table = new ScrollableTable(this.ctx, part, bodyWidth, { ...(this.#onChange ? { onChange: this.#onChange } : {}) });
+				const table = new ScrollableTable(
+					this.ctx,
+					part,
+					bodyWidth,
+					this.#onChange ? { onChange: this.#onChange } : {},
+				);
 				this.#body.add(table);
 				this.tables.push(table);
 			}
@@ -130,7 +160,8 @@ export class ChildReply extends BoxRenderable implements Selectable {
 		this.#body.visible = open;
 		for (const view of this.#media) view.visible = open;
 		const row = [
-			span(open ? "▾ " : "▸ ", "dim"), ...this.#label,
+			span(open ? "▾ " : "▸ ", "dim"),
+			...this.#label,
 			...(this.#media.length ? [span(` · ▣ ${this.#media.length}`, "cyan")] : []),
 		];
 		this.#summary.content = this.#selected ? highlight(row) : styled(row);

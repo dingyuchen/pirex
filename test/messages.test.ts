@@ -49,7 +49,10 @@ const CHILD = "c-0123456789";
 const SIBLING = "c-abcdef0123";
 
 /** A run on the fake agent with children `ids` (each launched once, still working unless `finished`). */
-function makeRun(ids: readonly string[] = [CHILD], { finished = false }: { finished?: boolean } = {}): { runDir: string; run: RunManifest; workspace: string } {
+function makeRun(
+	ids: readonly string[] = [CHILD],
+	{ finished = false }: { finished?: boolean } = {},
+): { runDir: string; run: RunManifest; workspace: string } {
 	const workspace = fs.mkdtempSync(path.join(tmp, "ws-"));
 	const runDir = path.join(workspace, ".pirex", "runs", "r1");
 	const run: RunManifest = {
@@ -86,7 +89,16 @@ function makeRun(ids: readonly string[] = [CHILD], { finished = false }: { finis
 }
 
 const result = (childId: string, answer: string): ChildResult => ({
-	version: 2, childId, agent: "fake", model: null, finishedAt: new Date().toISOString(), launch: 1, status: "done", answer, reason: null, interrupted: false,
+	version: 2,
+	childId,
+	agent: "fake",
+	model: null,
+	finishedAt: new Date().toISOString(),
+	launch: 1,
+	status: "done",
+	answer,
+	reason: null,
+	interrupted: false,
 });
 
 /** A session the test drives: what it was sent, and turns ended with `answer`. */
@@ -130,19 +142,30 @@ const until = async (check: () => boolean, ms = 10_000): Promise<void> => {
 	const deadline = Date.now() + ms;
 	while (!check()) {
 		if (Date.now() > deadline) throw new Error("timed out");
-		await new Promise((resolve) => setTimeout(resolve, 10));
+		await new Promise(resolve => setTimeout(resolve, 10));
 	}
 };
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 test("addresses: only `parent` and child IDs, which are safe as paths; unknown agents and oneself are refused", () => {
 	for (const good of ["parent", CHILD]) assert.equal(isAddress(good), true, good);
-	for (const bad of ["", "Parent", "../parent", "c-123", "c-0123456789/..", "C-0123456789", "c-012345678g", "/tmp/x", "children"]) {
+	for (const bad of [
+		"",
+		"Parent",
+		"../parent",
+		"c-123",
+		"c-0123456789/..",
+		"C-0123456789",
+		"c-012345678g",
+		"/tmp/x",
+		"children",
+	]) {
 		assert.equal(isAddress(bad), false, bad);
 	}
 	const { runDir, run } = makeRun();
 	assert.throws(() => inboxOf(runDir, "../../etc"), MessageError);
-	const refused = (to: string, from = PARENT) => assert.throws(() => sendMessage(runDir, run, { from, to, text: "hi" }), MessageError, `${from} → ${to}`);
+	const refused = (to: string, from = PARENT) =>
+		assert.throws(() => sendMessage(runDir, run, { from, to, text: "hi" }), MessageError, `${from} → ${to}`);
 	refused("../../etc");
 	refused("c-ffffffffff");
 	refused(PARENT, PARENT);
@@ -156,11 +179,24 @@ test("addresses: only `parent` and child IDs, which are safe as paths; unknown a
 	const message = sendMessage(runDir, run, { from: CHILD, to: PARENT, text: "which database?" });
 	assert.match(message.id, /^m-/);
 	const items = readInbox(runPaths(runDir).inbox);
-	assert.deepEqual(items.map((item) => [item.message.id, item.message.from, item.message.kind, item.message.agent, item.delivered]), [[message.id, CHILD, "message", "fake", false]]);
+	assert.deepEqual(
+		items.map(item => [item.message.id, item.message.from, item.message.kind, item.message.agent, item.delivered]),
+		[[message.id, CHILD, "message", "fake", false]],
+	);
 	assert.equal(readVersioned(VERSIONED.message, inboxFiles(runPaths(runDir).inbox, message.id).message)?.version, 1);
-	assert.ok(readEvents(runPaths(runDir).events).some((event) => event.type === "message_sent" && event["id"] === message.id && event["to"] === PARENT));
-	assert.match(messageText(message), /^\[Pirex\] Message from c-0123456789 \(fake\)\. Your final message this turn goes back to c-0123456789 as the reply:\nwhich database\?$/);
-	assert.match(deliveryNote(runDir, PARENT), /pane is closed: the message waits in its inbox until the pane is reopened/);
+	assert.ok(
+		readEvents(runPaths(runDir).events).some(
+			event => event.type === "message_sent" && event["id"] === message.id && event["to"] === PARENT,
+		),
+	);
+	assert.match(
+		messageText(message),
+		/^\[Pirex\] Message from c-0123456789 \(fake\)\. Your final message this turn goes back to c-0123456789 as the reply:\nwhich database\?$/,
+	);
+	assert.match(
+		deliveryNote(runDir, PARENT),
+		/pane is closed: the message waits in its inbox until the pane is reopened/,
+	);
 	assert.match(deliveryNote(runDir, CHILD), /still working, but its worker is not up/);
 });
 
@@ -170,7 +206,10 @@ test("send_message copies attachments into the recipient's store under supervise
 	fs.writeFileSync(outside, "outside the workspace");
 	fs.writeFileSync(path.join(workspace, "notes.txt"), "use the shared database");
 	const supervised = { ...run, access: "supervised" } as const;
-	assert.throws(() => sendMessage(runDir, supervised, { from: PARENT, to: CHILD, text: "", attachments: [outside] }), /outside the workspace/);
+	assert.throws(
+		() => sendMessage(runDir, supervised, { from: PARENT, to: CHILD, text: "", attachments: [outside] }),
+		/outside the workspace/,
+	);
 	const message = sendMessage(runDir, supervised, { from: PARENT, to: CHILD, text: "", attachments: ["notes.txt"] });
 	const [attachment] = message.attachments ?? [];
 	assert.ok(attachment);
@@ -185,10 +224,20 @@ test(`the run's limit: ${MESSAGE_LIMIT} messages in all, then send_message refus
 		sendMessage(runDir, run, { from: from!, to: to!, text: `message ${i}` });
 		if (i === 0) postMessage(runDir, { from: CHILD, to: PARENT, kind: "reply", text: "a reply", inReplyTo: "m-x" });
 	}
-	postMessage(runDir, { id: `r-${CHILD}`, from: CHILD, to: PARENT, kind: "result", text: "[Pirex] Child ...", status: "done" });
+	postMessage(runDir, {
+		id: `r-${CHILD}`,
+		from: CHILD,
+		to: PARENT,
+		kind: "result",
+		text: "[Pirex] Child ...",
+		status: "done",
+	});
 	assert.throws(
 		() => sendMessage(runDir, run, { from: SIBLING, to: PARENT, text: "one more" }),
-		(error) => error instanceof MessageError && error.limit === "max_messages" && error.message.includes(`already sent ${MESSAGE_LIMIT} of its ${MESSAGE_LIMIT} allowed`),
+		error =>
+			error instanceof MessageError &&
+			error.limit === "max_messages" &&
+			error.message.includes(`already sent ${MESSAGE_LIMIT} of its ${MESSAGE_LIMIT} allowed`),
 	);
 
 	// Through the tool, from a child's pane, which also lists its peers but cannot delegate.
@@ -196,11 +245,18 @@ test(`the run's limit: ${MESSAGE_LIMIT} messages in all, then send_message refus
 	const client = new Client({ name: "test", version: "1" });
 	await client.connect(new StdioClientTransport({ command: spec.command, args: [...spec.args], stderr: "ignore" }));
 	onTestFinished(() => client.close());
-	const textOf = (value: Awaited<ReturnType<Client["callTool"]>>): string => (value.content as { text: string }[]).map((part) => part.text).join("");
-	assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name), ["display", "send_message", "agents"]);
+	const textOf = (value: Awaited<ReturnType<Client["callTool"]>>): string =>
+		(value.content as { text: string }[]).map(part => part.text).join("");
+	assert.deepEqual(
+		(await client.listTools()).tools.map(tool => tool.name),
+		["display", "send_message", "agents"],
+	);
 	const refused = await client.callTool({ name: "send_message", arguments: { to: PARENT, text: "one more" } });
 	assert.equal(refused.isError, true);
-	assert.match(textOf(refused), /^Message refused: this run has already sent 50 of its 50 allowed agent-to-agent messages\..*Nothing was sent\.$/);
+	assert.match(
+		textOf(refused),
+		/^Message refused: this run has already sent 50 of its 50 allowed agent-to-agent messages\..*Nothing was sent\.$/,
+	);
 	const bad = await client.callTool({ name: "send_message", arguments: { to: "../parent", text: "hi" } });
 	assert.match(textOf(bad), /^Message refused: "\.\.\/parent" is not an agent of this run/);
 	assert.equal((await client.callTool({ name: "delegate", arguments: { task: "x" } })).isError, true);
@@ -208,8 +264,11 @@ test(`the run's limit: ${MESSAGE_LIMIT} messages in all, then send_message refus
 	assert.match(agents, /^parent \[fake\] — the coordinator that delegated your task \(pane closed\)$/m);
 	assert.match(agents, new RegExp(`^${CHILD} \\[fake\\] task of ${CHILD} — working \\(pane closed\\)$`, "m"));
 	assert.ok(!agents.includes(SIBLING));
-	const events = readEvents(runPaths(runDir).events).filter((event) => event.type === "message_refused");
-	assert.deepEqual(events.map((event) => event["limit"] ?? null), ["max_messages", null]);
+	const events = readEvents(runPaths(runDir).events).filter(event => event.type === "message_refused");
+	assert.deepEqual(
+		events.map(event => event["limit"] ?? null),
+		["max_messages", null],
+	);
 });
 
 test("a message from the parent steers a busy child, and the child's final message of that turn comes back as the reply", async () => {
@@ -218,9 +277,13 @@ test("a message from the parent steers a busy child, and the child's final messa
 	child.conversation.send("the delegated task", "task");
 	const message = sendMessage(runDir, run, { from: PARENT, to: CHILD, text: "use postgres" });
 	await until(() => child.session.sent.length === 2);
-	assert.deepEqual(child.session.sent[1], { text: messageText(message), busy: true }, "sent while the child works: it steers the work");
+	assert.deepEqual(
+		child.session.sent[1],
+		{ text: messageText(message), busy: true },
+		"sent while the child works: it steers the work",
+	);
 	await until(() => fs.existsSync(inboxFiles(childPaths(runDir, CHILD).inbox, message.id).delivered));
-	const entry = readTranscript(childPaths(runDir, CHILD).transcript).find((item) => item.kind === "pirex");
+	const entry = readTranscript(childPaths(runDir, CHILD).transcript).find(item => item.kind === "pirex");
 	assert.equal(entry?.from, PARENT);
 	assert.equal(entry?.name, "message");
 	assert.equal(speakerOf(entry!, { child: true }), "peer", "shown under its sender, as a message");
@@ -230,7 +293,10 @@ test("a message from the parent steers a busy child, and the child's final messa
 	child.session.answer("done, with postgres");
 	await until(() => readInbox(runPaths(runDir).inbox).length === 1);
 	const [reply] = readInbox(runPaths(runDir).inbox);
-	assert.deepEqual([reply!.message.kind, reply!.message.from, reply!.message.inReplyTo, reply!.message.text], ["reply", CHILD, message.id, "done, with postgres"]);
+	assert.deepEqual(
+		[reply!.message.kind, reply!.message.from, reply!.message.inReplyTo, reply!.message.text],
+		["reply", CHILD, message.id, "done, with postgres"],
+	);
 	assert.ok(fs.existsSync(inboxFiles(childPaths(runDir, CHILD).inbox, message.id).answered));
 });
 
@@ -243,7 +309,13 @@ test("messages that share a turn each get a reply linked to the original", async
 	child.session.answer("both answered");
 	await until(() => readInbox(runPaths(runDir).inbox).length === 2);
 	const replies = readInbox(runPaths(runDir).inbox).map(({ message }) => [message.inReplyTo, message.text] as const);
-	assert.deepEqual(new Map(replies), new Map([[first.id, "both answered"], [second.id, "both answered"]]));
+	assert.deepEqual(
+		new Map(replies),
+		new Map([
+			[first.id, "both answered"],
+			[second.id, "both answered"],
+		]),
+	);
 });
 
 test("a child's message reaches the parent mid-task (through the child's MCP server), and waits while the parent is closed", async () => {
@@ -254,9 +326,15 @@ test("a child's message reaches the parent mid-task (through the child's MCP ser
 	assert.equal(await runWorker({ runDir, childId: CHILD, launch: 1, interactive: false }), 0);
 	const recorded = readVersioned(VERSIONED.childResult, paths.result)!;
 	assert.equal(recorded.status, "done");
-	assert.match(recorded.answer, /^sent 1 message\(s\)\nSent to parent \(m-[0-9a-z-]+\)\. parent's pane is closed: the message waits in its inbox/);
+	assert.match(
+		recorded.answer,
+		/^sent 1 message\(s\)\nSent to parent \(m-[0-9a-z-]+\)\. parent's pane is closed: the message waits in its inbox/,
+	);
 	const [item] = readInbox(runPaths(runDir).inbox);
-	assert.deepEqual([item?.message.from, item?.message.kind, item?.message.text, item?.delivered], [CHILD, "message", "which database should I use?", false]);
+	assert.deepEqual(
+		[item?.message.from, item?.message.kind, item?.message.text, item?.delivered],
+		[CHILD, "message", "which database should I use?", false],
+	);
 	assert.equal(parentOutstanding(runDir), true, "an undelivered message to the parent is outstanding");
 });
 
@@ -269,13 +347,22 @@ test("reply round trip: the parent asks a finished child, the child answers, the
 	assert.equal(child.session.sent[0]!.busy, false, "the idle child starts a turn for it");
 	child.session.answer("it was already in the stack");
 	await until(() => parent.session.sent.length === 1);
-	assert.match(parent.session.sent[0]!.text, /^\[Pirex\] Reply from c-0123456789 \(fake\) to your message:\nit was already in the stack$/);
-	const entry = readTranscript(runPaths(runDir).transcript).find((item) => item.kind === "pirex");
+	assert.match(
+		parent.session.sent[0]!.text,
+		/^\[Pirex\] Reply from c-0123456789 \(fake\) to your message:\nit was already in the stack$/,
+	);
+	const entry = readTranscript(runPaths(runDir).transcript).find(item => item.kind === "pirex");
 	assert.deepEqual([entry?.from, entry?.name, entry?.agent], [CHILD, "reply", "fake"]);
 	parent.session.answer("thanks");
 	await pause(150);
-	assert.deepEqual(readInbox(childPaths(runDir, CHILD).inbox).map((item) => item.message.id), [question.id], "a reply gets no reply");
-	const delivered = readEvents(runPaths(runDir).events).filter((event) => event.type === "message_delivered").map((event) => event["kind"]);
+	assert.deepEqual(
+		readInbox(childPaths(runDir, CHILD).inbox).map(item => item.message.id),
+		[question.id],
+		"a reply gets no reply",
+	);
+	const delivered = readEvents(runPaths(runDir).events)
+		.filter(event => event.type === "message_delivered")
+		.map(event => event["kind"]);
 	assert.deepEqual(delivered, ["message", "reply"]);
 });
 
@@ -290,7 +377,10 @@ test("a message to a closed parent waits, is delivered when the parent reopens, 
 		parent.start();
 		await until(() => readInbox(childPaths(runDir, CHILD).inbox).length === 1, 20_000);
 		const [reply] = readInbox(childPaths(runDir, CHILD).inbox);
-		assert.deepEqual([reply?.message.kind, reply?.message.from, reply?.message.inReplyTo], ["reply", PARENT, question.id]);
+		assert.deepEqual(
+			[reply?.message.kind, reply?.message.from, reply?.message.inReplyTo],
+			["reply", PARENT, question.id],
+		);
 		assert.equal(reply?.message.text, "answered: may I refactor the db layer?");
 		assert.equal(readInbox(runPaths(runDir).inbox)[0]?.delivered, true);
 		assert.equal(parent.supervisor.scan(), 0, "nothing outstanding: the child is closed, so its reply is not awaited");
@@ -311,7 +401,10 @@ test("a parent's message to a working child waits until its worker starts, and s
 	// ACP queues input sent while the agent works: the message is the last prompt of the task's work.
 	assert.equal(readVersioned(VERSIONED.childResult, paths.result)?.answer, "answered: use postgres");
 	const [reply] = readInbox(runPaths(runDir).inbox);
-	assert.deepEqual([reply?.message.kind, reply?.message.inReplyTo, reply?.message.text], ["reply", message.id, "answered: use postgres"]);
+	assert.deepEqual(
+		[reply?.message.kind, reply?.message.inReplyTo, reply?.message.text],
+		["reply", message.id, "answered: use postgres"],
+	);
 });
 
 test("a child's result goes through the parent's inbox, delivered exactly once per process and recorded in delivered.json", async () => {
@@ -321,26 +414,40 @@ test("a child's result goes through the parent's inbox, delivered exactly once p
 	const sent: { text: string; from?: string | undefined; name?: string | undefined }[] = [];
 	const conversation = {
 		session: { agent: "fake" },
-		deliver: async (text: string, _attachments: unknown, meta?: { from?: string; name?: string }) => void sent.push({ text, from: meta?.from, name: meta?.name }),
+		deliver: async (text: string, _attachments: unknown, meta?: { from?: string; name?: string }) =>
+			void sent.push({ text, from: meta?.from, name: meta?.name }),
 		nextIdle: () => new Promise(() => {}),
 	} as unknown as Conversation;
 	const supervisor = new ChildSupervisor(runDir, run, conversation, () => {}, { pollMs: 10 });
 	supervisor.start();
 	onTestFinished(() => supervisor.stop());
-	await until(() => fs.existsSync(childPaths(runDir, CHILD).delivered) && fs.existsSync(childPaths(runDir, SIBLING).delivered));
+	await until(
+		() => fs.existsSync(childPaths(runDir, CHILD).delivered) && fs.existsSync(childPaths(runDir, SIBLING).delivered),
+	);
 	for (let i = 0; i < 5; i++) {
 		supervisor.scan();
 		await pause(30);
 	}
 	assert.equal(sent.length, 2, "each result once");
-	for (const [childId, answer] of [[CHILD, "built it"], [SIBLING, "tested it"]] as const) {
-		const delivery = sent.find((item) => item.from === childId);
+	for (const [childId, answer] of [
+		[CHILD, "built it"],
+		[SIBLING, "tested it"],
+	] as const) {
+		const delivery = sent.find(item => item.from === childId);
 		assert.equal(delivery?.name, "result");
-		assert.match(delivery?.text ?? "", new RegExp(`^\\[Pirex\\] Child ${childId} \\(fake\\), task: task of ${childId}\\nFinished\\.\\nIts final message:\\n${answer}$`));
-		assert.equal(readVersioned(VERSIONED.message, inboxFiles(runPaths(runDir).inbox, `r-${childId}`).message)?.status, "done");
+		assert.match(
+			delivery?.text ?? "",
+			new RegExp(
+				`^\\[Pirex\\] Child ${childId} \\(fake\\), task: task of ${childId}\\nFinished\\.\\nIts final message:\\n${answer}$`,
+			),
+		);
+		assert.equal(
+			readVersioned(VERSIONED.message, inboxFiles(runPaths(runDir).inbox, `r-${childId}`).message)?.status,
+			"done",
+		);
 	}
 	const events = readEvents(runPaths(runDir).events);
-	assert.equal(events.filter((event) => event.type === "result_delivered").length, 2);
+	assert.equal(events.filter(event => event.type === "result_delivered").length, 2);
 	assert.equal(supervisor.scan(), 0);
 	assert.equal(parentOutstanding(runDir), false);
 
@@ -357,10 +464,21 @@ test("a result posted and delivered by a parent that died before recording the c
 	const { runDir, run } = makeRun();
 	writeJsonAtomic(childPaths(runDir, CHILD).result, result(CHILD, "built it"));
 	// What the earlier process left: the result message, delivered, but no delivered.json.
-	const { message } = postMessage(runDir, { id: `r-${CHILD}`, from: CHILD, to: PARENT, kind: "result", text: "[Pirex] Child ...", status: "done" });
+	const { message } = postMessage(runDir, {
+		id: `r-${CHILD}`,
+		from: CHILD,
+		to: PARENT,
+		kind: "result",
+		text: "[Pirex] Child ...",
+		status: "done",
+	});
 	writeJsonAtomic(inboxFiles(runPaths(runDir).inbox, message.id).delivered, { at: new Date().toISOString() });
 	const sent: string[] = [];
-	const conversation = { session: { agent: "fake" }, deliver: async (text: string) => void sent.push(text), nextIdle: () => new Promise(() => {}) } as unknown as Conversation;
+	const conversation = {
+		session: { agent: "fake" },
+		deliver: async (text: string) => void sent.push(text),
+		nextIdle: () => new Promise(() => {}),
+	} as unknown as Conversation;
 	const supervisor = new ChildSupervisor(runDir, run, conversation, () => {}, { pollMs: 10 });
 	supervisor.start();
 	onTestFinished(() => supervisor.stop());
@@ -381,5 +499,9 @@ test("a delivery that fails is tried again, in order, and recorded only once the
 	assert.equal(fs.existsSync(inboxFiles(inbox, first.id).delivered), false);
 	child.session.fail = false;
 	await until(() => fs.existsSync(inboxFiles(inbox, second.id).delivered));
-	assert.deepEqual(child.session.sent.map((item) => item.text.split("\n")[1]), ["first", "second"], "in the order they were sent");
+	assert.deepEqual(
+		child.session.sent.map(item => item.text.split("\n")[1]),
+		["first", "second"],
+		"in the order they were sent",
+	);
 });

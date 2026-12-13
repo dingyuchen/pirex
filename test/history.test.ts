@@ -14,10 +14,24 @@ import { acquireStoreLock } from "../src/lock.js";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-history-"));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-function writeRun(stateDir: string, id: string, fields: Partial<RunManifest> & { workspace: string }, activeAt?: Date): string {
+function writeRun(
+	stateDir: string,
+	id: string,
+	fields: Partial<RunManifest> & { workspace: string },
+	activeAt?: Date,
+): string {
 	const run: RunManifest = {
-		version: 2, runId: id, createdAt: "2026-01-01T00:00:00.000Z", task: `Task ${id}`, agent: "codex", childAgent: null,
-		access: "full", rex: { sessionId: "unused", created: false }, maxWorkerLaunches: null, keepWorkerPanes: false, ...fields,
+		version: 2,
+		runId: id,
+		createdAt: "2026-01-01T00:00:00.000Z",
+		task: `Task ${id}`,
+		agent: "codex",
+		childAgent: null,
+		access: "full",
+		rex: { sessionId: "unused", created: false },
+		maxWorkerLaunches: null,
+		keepWorkerPanes: false,
+		...fields,
 	};
 	const dir = path.join(stateDir, "runs", id);
 	writeJsonAtomic(path.join(dir, "run.json"), run);
@@ -32,18 +46,31 @@ test("threads: this workspace only, most recently active first, empty runs left 
 	const workspace = fs.mkdtempSync(path.join(tmp, "ws-"));
 	const state = path.join(workspace, ".pirex");
 	writeRun(state, "old", { workspace, createdAt: "2026-01-01T00:00:00.000Z" }, new Date("2026-01-02T00:00:00Z"));
-	writeRun(state, "busy", { workspace, createdAt: "2025-06-01T00:00:00.000Z", task: "Fix the\n  flaky   test" }, new Date("2026-03-01T00:00:00Z"));
+	writeRun(
+		state,
+		"busy",
+		{ workspace, createdAt: "2025-06-01T00:00:00.000Z", task: "Fix the\n  flaky   test" },
+		new Date("2026-03-01T00:00:00Z"),
+	);
 	writeRun(state, "fresh", { workspace, createdAt: "2026-02-01T00:00:00.000Z" });
 	writeRun(state, "empty", { workspace, task: null });
 	const current = writeRun(state, "here", { workspace, task: null, createdAt: "2025-01-01T00:00:00.000Z" });
 	writeRun(state, "elsewhere", { workspace: path.join(tmp, "other") });
 	writeJsonAtomic(runPaths(path.join(state, "runs", "old")).result, {
-		version: 2, runId: "old", finishedAt: "2026-01-02T00:00:00.000Z", status: "done", answer: "ok", reason: null,
+		version: 2,
+		runId: "old",
+		finishedAt: "2026-01-02T00:00:00.000Z",
+		status: "done",
+		answer: "ok",
+		reason: null,
 	});
 	fs.writeFileSync(runPaths(path.join(state, "runs", "fresh")).usageWait, "{}");
 
 	const threads = workspaceThreads(state, workspace, { current, probe: () => false });
-	assert.deepEqual(threads.map(t => t.runId), ["busy", "fresh", "old", "here"]);
+	assert.deepEqual(
+		threads.map(t => t.runId),
+		["busy", "fresh", "old", "here"],
+	);
 	assert.equal(threads[0]!.title, "Fix the flaky test", "one line");
 	assert.equal(threads[0]!.activeAt, "2026-03-01T00:00:00.000Z", "last activity, not creation");
 	assert.equal(threads.find(t => t.runId === "old")?.status, "done");
@@ -61,7 +88,12 @@ test("threads: a later turn waiting for a usage reset shows as waiting, though a
 	const state = path.join(workspace, ".pirex");
 	const dir = writeRun(state, "later", { workspace });
 	writeJsonAtomic(runPaths(dir).result, {
-		version: 2, runId: "later", finishedAt: "2026-01-02T00:00:00.000Z", status: "done", answer: "first turn", reason: null,
+		version: 2,
+		runId: "later",
+		finishedAt: "2026-01-02T00:00:00.000Z",
+		status: "done",
+		answer: "first turn",
+		reason: null,
 	});
 	fs.writeFileSync(runPaths(dir).usageWait, "{}");
 	assert.equal(workspaceThreads(state, workspace, { probe: () => false })[0]?.status, "waiting");
@@ -102,9 +134,18 @@ test("filterThreads keeps recency order and matches every word in task, ID, agen
 		{ ...base, runId: "r2", title: "Refactor login service", agent: "codex", status: "done" },
 		{ ...base, runId: "r3", title: "Write docs", agent: "codex", status: "failed" },
 	];
-	assert.deepEqual(filterThreads(threads, "login").map(t => t.runId), ["r1", "r2"]);
-	assert.deepEqual(filterThreads(threads, "LOGIN codex").map(t => t.runId), ["r2"]);
-	assert.deepEqual(filterThreads(threads, "r3").map(t => t.runId), ["r3"]);
+	assert.deepEqual(
+		filterThreads(threads, "login").map(t => t.runId),
+		["r1", "r2"],
+	);
+	assert.deepEqual(
+		filterThreads(threads, "LOGIN codex").map(t => t.runId),
+		["r2"],
+	);
+	assert.deepEqual(
+		filterThreads(threads, "r3").map(t => t.runId),
+		["r3"],
+	);
 	assert.deepEqual(filterThreads(threads, "  ").length, 3);
 });
 
@@ -126,7 +167,10 @@ test("threads: paths compare as the files they name, so a symlinked workspace or
 	writeRun(state, "linked", { workspace: link });
 	writeRun(state, "real", { workspace: fs.realpathSync(workspace) });
 	const current = path.join(link, ".pirex", "runs", "linked");
-	for (const [here, from] of [[workspace, current], [link, path.join(fs.realpathSync(workspace), ".pirex", "runs", "linked")]] as const) {
+	for (const [here, from] of [
+		[workspace, current],
+		[link, path.join(fs.realpathSync(workspace), ".pirex", "runs", "linked")],
+	] as const) {
 		const threads = workspaceThreads(state, here, { current: from, probe: () => false });
 		assert.deepEqual(threads.map(t => t.runId).sort(), ["linked", "real"]);
 		assert.equal(threads.find(t => t.runId === "linked")?.current, true);

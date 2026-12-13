@@ -46,13 +46,25 @@ export function claudeContent(text: string, attachments: readonly Attachment[] =
 	for (const attachment of attachments) {
 		const { mime } = attachment;
 		if (attachment.kind === "image" && isImageMime(mime) && attachment.bytes <= CLAUDE_MAX_IMAGE_BYTES) {
-			content.push({ type: "image", source: { type: "base64", media_type: mime, data: readAttachment(attachment).toString("base64") } });
+			content.push({
+				type: "image",
+				source: { type: "base64", media_type: mime, data: readAttachment(attachment).toString("base64") },
+			});
 		} else if (mime === "application/pdf" && attachment.bytes <= CLAUDE_MAX_PDF_BYTES) {
 			const data = readAttachment(attachment).toString("base64");
-			content.push({ type: "document", title: attachment.name, source: { type: "base64", media_type: "application/pdf", data } });
+			content.push({
+				type: "document",
+				title: attachment.name,
+				source: { type: "base64", media_type: "application/pdf", data },
+			});
 		} else {
 			const data = inlineText(attachment);
-			if (data !== undefined) content.push({ type: "document", title: attachment.name, source: { type: "text", media_type: "text/plain", data } });
+			if (data !== undefined)
+				content.push({
+					type: "document",
+					title: attachment.name,
+					source: { type: "text", media_type: "text/plain", data },
+				});
 		}
 	}
 	return content;
@@ -103,7 +115,7 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
 				continue;
 			}
 			if (this.#ended) return;
-			await new Promise<void>((resolve) => (this.#wake = resolve));
+			await new Promise<void>(resolve => (this.#wake = resolve));
 			this.#wake = undefined;
 		}
 	}
@@ -111,7 +123,9 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
 
 type Block = { type: string; [key: string]: unknown };
 const blocks = (content: unknown): Block[] =>
-	Array.isArray(content) ? content.filter((b): b is Block => typeof b === "object" && b !== null && typeof b.type === "string") : [];
+	Array.isArray(content)
+		? content.filter((b): b is Block => typeof b === "object" && b !== null && typeof b.type === "string")
+		: [];
 
 /** A one-line summary of a Claude Code tool call's input. */
 function describeInput(input: unknown): string {
@@ -125,7 +139,11 @@ function describeInput(input: unknown): string {
 }
 
 const resultText = (content: unknown): string =>
-	typeof content === "string" ? content : blocks(content).map((b) => (typeof b["text"] === "string" ? b["text"] : "")).join("");
+	typeof content === "string"
+		? content
+		: blocks(content)
+				.map(b => (typeof b["text"] === "string" ? b["text"] : ""))
+				.join("");
 
 export class ClaudeSession extends SessionBase {
 	agent: string;
@@ -154,7 +172,12 @@ export class ClaudeSession extends SessionBase {
 		this.#effort = options.effort;
 		const mcpServers: Record<string, McpServerConfig> = {};
 		for (const server of options.mcpServers ?? []) {
-			mcpServers[server.name] = { type: "stdio", command: server.command, args: [...server.args], env: { ...server.env } };
+			mcpServers[server.name] = {
+				type: "stdio",
+				command: server.command,
+				args: [...server.args],
+				env: { ...server.env },
+			};
 		}
 		const executable = claudeBin();
 		const sdkOptions: Options = {
@@ -165,11 +188,11 @@ export class ClaudeSession extends SessionBase {
 			...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
 			mcpServers,
 			// Pirex's own tools never need a prompt.
-			allowedTools: (options.mcpServers ?? []).map((server) => `mcp__${server.name}`),
+			allowedTools: (options.mcpServers ?? []).map(server => `mcp__${server.name}`),
 			systemPrompt: options.instructions
 				? { type: "preset", preset: "claude_code", append: options.instructions }
 				: { type: "preset", preset: "claude_code" },
-			stderr: (data) => options.log?.(`claude: ${data.trimEnd()}`),
+			stderr: data => options.log?.(`claude: ${data.trimEnd()}`),
 			// Echo each input when Claude Code takes it up, so a result that comes before a late input is not
 			// mistaken for the end of the work.
 			extraArgs: { "replay-user-messages": null },
@@ -225,7 +248,9 @@ export class ClaudeSession extends SessionBase {
 
 	#canUseTool: CanUseTool = async (toolName, input): Promise<PermissionResult> => {
 		const allow = await this.requestApproval({ title: `${toolName} ${describeInput(input)}`, tool: toolName });
-		return allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "The person declined this in Pirex." };
+		return allow
+			? { behavior: "allow", updatedInput: input }
+			: { behavior: "deny", message: "The person declined this in Pirex." };
 	};
 
 	send(text: string, attachments: readonly Attachment[] = []): void {
@@ -260,7 +285,11 @@ export class ClaudeSession extends SessionBase {
 			if (this.closed) return;
 			const text = errorMessage(error);
 			this.emit({ type: "notice", level: "error", text: `Claude Code stopped: ${text}` });
-			this.finish("failed", text, classifyFailure({ message: text, code: this.#errorCode, resetsAt: this.#rejectedUntil, limits: this.limits }));
+			this.finish(
+				"failed",
+				text,
+				classifyFailure({ message: text, code: this.#errorCode, resetsAt: this.#rejectedUntil, limits: this.limits }),
+			);
 		}
 	}
 
@@ -270,7 +299,8 @@ export class ClaudeSession extends SessionBase {
 				const info = message.rate_limit_info;
 				const limits = accountLimits("claude", info);
 				if (limits.length) this.limits = limits;
-				const rejected = info.status === "rejected" || (info.overageStatus === "rejected" && info.isUsingOverage === true);
+				const rejected =
+					info.status === "rejected" || (info.overageStatus === "rejected" && info.isUsingOverage === true);
 				const until = info.status === "rejected" ? info.resetsAt : info.overageResetsAt;
 				this.#rejectedUntil = rejected ? until : undefined;
 				break;
@@ -293,7 +323,13 @@ export class ClaudeSession extends SessionBase {
 						const input = block["input"] as Record<string, unknown> | undefined;
 						const path = input?.["file_path"] ?? input?.["notebook_path"];
 						const edit = ["Edit", "MultiEdit", "Write", "NotebookEdit"].includes(name);
-						this.emit({ type: "tool", id: String(block["id"]), name, detail: describeInput(input), ...(edit ? { changedPaths: typeof path === "string" ? [path] : [] } : {}) });
+						this.emit({
+							type: "tool",
+							id: String(block["id"]),
+							name,
+							detail: describeInput(input),
+							...(edit ? { changedPaths: typeof path === "string" ? [path] : [] } : {}),
+						});
 					} else if (block.type === "image") {
 						this.#image(block, undefined);
 					}
@@ -335,7 +371,10 @@ export class ClaudeSession extends SessionBase {
 				}
 				if (this.#failure) {
 					const status = message.subtype === "success" ? (message.api_error_status ?? undefined) : undefined;
-					const apiType = "api_error_type" in message && typeof message.api_error_type === "string" ? message.api_error_type : undefined;
+					const apiType =
+						"api_error_type" in message && typeof message.api_error_type === "string"
+							? message.api_error_type
+							: undefined;
 					this.#failureKind = classifyFailure({
 						message: this.#failure,
 						status,
@@ -359,7 +398,8 @@ export class ClaudeSession extends SessionBase {
 		const source = block["source"];
 		if (typeof source !== "object" || source === null || !("data" in source) || typeof source.data !== "string") return;
 		const data = decodeBase64(source.data);
-		if (data) this.emit({ type: "media", media: { data, name: toolId === undefined ? "claude-image" : "tool-image" }, toolId });
+		if (data)
+			this.emit({ type: "media", media: { data, name: toolId === undefined ? "claude-image" : "tool-image" }, toolId });
 		else this.emit({ type: "notice", level: "warn", text: "an image from Claude was too large to keep" });
 	}
 
@@ -388,11 +428,20 @@ export class ClaudeSession extends SessionBase {
 export async function claudeUsage(cwd: string, signal: AbortSignal) {
 	const input = new InputQueue();
 	const executable = claudeBin();
-	const client = query({ prompt: input, options: {
-		cwd, persistSession: false, settingSources: [], strictMcpConfig: true,
-		...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
-	} });
-	const stop = () => { input.end(); client.close(); };
+	const client = query({
+		prompt: input,
+		options: {
+			cwd,
+			persistSession: false,
+			settingSources: [],
+			strictMcpConfig: true,
+			...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
+		},
+	});
+	const stop = () => {
+		input.end();
+		client.close();
+	};
 	signal.addEventListener("abort", stop, { once: true });
 	try {
 		const result = await client.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });

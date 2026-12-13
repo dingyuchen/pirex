@@ -30,9 +30,16 @@ import { HOOKS_ENV, testHooks } from "./testhooks.js";
  * Pirex's own settings, passed on to worker panes (which otherwise start from the login shell's environment): which
  * agents file and binaries to use, and test hooks. None of them are secrets; Rex saves them with the pane.
  */
-const FORWARDED_ENV = ["PIREX_IMAGE_PROTOCOL", "PIREX_AGENTS_FILE", "PIREX_CODEX_BIN", "PIREX_CLAUDE_BIN", "PIREX_REX_BIN", HOOKS_ENV];
+const FORWARDED_ENV = [
+	"PIREX_IMAGE_PROTOCOL",
+	"PIREX_AGENTS_FILE",
+	"PIREX_CODEX_BIN",
+	"PIREX_CLAUDE_BIN",
+	"PIREX_REX_BIN",
+	HOOKS_ENV,
+];
 const forwardedEnv = (): Record<string, string> =>
-	Object.fromEntries(FORWARDED_ENV.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])));
+	Object.fromEntries(FORWARDED_ENV.flatMap(name => (process.env[name] ? [[name, process.env[name]]] : [])));
 
 function abortError(signal: AbortSignal): Error {
 	const error = new Error("Supervision cancelled", { cause: signal.reason });
@@ -68,7 +75,7 @@ const launchLabel = (childId: string, n: number): string => `pirex ${childId}${n
  * Rex that keeps failing ends in `worker_missing` instead of endless relaunches).
  */
 const countedLaunches = (manifest: ChildManifest): Launch[] =>
-	manifest.launches.filter((launch) => launch.blockId !== undefined || launch.placement === "failed");
+	manifest.launches.filter(launch => launch.blockId !== undefined || launch.placement === "failed");
 
 /** Tuning of the supervisor's polling (tests shorten it). */
 export type SupervisorOptions = { pollMs?: number; startupTimeoutMs?: number };
@@ -122,7 +129,9 @@ export async function superviseChild({
 		for (const request of found.state.requests) {
 			if (approvalsSeen.has(request.id)) continue;
 			approvalsSeen.add(request.id);
-			log(`child ${childId} needs approval: ${request.summary}. Answer y or n in its pane ("${launchLabel(childId, found.state.launch)}").`);
+			log(
+				`child ${childId} needs approval: ${request.summary}. Answer y or n in its pane ("${launchLabel(childId, found.state.launch)}").`,
+			);
 		}
 	};
 	const event = (value: ChildEvent): void => appendEvent(events, { at: new Date().toISOString(), childId, ...value });
@@ -133,7 +142,7 @@ export async function superviseChild({
 		underChildLock(paths, async () => {
 			if (readVersioned(VERSIONED.childResult, paths.result)) return;
 			const manifest = readManifest();
-			const launch = manifest.launches.find((entry) => entry.n === n);
+			const launch = manifest.launches.find(entry => entry.n === n);
 			if (!launch || launch.ended) return;
 			Object.assign(launch, extra);
 			launch.ended = { at: new Date().toISOString(), reason };
@@ -184,12 +193,12 @@ export async function superviseChild({
 			try {
 				blocks = await rex.listBlocks(run.rex.sessionId);
 			} catch {}
-			const block = blocks?.find((entry) => entry.label === last.label);
+			const block = blocks?.find(entry => entry.label === last.label);
 			const age = Date.now() - Date.parse(last.at);
 			if (block) {
 				const adopted = await underChildLock(paths, () => {
 					const current = readManifest();
-					const launch = current.launches.find((entry) => entry.n === last.n);
+					const launch = current.launches.find(entry => entry.n === last.n);
 					if (!launch || launch.ended || launch.blockId) return;
 					Object.assign(launch, {
 						...(block.window_id === undefined ? {} : { windowId: block.window_id }),
@@ -202,7 +211,9 @@ export async function superviseChild({
 				});
 				if (adopted === LOCKED) await sleep(pollMs);
 			} else if (blocks !== undefined || age >= startupTimeoutMs) {
-				await endLaunch(last.n, `placement not confirmed: no Rex block labelled "${last.label}"`, { placement: "unconfirmed" });
+				await endLaunch(last.n, `placement not confirmed: no Rex block labelled "${last.label}"`, {
+					placement: "unconfirmed",
+				});
 			} else {
 				await sleep(pollMs);
 			}
@@ -222,7 +233,7 @@ export async function superviseChild({
 			async (): Promise<{ missing: WorkerMissing } | { launch: Launch } | undefined> => {
 				if (readVersioned(VERSIONED.childResult, paths.result)) return undefined;
 				const current = readManifest();
-				if (current.launches.some((launch) => launch.ended === undefined)) return undefined; // look again
+				if (current.launches.some(launch => launch.ended === undefined)) return undefined; // look again
 				const placed = countedLaunches(current);
 				if (placed.length >= maxLaunches) {
 					return {
@@ -230,7 +241,7 @@ export async function superviseChild({
 							status: "worker_missing",
 							childId,
 							reason: `no result after ${placed.length} worker launch(es): ${placed
-								.map((launch) => launch.ended?.reason ?? "unknown")
+								.map(launch => launch.ended?.reason ?? "unknown")
 								.join("; ")}`,
 						},
 					};
@@ -277,7 +288,7 @@ export async function superviseChild({
 		if (hooks.crashAfterPlacement) process.kill(process.pid, "SIGKILL");
 		// Only this supervisor writes child.json, and a worker never depends on the block ID: no lock needed here.
 		const current = readManifest();
-		const launch = current.launches.find((entry) => entry.n === n);
+		const launch = current.launches.find(entry => entry.n === n);
 		if (launch && launch.blockId === undefined) {
 			Object.assign(launch, placed, { placement: "placed" } satisfies Partial<Launch>);
 			writeJsonAtomic(paths.manifest, current);

@@ -30,6 +30,9 @@ Pirex is written in strict TypeScript, which Bun runs directly: edits take effec
 
 | Script | What it does |
 | --- | --- |
+| `bun run lint` | Checks JavaScript and TypeScript with Oxlint |
+| `bun run format` | Formats source and configuration files with Oxfmt |
+| `bun run format:check` | Checks formatting with Oxfmt |
 | `bun run typecheck` | Type-checks with `tsc` without emitting |
 | `bun start [options] [task]` | Runs `pirex` from source |
 | `bun test` | Unit tests. Codex and Claude tests skip when their CLI is not installed. With `PIREX_LIVE=1`, also a live Claude test that uses your login |
@@ -37,7 +40,7 @@ Pirex is written in strict TypeScript, which Bun runs directly: edits take effec
 | `bun run build` | Compiles `dist/pirex` for this machine with `bun build --compile` (`scripts/build.ts`) |
 | `bun run build:all` | Compiles `dist/pirex-<os>-<arch>` for darwin-arm64, darwin-x64, linux-x64 and linux-arm64. OpenTUI's native package for another platform is downloaded and checked against `bun.lock` |
 
-CI (`.github/workflows/ci.yml`) type-checks, runs the unit tests on Linux and macOS, and builds the binary on every push and pull request. A `v*` tag also builds every target and publishes them as a GitHub release. The acceptance tests need Rex, so `.github/workflows/acceptance.yml` runs them only when started by hand, on a runner with a Rex server.
+CI (`.github/workflows/ci.yml`) checks linting, formatting and types, runs the unit tests on Linux and macOS, and builds the binary on every push and pull request. A `v*` tag also builds every target and publishes them as a GitHub release. The acceptance tests need Rex, so `.github/workflows/acceptance.yml` runs them only when started by hand, on a runner with a Rex server.
 
 ## Run options
 

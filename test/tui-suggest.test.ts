@@ -46,20 +46,29 @@ test("Enter after Tab-completing a command with an optional argument runs the li
 	const conversation = new Conversation(session, path.join(tmp, "transcript.jsonl"));
 	ui = await ChatUI.open({ header: { left: [span("pirex  fake")] }, details: [], conversation, cwd: tmp }, t.renderer);
 	const text = () => t.captureCharFrame();
-	const composer = () => text().split("\n").find((line) => line.startsWith("│ ")) ?? "";
+	const composer = () =>
+		text()
+			.split("\n")
+			.find(line => line.startsWith("│ ")) ?? "";
 	const frame = async (until: () => boolean, what: string): Promise<void> => {
 		for (let i = 0; i < 50; i++) {
 			await t.renderOnce();
 			if (until()) return;
-			await new Promise((resolve) => setTimeout(resolve, 10));
+			await new Promise(resolve => setTimeout(resolve, 10));
 		}
 		throw new Error(`never rendered ${what}:\n${text()}`);
 	};
 
-	for (const [typed, command] of [["/to", "/tools "], ["/dif", "/diff "]] as const) {
+	for (const [typed, command] of [
+		["/to", "/tools "],
+		["/dif", "/diff "],
+	] as const) {
 		await t.mockInput.typeText(typed);
 		t.mockInput.pressTab();
-		await frame(() => composer().startsWith(`│ ${command}`) && text().includes("Tab complete"), `${command} with its argument list`);
+		await frame(
+			() => composer().startsWith(`│ ${command}`) && text().includes("Tab complete"),
+			`${command} with its argument list`,
+		);
 		t.mockInput.pressEnter();
 		await frame(() => /│ type a message/.test(composer()), `Enter runs ${command.trim()}`);
 	}

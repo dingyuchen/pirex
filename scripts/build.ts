@@ -41,7 +41,8 @@ function parseArgs(argv: readonly string[]): { targets: Target[]; host: boolean 
 		} else usage(`unknown argument ${JSON.stringify(arg)}`);
 	}
 	if (targets.length) return { targets: [...new Set(targets)], host: false };
-	if (!(TARGETS as readonly string[]).includes(HOST)) usage(`no release target for this machine (${HOST}); pass --target`);
+	if (!(TARGETS as readonly string[]).includes(HOST))
+		usage(`no release target for this machine (${HOST}); pass --target`);
 	return { targets: [HOST as Target], host: true };
 }
 
@@ -49,7 +50,9 @@ function parseArgs(argv: readonly string[]): { targets: Target[]; host: boolean 
 function lockedPackage(pkg: string): { version: string; integrity: string } {
 	const lock = fs.readFileSync(path.join(ROOT, "bun.lock"), "utf8");
 	const escaped = pkg.replace(/[/@-]/g, "\\$&");
-	const match = new RegExp(`"${escaped}": \\["${escaped}@([^"]+)", "[^"]*", \\{[^}]*\\}, "(sha512-[^"]+)"\\]`).exec(lock);
+	const match = new RegExp(`"${escaped}": \\["${escaped}@([^"]+)", "[^"]*", \\{[^}]*\\}, "(sha512-[^"]+)"\\]`).exec(
+		lock,
+	);
 	if (!match) throw new Error(`${pkg} is not in bun.lock`);
 	return { version: match[1]!, integrity: match[2]! };
 }
@@ -61,7 +64,8 @@ async function opentuiPackage(target: Target): Promise<string> {
 	const installed = path.join(ROOT, "node_modules", pkg);
 	const installedVersion = (() => {
 		try {
-			return (JSON.parse(fs.readFileSync(path.join(installed, "package.json"), "utf8")) as { version?: string }).version;
+			return (JSON.parse(fs.readFileSync(path.join(installed, "package.json"), "utf8")) as { version?: string })
+				.version;
 		} catch {
 			return undefined;
 		}
@@ -76,7 +80,8 @@ async function opentuiPackage(target: Target): Promise<string> {
 	if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
 	const tarball = new Uint8Array(await response.arrayBuffer());
 	const digest = `sha512-${createHash("sha512").update(tarball).digest("base64")}`;
-	if (digest !== integrity) throw new Error(`${pkg}@${version}: integrity mismatch (expected ${integrity}, got ${digest})`);
+	if (digest !== integrity)
+		throw new Error(`${pkg}@${version}: integrity mismatch (expected ${integrity}, got ${digest})`);
 	const archive = `${staged}.tgz`;
 	fs.mkdirSync(staged, { recursive: true });
 	fs.writeFileSync(archive, tarball);
@@ -98,11 +103,11 @@ function opentuiPlugin(target: Target, dir: string): BunPlugin {
 	return {
 		name: "pirex-opentui-platform",
 		setup(build) {
-			build.onResolve({ filter: /^@opentui\/core-(darwin|linux|win32)-/ }, (args) => {
+			build.onResolve({ filter: /^@opentui\/core-(darwin|linux|win32)-/ }, args => {
 				if (args.path === `@opentui/core-${target}`) return { path: path.join(dir, "index.bun.js") };
 				return { path: args.path, namespace: "pirex-missing-platform" };
 			});
-			build.onLoad({ filter: /.*/, namespace: "pirex-missing-platform" }, (args) => ({
+			build.onLoad({ filter: /.*/, namespace: "pirex-missing-platform" }, args => ({
 				contents: `throw new Error(${JSON.stringify(`This pirex binary was built for ${target} and does not include ${args.path}`)});`,
 				loader: "js",
 			}));

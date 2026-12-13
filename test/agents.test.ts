@@ -19,10 +19,25 @@ import { classifyFailure } from "../src/agents/failures.js";
 import { JsonRpcError, JsonRpcProcess } from "../src/agents/jsonrpc.js";
 import { exhaustedReset } from "../src/agents/limits.js";
 import { deliveryText, parseDelivery } from "../src/parent.js";
-import { defaultModel, parseAgentRef, registerAgent, registeredAgents, resolveAgentRef, startAgent, unregisterAgent } from "../src/agents/registry.js";
+import {
+	defaultModel,
+	parseAgentRef,
+	registerAgent,
+	registeredAgents,
+	resolveAgentRef,
+	startAgent,
+	unregisterAgent,
+} from "../src/agents/registry.js";
 import type { AgentEvent, AgentSession, TurnOutcome } from "../src/agents/types.js";
 import { importFile } from "../src/attachments.js";
-import { Conversation, endsBusy, readTranscript, RECOVERY, type RecoveryEvent, USAGE_RESUME_PROMPT } from "../src/conversation.js";
+import {
+	Conversation,
+	endsBusy,
+	readTranscript,
+	RECOVERY,
+	type RecoveryEvent,
+	USAGE_RESUME_PROMPT,
+} from "../src/conversation.js";
 import type { Attachment, SessionRecord, TranscriptEntry } from "../src/domain.js";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { parseRecord, recordKind, Records } from "../src/domain.js";
@@ -64,7 +79,15 @@ const prompts = readPromptLog;
 /** A Messages API content block, as far as these tests read it. */
 const ClaudeBlock = recordKind(
 	"Messages API content block",
-	obj({ type: str(), text: opt(str()), title: opt(str()), source: opt(obj({ type: str(), media_type: str(), data: str() }, { open: true })) }, { open: true }),
+	obj(
+		{
+			type: str(),
+			text: opt(str()),
+			title: opt(str()),
+			source: opt(obj({ type: str(), media_type: str(), data: str() }, { open: true })),
+		},
+		{ open: true },
+	),
 );
 
 /**
@@ -72,7 +95,7 @@ const ClaudeBlock = recordKind(
  * (Restoring a whole saved `process.env` from a test that timed out would clobber the tests running after it.)
  */
 function setEnv(changes: Record<string, string | undefined>): void {
-	const before = Object.fromEntries(Object.keys(changes).map((key) => [key, process.env[key]]));
+	const before = Object.fromEntries(Object.keys(changes).map(key => [key, process.env[key]]));
 	const apply = (values: Record<string, string | undefined>): void => {
 		for (const [key, value] of Object.entries(values)) {
 			if (value === undefined) delete process.env[key];
@@ -86,11 +109,11 @@ function setEnv(changes: Record<string, string | undefined>): void {
 function collect(session: AgentSession): { events: AgentEvent[]; idle: () => Promise<TurnOutcome> } {
 	const events: AgentEvent[] = [];
 	const waiters: ((outcome: TurnOutcome) => void)[] = [];
-	session.on((event) => {
+	session.on(event => {
 		events.push(event);
 		if (event.type === "idle") for (const waiter of waiters.splice(0)) waiter(event.outcome);
 	});
-	return { events, idle: () => new Promise((resolve) => waiters.push(resolve)) };
+	return { events, idle: () => new Promise(resolve => waiters.push(resolve)) };
 }
 
 test("agent references and the ACP registry", () => {
@@ -120,14 +143,29 @@ test("a confirmed parent choice restores the model and effort on a new session",
 		registerAgent("fake", { ...fakeAcp, env: { FAKE_ACP_EFFORT: "1" } });
 		const session = await startAgent("fake", options);
 		conversation = new Conversation(session, path.join(cwd, "transcript.jsonl"));
-		const record: SessionRecord = { agent: "fake", sessionId: session.sessionId, model: session.model ?? null, startedAt: "", updatedAt: "" };
-		const source = paneModels({ conversation, record, options, sessionFile: path.join(cwd, "session.json"), updateRun() {} });
+		const record: SessionRecord = {
+			agent: "fake",
+			sessionId: session.sessionId,
+			model: session.model ?? null,
+			startedAt: "",
+			updatedAt: "",
+		};
+		const source = paneModels({
+			conversation,
+			record,
+			options,
+			sessionFile: path.join(cwd, "session.json"),
+			updateRun() {},
+		});
 		const catalog = await source.open("fake", new AbortController().signal);
 		const smart = catalog.models.find(m => m.id === "fake-smart")!;
 		assert.deepEqual(smart.efforts, ["low", "high"]);
 		await catalog.select(smart, "low");
 		const reopened = await source.open("fake", new AbortController().signal);
-		await reopened.select(reopened.models.find(m => m.current)!, "high");
+		await reopened.select(
+			reopened.models.find(m => m.current)!,
+			"high",
+		);
 		assert.equal(record.effort, "high");
 		const preference = defaultModel();
 		assert.deepEqual(preference, { agent: "fake:fake-smart", effort: "high" });
@@ -157,10 +195,13 @@ test("ACP: a task runs to its outcome, with tool activity", async () => {
 		assert.equal(outcome.status, "completed");
 		assert.equal(outcome.text, "done: create hello.txt");
 		assert.deepEqual(
-			events.map((event) => event.type),
+			events.map(event => event.type),
 			["busy", "prompt-accepted", "tool", "tool-output", "tool-done", "message", "idle"],
 		);
-		assert.equal(fs.readFileSync(path.join(cwd, "pirex-fixture", "create-hello-txt.txt"), "utf8"), "create hello.txt\n");
+		assert.equal(
+			fs.readFileSync(path.join(cwd, "pirex-fixture", "create-hello-txt.txt"), "utf8"),
+			"create hello.txt\n",
+		);
 	} finally {
 		await session.close();
 	}
@@ -180,7 +221,7 @@ test("ACP: only the first approval answer counts, and full access bypasses the q
 			const done = idle();
 			session.send("write [ask]");
 			assert.equal((await done).text, access === "full" ? "done: write" : "declined: write");
-			const tools = events.flatMap(event => event.type === "approval" ? [event.request.tool] : []);
+			const tools = events.flatMap(event => (event.type === "approval" ? [event.request.tool] : []));
 			assert.deepEqual(tools, access === "full" ? [] : ["edit"]);
 		} finally {
 			await session.close();
@@ -198,10 +239,10 @@ test("ACP: input sent while busy runs next, in the same busy period; interrupt c
 		session.send("second");
 		let outcome = await done;
 		assert.equal(outcome.text, "done: second");
-		assert.equal(events.filter((event) => event.type === "busy").length, 1, "one busy period");
+		assert.equal(events.filter(event => event.type === "busy").length, 1, "one busy period");
 		done = idle();
 		session.send("long [slow:20000]");
-		await new Promise((resolve) => setTimeout(resolve, 300));
+		await new Promise(resolve => setTimeout(resolve, 300));
 		await session.interrupt();
 		outcome = await done;
 		assert.equal(outcome.status, "interrupted");
@@ -223,7 +264,10 @@ test("claudeBin skips a directory named claude on PATH for the executable after 
 
 test("JSON-RPC: closing a process that could not start returns at once", async () => {
 	let reason = "";
-	const rpc = new JsonRpcProcess(path.join(tmp, "no-such-agent"), [], { cwd: tmp, handlers: { exit: (why) => (reason = why) } });
+	const rpc = new JsonRpcProcess(path.join(tmp, "no-such-agent"), [], {
+		cwd: tmp,
+		handlers: { exit: why => (reason = why) },
+	});
 	await within(rpc.close(), "close");
 	assert.match(reason, /could not start/);
 	await assert.rejects(rpc.request("ping", {}), /has ended|could not start/);
@@ -237,7 +281,7 @@ test("ACP: a tool's growing content is shown once per item", async () => {
 		const done = idle();
 		session.send("[progress]");
 		assert.equal((await done).status, "completed");
-		const output = events.flatMap((event) => (event.type === "tool-output" ? [event.text] : []));
+		const output = events.flatMap(event => (event.type === "tool-output" ? [event.text] : []));
 		assert.deepEqual(output, ["line a\n", "line b\n"]);
 	} finally {
 		await session.close();
@@ -256,7 +300,7 @@ test("ACP: a prompt queued behind a failed one settles the busy period on its ow
 		assert.equal(outcome.status, "completed", outcome.error);
 		assert.equal(outcome.failure, undefined);
 		assert.equal(outcome.text, "done: second");
-		assert.equal(events.filter((event) => event.type === "busy").length, 1, "one busy period");
+		assert.equal(events.filter(event => event.type === "busy").length, 1, "one busy period");
 	} finally {
 		await session.close();
 	}
@@ -275,7 +319,10 @@ test("Codex phases and async questions reach live and persisted messages without
 	const cwd = fs.mkdtempSync(path.join(tmp, "codex-questions-"));
 	const thought = "One line\n" + "more ".repeat(90) + "last line";
 	const text = "Which scope?\n1. All\n2. Selected\n\nAny notes?\n";
-	const questions = [{ title: "Which scope?", options: ["All", "Selected"] }, { title: "Any notes?", options: null }];
+	const questions = [
+		{ title: "Which scope?", options: ["All", "Selected"] },
+		{ title: "Any notes?", options: null },
+	];
 	const items = [
 		{ text, delivery: "async", questions, phase: "commentary" },
 		{ text: "Done", phase: "final_answer" },
@@ -286,7 +333,9 @@ test("Codex phases and async questions reach live and persisted messages without
 		{ text: "Ordinary", questions },
 	];
 	const bin = path.join(cwd, "codex");
-	fs.writeFileSync(bin, `#!${process.execPath}
+	fs.writeFileSync(
+		bin,
+		`#!${process.execPath}
 import { createInterface } from "node:readline";
 for await (const line of createInterface({ input: process.stdin })) {
 	const { id, method } = JSON.parse(line);
@@ -300,7 +349,9 @@ for await (const line of createInterface({ input: process.stdin })) {
 		}
 	}
 }
-`, { mode: 0o755 });
+`,
+		{ mode: 0o755 },
+	);
 	const saved = process.env["PIREX_CODEX_BIN"];
 	process.env["PIREX_CODEX_BIN"] = bin;
 	let session: CodexSession;
@@ -315,7 +366,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 	const conversation = new Conversation(session, transcript);
 	try {
 		const live: TranscriptEntry[] = [];
-		conversation.on((event) => {
+		conversation.on(event => {
 			if (event.type === "entry" && event.entry.kind === "message") live.push(event.entry);
 		});
 		conversation.send("Ask me");
@@ -323,13 +374,25 @@ for await (const line of createInterface({ input: process.stdin })) {
 		const expected = [
 			{ text, questions, phase: "commentary" },
 			{ text: "Done", phase: "final_answer" },
-			{ text: "Unspecified" }, { text: "Future" },
-			{ text: "Malformed" }, { text: "Empty" }, { text: "Ordinary" },
+			{ text: "Unspecified" },
+			{ text: "Future" },
+			{ text: "Malformed" },
+			{ text: "Empty" },
+			{ text: "Ordinary" },
 		];
-		assert.deepEqual(events.filter(e => e.type === "message"), expected.map(message => ({ type: "message", ...message })));
-		assert.deepEqual(live.map(({ at, agent, kind, ...message }) => message), expected);
+		assert.deepEqual(
+			events.filter(e => e.type === "message"),
+			expected.map(message => ({ type: "message", ...message })),
+		);
+		assert.deepEqual(
+			live.map(({ at: _at, agent: _agent, kind: _kind, ...message }) => message),
+			expected,
+		);
 		const savedEntries = readTranscript(transcript);
-		assert.deepEqual(savedEntries.filter(entry => entry.kind === "message"), live);
+		assert.deepEqual(
+			savedEntries.filter(entry => entry.kind === "message"),
+			live,
+		);
 		assert.equal(savedEntries.find(entry => entry.kind === "reasoning")?.text, thought);
 	} finally {
 		await conversation.close();
@@ -339,7 +402,9 @@ for await (const line of createInterface({ input: process.stdin })) {
 /** A Codex session on a scripted app-server (`script`: the body of its message loop, given `id`, `method`, `params`, `send`). */
 async function scriptedCodex(cwd: string, script: string): Promise<CodexSession> {
 	const bin = path.join(cwd, "codex");
-	fs.writeFileSync(bin, `#!${process.execPath}
+	fs.writeFileSync(
+		bin,
+		`#!${process.execPath}
 import { createInterface } from "node:readline";
 const send = (message) => console.log(JSON.stringify(message));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -349,7 +414,9 @@ for await (const line of createInterface({ input: process.stdin })) {
 	if (method === "initialize" || method === "thread/start") { send({ id, result: { thread: { id: "thread" } } }); continue; }
 	void (async () => { ${script} })();
 }
-`, { mode: 0o755 });
+`,
+		{ mode: 0o755 },
+	);
 	const saved = process.env["PIREX_CODEX_BIN"];
 	process.env["PIREX_CODEX_BIN"] = bin;
 	try {
@@ -362,18 +429,24 @@ for await (const line of createInterface({ input: process.stdin })) {
 
 /** `promise`, or a failure naming `what` after `ms`. */
 const within = <T>(promise: Promise<T>, what: string, ms = 5_000): Promise<T> =>
-	Promise.race([promise, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`timed out: ${what}`)), ms))]);
+	Promise.race([
+		promise,
+		new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`timed out: ${what}`)), ms)),
+	]);
 
 test("Codex: a turn that starts and completes before turn/start's response still ends the busy period", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "codex-early-"));
-	const session = await scriptedCodex(cwd, `
+	const session = await scriptedCodex(
+		cwd,
+		`
 		const turn = { id: "t1" };
 		send({ method: "turn/started", params: { threadId: "thread", turn } });
 		send({ method: "item/completed", params: { threadId: "thread", item: { id: "m1", type: "agentMessage", text: "early done" } } });
 		send({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status: "completed" } } });
 		await sleep(50);
 		send({ id, result: { turn } });
-	`);
+	`,
+	);
 	try {
 		const { idle } = collect(session);
 		const done = idle();
@@ -389,7 +462,9 @@ test("Codex: a turn that starts and completes before turn/start's response still
 
 test("Codex: a steer that arrives after its turn ended runs as a new busy period, and its failure is reported", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "codex-steer-"));
-	const session = await scriptedCodex(cwd, `
+	const session = await scriptedCodex(
+		cwd,
+		`
 		const text = params?.input?.[0]?.text ?? "";
 		if (method === "turn/steer") {
 			await sleep(300); // the turn completes meanwhile
@@ -404,19 +479,20 @@ test("Codex: a steer that arrives after its turn ended runs as a new busy period
 			send({ method: "item/completed", params: { threadId: "thread", item: { id: "m1", type: "agentMessage", text: "first done" } } });
 			send({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status: "completed" } } });
 		} else send({ id, result: {} });
-	`);
+	`,
+	);
 	try {
 		const { events, idle } = collect(session);
 		const first = idle();
 		session.send("work");
-		await waitUntil(() => events.some((event) => event.type === "prompt-accepted"), 5_000);
+		await waitUntil(() => events.some(event => event.type === "prompt-accepted"), 5_000);
 		session.send("steer, then refuse");
 		assert.equal((await within(first, "the first busy period")).status, "completed");
 		const second = idle();
 		const outcome = await within(second, "the steer's busy period");
 		assert.equal(outcome.status, "failed");
 		assert.match(outcome.error ?? "", /turn refused/);
-		assert.equal(events.filter((event) => event.type === "busy").length, 2);
+		assert.equal(events.filter(event => event.type === "busy").length, 2);
 	} finally {
 		await session.close();
 	}
@@ -424,20 +500,23 @@ test("Codex: a steer that arrives after its turn ended runs as a new busy period
 
 test("Codex: a file change's paths given only when it completes reach its tool-done", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "codex-paths-"));
-	const session = await scriptedCodex(cwd, `
+	const session = await scriptedCodex(
+		cwd,
+		`
 		const turn = { id: "t1" };
 		send({ id, result: { turn } });
 		send({ method: "turn/started", params: { threadId: "thread", turn } });
 		send({ method: "item/started", params: { threadId: "thread", item: { id: "f1", type: "fileChange", status: "inProgress", changes: [] } } });
 		send({ method: "item/completed", params: { threadId: "thread", item: { id: "f1", type: "fileChange", status: "completed", changes: [{ path: "src/a.ts", kind: "update" }] } } });
 		send({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status: "completed" } } });
-	`);
+	`,
+	);
 	try {
 		const { events, idle } = collect(session);
 		const done = idle();
 		session.send("edit");
 		await within(done, "the turn");
-		const finished = events.find((event) => event.type === "tool-done");
+		const finished = events.find(event => event.type === "tool-done");
 		assert.ok(finished?.type === "tool-done");
 		assert.deepEqual(finished.changedPaths, ["src/a.ts"]);
 	} finally {
@@ -445,67 +524,79 @@ test("Codex: a file change's paths given only when it completes reach its tool-d
 	}
 });
 
-test.skipIf(!hasCodex)("Codex app-server (the installed CLI, offline upstream): turns, and reopening the thread", async () => {
-	const upstream = await startFakeResponsesServer();
-	setEnv(upstream.codexHome(path.join(tmp, "codex-home")));
-	const cwd = fs.mkdtempSync(path.join(tmp, "codex-"));
-	try {
-		let session = await CodexSession.start("codex", { cwd, access: "full", instructions: "be brief" });
-		const threadId = session.sessionId;
+test.skipIf(!hasCodex)(
+	"Codex app-server (the installed CLI, offline upstream): turns, and reopening the thread",
+	async () => {
+		const upstream = await startFakeResponsesServer();
+		setEnv(upstream.codexHome(path.join(tmp, "codex-home")));
+		const cwd = fs.mkdtempSync(path.join(tmp, "codex-"));
 		try {
-			assert.ok(threadId);
-			assert.equal(session.model, upstream.model);
-			const choice = (await session.listModels()).find(m => m.defaultEffort && m.defaultEffort !== "high" && m.efforts?.includes("high"));
-			assert.ok(choice);
-			await session.setModel(choice.id, "high");
-			const { idle } = collect(session);
+			let session = await CodexSession.start("codex", { cwd, access: "full", instructions: "be brief" });
+			const threadId = session.sessionId;
+			try {
+				assert.ok(threadId);
+				assert.equal(session.model, upstream.model);
+				const choice = (await session.listModels()).find(
+					m => m.defaultEffort && m.defaultEffort !== "high" && m.efforts?.includes("high"),
+				);
+				assert.ok(choice);
+				await session.setModel(choice.id, "high");
+				const { idle } = collect(session);
+				const done = idle();
+				session.send("Say hello from the app-server test");
+				const outcome = await done;
+				assert.equal(outcome.status, "completed", outcome.error);
+				assert.match(outcome.text, /handled: Say hello from the app-server test/);
+				assert.equal(upstream.requests.at(-1)?.model, choice.id);
+				assert.equal(upstream.requests.at(-1)?.effort, "high");
+				await session.setModel(choice.id);
+				const reset = idle();
+				session.send("Use the default effort");
+				await reset;
+				assert.equal(upstream.requests.at(-1)?.effort, choice.defaultEffort);
+			} finally {
+				await session.close();
+			}
+			session = await CodexSession.start("codex", { cwd, access: "full", resume: threadId });
+			try {
+				assert.equal(session.sessionId, threadId);
+				const { idle } = collect(session);
+				const done = idle();
+				session.send("And again");
+				assert.match((await done).text, /handled: And again/);
+			} finally {
+				await session.close();
+			}
+			assert.ok(upstream.requests.length >= 2);
+		} finally {
+			await upstream.close();
+		}
+	},
+);
+
+test.skipIf(process.env["PIREX_LIVE"] !== "1")(
+	"Claude (live, your Claude Code login): a turn and a mid-turn steer",
+	async () => {
+		const cwd = fs.mkdtempSync(path.join(tmp, "claude-"));
+		const session = await ClaudeSession.start("claude:claude-haiku-5-5", {
+			cwd,
+			access: "full",
+			model: "claude-haiku-5-5",
+		});
+		try {
+			const { events, idle } = collect(session);
 			const done = idle();
-			session.send("Say hello from the app-server test");
+			session.send("Run the shell command `sleep 6` with your Bash tool, then reply with exactly: FIRST");
+			setTimeout(() => session.send("Before you reply, also create steer.txt containing the word steered."), 3000);
 			const outcome = await done;
 			assert.equal(outcome.status, "completed", outcome.error);
-			assert.match(outcome.text, /handled: Say hello from the app-server test/);
-			assert.equal(upstream.requests.at(-1)?.model, choice.id);
-			assert.equal(upstream.requests.at(-1)?.effort, "high");
-			await session.setModel(choice.id);
-			const reset = idle();
-			session.send("Use the default effort");
-			await reset;
-			assert.equal(upstream.requests.at(-1)?.effort, choice.defaultEffort);
+			assert.equal(fs.readFileSync(path.join(cwd, "steer.txt"), "utf8").trim(), "steered");
+			assert.equal(events.filter(event => event.type === "busy").length, 1, "the steer joined the same busy period");
 		} finally {
 			await session.close();
 		}
-		session = await CodexSession.start("codex", { cwd, access: "full", resume: threadId });
-		try {
-			assert.equal(session.sessionId, threadId);
-			const { idle } = collect(session);
-			const done = idle();
-			session.send("And again");
-			assert.match((await done).text, /handled: And again/);
-		} finally {
-			await session.close();
-		}
-		assert.ok(upstream.requests.length >= 2);
-	} finally {
-		await upstream.close();
-	}
-});
-
-test.skipIf(process.env["PIREX_LIVE"] !== "1")("Claude (live, your Claude Code login): a turn and a mid-turn steer", async () => {
-	const cwd = fs.mkdtempSync(path.join(tmp, "claude-"));
-	const session = await ClaudeSession.start("claude:claude-haiku-5-5", { cwd, access: "full", model: "claude-haiku-5-5" });
-	try {
-		const { events, idle } = collect(session);
-		const done = idle();
-		session.send("Run the shell command `sleep 6` with your Bash tool, then reply with exactly: FIRST");
-		setTimeout(() => session.send("Before you reply, also create steer.txt containing the word steered."), 3000);
-		const outcome = await done;
-		assert.equal(outcome.status, "completed", outcome.error);
-		assert.equal(fs.readFileSync(path.join(cwd, "steer.txt"), "utf8").trim(), "steered");
-		assert.equal(events.filter((event) => event.type === "busy").length, 1, "the steer joined the same busy period");
-	} finally {
-		await session.close();
-	}
-});
+	},
+);
 
 test("ACP wire: an image block, embedded text and blob resources, and a note per attachment", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "acp-media-"));
@@ -517,14 +608,38 @@ test("ACP wire: an image block, embedded text and blob resources, and a note per
 		const done = idle();
 		session.send("what is wrong in this screenshot?", [image, notes, blob]);
 		const outcome = await done;
-		assert.equal(outcome.text, "done: what is wrong in this screenshot? [got: image image/png, resource:text text/markdown, resource:blob application/octet-stream]");
+		assert.equal(
+			outcome.text,
+			"done: what is wrong in this screenshot? [got: image image/png, resource:text text/markdown, resource:blob application/octet-stream]",
+		);
 		const [prompt] = prompts(cwd);
 		const [text, imageBlock, notesBlock, blobBlock] = prompt?.blocks ?? [];
-		assert.match(text?.text ?? "", /^what is wrong in this screenshot\?\n\n\[Attachment 1: image "shot\.png" \(image\/png, 24x12, \d+ B\) saved at /);
+		assert.match(
+			text?.text ?? "",
+			/^what is wrong in this screenshot\?\n\n\[Attachment 1: image "shot\.png" \(image\/png, 24x12, \d+ B\) saved at /,
+		);
 		assert.match(text?.text ?? "", /\[Attachment 3: file "data\.bin" \(application\/octet-stream, 5 B\)/);
-		assert.deepEqual(imageBlock, { type: "image", mimeType: "image/png", bytes: png.length, sha256: sha(png), uri: pathToFileURL(image.path).href });
-		assert.deepEqual(notesBlock, { type: "resource:text", uri: pathToFileURL(notes.path).href, mimeType: "text/markdown", bytes: notes.bytes, sha256: notes.sha256 });
-		assert.deepEqual(blobBlock, { type: "resource:blob", uri: pathToFileURL(blob.path).href, mimeType: "application/octet-stream", bytes: 5, sha256: blob.sha256 });
+		assert.deepEqual(imageBlock, {
+			type: "image",
+			mimeType: "image/png",
+			bytes: png.length,
+			sha256: sha(png),
+			uri: pathToFileURL(image.path).href,
+		});
+		assert.deepEqual(notesBlock, {
+			type: "resource:text",
+			uri: pathToFileURL(notes.path).href,
+			mimeType: "text/markdown",
+			bytes: notes.bytes,
+			sha256: notes.sha256,
+		});
+		assert.deepEqual(blobBlock, {
+			type: "resource:blob",
+			uri: pathToFileURL(blob.path).href,
+			mimeType: "application/octet-stream",
+			bytes: 5,
+			sha256: blob.sha256,
+		});
 	} finally {
 		await session.close();
 	}
@@ -533,7 +648,11 @@ test("ACP wire: an image block, embedded text and blob resources, and a note per
 test("ACP wire: an agent without image or embedded-context support gets resource links", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "acp-plain-"));
 	const { image, notes } = attachments(cwd);
-	const session = await AcpSession.start("plain", { ...fakeAcp, env: { FAKE_ACP_PLAIN: "1" } }, { cwd, access: "full" });
+	const session = await AcpSession.start(
+		"plain",
+		{ ...fakeAcp, env: { FAKE_ACP_PLAIN: "1" } },
+		{ cwd, access: "full" },
+	);
 	try {
 		assert.deepEqual(session.promptCapabilities, { image: false, embeddedContext: false });
 		const { idle } = collect(session);
@@ -541,13 +660,22 @@ test("ACP wire: an agent without image or embedded-context support gets resource
 		session.send("look", [image, notes]);
 		await done;
 		const blocks = prompts(cwd)[0]?.blocks ?? [];
-		assert.deepEqual(
-			blocks.slice(1),
-			[
-				{ type: "resource_link", uri: pathToFileURL(image.path).href, name: "shot.png", mimeType: "image/png", bytes: image.bytes },
-				{ type: "resource_link", uri: pathToFileURL(notes.path).href, name: "notes.md", mimeType: "text/markdown", bytes: notes.bytes },
-			],
-		);
+		assert.deepEqual(blocks.slice(1), [
+			{
+				type: "resource_link",
+				uri: pathToFileURL(image.path).href,
+				name: "shot.png",
+				mimeType: "image/png",
+				bytes: image.bytes,
+			},
+			{
+				type: "resource_link",
+				uri: pathToFileURL(notes.path).href,
+				name: "notes.md",
+				mimeType: "text/markdown",
+				bytes: notes.bytes,
+			},
+		]);
 	} finally {
 		await session.close();
 	}
@@ -564,18 +692,23 @@ test("ACP: an image sent while busy is queued with its prompt; images the agent 
 		conversation.send("also check this", "user", [image]);
 		let outcome = await done;
 		assert.equal(outcome.text, "done: also check this [got: image image/png]");
-		const queued = prompts(cwd)[1]?.blocks.find((block) => block.type === "image");
+		const queued = prompts(cwd)[1]?.blocks.find(block => block.type === "image");
 		assert.equal(queued?.sha256, sha(png), "the queued prompt carried the image");
-		const steer = readTranscript(conversation.transcript).find((entry) => entry.kind === "steer");
+		const steer = readTranscript(conversation.transcript).find(entry => entry.kind === "steer");
 		assert.equal(steer?.attachments?.[0]?.sha256, image.sha256, "recorded as a steer with its attachment");
 
 		done = conversation.nextIdle();
 		conversation.send("draw the fix [reply-image]", "user");
 		outcome = await done;
 		assert.equal(outcome.status, "completed");
-		const media = readTranscript(conversation.transcript).filter((entry) => entry.kind === "media");
+		const media = readTranscript(conversation.transcript).filter(entry => entry.kind === "media");
 		assert.deepEqual(
-			media.map((entry) => [entry.id ?? "agent", entry.attachments?.[0]?.kind, entry.attachments?.[0]?.mime, entry.attachments?.[0]?.width]),
+			media.map(entry => [
+				entry.id ?? "agent",
+				entry.attachments?.[0]?.kind,
+				entry.attachments?.[0]?.mime,
+				entry.attachments?.[0]?.width,
+			]),
 			[
 				["write", "image", "image/png", 8],
 				["agent", "image", "image/png", 8],
@@ -584,7 +717,10 @@ test("ACP: an image sent while busy is queued with its prompt; images the agent 
 		);
 		for (const entry of media) {
 			const stored = entry.attachments?.[0];
-			assert.ok(stored && stored.path.startsWith(path.join(cwd, "convo", "attachments")), "stored beside the transcript");
+			assert.ok(
+				stored && stored.path.startsWith(path.join(cwd, "convo", "attachments")),
+				"stored beside the transcript",
+			);
 			assert.equal(sha(fs.readFileSync(stored.path)), stored.sha256);
 		}
 	} finally {
@@ -592,161 +728,232 @@ test("ACP: an image sent while busy is queued with its prompt; images the agent 
 	}
 });
 
-test.skipIf(!hasCodex)("Codex wire (the installed CLI, offline upstream): images as input_image, text files inline, steering with an image", async () => {
-	const upstream = await startFakeResponsesServer();
-	setEnv(upstream.codexHome(path.join(tmp, "codex-media-home")));
-	const cwd = fs.mkdtempSync(path.join(tmp, "codex-media-"));
-	const { png, image, notes } = attachments(cwd);
-	const session = await CodexSession.start("codex", { cwd, access: "full" });
-	try {
-		const { events, idle } = collect(session);
-		let done = idle();
-		session.send("what is wrong in this screenshot?", [image, notes]);
-		let outcome = await done;
-		assert.equal(outcome.status, "completed", outcome.error);
-		const parts = upstream.requests.at(-1)?.userParts ?? [];
-		const images = parts.filter((part) => part.type === "input_image");
-		assert.equal(images.length, 1, JSON.stringify(parts.map((part) => part.type)));
-		const url = images[0]?.imageUrl ?? "";
-		assert.match(url, /^data:image\/png;base64,/);
-		const sent = Buffer.from(url.slice(url.indexOf(",") + 1), "base64");
-		assert.equal(sent.subarray(1, 4).toString("ascii"), "PNG", "Codex sent the picture upstream as a PNG");
-		assert.deepEqual([sent.readUInt32BE(16), sent.readUInt32BE(20)], [24, 12], "at its size");
-		const texts = parts.map((part) => part.text ?? "").join("\n");
-		assert.match(texts, /what is wrong in this screenshot\?/);
-		assert.match(texts, /\[Attachment 2: file "notes\.md"/);
-		assert.match(texts, /<attachment name="notes\.md" path="[^"]+">\n# Notes\nthe header is off by 2px/);
+test.skipIf(!hasCodex)(
+	"Codex wire (the installed CLI, offline upstream): images as input_image, text files inline, steering with an image",
+	async () => {
+		const upstream = await startFakeResponsesServer();
+		setEnv(upstream.codexHome(path.join(tmp, "codex-media-home")));
+		const cwd = fs.mkdtempSync(path.join(tmp, "codex-media-"));
+		const { png, image, notes } = attachments(cwd);
+		const session = await CodexSession.start("codex", { cwd, access: "full" });
+		try {
+			const { events, idle } = collect(session);
+			let done = idle();
+			session.send("what is wrong in this screenshot?", [image, notes]);
+			let outcome = await done;
+			assert.equal(outcome.status, "completed", outcome.error);
+			const parts = upstream.requests.at(-1)?.userParts ?? [];
+			const images = parts.filter(part => part.type === "input_image");
+			assert.equal(images.length, 1, JSON.stringify(parts.map(part => part.type)));
+			const url = images[0]?.imageUrl ?? "";
+			assert.match(url, /^data:image\/png;base64,/);
+			const sent = Buffer.from(url.slice(url.indexOf(",") + 1), "base64");
+			assert.equal(sent.subarray(1, 4).toString("ascii"), "PNG", "Codex sent the picture upstream as a PNG");
+			assert.deepEqual([sent.readUInt32BE(16), sent.readUInt32BE(20)], [24, 12], "at its size");
+			const texts = parts.map(part => part.text ?? "").join("\n");
+			assert.match(texts, /what is wrong in this screenshot\?/);
+			assert.match(texts, /\[Attachment 2: file "notes\.md"/);
+			assert.match(texts, /<attachment name="notes\.md" path="[^"]+">\n# Notes\nthe header is off by 2px/);
 
-		// A steer with an image joins the running turn (the upstream answers slowly, so the turn is still open).
-		const second = encodePng(10, 6, () => [0, 255, 0, 255]);
-		fs.writeFileSync(path.join(cwd, "second.png"), second);
-		const steerImage = importFile("second.png", path.join(cwd, "attachments"), { cwd });
-		const before = upstream.requests.length;
-		done = idle();
-		session.send("think about it [slow:2500]");
-		await new Promise((resolve) => setTimeout(resolve, 1200));
-		session.send("and compare with this one", [steerImage]);
-		outcome = await done;
-		assert.equal(outcome.status, "completed", outcome.error);
-		const later = upstream.requests.slice(before).flatMap((request) => request.userParts);
-		const steered = later.filter((part) => part.type === "input_image").map((part) => Buffer.from((part.imageUrl ?? "").split(",")[1] ?? "", "base64"));
-		assert.ok(steered.some((data) => data.readUInt32BE(16) === 10 && data.readUInt32BE(20) === 6), "the steered image went upstream");
-		assert.equal(events.filter((event) => event.type === "busy").length, 2, "the steer joined the second busy period");
-		assert.ok(png.length > 0);
-	} finally {
-		await session.close();
-		await upstream.close();
-	}
-});
+			// A steer with an image joins the running turn (the upstream answers slowly, so the turn is still open).
+			const second = encodePng(10, 6, () => [0, 255, 0, 255]);
+			fs.writeFileSync(path.join(cwd, "second.png"), second);
+			const steerImage = importFile("second.png", path.join(cwd, "attachments"), { cwd });
+			const before = upstream.requests.length;
+			done = idle();
+			session.send("think about it [slow:2500]");
+			await new Promise(resolve => setTimeout(resolve, 1200));
+			session.send("and compare with this one", [steerImage]);
+			outcome = await done;
+			assert.equal(outcome.status, "completed", outcome.error);
+			const later = upstream.requests.slice(before).flatMap(request => request.userParts);
+			const steered = later
+				.filter(part => part.type === "input_image")
+				.map(part => Buffer.from((part.imageUrl ?? "").split(",")[1] ?? "", "base64"));
+			assert.ok(
+				steered.some(data => data.readUInt32BE(16) === 10 && data.readUInt32BE(20) === 6),
+				"the steered image went upstream",
+			);
+			assert.equal(events.filter(event => event.type === "busy").length, 2, "the steer joined the second busy period");
+			assert.ok(png.length > 0);
+		} finally {
+			await session.close();
+			await upstream.close();
+		}
+	},
+);
 
 const hasClaude = claudeBin() !== undefined;
 
-test.skipIf(!hasClaude)("Claude wire (the installed Claude Code, offline upstream): image and document blocks, a steer with an image, a tool's image back", async () => {
-	const upstream = await startFakeMessagesServer();
-	setEnv({ ANTHROPIC_AUTH_TOKEN: undefined, ...upstream.env(fs.mkdtempSync(path.join(tmp, "claude-config-"))) });
-	const cwd = fs.mkdtempSync(path.join(tmp, "claude-media-"));
-	const { png, image, notes } = attachments(cwd);
-	const session = await ClaudeSession.start("claude", { cwd, access: "full", model: "claude-haiku-5-5" });
-	try {
-		const { events, idle } = collect(session);
-		let done = idle();
-		session.send("what is wrong in this screenshot?", [image, notes]);
-		let outcome = await done;
-		assert.equal(outcome.status, "completed", outcome.error);
-		// Claude Code adds its own text blocks (reminders) around the message's; ours are in order among them.
-		assert.match(outcome.text, /^fake claude saw: (text,)*image,document(,text)*$/);
-		const json = lastUserBlocks(upstream.requests.at(-1)?.body).map((block, i) => parseRecord(ClaudeBlock, block, `user block ${i}`));
-		const at = json.findIndex((block) => block.type === "text" && block.text?.startsWith("what is wrong"));
-		const [text, imageBlock, documentBlock] = json.slice(at, at + 3);
-		assert.match(text?.text ?? "", /^what is wrong in this screenshot\?\n\n\[Attachment 1: image "shot\.png"/);
-		assert.deepEqual(imageBlock?.source, { type: "base64", media_type: "image/png", data: png.toString("base64") });
-		assert.equal(documentBlock?.type, "document");
-		assert.equal(documentBlock?.title, "notes.md");
-		assert.deepEqual(documentBlock?.source, { type: "text", media_type: "text/plain", data: "# Notes\nthe header is off by 2px\n" });
+test.skipIf(!hasClaude)(
+	"Claude wire (the installed Claude Code, offline upstream): image and document blocks, a steer with an image, a tool's image back",
+	async () => {
+		const upstream = await startFakeMessagesServer();
+		setEnv({ ANTHROPIC_AUTH_TOKEN: undefined, ...upstream.env(fs.mkdtempSync(path.join(tmp, "claude-config-"))) });
+		const cwd = fs.mkdtempSync(path.join(tmp, "claude-media-"));
+		const { png, image, notes } = attachments(cwd);
+		const session = await ClaudeSession.start("claude", { cwd, access: "full", model: "claude-haiku-5-5" });
+		try {
+			const { events, idle } = collect(session);
+			let done = idle();
+			session.send("what is wrong in this screenshot?", [image, notes]);
+			let outcome = await done;
+			assert.equal(outcome.status, "completed", outcome.error);
+			// Claude Code adds its own text blocks (reminders) around the message's; ours are in order among them.
+			assert.match(outcome.text, /^fake claude saw: (text,)*image,document(,text)*$/);
+			const json = lastUserBlocks(upstream.requests.at(-1)?.body).map((block, i) =>
+				parseRecord(ClaudeBlock, block, `user block ${i}`),
+			);
+			const at = json.findIndex(block => block.type === "text" && block.text?.startsWith("what is wrong"));
+			const [text, imageBlock, documentBlock] = json.slice(at, at + 3);
+			assert.match(text?.text ?? "", /^what is wrong in this screenshot\?\n\n\[Attachment 1: image "shot\.png"/);
+			assert.deepEqual(imageBlock?.source, { type: "base64", media_type: "image/png", data: png.toString("base64") });
+			assert.equal(documentBlock?.type, "document");
+			assert.equal(documentBlock?.title, "notes.md");
+			assert.deepEqual(documentBlock?.source, {
+				type: "text",
+				media_type: "text/plain",
+				data: "# Notes\nthe header is off by 2px\n",
+			});
 
-		// A steer with an image, while the upstream is still answering: it joins the same busy period.
-		const busyBefore = events.filter((event) => event.type === "busy").length;
-		const second = encodePng(10, 6, () => [0, 255, 0, 255]);
-		fs.writeFileSync(path.join(cwd, "second.png"), second);
-		const steerImage = importFile("second.png", path.join(cwd, "attachments"), { cwd });
-		done = idle();
-		session.send("think about it [slow:2000]");
-		await new Promise((resolve) => setTimeout(resolve, 800));
-		session.send("and compare with this one", [steerImage]);
-		outcome = await done;
-		assert.equal(outcome.status, "completed", outcome.error);
-		assert.equal(events.filter((event) => event.type === "busy").length, busyBefore + 1, "one busy period");
-		const sentImages = upstream.requests.flatMap((request) => lastUserBlocks(request.body)).filter((block) => JSON.stringify(block).includes(second.toString("base64")));
-		assert.equal(sentImages.length >= 1, true, "the steered image went upstream");
+			// A steer with an image, while the upstream is still answering: it joins the same busy period.
+			const busyBefore = events.filter(event => event.type === "busy").length;
+			const second = encodePng(10, 6, () => [0, 255, 0, 255]);
+			fs.writeFileSync(path.join(cwd, "second.png"), second);
+			const steerImage = importFile("second.png", path.join(cwd, "attachments"), { cwd });
+			done = idle();
+			session.send("think about it [slow:2000]");
+			await new Promise(resolve => setTimeout(resolve, 800));
+			session.send("and compare with this one", [steerImage]);
+			outcome = await done;
+			assert.equal(outcome.status, "completed", outcome.error);
+			assert.equal(events.filter(event => event.type === "busy").length, busyBefore + 1, "one busy period");
+			const sentImages = upstream.requests
+				.flatMap(request => lastUserBlocks(request.body))
+				.filter(block => JSON.stringify(block).includes(second.toString("base64")));
+			assert.equal(sentImages.length >= 1, true, "the steered image went upstream");
 
-		const choices = await session.listModels();
-		const sonnet = choices.find(m => m.id === "sonnet");
-		assert.ok(sonnet);
-		assert.ok(sonnet.efforts?.includes("high"));
-		await session.setModel(sonnet.id, "high");
-		assert.equal(session.agent, "claude:sonnet");
+			const choices = await session.listModels();
+			const sonnet = choices.find(m => m.id === "sonnet");
+			assert.ok(sonnet);
+			assert.ok(sonnet.efforts?.includes("high"));
+			await session.setModel(sonnet.id, "high");
+			assert.equal(session.agent, "claude:sonnet");
 
-		// Claude reads an image with its Read tool: the tool result's image comes back as media of that tool call.
-		const picture = path.join(cwd, "diagram.png");
-		fs.writeFileSync(picture, encodePng(12, 6, () => [255, 128, 0, 255]));
-		done = idle();
-		session.send(`[read-image ${picture}]`);
-		outcome = await done;
-		assert.equal(outcome.status, "completed", outcome.error);
-		assert.match(JSON.stringify(upstream.requests.at(-1)?.body), /"model":"claude-sonnet/);
-		assert.match(JSON.stringify(upstream.requests.at(-1)?.body), /"effort":"high"/);
-		const tool = events.find((event) => event.type === "tool" && event.name === "Read");
-		const media = events.find((event) => event.type === "media");
-		assert.ok(tool && tool.type === "tool");
-		assert.ok(media && media.type === "media" && "data" in media.media);
-		assert.equal(media.toolId, tool.id);
-		assert.equal(Buffer.from(media.media.data.subarray(1, 4)).toString("ascii"), "PNG");
-	} finally {
-		await session.close();
-		await upstream.close();
-	}
-});
+			// Claude reads an image with its Read tool: the tool result's image comes back as media of that tool call.
+			const picture = path.join(cwd, "diagram.png");
+			fs.writeFileSync(
+				picture,
+				encodePng(12, 6, () => [255, 128, 0, 255]),
+			);
+			done = idle();
+			session.send(`[read-image ${picture}]`);
+			outcome = await done;
+			assert.equal(outcome.status, "completed", outcome.error);
+			assert.match(JSON.stringify(upstream.requests.at(-1)?.body), /"model":"claude-sonnet/);
+			assert.match(JSON.stringify(upstream.requests.at(-1)?.body), /"effort":"high"/);
+			const tool = events.find(event => event.type === "tool" && event.name === "Read");
+			const media = events.find(event => event.type === "media");
+			assert.ok(tool && tool.type === "tool");
+			assert.ok(media && media.type === "media" && "data" in media.media);
+			assert.equal(media.toolId, tool.id);
+			assert.equal(Buffer.from(media.media.data.subarray(1, 4)).toString("ascii"), "PNG");
+		} finally {
+			await session.close();
+			await upstream.close();
+		}
+	},
+);
 
 // ── failures: classification, retries, and waiting out usage limits ──────────────────────────────────────────────
 
 test("failures are classified from codes, HTTP statuses, and messages; usage limits carry their reset", () => {
 	const now = Date.parse("2026-12-12T10:00:00Z");
 	const soon = now / 1000 + 600;
-	assert.deepEqual(classifyFailure({ message: "limit", code: "usageLimitExceeded", limits: [{ window: "5h", used: 100, reset: soon }] }, now), {
-		kind: "usage_limit",
-		message: "limit",
-		resetsAt: "2026-12-12T10:10:00.000Z",
-	});
+	assert.deepEqual(
+		classifyFailure(
+			{ message: "limit", code: "usageLimitExceeded", limits: [{ window: "5h", used: 100, reset: soon }] },
+			now,
+		),
+		{
+			kind: "usage_limit",
+			message: "limit",
+			resetsAt: "2026-12-12T10:10:00.000Z",
+		},
+	);
 	// A window that is not used up is not what failed: its reset is not waited for.
-	assert.equal(classifyFailure({ message: "x", status: 429, limits: [{ window: "5h", used: 40, reset: soon }] }, now).resetsAt, undefined);
-	assert.equal(classifyFailure({ message: "Claude AI usage limit reached|1797084000" }).resetsAt, new Date(1797084000 * 1000).toISOString());
-	assert.equal(classifyFailure({ message: "x", status: 429, resetsAt: "2026-12-12T11:00:00Z" }).resetsAt, "2026-12-12T11:00:00.000Z");
+	assert.equal(
+		classifyFailure({ message: "x", status: 429, limits: [{ window: "5h", used: 40, reset: soon }] }, now).resetsAt,
+		undefined,
+	);
+	assert.equal(
+		classifyFailure({ message: "Claude AI usage limit reached|1797084000" }).resetsAt,
+		new Date(1797084000 * 1000).toISOString(),
+	);
+	assert.equal(
+		classifyFailure({ message: "x", status: 429, resetsAt: "2026-12-12T11:00:00Z" }).resetsAt,
+		"2026-12-12T11:00:00.000Z",
+	);
 	assert.equal(classifyFailure({ message: "x", status: 429, resetsAt: Number.MAX_SAFE_INTEGER }).resetsAt, undefined);
 	assert.equal(classifyFailure({ message: "nope", code: "unauthorized" }).kind, "auth");
 	assert.equal(classifyFailure({ message: "nope", status: 401 }).kind, "auth");
-	assert.equal(classifyFailure({ message: "x", code: "httpConnectionFailed", status: 401 }).kind, "auth", "the status beats a generic connection code");
+	assert.equal(
+		classifyFailure({ message: "x", code: "httpConnectionFailed", status: 401 }).kind,
+		"auth",
+		"the status beats a generic connection code",
+	);
 	assert.equal(classifyFailure({ message: "x", code: "httpConnectionFailed" }).kind, "transient");
 	assert.equal(classifyFailure({ message: "x", status: 529 }).kind, "transient");
 	assert.equal(classifyFailure({ message: "read ECONNRESET" }).kind, "transient");
 	assert.equal(classifyFailure({ message: "Not logged in · Please run /login" }).kind, "auth");
 	assert.equal(classifyFailure({ message: "context window exceeded", code: "contextWindowExceeded" }).kind, "other");
 	assert.deepEqual(codexErrorInfo("usageLimitExceeded"), { code: "usageLimitExceeded" });
-	assert.deepEqual(codexErrorInfo({ httpConnectionFailed: { httpStatusCode: 503 } }), { code: "httpConnectionFailed", status: 503 });
+	assert.deepEqual(codexErrorInfo({ httpConnectionFailed: { httpStatusCode: 503 } }), {
+		code: "httpConnectionFailed",
+		status: 503,
+	});
 	assert.equal(acpFailure(new JsonRpcError("session/prompt: Authentication required", -32000)).kind, "auth");
-	assert.equal(acpFailure(new JsonRpcError("session/prompt: x", -32603, { status: 429, resetsAt: soon })).resetsAt, "2026-12-12T10:10:00.000Z");
-	assert.equal(exhaustedReset([{ window: "5h", used: 100, reset: soon }, { window: "7d", used: 100, reset: soon + 60 }], now), soon + 60);
+	assert.equal(
+		acpFailure(new JsonRpcError("session/prompt: x", -32603, { status: 429, resetsAt: soon })).resetsAt,
+		"2026-12-12T10:10:00.000Z",
+	);
+	assert.equal(
+		exhaustedReset(
+			[
+				{ window: "5h", used: 100, reset: soon },
+				{ window: "7d", used: 100, reset: soon + 60 },
+			],
+			now,
+		),
+		soon + 60,
+	);
 });
 
 test("the parent is told a failed child's failure kind and what to do about it", () => {
-	const base = { childId: "c-0123456789", agent: "codex", model: null, finishedAt: "", launch: 1, answer: "", interrupted: false } as const;
+	const base = {
+		childId: "c-0123456789",
+		agent: "codex",
+		model: null,
+		finishedAt: "",
+		launch: 1,
+		answer: "",
+		interrupted: false,
+	} as const;
 	const text = deliveryText("fix it", "codex", "c-0123456789", {
 		...base,
 		status: "failed",
 		reason: "You've hit your usage limit.",
 		failure: { kind: "usage_limit", message: "You've hit your usage limit." },
 	});
-	assert.match(text, /Ended failed \(usage_limit: You've hit your usage limit\.\)\. .*delegate again with another `agent`/);
-	assert.match(parseDelivery(text)?.status ?? "", /^ended failed \(usage_limit/, "the pane still reads it as a delivery");
+	assert.match(
+		text,
+		/Ended failed \(usage_limit: You've hit your usage limit\.\)\. .*delegate again with another `agent`/,
+	);
+	assert.match(
+		parseDelivery(text)?.status ?? "",
+		/^ended failed \(usage_limit/,
+		"the pane still reads it as a delivery",
+	);
 });
 
 /** Await the outcome of `text` sent to a fresh session. */
@@ -779,137 +986,188 @@ test("ACP: a usage limit, a missing sign-in, and an overloaded provider each fai
 	}
 });
 
-test.skipIf(!hasCodex)("Codex (the installed CLI, offline upstream): 429 with a reset, 401 and 503 fail with their kind", async () => {
-	const upstream = await startFakeResponsesServer();
-	setEnv(upstream.codexHome(path.join(tmp, "codex-fail-home")));
-	const cwd = fs.mkdtempSync(path.join(tmp, "codex-fail-"));
-	const session = await CodexSession.start("codex", { cwd, access: "full" });
-	try {
-		const before = Date.now();
-		let outcome = await failOnce(session, "work [fail:429:300]");
-		assert.equal(outcome.failure?.kind, "usage_limit", JSON.stringify(outcome));
-		const reset = Date.parse(outcome.failure?.resetsAt ?? "");
-		assert.ok(Math.abs(reset - (before + 300_000)) < 5_000, `reset from Codex's rate limits: ${outcome.failure?.resetsAt}`);
-		outcome = await failOnce(session, "work [fail:401]");
-		assert.equal(outcome.failure?.kind, "auth", JSON.stringify(outcome));
-		outcome = await failOnce(session, "work [fail:503]");
-		assert.equal(outcome.failure?.kind, "transient", JSON.stringify(outcome));
-	} finally {
-		await session.close();
-		await upstream.close();
-	}
-});
-
-test.skipIf(!hasCodex)("Handoff: a pane moves from the fake ACP agent to Codex (offline upstream); the history reaches Codex exactly once, across a restart before the next prompt", async () => {
-	const upstream = await startFakeResponsesServer();
-	setEnv({ ...upstream.codexHome(path.join(tmp, "codex-handoff-home")), PIREX_AGENTS_FILE: path.join(tmp, "handoff-agents.json") });
-	registerAgent("fake", fakeAcp);
-	const dir = fs.mkdtempSync(path.join(tmp, "handoff-"));
-	const options = { cwd: dir, access: "full" as const };
-	const sessionFile = path.join(dir, "session.json");
-	const transcript = path.join(dir, "transcript.jsonl");
-	const turn = async (conversation: Conversation, text: string): Promise<TurnOutcome> => {
-		const idle = conversation.nextIdle();
-		conversation.send(text);
-		return idle;
-	};
-	let conversation: Conversation | undefined;
-	try {
-		// The pane starts on the fake ACP agent and does some work there.
-		const acp = await startAgent("fake", options);
-		let record: SessionRecord = { version: currentVersion(VERSIONED.session), agent: "fake", sessionId: acp.sessionId, model: acp.model ?? null, startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), unused: true };
-		writeJsonAtomic(sessionFile, record);
-		conversation = new Conversation(acp, transcript);
-		let models = paneModels({ conversation, sessionFile, record, options });
-		assert.equal((await turn(conversation, "HANDOFF-ONE create notes.txt")).status, "completed");
-
-		// /model codex: a new Codex thread, owed the whole conversation.
-		const catalog = await models.open("codex", new AbortController().signal);
-		assert.equal(catalog.handoff, "full_thread_summary");
-		assert.equal(await catalog.select(catalog.models.find((m) => m.current) ?? catalog.models[0]!), "applied");
-		assert.equal(conversation.session.agent.split(":")[0], "codex");
-		assert.equal(readVersioned(VERSIONED.session, sessionFile)?.handoff?.state, "pending");
-		assert.equal(upstream.requests.length, 0, "switching sends nothing");
-
-		// Pirex stops before the next prompt, and reopens the pane as parent.ts and worker.ts do.
-		await conversation.close();
-		conversation = undefined;
-		const earlier = readVersioned(VERSIONED.session, sessionFile);
-		assert.ok(earlier?.unused && earlier.handoff?.state === "pending");
-		const codex = await startAgent(earlier.agent, options);
-		record = { ...earlier, sessionId: codex.sessionId, model: codex.model ?? null, updatedAt: new Date().toISOString(), unused: true };
-		writeJsonAtomic(sessionFile, record);
-		conversation = new Conversation(codex, transcript);
-		models = paneModels({ conversation, sessionFile, record, options });
-
-		let outcome = await turn(conversation, "HANDOFF-TWO carry on");
-		assert.equal(outcome.status, "completed", outcome.error);
-		const count = (parts: readonly { text?: string }[], needle: string): number => parts.filter((part) => part.text?.includes(needle)).length;
-		let parts = upstream.requests.at(-1)?.userParts ?? [];
-		assert.equal(count(parts, "[Pirex handoff · full_thread_summary]"), 1, JSON.stringify(parts.map((part) => part.text?.slice(0, 80))));
-		const sent = parts.find((part) => part.text?.includes("[Pirex handoff"))?.text ?? "";
-		assert.match(sent, /This conversation moved to you \(codex[^)]*\) from fake/);
-		assert.match(sent, /HANDOFF-ONE create notes\.txt/);
-		assert.match(sent, /done: HANDOFF-ONE create notes\.txt/);
-		assert.match(sent, /User message:\nHANDOFF-TWO carry on/);
-		assert.equal(readVersioned(VERSIONED.session, sessionFile)?.handoff?.state, "injected");
-
-		// The next turn carries no new handoff; the one in Codex's own history is not repeated.
-		outcome = await turn(conversation, "HANDOFF-THREE and finish");
-		assert.equal(outcome.status, "completed", outcome.error);
-		parts = upstream.requests.at(-1)?.userParts ?? [];
-		assert.equal(count(parts, "[Pirex handoff"), 1, "the handoff appears once, as history");
-		assert.ok(parts.some((part) => part.text?.trim() === "HANDOFF-THREE and finish"));
-		assert.equal(readTranscript(transcript).filter((entry) => entry.kind === "handoff").length, 1);
-	} finally {
-		await conversation?.close();
-		await upstream.close();
-	}
-});
-
-test.skipIf(!hasClaude)("Claude (the installed Claude Code, offline upstream): 429 with a reset, 401, 529 and 503 fail with their kind", async () => {
-	const upstream = await startFakeMessagesServer();
-	setEnv({ ANTHROPIC_AUTH_TOKEN: undefined, ...upstream.env(fs.mkdtempSync(path.join(tmp, "claude-fail-config-"))) });
-	const cwd = fs.mkdtempSync(path.join(tmp, "claude-fail-"));
-	const session = await ClaudeSession.start("claude", { cwd, access: "full", model: "claude-haiku-5-5" });
-	try {
-		const before = Date.now();
-		let outcome = await failOnce(session, "work [fail:429:300]");
-		assert.equal(outcome.failure?.kind, "usage_limit", JSON.stringify(outcome));
-		const reset = Date.parse(outcome.failure?.resetsAt ?? "");
-		assert.ok(Math.abs(reset - (before + 300_000)) < 5_000, `reset: ${outcome.failure?.resetsAt}`);
-		for (const [status, kind] of [["401", "auth"], ["529", "transient"], ["503", "transient"]] as const) {
-			outcome = await failOnce(session, `work [fail:${status}]`);
-			assert.equal(outcome.failure?.kind, kind, `${status}: ${JSON.stringify(outcome)}`);
+test.skipIf(!hasCodex)(
+	"Codex (the installed CLI, offline upstream): 429 with a reset, 401 and 503 fail with their kind",
+	async () => {
+		const upstream = await startFakeResponsesServer();
+		setEnv(upstream.codexHome(path.join(tmp, "codex-fail-home")));
+		const cwd = fs.mkdtempSync(path.join(tmp, "codex-fail-"));
+		const session = await CodexSession.start("codex", { cwd, access: "full" });
+		try {
+			const before = Date.now();
+			let outcome = await failOnce(session, "work [fail:429:300]");
+			assert.equal(outcome.failure?.kind, "usage_limit", JSON.stringify(outcome));
+			const reset = Date.parse(outcome.failure?.resetsAt ?? "");
+			assert.ok(
+				Math.abs(reset - (before + 300_000)) < 5_000,
+				`reset from Codex's rate limits: ${outcome.failure?.resetsAt}`,
+			);
+			outcome = await failOnce(session, "work [fail:401]");
+			assert.equal(outcome.failure?.kind, "auth", JSON.stringify(outcome));
+			outcome = await failOnce(session, "work [fail:503]");
+			assert.equal(outcome.failure?.kind, "transient", JSON.stringify(outcome));
+		} finally {
+			await session.close();
+			await upstream.close();
 		}
-		outcome = await failOnce(session, "work");
-		assert.equal(outcome.status, "completed", outcome.error);
-	} finally {
-		await session.close();
-		await upstream.close();
-	}
-});
+	},
+);
+
+test.skipIf(!hasCodex)(
+	"Handoff: a pane moves from the fake ACP agent to Codex (offline upstream); the history reaches Codex exactly once, across a restart before the next prompt",
+	async () => {
+		const upstream = await startFakeResponsesServer();
+		setEnv({
+			...upstream.codexHome(path.join(tmp, "codex-handoff-home")),
+			PIREX_AGENTS_FILE: path.join(tmp, "handoff-agents.json"),
+		});
+		registerAgent("fake", fakeAcp);
+		const dir = fs.mkdtempSync(path.join(tmp, "handoff-"));
+		const options = { cwd: dir, access: "full" as const };
+		const sessionFile = path.join(dir, "session.json");
+		const transcript = path.join(dir, "transcript.jsonl");
+		const turn = async (conversation: Conversation, text: string): Promise<TurnOutcome> => {
+			const idle = conversation.nextIdle();
+			conversation.send(text);
+			return idle;
+		};
+		let conversation: Conversation | undefined;
+		try {
+			// The pane starts on the fake ACP agent and does some work there.
+			const acp = await startAgent("fake", options);
+			let record: SessionRecord = {
+				version: currentVersion(VERSIONED.session),
+				agent: "fake",
+				sessionId: acp.sessionId,
+				model: acp.model ?? null,
+				startedAt: new Date().toISOString(),
+				updatedAt: new Date().toISOString(),
+				unused: true,
+			};
+			writeJsonAtomic(sessionFile, record);
+			conversation = new Conversation(acp, transcript);
+			let models = paneModels({ conversation, sessionFile, record, options });
+			assert.equal((await turn(conversation, "HANDOFF-ONE create notes.txt")).status, "completed");
+
+			// /model codex: a new Codex thread, owed the whole conversation.
+			const catalog = await models.open("codex", new AbortController().signal);
+			assert.equal(catalog.handoff, "full_thread_summary");
+			assert.equal(await catalog.select(catalog.models.find(m => m.current) ?? catalog.models[0]!), "applied");
+			assert.equal(conversation.session.agent.split(":")[0], "codex");
+			assert.equal(readVersioned(VERSIONED.session, sessionFile)?.handoff?.state, "pending");
+			assert.equal(upstream.requests.length, 0, "switching sends nothing");
+
+			// Pirex stops before the next prompt, and reopens the pane as parent.ts and worker.ts do.
+			await conversation.close();
+			conversation = undefined;
+			const earlier = readVersioned(VERSIONED.session, sessionFile);
+			assert.ok(earlier?.unused && earlier.handoff?.state === "pending");
+			const codex = await startAgent(earlier.agent, options);
+			record = {
+				...earlier,
+				sessionId: codex.sessionId,
+				model: codex.model ?? null,
+				updatedAt: new Date().toISOString(),
+				unused: true,
+			};
+			writeJsonAtomic(sessionFile, record);
+			conversation = new Conversation(codex, transcript);
+			models = paneModels({ conversation, sessionFile, record, options });
+
+			let outcome = await turn(conversation, "HANDOFF-TWO carry on");
+			assert.equal(outcome.status, "completed", outcome.error);
+			const count = (parts: readonly { text?: string }[], needle: string): number =>
+				parts.filter(part => part.text?.includes(needle)).length;
+			let parts = upstream.requests.at(-1)?.userParts ?? [];
+			assert.equal(
+				count(parts, "[Pirex handoff · full_thread_summary]"),
+				1,
+				JSON.stringify(parts.map(part => part.text?.slice(0, 80))),
+			);
+			const sent = parts.find(part => part.text?.includes("[Pirex handoff"))?.text ?? "";
+			assert.match(sent, /This conversation moved to you \(codex[^)]*\) from fake/);
+			assert.match(sent, /HANDOFF-ONE create notes\.txt/);
+			assert.match(sent, /done: HANDOFF-ONE create notes\.txt/);
+			assert.match(sent, /User message:\nHANDOFF-TWO carry on/);
+			assert.equal(readVersioned(VERSIONED.session, sessionFile)?.handoff?.state, "injected");
+
+			// The next turn carries no new handoff; the one in Codex's own history is not repeated.
+			outcome = await turn(conversation, "HANDOFF-THREE and finish");
+			assert.equal(outcome.status, "completed", outcome.error);
+			parts = upstream.requests.at(-1)?.userParts ?? [];
+			assert.equal(count(parts, "[Pirex handoff"), 1, "the handoff appears once, as history");
+			assert.ok(parts.some(part => part.text?.trim() === "HANDOFF-THREE and finish"));
+			assert.equal(readTranscript(transcript).filter(entry => entry.kind === "handoff").length, 1);
+		} finally {
+			await conversation?.close();
+			await upstream.close();
+		}
+	},
+);
+
+test.skipIf(!hasClaude)(
+	"Claude (the installed Claude Code, offline upstream): 429 with a reset, 401, 529 and 503 fail with their kind",
+	async () => {
+		const upstream = await startFakeMessagesServer();
+		setEnv({ ANTHROPIC_AUTH_TOKEN: undefined, ...upstream.env(fs.mkdtempSync(path.join(tmp, "claude-fail-config-"))) });
+		const cwd = fs.mkdtempSync(path.join(tmp, "claude-fail-"));
+		const session = await ClaudeSession.start("claude", { cwd, access: "full", model: "claude-haiku-5-5" });
+		try {
+			const before = Date.now();
+			let outcome = await failOnce(session, "work [fail:429:300]");
+			assert.equal(outcome.failure?.kind, "usage_limit", JSON.stringify(outcome));
+			const reset = Date.parse(outcome.failure?.resetsAt ?? "");
+			assert.ok(Math.abs(reset - (before + 300_000)) < 5_000, `reset: ${outcome.failure?.resetsAt}`);
+			for (const [status, kind] of [
+				["401", "auth"],
+				["529", "transient"],
+				["503", "transient"],
+			] as const) {
+				outcome = await failOnce(session, `work [fail:${status}]`);
+				assert.equal(outcome.failure?.kind, kind, `${status}: ${JSON.stringify(outcome)}`);
+			}
+			outcome = await failOnce(session, "work");
+			assert.equal(outcome.status, "completed", outcome.error);
+		} finally {
+			await session.close();
+			await upstream.close();
+		}
+	},
+);
 
 /** The session IDs of the prompts the fake ACP agent received in `cwd`. */
-const promptSessions = (cwd: string): string[] => prompts(cwd).map((prompt) => prompt.sessionId);
+const promptSessions = (cwd: string): string[] => prompts(cwd).map(prompt => prompt.sessionId);
 
 test("recovery: a transient failure is retried on the same session, with backoff, until it works", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "retry-"));
 	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
 	const events: RecoveryEvent[] = [];
-	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), { backoffMs: 50, event: (event) => events.push(event) });
+	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), {
+		backoffMs: 50,
+		event: event => events.push(event),
+	});
 	try {
 		const done = conversation.nextIdle();
 		conversation.send("work [fail:overloaded]", "user");
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await new Promise(resolve => setTimeout(resolve, 20));
 		assert.equal(conversation.busy, true, "busy while the retry waits");
 		const outcome = await done;
 		assert.equal(outcome.status, "completed", outcome.error);
-		assert.deepEqual(events.map((event) => event.type), ["turn_retried"]);
+		assert.deepEqual(
+			events.map(event => event.type),
+			["turn_retried"],
+		);
 		assert.equal(new Set(promptSessions(cwd)).size, 1, "the same session");
 		const entries = readTranscript(conversation.transcript);
-		assert.deepEqual(entries.filter((entry) => entry.kind === "busy" || entry.kind === "idle").map((entry) => entry.kind), ["busy", "idle"], "one busy period");
-		assert.match(entries.find((entry) => entry.name === RECOVERY)?.text ?? "", /^\[Pirex\] Your last turn stopped on a temporary provider error/);
+		assert.deepEqual(
+			entries.filter(entry => entry.kind === "busy" || entry.kind === "idle").map(entry => entry.kind),
+			["busy", "idle"],
+			"one busy period",
+		);
+		assert.match(
+			entries.find(entry => entry.name === RECOVERY)?.text ?? "",
+			/^\[Pirex\] Your last turn stopped on a temporary provider error/,
+		);
 	} finally {
 		await conversation.close();
 	}
@@ -918,7 +1176,10 @@ test("recovery: a transient failure is retried on the same session, with backoff
 test("recovery: retries are bounded; the failure then ends the work", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "retry-bound-"));
 	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
-	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), { backoffMs: 10, retries: 2 });
+	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), {
+		backoffMs: 10,
+		retries: 2,
+	});
 	// Every prompt fails: each goes to the fake as a task carrying the marker (Pirex's retries included).
 	const original = session.send.bind(session);
 	session.send = (text, attachments) => original(`task: ${text} [fail:overloaded]`, attachments);
@@ -939,7 +1200,11 @@ test("recovery: a usage limit with a near reset waits, then resumes on the same 
 	const waitFile = path.join(cwd, "convo", "usage-wait.json");
 	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
 	const events: RecoveryEvent[] = [];
-	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), { waitFile, jitterMs: 0, event: (event) => events.push(event) });
+	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), {
+		waitFile,
+		jitterMs: 0,
+		event: event => events.push(event),
+	});
 	try {
 		const done = conversation.nextIdle();
 		conversation.send("work [fail:usage_limit:2]", "user");
@@ -951,13 +1216,20 @@ test("recovery: a usage limit with a near reset waits, then resumes on the same 
 		const outcome = await done;
 		assert.equal(outcome.status, "completed", outcome.error);
 		assert.equal(fs.existsSync(waitFile), false, "the wait is over");
-		assert.deepEqual(events.map((event) => event.type === "usage_wait_ended" ? `ended:${event.reason}` : event.type), ["usage_wait_started", "ended:reset"]);
+		assert.deepEqual(
+			events.map(event => (event.type === "usage_wait_ended" ? `ended:${event.reason}` : event.type)),
+			["usage_wait_started", "ended:reset"],
+		);
 		assert.deepEqual(promptSessions(cwd), [session.sessionId, session.sessionId]);
 		const last = prompts(cwd).at(-1)?.blocks[0]?.text ?? "";
 		assert.equal(last, USAGE_RESUME_PROMPT);
 		const entries = readTranscript(conversation.transcript);
-		assert.ok(entries.some((entry) => entry.kind === "notice" && /waiting for usage reset · resumes \d\d:\d\d/.test(entry.text ?? "")));
-		assert.equal(entries.filter((entry) => entry.kind === "idle").length, 1, "one busy period");
+		assert.ok(
+			entries.some(
+				entry => entry.kind === "notice" && /waiting for usage reset · resumes \d\d:\d\d/.test(entry.text ?? ""),
+			),
+		);
+		assert.equal(entries.filter(entry => entry.kind === "idle").length, 1, "one busy period");
 	} finally {
 		await conversation.close();
 	}
@@ -1017,7 +1289,11 @@ test("recovery: /continue carries on early, /cancel ends the wait with the usage
 	} finally {
 		await conversation.close();
 	}
-	const optOut = new Conversation(await AcpSession.start("fake", fakeAcp, { cwd, access: "full" }), path.join(cwd, "other", "transcript.jsonl"), { autoResume: false });
+	const optOut = new Conversation(
+		await AcpSession.start("fake", fakeAcp, { cwd, access: "full" }),
+		path.join(cwd, "other", "transcript.jsonl"),
+		{ autoResume: false },
+	);
 	try {
 		const done = optOut.nextIdle();
 		optOut.send("work [fail:usage_limit:60]", "user");
@@ -1029,54 +1305,70 @@ test("recovery: /continue carries on early, /cancel ends the wait with the usage
 	}
 });
 
-test.skipIf(!hasCodex)("Codex (the installed CLI, offline upstream): a usage limit with a near reset resumes the same thread by itself", async () => {
-	const upstream = await startFakeResponsesServer();
-	setEnv(upstream.codexHome(path.join(tmp, "codex-wait-home")));
-	const cwd = fs.mkdtempSync(path.join(tmp, "codex-wait-"));
-	const session = await CodexSession.start("codex", { cwd, access: "full" });
-	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), { waitFile: path.join(cwd, "convo", "usage-wait.json"), jitterMs: 0 });
-	try {
-		const threadId = session.sessionId;
-		const done = conversation.nextIdle();
-		conversation.send("work [fail:429:2]", "user");
-		await waitUntil(() => conversation.usageWait !== undefined);
-		const outcome = await done;
-		assert.equal(outcome.status, "completed", outcome.error);
-		assert.match(outcome.text, /handled: \[Pirex\] Your work was paused because the account hit its usage limit/);
-		assert.equal(conversation.session.sessionId, threadId);
-		assert.equal(upstream.requests.length, 2);
-	} finally {
-		await conversation.close();
-		await upstream.close();
-	}
-});
+test.skipIf(!hasCodex)(
+	"Codex (the installed CLI, offline upstream): a usage limit with a near reset resumes the same thread by itself",
+	async () => {
+		const upstream = await startFakeResponsesServer();
+		setEnv(upstream.codexHome(path.join(tmp, "codex-wait-home")));
+		const cwd = fs.mkdtempSync(path.join(tmp, "codex-wait-"));
+		const session = await CodexSession.start("codex", { cwd, access: "full" });
+		const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), {
+			waitFile: path.join(cwd, "convo", "usage-wait.json"),
+			jitterMs: 0,
+		});
+		try {
+			const threadId = session.sessionId;
+			const done = conversation.nextIdle();
+			conversation.send("work [fail:429:2]", "user");
+			await waitUntil(() => conversation.usageWait !== undefined);
+			const outcome = await done;
+			assert.equal(outcome.status, "completed", outcome.error);
+			assert.match(outcome.text, /handled: \[Pirex\] Your work was paused because the account hit its usage limit/);
+			assert.equal(conversation.session.sessionId, threadId);
+			assert.equal(upstream.requests.length, 2);
+		} finally {
+			await conversation.close();
+			await upstream.close();
+		}
+	},
+);
 
-test.skipIf(!hasClaude)("Claude (the installed Claude Code, offline upstream): a usage limit with a near reset resumes the same session by itself", async () => {
-	const upstream = await startFakeMessagesServer();
-	setEnv({ ANTHROPIC_AUTH_TOKEN: undefined, ...upstream.env(fs.mkdtempSync(path.join(tmp, "claude-wait-config-"))) });
-	const cwd = fs.mkdtempSync(path.join(tmp, "claude-wait-"));
-	const session = await ClaudeSession.start("claude", { cwd, access: "full", model: "claude-haiku-5-5" });
-	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), { waitFile: path.join(cwd, "convo", "usage-wait.json"), jitterMs: 0 });
-	try {
-		const done = conversation.nextIdle();
-		conversation.send("work [fail:429:2]", "user");
-		await waitUntil(() => conversation.usageWait !== undefined);
-		const outcome = await done;
-		assert.equal(outcome.status, "completed", outcome.error);
-		assert.match(outcome.text, /^fake claude saw:/);
-		assert.equal(upstream.requests.length, 2);
-		assert.equal(conversation.session, session, "the same session, never restarted");
-		assert.equal(readTranscript(conversation.transcript).filter((entry) => entry.kind === "idle").length, 1, "one busy period");
-	} finally {
-		await conversation.close();
-		await upstream.close();
-	}
-});
+test.skipIf(!hasClaude)(
+	"Claude (the installed Claude Code, offline upstream): a usage limit with a near reset resumes the same session by itself",
+	async () => {
+		const upstream = await startFakeMessagesServer();
+		setEnv({ ANTHROPIC_AUTH_TOKEN: undefined, ...upstream.env(fs.mkdtempSync(path.join(tmp, "claude-wait-config-"))) });
+		const cwd = fs.mkdtempSync(path.join(tmp, "claude-wait-"));
+		const session = await ClaudeSession.start("claude", { cwd, access: "full", model: "claude-haiku-5-5" });
+		const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), {
+			waitFile: path.join(cwd, "convo", "usage-wait.json"),
+			jitterMs: 0,
+		});
+		try {
+			const done = conversation.nextIdle();
+			conversation.send("work [fail:429:2]", "user");
+			await waitUntil(() => conversation.usageWait !== undefined);
+			const outcome = await done;
+			assert.equal(outcome.status, "completed", outcome.error);
+			assert.match(outcome.text, /^fake claude saw:/);
+			assert.equal(upstream.requests.length, 2);
+			assert.equal(conversation.session, session, "the same session, never restarted");
+			assert.equal(
+				readTranscript(conversation.transcript).filter(entry => entry.kind === "idle").length,
+				1,
+				"one busy period",
+			);
+		} finally {
+			await conversation.close();
+			await upstream.close();
+		}
+	},
+);
 
 async function waitUntil(condition: () => boolean, ms = 10_000): Promise<void> {
 	const deadline = Date.now() + ms;
 	while (!condition()) {
 		if (Date.now() > deadline) throw new Error("timed out waiting");
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await new Promise(resolve => setTimeout(resolve, 20));
 	}
 }

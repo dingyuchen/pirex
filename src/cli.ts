@@ -81,7 +81,10 @@ function usage(message?: string): number {
 function printResult(result: ParentResult, json: boolean): number {
 	if (json) console.log(JSON.stringify(result, null, 2));
 	else if (result.status === "done") console.log(result.answer);
-	else console.log(`Run ${result.runId} ended ${result.status}${result.reason ? `: ${result.reason}` : ""}${result.answer ? `\n${result.answer}` : ""}`);
+	else
+		console.log(
+			`Run ${result.runId} ended ${result.status}${result.reason ? `: ${result.reason}` : ""}${result.answer ? `\n${result.answer}` : ""}`,
+		);
 	return result.status === "done" ? 0 : 4;
 }
 
@@ -113,19 +116,22 @@ function countOption(value: string | undefined, min: number): number | undefined
 /** `pirex run` (batch), or plain `pirex` (interactive: the parent conversation in this terminal). */
 async function runCommand(args: string[], { interactive }: { interactive: boolean }): Promise<number> {
 	const { values, positionals } = parseArgs({ args, allowPositionals: true, options: runOptions });
-	if (values.help) return usage(), 0;
+	if (values.help) return (usage(), 0);
 	const taskFile = values["task-file"];
 	if (interactive && taskFile === "-") return usage("stdin tasks require pirex run");
 	const task = taskFile ? fs.readFileSync(taskFile === "-" ? 0 : taskFile, "utf8") : positionals.join(" ");
 	if (!interactive && !task.trim()) return usage("a task is required");
-	if (interactive && !isTerminal()) return usage("plain `pirex` is interactive and needs a terminal; use `pirex run <task>`");
+	if (interactive && !isTerminal())
+		return usage("plain `pirex` is interactive and needs a terminal; use `pirex run <task>`");
 	const access = values.access;
 	if (access !== undefined && !isAccess(access)) return usage(`--access is full or supervised, not "${access}"`);
 	const maxChildren = countOption(values["max-children"], 0);
 	if (Number.isNaN(maxChildren)) return usage(`--max-children takes a whole number, not "${values["max-children"]}"`);
 	const maxConcurrentChildren = countOption(values["max-concurrent-children"], 1);
 	if (Number.isNaN(maxConcurrentChildren)) {
-		return usage(`--max-concurrent-children takes a whole number of at least 1, not "${values["max-concurrent-children"]}"`);
+		return usage(
+			`--max-concurrent-children takes a whole number of at least 1, not "${values["max-concurrent-children"]}"`,
+		);
 	}
 	const maxWorkerLaunches = countOption(values["max-worker-launches"], 1);
 	if (Number.isNaN(maxWorkerLaunches)) {
@@ -157,7 +163,7 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 async function agentsCommand(args: string[]): Promise<number> {
 	const { listAgents, registerAgent, unregisterAgent, agentsFile } = await import("./agents/registry.js");
 	const [sub, ...rest] = args;
-	if (sub === "--help" || sub === "-h" || sub === "help") return usage(), 0;
+	if (sub === "--help" || sub === "-h" || sub === "help") return (usage(), 0);
 	if (sub === undefined || sub === "list") {
 		for (const agent of listAgents()) {
 			console.log(`${agent.available ? "✓" : "✗"} ${agent.name.padEnd(12)} ${agent.kind.padEnd(17)} ${agent.command}`);
@@ -199,9 +205,15 @@ function parseSavedRun(command: SavedRunCommand, args: string[]) {
 	const config = { args, allowPositionals: true } as const;
 	switch (command) {
 		case "resume":
-			return { command, ...parseArgs({ ...config, options: { ...common, continue: { type: "boolean", default: false } } }) };
+			return {
+				command,
+				...parseArgs({ ...config, options: { ...common, continue: { type: "boolean", default: false } } }),
+			};
 		case "inspect":
-			return { command, ...parseArgs({ ...config, options: { ...common, "no-rex": { type: "boolean", default: false } } }) };
+			return {
+				command,
+				...parseArgs({ ...config, options: { ...common, "no-rex": { type: "boolean", default: false } } }),
+			};
 		case "attach":
 		case "cancel":
 			return { command, ...parseArgs({ ...config, options: { ...common, child: { type: "string" } } }) };
@@ -209,7 +221,7 @@ function parseSavedRun(command: SavedRunCommand, args: string[]) {
 }
 
 async function savedRunCommand({ command, values, positionals }: ReturnType<typeof parseSavedRun>): Promise<number> {
-	if (values.help) return usage(), 0;
+	if (values.help) return (usage(), 0);
 	const [target] = positionals;
 	if (target === undefined || positionals.length !== 1) return usage(`${command} takes one <run>`);
 	if (command === "attach" && !isTerminal()) return usage("attach is interactive and needs a terminal");
@@ -239,7 +251,7 @@ async function savedRunCommand({ command, values, positionals }: ReturnType<type
 
 async function main(argv: string[]): Promise<number> {
 	const [command, ...rest] = argv;
-	if (command === "help" || command === "--help" || command === "-h") return usage(), 0;
+	if (command === "help" || command === "--help" || command === "-h") return (usage(), 0);
 	switch (command) {
 		case "run":
 			return runCommand(rest, { interactive: false });
@@ -250,15 +262,19 @@ async function main(argv: string[]): Promise<number> {
 			return savedRunCommand(parseSavedRun(command, rest));
 		case "list": {
 			const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: common });
-			if (values.help) return usage(), 0;
+			if (values.help) return (usage(), 0);
 			const { listRuns } = await import("./inspect.js");
-			const runs = listRuns(values["state-dir"] ?? defaultStateDir(values.workspace ?? process.cwd()), positionals.join(" "));
+			const runs = listRuns(
+				values["state-dir"] ?? defaultStateDir(values.workspace ?? process.cwd()),
+				positionals.join(" "),
+			);
 			if (values.json) console.log(JSON.stringify(runs, null, 2));
 			else if (!runs.length) console.log("No matching runs");
-			else for (const run of runs) {
-				const task = displaySafe(run.task?.replace(/\s+/g, " ") || "(no task)", 100);
-				console.log(`${displaySafe(run.runId)}  ${run.status.padEnd(10)}  ${displaySafe(run.agent)}  ${task}`);
-			}
+			else
+				for (const run of runs) {
+					const task = displaySafe(run.task?.replace(/\s+/g, " ") || "(no task)", 100);
+					console.log(`${displaySafe(run.runId)}  ${run.status.padEnd(10)}  ${displaySafe(run.agent)}  ${task}`);
+				}
 			return 0;
 		}
 		case "prune": {
@@ -267,24 +283,30 @@ async function main(argv: string[]): Promise<number> {
 				allowPositionals: true,
 				options: { ...common, "older-than": { type: "string" }, "dry-run": { type: "boolean", default: false } },
 			});
-			if (values.help) return usage(), 0;
+			if (values.help) return (usage(), 0);
 			if (positionals.length) return usage("prune takes no <run>; it looks at every run under the state directory");
 			const { DEFAULT_PRUNE_AGE, formatPrune, parseAge, pruneRuns } = await import("./prune.js");
 			const olderThan = values["older-than"] ?? DEFAULT_PRUNE_AGE;
-			if (parseAge(olderThan) === undefined) return usage(`--older-than takes an age such as 30d, 12h or 90m, not "${olderThan}"`);
+			if (parseAge(olderThan) === undefined)
+				return usage(`--older-than takes an age such as 30d, 12h or 90m, not "${olderThan}"`);
 			const stateDir = values["state-dir"] ?? defaultStateDir(path.resolve(values.workspace ?? process.cwd()));
 			const report = pruneRuns(stateDir, { olderThan, dryRun: values["dry-run"] });
 			console.log(values.json ? JSON.stringify(report, null, 2) : formatPrune(report));
-			return report.kept.some((run) => run.reason === "failed") ? 1 : 0;
+			return report.kept.some(run => run.reason === "failed") ? 1 : 0;
 		}
 		case "agents":
 			return agentsCommand(rest);
 		case "doctor": {
-			const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, timeout: { type: "string" } } });
-			if (values.help) return usage(), 0;
+			const { values, positionals } = parseArgs({
+				args: rest,
+				allowPositionals: true,
+				options: { ...common, timeout: { type: "string" } },
+			});
+			if (values.help) return (usage(), 0);
 			if (positionals.length) return usage("doctor takes no arguments");
 			const seconds = values.timeout === undefined ? undefined : Number(values.timeout);
-			if (seconds !== undefined && !(Number.isFinite(seconds) && seconds > 0)) return usage("--timeout takes a number of seconds");
+			if (seconds !== undefined && !(Number.isFinite(seconds) && seconds > 0))
+				return usage("--timeout takes a number of seconds");
 			const { doctor, formatReport } = await import("./doctor.js");
 			const workspace = values.workspace ?? process.cwd();
 			const report = await doctor({
@@ -296,17 +318,24 @@ async function main(argv: string[]): Promise<number> {
 			return report.ok ? 0 : 1;
 		}
 		case "worker": {
-			const { values } = parseArgs({ args: rest, options: { "run-dir": { type: "string" }, child: { type: "string" }, launch: { type: "string" } } });
+			const { values } = parseArgs({
+				args: rest,
+				options: { "run-dir": { type: "string" }, child: { type: "string" }, launch: { type: "string" } },
+			});
 			const runDir = values["run-dir"];
 			const childId = values.child;
 			if (!runDir || !childId) return usage("worker needs --run-dir and --child");
 			const launch = values.launch === undefined ? undefined : Number(values.launch);
-			if (launch !== undefined && !(Number.isInteger(launch) && launch > 0)) return usage("--launch takes a launch number");
+			if (launch !== undefined && !(Number.isInteger(launch) && launch > 0))
+				return usage("--launch takes a launch number");
 			const { runWorker } = await import("./worker.js");
 			return runWorker({ runDir, childId, launch });
 		}
 		case "mcp": {
-			const { values } = parseArgs({ args: rest, options: { "run-dir": { type: "string" }, child: { type: "string" } } });
+			const { values } = parseArgs({
+				args: rest,
+				options: { "run-dir": { type: "string" }, child: { type: "string" } },
+			});
 			if (!values["run-dir"]) return usage("mcp needs --run-dir");
 			const { serveMcp } = await import("./mcp.js");
 			return serveMcp(values["run-dir"], values.child);

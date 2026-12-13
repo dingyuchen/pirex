@@ -16,7 +16,9 @@ export class QuestionList {
 		this.panel = new TextRenderable(ctx, { visible: false, paddingLeft: 1, flexShrink: 0, wrapMode: "word" });
 	}
 
-	get pending(): boolean { return this.#requests.length > 0; }
+	get pending(): boolean {
+		return this.#requests.length > 0;
+	}
 
 	add(questions: readonly AsyncQuestion[], drafting: boolean): void {
 		if (!this.pending) this.deferred = drafting;
@@ -30,7 +32,9 @@ export class QuestionList {
 		this.deferred = drafting;
 	}
 
-	get #current(): AsyncQuestion | undefined { return this.#requests[0]?.[this.#answers.length]; }
+	get #current(): AsyncQuestion | undefined {
+		return this.#requests[0]?.[this.#answers.length];
+	}
 
 	move(step: number): boolean {
 		const count = this.#current?.options?.length;
@@ -67,11 +71,15 @@ export class QuestionList {
 		if (!this.deferred) {
 			options.slice(first, first + count).forEach((option, i) => {
 				const selected = !typing && first + i === this.#choice;
-				parts.push(span(`\n${selected ? "›" : " "} ${displaySafe(option, 300)}`, selected ? "blue" : "text", { bold: selected }));
+				parts.push(
+					span(`\n${selected ? "›" : " "} ${displaySafe(option, 300)}`, selected ? "blue" : "text", { bold: selected }),
+				);
 			});
 		}
 		const action = index < total ? "next" : "send";
-		const hint = this.deferred ? "Finish your message first" : `${count && !typing ? "↑↓ choose or " : ""}type · Enter ${action}`;
+		const hint = this.deferred
+			? "Finish your message first"
+			: `${count && !typing ? "↑↓ choose or " : ""}type · Enter ${action}`;
 		parts.push(span(`\n${hint} · Esc dismiss`, "dim"));
 		this.panel.content = styled(parts);
 	}

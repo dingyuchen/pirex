@@ -53,7 +53,11 @@ export function chatTitle(ref: string, model: string | undefined | null, workspa
 	const home = homedir();
 	const dir = workspace === home || workspace.startsWith(home + "/") ? "~" + workspace.slice(home.length) : workspace;
 	const name = model || ref.split(":").slice(1).join(":");
-	return [span("pirex", "blue", { bold: true }), span("  " + agentLabel(ref) + (name ? " · " + name : "")), span("  " + displaySafe(dir, 500), "dim")];
+	return [
+		span("pirex", "blue", { bold: true }),
+		span("  " + agentLabel(ref) + (name ? " · " + name : "")),
+		span("  " + displaySafe(dir, 500), "dim"),
+	];
 }
 
 const messagePlaceholder = "type a message, /help for commands";
@@ -150,7 +154,12 @@ export class ChatUI {
 		const r = this.#ctx;
 		const root = new BoxRenderable(r, { width: "100%", height: "100%", flexDirection: "column" });
 		const header = new BoxRenderable(r, { flexDirection: "row", height: 1, flexShrink: 0 });
-		this.#left = new TextRenderable(r, { content: styled(options.header.left), wrapMode: "none", flexShrink: 1, minWidth: 0 });
+		this.#left = new TextRenderable(r, {
+			content: styled(options.header.left),
+			wrapMode: "none",
+			flexShrink: 1,
+			minWidth: 0,
+		});
 		header.add(this.#left);
 		header.add(new BoxRenderable(r, { flexGrow: 1 }));
 		this.#right = new TextRenderable(r, { flexShrink: 0, wrapMode: "none" });
@@ -167,15 +176,22 @@ export class ChatUI {
 			paddingRight: 1,
 		});
 		this.#transcript = new TranscriptView(r, this.#log, {
-			agent: options.conversation.session.agent, child: options.taskLabel !== undefined, width: renderer.width - 2,
-			thumbnails: this.#thumbnails, attach: a => this.#addPending(a),
-			onSelectionChange: () => { if (!this.#renderer.isDestroyed) this.refresh(); },
+			agent: options.conversation.session.agent,
+			child: options.taskLabel !== undefined,
+			width: renderer.width - 2,
+			thumbnails: this.#thumbnails,
+			attach: a => this.#addPending(a),
+			onSelectionChange: () => {
+				if (!this.#renderer.isDestroyed) this.refresh();
+			},
 		});
 		const status = new BoxRenderable(r, { flexDirection: "row", height: 1, flexShrink: 0 });
 		this.#status = new TextRenderable(r, { flexGrow: 1, flexShrink: 1, minWidth: 0, wrapMode: "none", paddingLeft: 1 });
 		status.add(this.#status);
 		const protocol = new TextRenderable(r, { fg: COLORS.dim, flexShrink: 0 });
-		const updateProtocol = () => { protocol.content = " img: " + effectiveProtocol(r); };
+		const updateProtocol = () => {
+			protocol.content = " img: " + effectiveProtocol(r);
+		};
 		updateProtocol();
 		renderer.on("capabilities", () => {
 			updateProtocol();
@@ -191,7 +207,14 @@ export class ChatUI {
 			this.#transcript.relayout(renderer.width - 2);
 		});
 		status.add(protocol);
-		this.#tray = new BoxRenderable(r, { flexDirection: "row", flexWrap: "wrap", flexShrink: 0, paddingLeft: 1, columnGap: 2, visible: false });
+		this.#tray = new BoxRenderable(r, {
+			flexDirection: "row",
+			flexWrap: "wrap",
+			flexShrink: 0,
+			paddingLeft: 1,
+			columnGap: 2,
+			visible: false,
+		});
 		this.#inputBox = new BoxRenderable(r, {
 			borderStyle: "rounded",
 			borderColor: COLORS.green,
@@ -228,24 +251,37 @@ export class ChatUI {
 		}
 		if (options.history) {
 			const history = options.history;
-			this.#threads = new HistoryPicker(r, history.threads, thread => void this.#switchTo(thread), cancelled => {
-				if (renderer.isDestroyed) return;
-				if (cancelled && this.#switching) this.#abandoned = true;
-				this.#input.focus();
-				this.#suggest();
-				this.refresh();
-			});
+			this.#threads = new HistoryPicker(
+				r,
+				history.threads,
+				thread => void this.#switchTo(thread),
+				cancelled => {
+					if (renderer.isDestroyed) return;
+					if (cancelled && this.#switching) this.#abandoned = true;
+					this.#input.focus();
+					this.#suggest();
+					this.refresh();
+				},
+			);
 			root.add(this.#threads.panel);
 		}
 		root.add(this.#inputBox);
 		renderer.root.add(root);
 		renderer.once("destroy", () => this.#usage?.abort());
-		this.#closed = new Promise<void>((resolve) => renderer.once("destroy", () => resolve()));
+		this.#closed = new Promise<void>(resolve => renderer.once("destroy", () => resolve()));
 	}
 
 	/** Take over the terminal (alternate screen) and show the conversation; or use `renderer` (tests). */
 	static async open(options: ChatOptions, renderer?: CliRenderer): Promise<ChatUI> {
-		const ui = new ChatUI(renderer ?? (await createCliRenderer({ exitOnCtrlC: false, exitSignals: ["SIGTERM", "SIGHUP", "SIGQUIT"], useMouse: true })), options);
+		const ui = new ChatUI(
+			renderer ??
+				(await createCliRenderer({
+					exitOnCtrlC: false,
+					exitSignals: ["SIGTERM", "SIGHUP", "SIGQUIT"],
+					useMouse: true,
+				})),
+			options,
+		);
 		if (!renderer && options.resume) {
 			const clear = registerResume(options.resume);
 			if (clear) ui.#renderer.once("destroy", clear);
@@ -262,7 +298,7 @@ export class ChatUI {
 		for (const entry of o.conversation.recorded) this.#show(entry);
 		// Questions asked before this UI opened (an agent can ask as soon as the task is sent).
 		for (const request of o.conversation.approvals) this.#ask(request);
-		this.#offConversation = o.conversation.on((event) => {
+		this.#offConversation = o.conversation.on(event => {
 			if (event.type === "entry") this.#show(event.entry);
 			else if (event.type === "tool-output") this.#transcript.toolChunk(event.id, event.text);
 			else if (event.type === "approval") this.#ask(event.request);
@@ -317,7 +353,9 @@ export class ChatUI {
 				this.#log.scrollBy(key.name === "pageup" ? -page : page);
 			}
 		});
-		this.#renderer.keyInput.on("paste", (event: PasteEvent) => this.#overlay ? event.preventDefault() : this.#paste(event));
+		this.#renderer.keyInput.on("paste", (event: PasteEvent) =>
+			this.#overlay ? event.preventDefault() : this.#paste(event),
+		);
 		this.#renderer.on("resize", () => {
 			this.#transcript.relayout(this.#renderer.width - 2);
 			this.#picker?.draw();
@@ -392,7 +430,12 @@ export class ChatUI {
 		// A selected item owns navigation until a key returns focus to the composer.
 		if (this.#transcript.selected) return this.#selectionKey(binding);
 		if (this.#suggestionKey(binding) || this.#questionKey(binding)) return true;
-		if (key.ctrl && !binding.ctrl && (binding.name === "up" || binding.name === "down") && this.#transcript.hasSelectable) {
+		if (
+			key.ctrl &&
+			!binding.ctrl &&
+			(binding.name === "up" || binding.name === "down") &&
+			this.#transcript.hasSelectable
+		) {
 			return this.#selectionKey(binding);
 		}
 		return this.#historyKey(binding);
@@ -430,7 +473,15 @@ export class ChatUI {
 
 	#historyKey(key: Shortcut): boolean {
 		const { name } = key;
-		if (key.ctrl || key.meta || key.shift || this.#approvals.length || !this.#history.length || (name !== "up" && name !== "down")) return false;
+		if (
+			key.ctrl ||
+			key.meta ||
+			key.shift ||
+			this.#approvals.length ||
+			!this.#history.length ||
+			(name !== "up" && name !== "down")
+		)
+			return false;
 		if (this.#historyIndex === this.#history.length) this.#draft = this.#input.value;
 		this.#historyIndex = Math.max(0, Math.min(this.#history.length, this.#historyIndex + (name === "up" ? -1 : 1)));
 		// A recalled line is not being typed: it opens no suggestions.
@@ -444,14 +495,24 @@ export class ChatUI {
 	#suggest(): void {
 		const value = this.#input.value;
 		if (this.#dismissed !== undefined && value !== this.#dismissed) this.#dismissed = undefined;
-		const closed = this.#startingSession || this.#opening || this.#dismissed !== undefined || this.#approvals.length > 0 || this.#overlay || this.#renderer.isDestroyed;
+		const closed =
+			this.#startingSession ||
+			this.#opening ||
+			this.#dismissed !== undefined ||
+			this.#approvals.length > 0 ||
+			this.#overlay ||
+			this.#renderer.isDestroyed;
 		const was = this.#suggestions.open;
-		this.#suggestions.show(closed ? undefined : suggest(value, {
-			cwd: this.#options.cwd ?? process.cwd(),
-			...(this.#options.models ? { providers: this.#options.models.providers } : {}),
-			transcript: () => this.views.map(v => ({ number: v.number, name: v.attachment.name })),
-			tray: () => this.#pending.map((a, i) => ({ number: this.#trayNumbers[i] ?? i + 1, name: a.name })),
-		}));
+		this.#suggestions.show(
+			closed
+				? undefined
+				: suggest(value, {
+						cwd: this.#options.cwd ?? process.cwd(),
+						...(this.#options.models ? { providers: this.#options.models.providers } : {}),
+						transcript: () => this.views.map(v => ({ number: v.number, name: v.attachment.name })),
+						tray: () => this.#pending.map((a, i) => ({ number: this.#trayNumbers[i] ?? i + 1, name: a.name })),
+					}),
+		);
 		if (was !== this.#suggestions.open) this.refresh();
 	}
 
@@ -461,7 +522,8 @@ export class ChatUI {
 		const { name } = key;
 		if ((name === "up" || name === "down") && !key.ctrl) this.#suggestions.move(name === "up" ? -1 : 1);
 		else if (name === "tab" && !key.ctrl) this.#acceptSuggestion(this.#suggestions.index, "tab");
-		else if ((name === "return" || name === "enter") && !key.ctrl) return this.#acceptSuggestion(this.#suggestions.index, "enter");
+		else if ((name === "return" || name === "enter") && !key.ctrl)
+			return this.#acceptSuggestion(this.#suggestions.index, "enter");
 		else if (name === "escape") {
 			this.#dismissed = this.#input.value;
 			this.#suggest();
@@ -522,7 +584,7 @@ export class ChatUI {
 
 	/** Put an attachment in the composer's tray. */
 	#addPending(attachment: Attachment): void {
-		if (this.#pending.some((pending) => pending.sha256 === attachment.sha256 && pending.name === attachment.name)) {
+		if (this.#pending.some(pending => pending.sha256 === attachment.sha256 && pending.name === attachment.name)) {
 			this.note(`${displaySafe(attachment.name)} is already attached`, "yellow");
 			return;
 		}
@@ -614,7 +676,13 @@ export class ChatUI {
 				this.#chips.push(item);
 			});
 			this.#tray.add(new BoxRenderable(r, { flexGrow: 1 }));
-			this.#tray.add(new TextRenderable(r, { content: "Ctrl-V paste · /attach #N\n⌫ or click × removes", textAlign: "right", fg: COLORS.dim }));
+			this.#tray.add(
+				new TextRenderable(r, {
+					content: "Ctrl-V paste · /attach #N\n⌫ or click × removes",
+					textAlign: "right",
+					fg: COLORS.dim,
+				}),
+			);
 		}
 		this.refresh();
 	}
@@ -624,7 +692,10 @@ export class ChatUI {
 			this.#questions.add(entry.questions, !!this.#pending.length || (!!this.#input.value && !this.#approvals.length));
 			this.refresh();
 		}
-		if (entry.text && (entry.kind === "user" || entry.kind === "steer" || (entry.kind === "task" && !this.#options.taskLabel))) {
+		if (
+			entry.text &&
+			(entry.kind === "user" || entry.kind === "steer" || (entry.kind === "task" && !this.#options.taskLabel))
+		) {
 			this.#history.push(entry.text);
 			this.#historyIndex = this.#history.length;
 		}
@@ -645,7 +716,11 @@ export class ChatUI {
 			this.#input.value = "";
 		}
 		this.#suggest();
-		this.#transcript.approval([span("? ", "yellow", { bold: true }), span(`allow ${request.title}`, "yellow"), span(request.detail ? `  (${request.detail})` : "", "dim")]);
+		this.#transcript.approval([
+			span("? ", "yellow", { bold: true }),
+			span(`allow ${request.title}`, "yellow"),
+			span(request.detail ? `  (${request.detail})` : "", "dim"),
+		]);
 		this.#reportApprovals();
 		this.refresh();
 	}
@@ -675,7 +750,12 @@ export class ChatUI {
 		try {
 			if (first) {
 				const message = `allow ${first.title}`.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").slice(0, 300);
-				this.#blockedReported = this.#renderer.setProgramStatus({ state: "blocked", kind: "permission", app: "pirex", message });
+				this.#blockedReported = this.#renderer.setProgramStatus({
+					state: "blocked",
+					kind: "permission",
+					app: "pirex",
+					message,
+				});
 			} else {
 				this.#renderer.setProgramStatus({ state: "clear" });
 				this.#blockedReported = false;
@@ -714,7 +794,8 @@ export class ChatUI {
 			this.#inputBox.title = " paused: a message goes now · /continue · /cancel ";
 			this.#inputBox.borderColor = COLORS.yellow;
 		} else if (busy) {
-			this.#inputBox.title = session.steering === "native" ? " steer: joins the running work " : " queued: sent when this turn ends ";
+			this.#inputBox.title =
+				session.steering === "native" ? " steer: joins the running work " : " queued: sent when this turn ends ";
 			this.#inputBox.borderColor = COLORS.yellow;
 		} else {
 			this.#inputBox.title = " message ";
@@ -722,20 +803,26 @@ export class ChatUI {
 		}
 		const selected = this.#transcript.selected;
 		const picked = selected?.name;
-		const action = this.#answering ? "Answer pending" : busy && session.steering === "native" ? "Enter steers" : "Enter send";
+		const action = this.#answering
+			? "Answer pending"
+			: busy && session.steering === "native"
+				? "Enter steers"
+				: "Enter send";
 		const compact = this.#renderer.width < 65;
-		const itemAction = selected instanceof TranscriptAttachment
-			? "z fold · a attach"
-			: selected instanceof ScrollableTable
-				? (this.#renderer.width >= 84 ? "←/→ or ^B/^F pan" : "←/→ pan")
-				: "z open/close";
-		const compactAction = selected instanceof TranscriptAttachment
-			? "z/a"
-			: selected instanceof ScrollableTable
-				? "←/→"
-				: "z";
+		const itemAction =
+			selected instanceof TranscriptAttachment
+				? "z fold · a attach"
+				: selected instanceof ScrollableTable
+					? this.#renderer.width >= 84
+						? "←/→ or ^B/^F pan"
+						: "←/→ pan"
+					: "z open/close";
+		const compactAction =
+			selected instanceof TranscriptAttachment ? "z/a" : selected instanceof ScrollableTable ? "←/→" : "z";
 		const hint = compact
-			? selected ? `${picked} selected · ${compactAction} · Esc` : "Ctrl-p select · /help"
+			? selected
+				? `${picked} selected · ${compactAction} · Esc`
+				: "Ctrl-p select · /help"
 			: selected
 				? `${picked} selected · Ctrl-n/p move · ${itemAction} · Esc back`
 				: action + " · Ctrl-p/n select · /help";
@@ -744,15 +831,21 @@ export class ChatUI {
 			: conversation.retrying
 				? span("◷ retrying after a temporary error", "yellow")
 				: span(busy ? "● working" : "◇ idle", busy ? "yellow" : "faint");
-		const checking = this.#usage ? span(`${"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[Math.floor(Date.now() / 100) % 10]} Checking usage…  `, "cyan") : undefined;
-		this.#status.content = styled([...(checking ? [checking] : []), state, span("  " + (wait || conversation.retrying ? "/continue now · /cancel" : hint), "dim")]);
+		const checking = this.#usage
+			? span(`${"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[Math.floor(Date.now() / 100) % 10]} Checking usage…  `, "cyan")
+			: undefined;
+		this.#status.content = styled([
+			...(checking ? [checking] : []),
+			state,
+			span("  " + (wait || conversation.retrying ? "/continue now · /cancel" : hint), "dim"),
+		]);
 	}
 
 	async #showUsage(): Promise<void> {
 		const read = this.#options.models?.usage;
 		if (!read) return this.note("Account usage unavailable in this pane");
 		this.#usage?.abort();
-		const request = this.#usage = new AbortController();
+		const request = (this.#usage = new AbortController());
 		const timer = setInterval(() => this.refresh(), 100);
 		request.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
 		this.refresh();
@@ -830,7 +923,8 @@ export class ChatUI {
 					while (this.#questions.pending) this.#questions.dismiss(false);
 					this.line([span("── new session · fresh context ──", "cyan")]);
 				} catch (error) {
-					if (!this.#renderer.isDestroyed) this.note(`Could not start a new session: ${displaySafe(errorMessage(error), 300)}`, "yellow");
+					if (!this.#renderer.isDestroyed)
+						this.note(`Could not start a new session: ${displaySafe(errorMessage(error), 300)}`, "yellow");
 				} finally {
 					this.#startingSession = false;
 					if (!this.#renderer.isDestroyed) {
@@ -883,7 +977,8 @@ export class ChatUI {
 			case "fold":
 			case "unfold": {
 				const n = !rest || rest === "all" ? undefined : Number(rest);
-				if (!this.#transcript.fold(n, name === "fold") && n !== undefined) this.note("no attachment #" + rest, "yellow");
+				if (!this.#transcript.fold(n, name === "fold") && n !== undefined)
+					this.note("no attachment #" + rest, "yellow");
 				break;
 			}
 			case "paste":
@@ -897,7 +992,11 @@ export class ChatUI {
 				}
 				const index = /^#\d+$/.test(rest) ? this.#trayNumbers.indexOf(Number(rest.slice(1))) : Number(rest) - 1;
 				if (Number.isInteger(index) && this.#pending[index]) this.detach(index);
-				else this.note(`no attachment ${rest} (there ${this.#pending.length === 1 ? "is 1" : `are ${this.#pending.length}`})`, "yellow");
+				else
+					this.note(
+						`no attachment ${rest} (there ${this.#pending.length === 1 ? "is 1" : `are ${this.#pending.length}`})`,
+						"yellow",
+					);
 				break;
 			}
 			case "exit":
@@ -915,7 +1014,10 @@ export class ChatUI {
 					this.note("nothing is running");
 					break;
 				}
-				this.note(o.conversation.usageWait ? "cancelling the wait for the usage reset…" : "stopping the work in progress…", "yellow");
+				this.note(
+					o.conversation.usageWait ? "cancelling the wait for the usage reset…" : "stopping the work in progress…",
+					"yellow",
+				);
 				try {
 					await o.onCancel?.();
 					await o.conversation.interrupt();
@@ -932,13 +1034,23 @@ export class ChatUI {
 			}
 			case "changes":
 			case "diff": {
-				if (rest && !(name === "diff" && rest === "--staged")) return this.note(`${usage("changes")} or ${usage("diff")}`, "yellow");
+				if (rest && !(name === "diff" && rest === "--staged"))
+					return this.note(`${usage("changes")} or ${usage("diff")}`, "yellow");
 				try {
 					const lines = await gitReview(o.cwd ?? process.cwd(), name, rest === "--staged");
 					if (this.#renderer.isDestroyed) return;
 					this.note(line);
 					for (const output of lines) {
-						const color = name === "changes" ? "text" : output.startsWith("+") ? "green" : output.startsWith("-") ? "red" : output.startsWith("@@") ? "cyan" : "dim";
+						const color =
+							name === "changes"
+								? "text"
+								: output.startsWith("+")
+									? "green"
+									: output.startsWith("-")
+										? "red"
+										: output.startsWith("@@")
+											? "cyan"
+											: "dim";
 						this.line([span(output, color)]);
 					}
 				} catch (error) {
@@ -951,7 +1063,9 @@ export class ChatUI {
 			case "status":
 				for (const detail of (typeof o.details === "function" ? o.details() : o.details) ?? []) this.line(detail);
 				for (const statusLine of o.status?.() ?? []) this.note(statusLine);
-				this.note(`conversation: ${o.conversation.usageWait ? `waiting for usage reset, resumes ${resumeLabel(o.conversation.usageWait.resumeAt)}` : o.conversation.busy ? "working" : "idle"} (${o.conversation.session.agent}, session ${o.conversation.session.sessionId})`);
+				this.note(
+					`conversation: ${o.conversation.usageWait ? `waiting for usage reset, resumes ${resumeLabel(o.conversation.usageWait.resumeAt)}` : o.conversation.busy ? "working" : "idle"} (${o.conversation.session.agent}, session ${o.conversation.session.sessionId})`,
+				);
 				break;
 			default:
 				name satisfies never;
@@ -973,7 +1087,8 @@ export class ChatUI {
 			}
 			return;
 		}
-		if (!conversation.resumeNow()) this.note("nothing is waiting: /continue carries on during a usage wait or a retry delay");
+		if (!conversation.resumeNow())
+			this.note("nothing is waiting: /continue carries on during a usage wait or a retry delay");
 	}
 
 	/** Why this pane cannot leave its thread for another right now, if it cannot. */
@@ -1066,7 +1181,10 @@ export class ChatUI {
 	 * result: the caller shows it next, and closes this conversation). Gives the terminal back.
 	 */
 	async run(): Promise<OpenedThread | undefined> {
-		const next = await Promise.race([new Promise<OpenedThread | undefined>((resolve) => (this.#leave = resolve)), this.#closed.then(() => undefined)]);
+		const next = await Promise.race([
+			new Promise<OpenedThread | undefined>(resolve => (this.#leave = resolve)),
+			this.#closed.then(() => undefined),
+		]);
 		this.close();
 		await this.#renderer.closed.catch(() => {});
 		// A thread still opening (given up with Esc, or the terminal went away) is released before the caller exits.

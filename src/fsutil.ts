@@ -136,13 +136,16 @@ export function readJsonl<T>(file: string, kind: RecordKind<T>): T[] {
 /** A run's event log. */
 export const readEvents = (file: string): LoggedEvent[] => readJsonl(file, Records.event);
 
-export const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+export const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 
 /** The absolute path of `command` (a path, or a name on PATH), or undefined when there is none. */
 export function findExecutable(command: string): string | undefined {
 	const candidates = command.includes("/")
 		? [path.resolve(command)]
-		: (process.env["PATH"] ?? "").split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, command));
+		: (process.env["PATH"] ?? "")
+				.split(path.delimiter)
+				.filter(Boolean)
+				.map(dir => path.join(dir, command));
 	for (const candidate of candidates) {
 		try {
 			fs.accessSync(candidate, fs.constants.X_OK);

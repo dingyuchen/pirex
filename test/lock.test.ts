@@ -33,7 +33,7 @@ async function holder(store: string, releaseAfterMs?: number): Promise<ChildProc
 	const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] });
 	await new Promise<void>((resolve, reject) => {
 		child.stdout!.on("data", (d: Buffer) => d.toString().includes("held") && resolve());
-		child.on("exit", (code) => reject(new Error(`holder exited early (${code})`)));
+		child.on("exit", code => reject(new Error(`holder exited early (${code})`)));
 	});
 	return child;
 }
@@ -48,7 +48,7 @@ test("a lock held by another process is seen and refused; SIGKILL releases it", 
 		assert.equal(probe.held && probe.owner?.pid, child.pid);
 		assert.throws(() => acquireStoreLock(store, { role: "parent" }), StoreLockedError);
 	} finally {
-		const exited = new Promise((resolve) => child.on("exit", resolve));
+		const exited = new Promise(resolve => child.on("exit", resolve));
 		child.kill("SIGKILL");
 		await exited;
 	}
@@ -76,7 +76,7 @@ test("a failed owner write releases the lock for the next caller", () => {
 	fs.mkdirSync(ownerPath); // Prevent the atomic rename after BEGIN EXCLUSIVE.
 	assert.throws(() => acquireStoreLock(store, { role: "parent" }));
 	fs.rmdirSync(ownerPath);
-	assert.ok(!fs.readdirSync(tmp).some((name) => name.startsWith("owner-error.owner.json.")));
+	assert.ok(!fs.readdirSync(tmp).some(name => name.startsWith("owner-error.owner.json.")));
 	assert.deepEqual(probeStoreLock(store), { held: false });
 	acquireStoreLock(store, { role: "parent" }).release();
 });

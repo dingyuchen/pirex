@@ -65,7 +65,10 @@ test("an image is sniffed from its content, sized from its header, and stored by
 
 test("header sizes of JPEG, GIF and WebP; other files are typed as text, PDF or binary", () => {
 	// A JPEG's SOF0 segment after an APP0 segment: 300 wide, 200 high.
-	const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0xc8, 0x01, 0x2c, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+	const jpeg = Uint8Array.from([
+		0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0xc8, 0x01, 0x2c, 0x03, 0, 0, 0,
+		0, 0, 0, 0, 0, 0,
+	]);
 	assert.equal(sniffMime(jpeg, "x"), "image/jpeg");
 	assert.deepEqual(imageSize(jpeg, "image/jpeg"), { width: 300, height: 200 });
 	const gif = Uint8Array.from([...Buffer.from("GIF89a"), 0x0a, 0x00, 0x05, 0x00, 0, 0, 0]);
@@ -95,7 +98,10 @@ test("boundaries: size, non-regular files, missing files, empty files", () => {
 	const oversized = path.join(tmp, "oversized.png");
 	fs.writeFileSync(oversized, "");
 	fs.truncateSync(oversized, LIMITS.maxBytes + 1);
-	assert.throws(() => importFile(oversized, store), (error: unknown) => error instanceof AttachmentError && /up to 20\.0 MB/.test(error.message));
+	assert.throws(
+		() => importFile(oversized, store),
+		(error: unknown) => error instanceof AttachmentError && /up to 20\.0 MB/.test(error.message),
+	);
 	assert.throws(() => importFile(tmp, store), /not a regular file/);
 	assert.throws(() => importFile(path.join(tmp, "nope.png"), store), /no such file/);
 	assert.throws(() => importFile(write("empty.txt", ""), store), /is empty/);
@@ -108,7 +114,11 @@ test("boundaries: size, non-regular files, missing files, empty files", () => {
 	fs.symlinkSync(tmp, path.join(tmp, "dirlink"));
 	assert.throws(() => importFile(path.join(tmp, "dirlink"), store), /not a regular file/);
 	assert.throws(() => importBytes(new Uint8Array(LIMITS.maxBytes + 1), store, { name: "big" }), /up to/);
-	assert.equal(decodeBase64("A".repeat(Math.ceil(LIMITS.maxBytes / 3) * 4 + 8)), undefined, "oversized base64 is never decoded");
+	assert.equal(
+		decodeBase64("A".repeat(Math.ceil(LIMITS.maxBytes / 3) * 4 + 8)),
+		undefined,
+		"oversized base64 is never decoded",
+	);
 	assert.deepEqual(decodeBase64(Buffer.from("hi").toString("base64")), Buffer.from("hi"));
 });
 
@@ -121,7 +131,10 @@ test("names are reduced to safe base names; display text has no control or bidi 
 	const attachment = importBytes(redOverBlue(4, 4), store, { name: "\u001b[2Jevil" });
 	assert.equal(attachment.name, "[2Jevil.png", "a nameless image gets its extension; escapes are dropped");
 	assert.doesNotMatch(attachmentNotes([attachment]), /\u001b/);
-	assert.match(attachmentNotes([attachment]), /^\[Attachment 1: image "\[2Jevil\.png" \(image\/png, 4x4, \d+ B\) saved at \//);
+	assert.match(
+		attachmentNotes([attachment]),
+		/^\[Attachment 1: image "\[2Jevil\.png" \(image\/png, 4x4, \d+ B\) saved at \//,
+	);
 });
 
 test("paths as people give them: quotes, file:// URLs, ~, escaped spaces; pastes of paths", () => {
@@ -166,13 +179,33 @@ test("delegate: files are copied into the child; under supervised access only wo
 	const stored = importFile("inside.png", path.join(runDir, "attachments"), { cwd: workspace });
 
 	const child = createChild(runDir, run("supervised"), { task: "look", attachments: ["inside.png", stored.path] });
-	assert.deepEqual(child.attachments?.map((a) => a.name), ["inside.png", "inside.png"], "a stored copy keeps its name");
-	assert.ok(child.attachments?.every((a) => a.path.startsWith(path.join(runDir, "children", child.childId, "attachments"))));
-	assert.throws(() => createChild(runDir, run("supervised"), { task: "x", attachments: [outside] }), /outside the workspace/);
-	assert.throws(() => createChild(runDir, run("supervised"), { task: "x", attachments: ["sneaky.txt"] }), /outside the workspace/, "symlinks are resolved first");
+	assert.deepEqual(
+		child.attachments?.map(a => a.name),
+		["inside.png", "inside.png"],
+		"a stored copy keeps its name",
+	);
+	assert.ok(
+		child.attachments?.every(a => a.path.startsWith(path.join(runDir, "children", child.childId, "attachments"))),
+	);
+	assert.throws(
+		() => createChild(runDir, run("supervised"), { task: "x", attachments: [outside] }),
+		/outside the workspace/,
+	);
+	assert.throws(
+		() => createChild(runDir, run("supervised"), { task: "x", attachments: ["sneaky.txt"] }),
+		/outside the workspace/,
+		"symlinks are resolved first",
+	);
 	assert.throws(() => createChild(runDir, run("full"), { task: "x", attachments: ["missing.png"] }), /no such file/);
-	assert.equal(createChild(runDir, run("full"), { task: "x", attachments: [outside] }).attachments?.[0]?.name, "secret.txt", "full access may pass any file");
-	assert.throws(() => createChild(runDir, run("full"), { task: "x", attachments: Array.from({ length: 11 }, () => "inside.png") }), /at most 10/);
+	assert.equal(
+		createChild(runDir, run("full"), { task: "x", attachments: [outside] }).attachments?.[0]?.name,
+		"secret.txt",
+		"full access may pass any file",
+	);
+	assert.throws(
+		() => createChild(runDir, run("full"), { task: "x", attachments: Array.from({ length: 11 }, () => "inside.png") }),
+		/at most 10/,
+	);
 });
 
 test("supervised delegate: a name starting with .. is inside the workspace; a missing file is missing, not outside", () => {
@@ -193,7 +226,13 @@ test("supervised delegate: a name starting with .. is inside the workspace; a mi
 		keepWorkerPanes: true,
 	};
 	fs.writeFileSync(path.join(workspace, "..notes.png"), redOverBlue(4, 4));
-	assert.equal(createChild(runDir, run, { task: "look", attachments: ["..notes.png"] }).attachments?.[0]?.name, "..notes.png");
+	assert.equal(
+		createChild(runDir, run, { task: "look", attachments: ["..notes.png"] }).attachments?.[0]?.name,
+		"..notes.png",
+	);
 	assert.throws(() => createChild(runDir, run, { task: "x", attachments: ["missing.png"] }), /no such file/);
-	assert.throws(() => createChild(runDir, run, { task: "x", attachments: ["../elsewhere.png"] }), /outside the workspace/);
+	assert.throws(
+		() => createChild(runDir, run, { task: "x", attachments: ["../elsewhere.png"] }),
+		/outside the workspace/,
+	);
 });

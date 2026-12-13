@@ -80,11 +80,29 @@ export type AgentEvent =
 	| { readonly type: "busy" }
 	/** The harness acknowledged or began processing the input. */
 	| { readonly type: "prompt-accepted" }
-	| { readonly type: "message"; readonly text: string; readonly phase?: MessagePhase; readonly questions?: readonly AsyncQuestion[] }
+	| {
+			readonly type: "message";
+			readonly text: string;
+			readonly phase?: MessagePhase;
+			readonly questions?: readonly AsyncQuestion[];
+	  }
 	| { readonly type: "reasoning"; readonly text: string }
-	| { readonly type: "tool"; readonly id: string; readonly name: string; readonly detail: string; readonly changedPaths?: readonly string[] }
+	| {
+			readonly type: "tool";
+			readonly id: string;
+			readonly name: string;
+			readonly detail: string;
+			readonly changedPaths?: readonly string[];
+	  }
 	| { readonly type: "tool-output"; readonly id: string; readonly text: string }
-	| { readonly type: "tool-done"; readonly id: string; readonly ok: boolean; readonly detail?: string | undefined; readonly output?: string; readonly changedPaths?: readonly string[] }
+	| {
+			readonly type: "tool-done";
+			readonly id: string;
+			readonly ok: boolean;
+			readonly detail?: string | undefined;
+			readonly output?: string;
+			readonly changedPaths?: readonly string[];
+	  }
 	| { readonly type: "approval"; readonly request: ApprovalRequest }
 	/** An image the agent (or, with `toolId`, one of its tool calls) sent back. */
 	| { readonly type: "media"; readonly media: IncomingMedia; readonly toolId?: string | undefined }
@@ -178,7 +196,9 @@ export abstract class SessionBase implements AgentSession {
 	}
 
 	protected emit(event: AgentEvent): void {
-		for (const listener of [...this.#listeners]) {
+		// Dispatch to the current listeners even if a callback changes subscriptions.
+		const listeners = [...this.#listeners];
+		for (const listener of listeners) {
 			try {
 				listener(event);
 			} catch {}
@@ -187,7 +207,9 @@ export abstract class SessionBase implements AgentSession {
 
 	/** Close a newly created session on failure or cancellation. The signal only applies during startup. */
 	protected async initialize(signal: AbortSignal | undefined, init: () => Promise<void>): Promise<this> {
-		const abort = () => { void this.close(); };
+		const abort = () => {
+			void this.close();
+		};
 		signal?.addEventListener("abort", abort, { once: true });
 		try {
 			signal?.throwIfAborted();
@@ -203,7 +225,7 @@ export abstract class SessionBase implements AgentSession {
 
 	protected requestApproval(request: Omit<ApprovalRequest, "respond">): Promise<boolean> {
 		// A promise settles only once, even if several listeners answer.
-		return new Promise<boolean>((respond) => {
+		return new Promise<boolean>(respond => {
 			this.emit({ type: "approval", request: { ...request, respond } });
 		});
 	}
@@ -226,16 +248,24 @@ export abstract class SessionBase implements AgentSession {
 	protected finish(status: TurnOutcome["status"], error?: string, failure?: Failure): void {
 		if (!this.#busy) return;
 		this.#busy = false;
-		const failed = status === "failed" ? (failure ?? classifyFailure({ message: error ?? "the agent failed", limits: this.limits })) : undefined;
+		const failed =
+			status === "failed"
+				? (failure ?? classifyFailure({ message: error ?? "the agent failed", limits: this.limits }))
+				: undefined;
 		this.emit({
 			type: "idle",
-			outcome: { status, text: this.#lastText, ...(error === undefined ? {} : { error }), ...(failed ? { failure: failed } : {}) },
+			outcome: {
+				status,
+				text: this.#lastText,
+				...(error === undefined ? {} : { error }),
+				...(failed ? { failure: failed } : {}),
+			},
 		});
 	}
 }
 
 /** A short, single-line rendering of `value` for tool headers. */
 export function oneLine(value: unknown, max = 240): string {
-	const text = (typeof value === "string" ? value : JSON.stringify(value) ?? "").replace(/\s+/g, " ").trim();
+	const text = (typeof value === "string" ? value : (JSON.stringify(value) ?? "")).replace(/\s+/g, " ").trim();
 	return text.length > max ? `${text.slice(0, max)}…` : text;
 }

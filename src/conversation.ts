@@ -22,7 +22,14 @@ import { drainDisplays, isDisplay } from "./display.js";
 export { attachmentsDir } from "./attachments.js";
 import { attachmentsDir, displaySafe, importBytes, importFile, LIMITS } from "./attachments.js";
 import type { AgentSession, ApprovalRequest, Failure, IncomingMedia, TurnOutcome } from "./agents/types.js";
-import { type ApprovalOutcome, type Attachment, Records, type TranscriptEntry, type TranscriptKind, type UsageWait } from "./domain.js";
+import {
+	type ApprovalOutcome,
+	type Attachment,
+	Records,
+	type TranscriptEntry,
+	type TranscriptKind,
+	type UsageWait,
+} from "./domain.js";
 import { appendJsonl, errorCode, errorMessage, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
 import { capOutput, OUTPUT_CAP, withHandoff } from "./handoff.js";
 
@@ -48,7 +55,12 @@ export type ConversationListener = (event: ConversationEvent) => void;
 
 /** A wait or retry, for the run's event log (the caller adds `at` and, for a child, `childId`). */
 export type RecoveryEvent =
-	| { readonly type: "usage_wait_started"; readonly resetsAt: string; readonly resumeAt: string; readonly agent: string }
+	| {
+			readonly type: "usage_wait_started";
+			readonly resetsAt: string;
+			readonly resumeAt: string;
+			readonly agent: string;
+	  }
 	| { readonly type: "usage_wait_ended"; readonly reason: "reset" | "resumed" | "message" | "cancelled" }
 	| { readonly type: "turn_retried"; readonly attempt: number; readonly delayMs: number; readonly message: string };
 
@@ -84,15 +96,22 @@ export const RECOVERY = "recovery";
 /** A time to show: `14:05` today, else `Dec 14 14:05`. */
 export function resumeLabel(iso: string, now = new Date()): string {
 	const date = new Date(iso);
-	const time = [date.getHours(), date.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":");
-	return date.toDateString() === now.toDateString() ? time : `${date.toLocaleString("en-US", { month: "short", day: "numeric" })} ${time}`;
+	const time = [date.getHours(), date.getMinutes()].map(n => String(n).padStart(2, "0")).join(":");
+	return date.toDateString() === now.toDateString()
+		? time
+		: `${date.toLocaleString("en-US", { month: "short", day: "numeric" })} ${time}`;
 }
 
 /** The longest a single timer may run (setTimeout's limit); longer waits re-arm. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 type Held = { readonly text: string; readonly attachments: readonly Attachment[] };
-type Wait = { readonly record: UsageWait; readonly outcome: TurnOutcome; timer: NodeJS.Timeout | undefined; readonly prompt: Held | undefined };
+type Wait = {
+	readonly record: UsageWait;
+	readonly outcome: TurnOutcome;
+	timer: NodeJS.Timeout | undefined;
+	readonly prompt: Held | undefined;
+};
 
 /** Every entry of a transcript file (none when it does not exist); malformed lines are skipped. */
 export function readTranscript(file: string, { strict = false } = {}): TranscriptEntry[] {
@@ -103,7 +122,7 @@ export function readTranscript(file: string, { strict = false } = {}): Transcrip
 		if (strict && errorCode(error) !== "ENOENT") throw error;
 		return [];
 	}
-	return text.split("\n").flatMap((line) => {
+	return text.split("\n").flatMap(line => {
 		if (!line.trim()) return [];
 		try {
 			const value: unknown = JSON.parse(line);
@@ -127,13 +146,24 @@ export function endsBusy(entries: readonly TranscriptEntry[]): boolean {
 /** An idle entry stores the error, if any. The answer comes from a separate message entry. */
 export function outcomeFromIdle(idle: TranscriptEntry, text: string): TurnOutcome {
 	const status = idle.status === "failed" || idle.status === "interrupted" ? idle.status : "completed";
-	return { status, text, ...(idle.text ? { error: idle.text } : {}), ...(idle.failure ? { failure: idle.failure } : {}) };
+	return {
+		status,
+		text,
+		...(idle.text ? { error: idle.text } : {}),
+		...(idle.failure ? { failure: idle.failure } : {}),
+	};
 }
 
 /** The attachments of the media an agent sent back since entry `from` of `entries` (images first, at most `max`). */
-export function mediaSince(entries: readonly TranscriptEntry[], from: number, max: number = LIMITS.maxResultImages): Attachment[] {
-	const found = entries.slice(Math.max(0, from)).flatMap((entry) => (entry.kind === "media" ? (entry.attachments ?? []) : []));
-	return found.filter((attachment) => attachment.kind === "image").slice(-max);
+export function mediaSince(
+	entries: readonly TranscriptEntry[],
+	from: number,
+	max: number = LIMITS.maxResultImages,
+): Attachment[] {
+	const found = entries
+		.slice(Math.max(0, from))
+		.flatMap(entry => (entry.kind === "media" ? (entry.attachments ?? []) : []));
+	return found.filter(attachment => attachment.kind === "image").slice(-max);
 }
 
 /**
@@ -143,7 +173,11 @@ export function mediaSince(entries: readonly TranscriptEntry[], from: number, ma
 export type SenderMeta = { readonly from?: string; readonly agent?: string; readonly name?: string };
 
 /** How a caller learns whether its message reached the agent (`Conversation.deliver`). */
-type Delivery = { readonly sent: () => void; readonly onTurn?: (outcome: Promise<TurnOutcome>) => void; readonly unsent: (error: unknown) => void };
+type Delivery = {
+	readonly sent: () => void;
+	readonly onTurn?: (outcome: Promise<TurnOutcome>) => void;
+	readonly unsent: (error: unknown) => void;
+};
 
 /** A prompt held back until a model change settles (`Conversation.hold`). */
 type Deferred = {
@@ -156,7 +190,9 @@ type Deferred = {
 export class Conversation {
 	#session: AgentSession;
 	lastOutcome: TurnOutcome | undefined;
-	get session(): AgentSession { return this.#session; }
+	get session(): AgentSession {
+		return this.#session;
+	}
 	readonly transcript: string;
 	/** Where this conversation's attachments are stored. */
 	readonly attachments: string;
@@ -232,7 +268,7 @@ export class Conversation {
 	#listen(session: AgentSession): () => void {
 		const displays = new Map<string, string>();
 		const outputs = new Map<string, string>();
-		return session.on((event) => {
+		return session.on(event => {
 			// Drain before completion so a worker includes displayed images in its result.
 			if (event.type === "tool-done" || event.type === "message" || event.type === "idle") this.#displays();
 			switch (event.type) {
@@ -264,7 +300,13 @@ export class Conversation {
 						break;
 					}
 					displays.delete(event.id);
-					this.record({ kind: "tool", id: event.id, name: event.name, text: event.detail, ...(event.changedPaths ? { changedPaths: [...event.changedPaths] } : {}) });
+					this.record({
+						kind: "tool",
+						id: event.id,
+						name: event.name,
+						text: event.detail,
+						...(event.changedPaths ? { changedPaths: [...event.changedPaths] } : {}),
+					});
 					break;
 				case "tool-done":
 					if (displays.has(event.id)) {
@@ -277,7 +319,9 @@ export class Conversation {
 						const output = event.output === undefined ? outputs.get(event.id) : capOutput(event.output);
 						outputs.delete(event.id);
 						this.record({
-							kind: "tool-done", id: event.id, ok: event.ok,
+							kind: "tool-done",
+							id: event.id,
+							ok: event.ok,
 							...(event.detail ? { text: event.detail } : {}),
 							...(output ? { output } : {}),
 							...(event.changedPaths ? { changedPaths: [...event.changedPaths] } : {}),
@@ -317,7 +361,10 @@ export class Conversation {
 
 	/** Pass an approval question on; its answer goes back to the runtime once and ends it (`approval-settled`). */
 	#ask(original: ApprovalRequest): void {
-		const request: ApprovalRequest = { ...original, respond: (allow) => this.#settleApproval(request, allow ? "allowed" : "declined") };
+		const request: ApprovalRequest = {
+			...original,
+			respond: allow => this.#settleApproval(request, allow ? "allowed" : "declined"),
+		};
 		this.#approvals.set(request, original);
 		this.#emit({ type: "approval", request });
 	}
@@ -332,7 +379,9 @@ export class Conversation {
 
 	/** Decline every unanswered question: the work that asked has ended or is being stopped. */
 	#withdrawApprovals(): void {
-		for (const request of [...this.#approvals.keys()]) this.#settleApproval(request, "cancelled");
+		// Settling an approval calls listeners that may change the pending requests.
+		const requests = [...this.#approvals.keys()];
+		for (const request of requests) this.#settleApproval(request, "cancelled");
 	}
 
 	/** The approval questions waiting for an answer, oldest first. */
@@ -345,7 +394,13 @@ export class Conversation {
 	 * (`hold`) or a prompt waits to be sent.
 	 */
 	get busy(): boolean {
-		return this.session.busy || this.#retry !== undefined || this.#wait !== undefined || this.#held !== undefined || this.#deferred.length > 0;
+		return (
+			this.session.busy ||
+			this.#retry !== undefined ||
+			this.#wait !== undefined ||
+			this.#held !== undefined ||
+			this.#deferred.length > 0
+		);
 	}
 
 	/** End the busy period with `outcome`. */
@@ -414,7 +469,10 @@ export class Conversation {
 		const reason = errorMessage(error);
 		this.record({ kind: "notice", level: "error", text: `could not carry on: ${displaySafe(reason, 200)}` });
 		if (this.session.busy || this.#retry || this.#wait) return;
-		this.#settle({ ...outcome, error: `${outcome.error ?? outcome.failure?.message ?? "failed"} (could not carry on: ${reason})` });
+		this.#settle({
+			...outcome,
+			error: `${outcome.error ?? outcome.failure?.message ?? "failed"} (could not carry on: ${reason})`,
+		});
 	}
 
 	#startWait(failure: Failure, reset: number, outcome: TurnOutcome): void {
@@ -431,11 +489,24 @@ export class Conversation {
 			try {
 				writeJsonAtomic(this.#recovery.waitFile, record);
 			} catch (error) {
-				this.record({ kind: "notice", level: "warn", text: `the usage wait was not saved: ${displaySafe(errorMessage(error), 200)}` });
+				this.record({
+					kind: "notice",
+					level: "warn",
+					text: `the usage wait was not saved: ${displaySafe(errorMessage(error), 200)}`,
+				});
 			}
 		}
-		this.record({ kind: "notice", level: "warn", text: `usage limit reached; waiting for usage reset · resumes ${resumeLabel(record.resumeAt)} (/continue to try now, /cancel to stop)` });
-		this.#recovery.event?.({ type: "usage_wait_started", resetsAt: record.resetsAt, resumeAt: record.resumeAt, agent: record.agent });
+		this.record({
+			kind: "notice",
+			level: "warn",
+			text: `usage limit reached; waiting for usage reset · resumes ${resumeLabel(record.resumeAt)} (/continue to try now, /cancel to stop)`,
+		});
+		this.#recovery.event?.({
+			type: "usage_wait_started",
+			resetsAt: record.resetsAt,
+			resumeAt: record.resumeAt,
+			agent: record.agent,
+		});
 		this.#wait = { record, outcome, timer: undefined, prompt: undefined };
 		this.#armWait();
 	}
@@ -474,7 +545,11 @@ export class Conversation {
 		this.#period = record.sessionId === this.session.sessionId;
 		const outcome: TurnOutcome = { status: "failed", text: "", error: record.failure.message, failure: record.failure };
 		this.#wait = { record, outcome, timer: undefined, prompt };
-		this.record({ kind: "notice", level: "warn", text: `waiting for usage reset · resumes ${resumeLabel(record.resumeAt)} (/continue to try now, /cancel to stop)` });
+		this.record({
+			kind: "notice",
+			level: "warn",
+			text: `waiting for usage reset · resumes ${resumeLabel(record.resumeAt)} (/continue to try now, /cancel to stop)`,
+		});
 		this.#armWait();
 		return record;
 	}
@@ -490,7 +565,11 @@ export class Conversation {
 		}
 		const wait = this.#endWait(reason);
 		if (!wait) return false;
-		this.record({ kind: "notice", level: "info", text: reason === "reset" ? "the usage limit has reset; continuing" : "resuming before the usage reset" });
+		this.record({
+			kind: "notice",
+			level: "info",
+			text: reason === "reset" ? "the usage limit has reset; continuing" : "resuming before the usage reset",
+		});
 		const prompt = reason === "reset" ? USAGE_RESUME_PROMPT : EARLY_USAGE_RESUME_PROMPT;
 		this.#carryOn(wait.prompt?.text ?? prompt, wait.prompt?.attachments ?? [], wait.outcome);
 		return true;
@@ -507,7 +586,9 @@ export class Conversation {
 	}
 
 	#emit(event: ConversationEvent): void {
-		for (const listener of [...this.#listeners]) {
+		// Dispatch to the current listeners even if a callback changes subscriptions.
+		const listeners = [...this.#listeners];
+		for (const listener of listeners) {
 			try {
 				listener(event);
 			} catch {}
@@ -524,7 +605,11 @@ export class Conversation {
 					: importFile(media.path, this.attachments, { source: media.path });
 			this.record({ kind: "media", attachments: [attachment], ...(toolId === undefined ? {} : { id: toolId }) });
 		} catch (error) {
-			this.record({ kind: "notice", level: "warn", text: `an image from the ${from} was not kept: ${displaySafe(errorMessage(error), 200)}` });
+			this.record({
+				kind: "notice",
+				level: "warn",
+				text: `an image from the ${from} was not kept: ${displaySafe(errorMessage(error), 200)}`,
+			});
 		}
 	}
 
@@ -541,7 +626,11 @@ export class Conversation {
 	/** Append an entry to the transcript and show it. */
 	record(fields: Omit<TranscriptEntry, "at"> & { kind: TranscriptKind }): void {
 		const attributed = ["message", "reasoning", "tool", "tool-done", "media"].includes(fields.kind);
-		const entry = { at: new Date().toISOString(), ...(attributed ? { agent: this.session.agent } : {}), ...fields } as TranscriptEntry;
+		const entry = {
+			at: new Date().toISOString(),
+			...(attributed ? { agent: this.session.agent } : {}),
+			...fields,
+		} as TranscriptEntry;
 		this.#recorded.push(entry);
 		try {
 			appendJsonl(this.transcript, entry);
@@ -553,7 +642,12 @@ export class Conversation {
 	 * Send `text` as `kind`: the delegated task, a line the person typed, or a message from Pirex itself (a child's
 	 * result). Sent while the agent works, it steers the work; a typed line is then recorded as a steer.
 	 */
-	send(text: string, kind: "task" | "user" | "pirex" = "user", attachments: readonly Attachment[] = [], meta?: SenderMeta): void {
+	send(
+		text: string,
+		kind: "task" | "user" | "pirex" = "user",
+		attachments: readonly Attachment[] = [],
+		meta?: SenderMeta,
+	): void {
 		this.#submit(text, kind, attachments, meta);
 	}
 
@@ -562,18 +656,34 @@ export class Conversation {
 	 * the agent was sent it. Rejects when it could not be sent, or when, held back for a model change, it was dropped
 	 * (`interrupt`, `close`) before it was: the caller may then deliver it again.
 	 */
-	deliver(text: string, attachments: readonly Attachment[] = [], meta?: SenderMeta, onTurn?: (outcome: Promise<TurnOutcome>) => void): Promise<void> {
+	deliver(
+		text: string,
+		attachments: readonly Attachment[] = [],
+		meta?: SenderMeta,
+		onTurn?: (outcome: Promise<TurnOutcome>) => void,
+	): Promise<void> {
 		return new Promise((resolve, reject) => {
 			try {
-				this.#submit(text, "pirex", attachments, meta, { sent: resolve, unsent: reject, ...(onTurn ? { onTurn } : {}) });
+				this.#submit(text, "pirex", attachments, meta, {
+					sent: resolve,
+					unsent: reject,
+					...(onTurn ? { onTurn } : {}),
+				});
 			} catch (error) {
 				reject(error);
 			}
 		});
 	}
 
-	#submit(text: string, kind: "task" | "user" | "pirex", attachments: readonly Attachment[], meta?: SenderMeta, delivery?: Delivery): void {
-		if (attachments.length > LIMITS.maxPerMessage) throw new Error(`at most ${LIMITS.maxPerMessage} attachments per message`);
+	#submit(
+		text: string,
+		kind: "task" | "user" | "pirex",
+		attachments: readonly Attachment[],
+		meta?: SenderMeta,
+		delivery?: Delivery,
+	): void {
+		if (attachments.length > LIMITS.maxPerMessage)
+			throw new Error(`at most ${LIMITS.maxPerMessage} attachments per message`);
 		// A message sent during a usage wait or a retry delay goes at once, in the same busy period. If it cannot be
 		// sent, that period ends with the failure it was recovering from.
 		const pending = this.#retry?.outcome ?? this.#wait?.outcome;
@@ -597,15 +707,17 @@ export class Conversation {
 	 * order, so none reaches the agent halfway through the change. Returns `work`.
 	 */
 	hold<T>(work: Promise<T>): Promise<T> {
-		const gate: Promise<void> = work.then(
-			() => {},
-			() => {},
-		).then(() => {
-			if (this.#held !== gate) return;
-			this.#held = undefined;
-			for (const deferred of this.#deferred.splice(0)) deferred.send();
-			this.#emit({ type: "state" });
-		});
+		const gate: Promise<void> = work
+			.then(
+				() => {},
+				() => {},
+			)
+			.then(() => {
+				if (this.#held !== gate) return;
+				this.#held = undefined;
+				for (const deferred of this.#deferred.splice(0)) deferred.send();
+				this.#emit({ type: "state" });
+			});
 		this.#held = gate;
 		this.#emit({ type: "state" });
 		return work;
@@ -616,8 +728,12 @@ export class Conversation {
 	 * when the prompt reaches the agent, or does not.
 	 */
 	#sendNow(
-		text: string, kind: "task" | "user" | "pirex", attachments: readonly Attachment[],
-		meta?: SenderMeta, failed?: (error: unknown) => void, delivery?: Delivery,
+		text: string,
+		kind: "task" | "user" | "pirex",
+		attachments: readonly Attachment[],
+		meta?: SenderMeta,
+		failed?: (error: unknown) => void,
+		delivery?: Delivery,
 	): void {
 		const busy = this.session.busy;
 		// A retry or resume belongs to the original provider, even with a switch queued.
@@ -631,7 +747,12 @@ export class Conversation {
 					} catch (error) {
 						delivery?.unsent(error);
 						if (failed) failed(error);
-						else this.record({ kind: "notice", level: "error", text: `Could not send the message: ${errorMessage(error)}` });
+						else
+							this.record({
+								kind: "notice",
+								level: "error",
+								text: `Could not send the message: ${errorMessage(error)}`,
+							});
 					}
 				},
 				drop: (error, closing) => {
@@ -673,7 +794,7 @@ export class Conversation {
 
 	/** The outcome of the busy period in progress, or of the next one to end. */
 	nextIdle(): Promise<TurnOutcome> {
-		return new Promise((resolve) => this.#idleWaiters.push(resolve));
+		return new Promise(resolve => this.#idleWaiters.push(resolve));
 	}
 
 	/** Stop the work in progress. A usage wait or pending retry ends with the failure that started it. */
@@ -681,16 +802,28 @@ export class Conversation {
 		this.#withdrawApprovals();
 		// Prompts waiting for a model change to finish are cancelled with it: none starts work after /cancel.
 		const dropped = this.#dropDeferred(new Error("cancelled before it was sent"), false);
-		const typed = dropped.filter((deferred) => deferred.kind !== "pirex").length;
-		if (typed) this.record({ kind: "notice", level: "warn", text: `${typed === 1 ? "a message" : `${typed} messages`} waiting for the model change cancelled` });
+		const typed = dropped.filter(deferred => deferred.kind !== "pirex").length;
+		if (typed)
+			this.record({
+				kind: "notice",
+				level: "warn",
+				text: `${typed === 1 ? "a message" : `${typed} messages`} waiting for the model change cancelled`,
+			});
 		const pending = this.#retry?.outcome ?? this.#wait?.outcome;
 		if (pending) {
 			if (this.#retry) clearTimeout(this.#retry.timer);
 			this.#retry = undefined;
 			const wait = this.#endWait("cancelled");
 			this.#emit({ type: "state" });
-			this.record({ kind: "notice", level: "warn", text: wait ? "stopped waiting for the usage reset" : "retry cancelled" });
-			this.#settle({ ...pending, error: `${pending.error ?? pending.failure?.message ?? "failed"}${wait ? " (the wait for the usage reset was cancelled)" : ""}` });
+			this.record({
+				kind: "notice",
+				level: "warn",
+				text: wait ? "stopped waiting for the usage reset" : "retry cancelled",
+			});
+			this.#settle({
+				...pending,
+				error: `${pending.error ?? pending.failure?.message ?? "failed"}${wait ? " (the wait for the usage reset was cancelled)" : ""}`,
+			});
 			return Promise.resolve();
 		}
 		return this.session.interrupt();

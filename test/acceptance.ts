@@ -29,7 +29,9 @@ import { encodePng, redOverBlue } from "./fixtures/png.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
 
 /** How each scenario starts Pirex: `$PIREX_ACCEPTANCE_BIN` (a compiled binary), else Bun running the sources. */
-const PIREX: readonly string[] = process.env["PIREX_ACCEPTANCE_BIN"] ? [path.resolve(process.env["PIREX_ACCEPTANCE_BIN"])] : PIREX_COMMAND;
+const PIREX: readonly string[] = process.env["PIREX_ACCEPTANCE_BIN"]
+	? [path.resolve(process.env["PIREX_ACCEPTANCE_BIN"])]
+	: PIREX_COMMAND;
 const FAKE = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
 const keep = process.argv.includes("--keep");
 
@@ -46,16 +48,23 @@ function check(name: string, fn: () => void): void {
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-acceptance-"));
-const env: Record<string, string> = { PIREX_IMAGE_PROTOCOL: "blocks", PIREX_AGENTS_FILE: path.join(tmp, "agents.json"), PIREX_TEST_HOOKS: "" };
+const env: Record<string, string> = {
+	PIREX_IMAGE_PROTOCOL: "blocks",
+	PIREX_AGENTS_FILE: path.join(tmp, "agents.json"),
+	PIREX_TEST_HOOKS: "",
+};
 type Exit = { code: number | null; stdout: string; stderr: string };
 
 function pirex(args: string[]): Promise<Exit> & { pid: number | undefined } {
-	const child = spawn(PIREX[0]!, [...PIREX.slice(1), ...args], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+	const child = spawn(PIREX[0]!, [...PIREX.slice(1), ...args], {
+		env: { ...process.env, ...env },
+		stdio: ["ignore", "pipe", "pipe"],
+	});
 	let stdout = "";
 	let stderr = "";
 	child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
 	child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
-	const done = new Promise<Exit>((resolve) => child.on("close", (code) => resolve({ code, stdout, stderr })));
+	const done = new Promise<Exit>(resolve => child.on("close", code => resolve({ code, stdout, stderr })));
 	return Object.assign(done, { pid: child.pid });
 }
 
@@ -64,17 +73,25 @@ function pirex(args: string[]): Promise<Exit> & { pid: number | undefined } {
  * and Rex has closed the pane (a fast exit can beat the capture).
  */
 async function parentLeft(session: string, block: string): Promise<void> {
-	await until("the parent to leave", async () => {
-		try {
-			return /Left the parent conversation/.test(await rex.capture(session, block));
-		} catch (error) {
-			if (/not.found/i.test(errorMessage(error))) return true;
-			throw error;
-		}
-	}, 15_000);
+	await until(
+		"the parent to leave",
+		async () => {
+			try {
+				return /Left the parent conversation/.test(await rex.capture(session, block));
+			} catch (error) {
+				if (/not.found/i.test(errorMessage(error))) return true;
+				throw error;
+			}
+		},
+		15_000,
+	);
 }
 
-async function until<T>(what: string, fn: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 30_000): Promise<T> {
+async function until<T>(
+	what: string,
+	fn: () => T | undefined | false | Promise<T | undefined | false>,
+	timeoutMs = 30_000,
+): Promise<T> {
 	const start = Date.now();
 	for (;;) {
 		const value = await fn();
@@ -94,8 +111,10 @@ function vtPictureCells(vt: string): { top: number[]; bottom: number[] }[] {
 			const params = token.slice(2, -1).split(/[;:]/).map(Number);
 			for (let i = 0; i < params.length; i++) {
 				const p = params[i] ?? 0;
-				if (p === 0) (fg = []), (bg = []);
-				else if (p === 39) fg = [];
+				if (p === 0) {
+					fg = [];
+					bg = [];
+				} else if (p === 39) fg = [];
 				else if (p === 49) bg = [];
 				else if ((p === 38 || p === 48) && params[i + 1] === 2) {
 					const rgb = params.slice(i + 2, i + 5);
@@ -115,7 +134,7 @@ const blue = ([r = 0, g = 0, b = 0]: number[]): boolean => b > 200 && r < 60 && 
 /** Whether a VT capture shows a red-over-blue picture: truecolor half-blocks with red upper and blue lower halves. */
 const showsRedOverBlue = (vt: string): boolean => {
 	const cells = vtPictureCells(vt);
-	return cells.some((cell) => red(cell.top)) && cells.some((cell) => blue(cell.bottom));
+	return cells.some(cell => red(cell.top)) && cells.some(cell => blue(cell.bottom));
 };
 
 /** Every page of a pane's conversation, from the top (PageUp/PageDown scroll Pirex's transcript), as text and as VT. */
@@ -145,16 +164,21 @@ const runDirOf = (ws: string): string => {
 	if (!id) throw new Error(`no run in ${ws}`);
 	return path.join(runs, id);
 };
-const children = (runDir: string): string[] => (fs.existsSync(path.join(runDir, "children")) ? fs.readdirSync(path.join(runDir, "children")) : []);
-const childResult = (runDir: string, id: string): ChildResult | undefined => readRecord(Records.childResult, childPaths(runDir, id).result);
-const parentResult = (runDir: string): ParentResult | undefined => readRecord(Records.parentResult, runPaths(runDir).result);
-const fixture = (ws: string, name: string): string => fs.readFileSync(path.join(ws, "pirex-fixture", `${name}.txt`), "utf8");
+const children = (runDir: string): string[] =>
+	fs.existsSync(path.join(runDir, "children")) ? fs.readdirSync(path.join(runDir, "children")) : [];
+const childResult = (runDir: string, id: string): ChildResult | undefined =>
+	readRecord(Records.childResult, childPaths(runDir, id).result);
+const parentResult = (runDir: string): ParentResult | undefined =>
+	readRecord(Records.parentResult, runPaths(runDir).result);
+const fixture = (ws: string, name: string): string =>
+	fs.readFileSync(path.join(ws, "pirex-fixture", `${name}.txt`), "utf8");
 const blockOf = (runDir: string, id: string, n = 1): string | undefined =>
-	readRecord(Records.child, childPaths(runDir, id).manifest)?.launches.find((launch) => launch.n === n)?.blockId;
+	readRecord(Records.child, childPaths(runDir, id).manifest)?.launches.find(launch => launch.n === n)?.blockId;
 
 async function main(): Promise<void> {
 	const session = await rex.createSession(`pirex-acceptance-${Date.now()}`, { cwd: tmp });
-	const run = (ws: string, ...args: string[]) => pirex(["run", "--workspace", ws, "--rex-session", session, "--agent", "fake", ...args]);
+	const run = (ws: string, ...args: string[]) =>
+		pirex(["run", "--workspace", ws, "--rex-session", session, "--agent", "fake", ...args]);
 	console.log(`Rex session ${session}; temp ${tmp}`);
 	try {
 		const add = await pirex(["agents", "add", "fake", "--", process.execPath, FAKE]);
@@ -180,15 +204,18 @@ async function main(): Promise<void> {
 				assert.equal(fixture(ws, "create-beta"), "create beta [slow:2000]\n");
 			});
 			check("the children ran at the same time", () => {
-				const intervals = ids.map((id) => {
+				const intervals = ids.map(id => {
 					const entries = readTranscript(childPaths(runDir, id).transcript);
-					const start = entries.find((entry) => entry.kind === "tool" && entry.id === "write");
-					const end = entries.find((entry) => entry.kind === "tool-done" && entry.id === "write");
+					const start = entries.find(entry => entry.kind === "tool" && entry.id === "write");
+					const end = entries.find(entry => entry.kind === "tool-done" && entry.id === "write");
 					assert.ok(start && end, `missing write tool events for ${id}`);
 					return { start: Date.parse(start.at), end: Date.parse(end.at) };
 				});
 				assert.equal(intervals.length, 2);
-				assert.ok(Math.max(...intervals.map((i) => i.start)) < Math.min(...intervals.map((i) => i.end)), "child tool execution intervals did not overlap");
+				assert.ok(
+					Math.max(...intervals.map(i => i.start)) < Math.min(...intervals.map(i => i.end)),
+					"child tool execution intervals did not overlap",
+				);
 			});
 			const [first] = ids;
 			const block = first ? blockOf(runDir, first) : undefined;
@@ -202,8 +229,17 @@ async function main(): Promise<void> {
 			});
 			check("result.json and the event log", () => {
 				assert.equal(parentResult(runDir)?.status, "done");
-				const types = readEvents(runPaths(runDir).events).map((event) => event.type);
-				for (const type of ["run_created", "parent_opened", "child_created", "worker_launched", "worker_started", "child_result", "result_delivered", "parent_settled"]) {
+				const types = readEvents(runPaths(runDir).events).map(event => event.type);
+				for (const type of [
+					"run_created",
+					"parent_opened",
+					"child_created",
+					"worker_launched",
+					"worker_started",
+					"child_result",
+					"result_delivered",
+					"parent_settled",
+				]) {
 					assert.ok(types.includes(type), `missing ${type}`);
 				}
 			});
@@ -241,13 +277,19 @@ async function main(): Promise<void> {
 			await rex.sendKey(session, block, "enter");
 			const exit = await running;
 			const transcript = readTranscript(childPaths(runDir, id).transcript);
-			check("the steer is recorded in the child's transcript", () => assert.ok(transcript.some((entry) => entry.kind === "steer" && entry.text === "also write the lexer")));
-			check("the child's result is the steered work's outcome", () => assert.equal(childResult(runDir, id)?.answer, "done: also write the lexer"));
+			check("the steer is recorded in the child's transcript", () =>
+				assert.ok(transcript.some(entry => entry.kind === "steer" && entry.text === "also write the lexer")),
+			);
+			check("the child's result is the steered work's outcome", () =>
+				assert.equal(childResult(runDir, id)?.answer, "done: also write the lexer"),
+			);
 			check("the parent saw it", () => assert.match(exit.stdout, /parent saw: done: also write the lexer/));
 			await rex.send(session, block, "/exit");
 			await rex.sendKey(session, block, "enter");
 			await until("the worker to exit", () => fs.existsSync(childPaths(runDir, id).launchExit(1)));
-			check("leaving the pane records the worker's exit and leaves a shell", () => assert.equal(readRecord(Records.launchExit, childPaths(runDir, id).launchExit(1))?.code, 0));
+			check("leaving the pane records the worker's exit and leaves a shell", () =>
+				assert.equal(readRecord(Records.launchExit, childPaths(runDir, id).launchExit(1))?.code, 0),
+			);
 		}
 
 		console.log("3. a worker killed mid-task is relaunched, reopens its session, and finishes the task");
@@ -257,7 +299,9 @@ async function main(): Promise<void> {
 			const runDir = await until("the run", () => fs.existsSync(path.join(ws, ".pirex", "runs")) && runDirOf(ws));
 			const id = await until("the child", () => children(runDir)[0]);
 			await until("the task to start", () => fs.existsSync(childPaths(runDir, id).started));
-			const owner = await until("the worker's lock", () => readRecord(Records.owner, `${childPaths(runDir, id).lock}.owner.json`));
+			const owner = await until("the worker's lock", () =>
+				readRecord(Records.owner, `${childPaths(runDir, id).lock}.owner.json`),
+			);
 			const firstSession = readRecord(Records.session, childPaths(runDir, id).session)?.sessionId;
 			process.kill(owner.pid, "SIGKILL");
 			const exit = await running;
@@ -270,13 +314,21 @@ async function main(): Promise<void> {
 			});
 			check("the relaunch reopened the same agent session and continued the task", () => {
 				assert.equal(readRecord(Records.session, childPaths(runDir, id).session)?.sessionId, firstSession);
-				assert.ok(readTranscript(childPaths(runDir, id).transcript).some((entry) => entry.kind === "pirex" && /restarted the worker/.test(entry.text ?? "")));
+				assert.ok(
+					readTranscript(childPaths(runDir, id).transcript).some(
+						entry => entry.kind === "pirex" && /restarted the worker/.test(entry.text ?? ""),
+					),
+				);
 				assert.equal(result?.status, "done");
 				assert.equal(result?.interrupted, true);
 				assert.equal(result?.launch, 2);
 			});
 			check("the parent was warned about the interruption", () =>
-				assert.ok(readTranscript(runPaths(runDir).transcript).some((entry) => entry.kind === "pirex" && /stopped mid-task/.test(entry.text ?? ""))),
+				assert.ok(
+					readTranscript(runPaths(runDir).transcript).some(
+						entry => entry.kind === "pirex" && /stopped mid-task/.test(entry.text ?? ""),
+					),
+				),
 			);
 		}
 
@@ -291,10 +343,14 @@ async function main(): Promise<void> {
 			await until("the pane's UI", async () => /queued|message/.test(await rex.capture(session, block)));
 			await rex.send(session, block, "/exit");
 			await rex.sendKey(session, block, "enter");
-			const refused = await until("the refusal", async () => {
-				const screen = await rex.capture(session, block);
-				return /still waiting for this task/.test(screen) && screen;
-			}, 5000).catch(() => "");
+			const refused = await until(
+				"the refusal",
+				async () => {
+					const screen = await rex.capture(session, block);
+					return /still waiting for this task/.test(screen) && screen;
+				},
+				5000,
+			).catch(() => "");
 			check("/exit is refused while the parent waits", () => assert.ok(refused));
 			const cancel = await pirex(["cancel", runDir]);
 			const exit = await running;
@@ -316,7 +372,9 @@ async function main(): Promise<void> {
 			if (running.pid) process.kill(running.pid, "SIGKILL");
 			await running;
 			await until("the child's result", () => childResult(runDir, id), 20_000);
-			check("the child finished without its parent, undelivered", () => assert.equal(fs.existsSync(childPaths(runDir, id).delivered), false));
+			check("the child finished without its parent, undelivered", () =>
+				assert.equal(fs.existsSync(childPaths(runDir, id).delivered), false),
+			);
 			const resumed = await pirex(["resume", runDir]);
 			check("resume delivers it and answers", () => {
 				assert.equal(resumed.code, 0, resumed.stderr);
@@ -339,17 +397,29 @@ async function main(): Promise<void> {
 			check("no child, a delegation_refused event, and the parent still answers", () => {
 				assert.equal(exit.code, 0, exit.stderr);
 				assert.equal(children(runDir).length, 0);
-				assert.ok(readEvents(runPaths(runDir).events).some((event) => event.type === "delegation_refused"));
+				assert.ok(readEvents(runPaths(runDir).events).some(event => event.type === "delegation_refused"));
 			});
 		}
 
 		console.log("7. interactive `pirex` in a pane: the first line is the task, children report back into it");
 		{
 			const ws = workspace();
-			const placed = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...PIREX, "--agent", "fake", "--rex-session", session], {
-				cwd: ws,
-				label: "pirex parent",
-			});
+			const placed = await rex.runInSession(
+				session,
+				[
+					"/usr/bin/env",
+					...Object.entries(env).map(([k, v]) => `${k}=${v}`),
+					...PIREX,
+					"--agent",
+					"fake",
+					"--rex-session",
+					session,
+				],
+				{
+					cwd: ws,
+					label: "pirex parent",
+				},
+			);
 			const block = placed.blockId;
 			assert.ok(block);
 			await until("the parent's UI", async () => /Describe the work/.test(await rex.capture(session, block)));
@@ -361,7 +431,11 @@ async function main(): Promise<void> {
 				return /parent saw: done: create zeta/.test(text) && text;
 			});
 			check("the parent pane shows the delivery and the answer; the transcript has the task", () => {
-				assert.ok(readTranscript(runPaths(runDir).transcript).some((entry) => entry.kind === "task" && entry.text === "delegate: create zeta"));
+				assert.ok(
+					readTranscript(runPaths(runDir).transcript).some(
+						entry => entry.kind === "task" && entry.text === "delegate: create zeta",
+					),
+				);
 				assert.match(screen, /c-\S+ fake · \d\d:\d\d/);
 				assert.match(screen, /▏ parent saw: done: create zeta/);
 			});
@@ -374,17 +448,30 @@ async function main(): Promise<void> {
 			await rex.sendKey(session, block, "enter");
 		}
 
-		console.log("8. attachments: files and a pasted screenshot go from the parent's composer to the parent, on to a child, and pictures come back; reopening shows them");
+		console.log(
+			"8. attachments: files and a pasted screenshot go from the parent's composer to the parent, on to a child, and pictures come back; reopening shows them",
+		);
 		{
 			const ws = workspace();
 			const shot = redOverBlue(64, 32);
 			fs.writeFileSync(path.join(ws, "shot.png"), shot);
 			fs.writeFileSync(path.join(ws, "notes.md"), "# Notes\nthe header is off by 2px\n");
 			const clip = path.join(tmp, "clipboard.png");
-			fs.writeFileSync(clip, encodePng(32, 16, () => [0, 255, 0, 255]));
+			fs.writeFileSync(
+				clip,
+				encodePng(32, 16, () => [0, 255, 0, 255]),
+			);
 			const paneEnv = { ...env, PIREX_TEST_HOOKS: JSON.stringify({ clipboardImage: clip }) };
-			const command = (...args: string[]) => ["/usr/bin/env", ...Object.entries(paneEnv).map(([k, v]) => `${k}=${v}`), ...PIREX, ...args];
-			const placed = await rex.runInSession(session, command("--agent", "fake", "--rex-session", session), { cwd: ws, label: "pirex parent (attachments)" });
+			const command = (...args: string[]) => [
+				"/usr/bin/env",
+				...Object.entries(paneEnv).map(([k, v]) => `${k}=${v}`),
+				...PIREX,
+				...args,
+			];
+			const placed = await rex.runInSession(session, command("--agent", "fake", "--rex-session", session), {
+				cwd: ws,
+				label: "pirex parent (attachments)",
+			});
 			const block = placed.blockId;
 			assert.ok(block);
 			await until("the parent's UI", async () => /Describe the work/.test(await rex.capture(session, block)));
@@ -406,55 +493,86 @@ async function main(): Promise<void> {
 				assert.ok(showsRedOverBlue(trayVt), "the chip's preview is drawn in truecolor half-blocks");
 			});
 			await rex.sendKey(session, block, "ctrl+v");
-			const pasted = await until("the clipboard chip", async () => {
-				const text = await rex.capture(session, block);
-				return /#3 /.test(text) && text;
-			}, 10_000).catch(() => "");
+			const pasted = await until(
+				"the clipboard chip",
+				async () => {
+					const text = await rex.capture(session, block);
+					return /#3 /.test(text) && text;
+				},
+				10_000,
+			).catch(() => "");
 			check("Ctrl-V attaches the clipboard's screenshot", () => assert.match(pasted, /screenshot-\d{8}-/));
 			await rex.sendKey(session, block, "backspace");
-			const removed = await until("the clipboard chip removed", async () => {
-				const text = await rex.capture(session, block);
-				return !/#3 /.test(text) && /#2 /.test(text) && text;
-			}, 10_000).catch(() => "");
+			const removed = await until(
+				"the clipboard chip removed",
+				async () => {
+					const text = await rex.capture(session, block);
+					return !/#3 /.test(text) && /#2 /.test(text) && text;
+				},
+				10_000,
+			).catch(() => "");
 			check("Backspace on an empty line removes the last chip", () => assert.doesNotMatch(removed, /screenshot-/));
 
 			await rex.send(session, block, "delegate: inspect the screenshot [reply-image]");
 			await rex.sendKey(session, block, "enter");
 			const runDir = runDirOf(ws);
-			const screen = await until("the child's result in the parent", async () => {
-				const text = await rex.capture(session, block);
-				return /parent saw: done: inspect the screenshot/.test(text) && text;
-			}, 45_000);
+			const screen = await until(
+				"the child's result in the parent",
+				async () => {
+					const text = await rex.capture(session, block);
+					return /parent saw: done: inspect the screenshot/.test(text) && text;
+				},
+				45_000,
+			);
 			const [id] = children(runDir);
 			assert.ok(id);
 			const parentEntries = readTranscript(runPaths(runDir).transcript);
-			const task = parentEntries.find((entry) => entry.kind === "task");
+			const task = parentEntries.find(entry => entry.kind === "task");
 			const child = readRecord(Records.child, childPaths(runDir, id).manifest);
 			const result = childResult(runDir, id);
 			const sha = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex");
 			check("the task went to the parent with both attachments (not the removed screenshot)", () => {
 				assert.equal(task?.text, "delegate: inspect the screenshot [reply-image]");
-				assert.deepEqual(task?.attachments?.map((a) => a.name), ["shot.png", "notes.md"]);
-				assert.deepEqual(readRecord(Records.run, runPaths(runDir).manifest)?.taskAttachments?.map((a) => a.name), ["shot.png", "notes.md"]);
+				assert.deepEqual(
+					task?.attachments?.map(a => a.name),
+					["shot.png", "notes.md"],
+				);
+				assert.deepEqual(
+					readRecord(Records.run, runPaths(runDir).manifest)?.taskAttachments?.map(a => a.name),
+					["shot.png", "notes.md"],
+				);
 			});
 			const childSession = readRecord(Records.session, childPaths(runDir, id).session)?.sessionId;
 			const received = readPromptLog(ws);
-			check("the parent delegated them: the child agent received the picture as an image block and the notes as a resource", () => {
-				assert.deepEqual(child?.attachments?.map((a) => a.name), ["shot.png", "notes.md"]);
-				const childPrompt = received.find((record) => record.sessionId === childSession);
-				assert.ok(childPrompt, "the child's prompt was recorded");
-				assert.ok(childPrompt.blocks.some((b) => b.type === "image" && b.sha256 === sha(shot)));
-				assert.ok(childPrompt.blocks.some((b) => b.type === "resource:text" && b.mimeType === "text/markdown"));
-			});
+			check(
+				"the parent delegated them: the child agent received the picture as an image block and the notes as a resource",
+				() => {
+					assert.deepEqual(
+						child?.attachments?.map(a => a.name),
+						["shot.png", "notes.md"],
+					);
+					const childPrompt = received.find(record => record.sessionId === childSession);
+					assert.ok(childPrompt, "the child's prompt was recorded");
+					assert.ok(childPrompt.blocks.some(b => b.type === "image" && b.sha256 === sha(shot)));
+					assert.ok(childPrompt.blocks.some(b => b.type === "resource:text" && b.mimeType === "text/markdown"));
+				},
+			);
 			check("the child's images came back with its result and were delivered to the parent with them", () => {
 				assert.equal(result?.status, "done");
 				assert.equal(result?.attachments?.length, 2);
-				const delivery = parentEntries.find((entry) => entry.kind === "pirex");
+				const delivery = parentEntries.find(entry => entry.kind === "pirex");
 				assert.equal(delivery?.from, id);
 				assert.equal(delivery?.agent, "fake");
-				assert.deepEqual(delivery?.attachments?.map((a) => a.sha256), result?.attachments?.map((a) => a.sha256));
+				assert.deepEqual(
+					delivery?.attachments?.map(a => a.sha256),
+					result?.attachments?.map(a => a.sha256),
+				);
 				assert.match(delivery?.text ?? "", /It sent back 2 images, attached to this message\./);
-				assert.equal(readRecord(Records.parentResult, runPaths(runDir).result)?.answer ?? parentEntries.findLast((e) => e.kind === "message")?.text, "parent saw: done: inspect the screenshot [got: image image/png, resource:text text/markdown] [got: image image/png, image image/png]");
+				assert.equal(
+					readRecord(Records.parentResult, runPaths(runDir).result)?.answer ??
+						parentEntries.findLast(e => e.kind === "message")?.text,
+					"parent saw: done: inspect the screenshot [got: image image/png, resource:text text/markdown] [got: image image/png, image image/png]",
+				);
 			});
 			check("the parent shows a collapsed child reply until its pictures are opened", () => {
 				assert.match(screen, /▸ ✓ finished · inspect the screenshot/);
@@ -471,7 +589,10 @@ async function main(): Promise<void> {
 				assert.match(expanded, /▣ #\d+ tool-image\.png[\s\S]*?8×4/);
 				assert.match(expanded, /▣ #\d+ agent-image\.png[\s\S]*?8×4/);
 				// The fake agent's pictures: a gradient whose left column is (0, 200, 0).
-				assert.ok(vtPictureCells(parentVt).some((cell) => cell.top.join() === "0,200,0"), "drawn in truecolor half-blocks");
+				assert.ok(
+					vtPictureCells(parentVt).some(cell => cell.top.join() === "0,200,0"),
+					"drawn in truecolor half-blocks",
+				);
 			});
 			const childBlock = blockOf(runDir, id);
 			assert.ok(childBlock);
@@ -482,21 +603,27 @@ async function main(): Promise<void> {
 			// The pane follows the end of the conversation and is too short to show all of it (the task's picture alone is
 			// up to 8 rows high): page through it from the top.
 			const pages = await scrollThrough(session, childBlock);
-			check("the child pane shows the task's picture and file, and the pictures its agent and its tool sent back", () => {
-				assert.match(childScreen, /fake \d\d:\d\d[\s\S]*▣ #\d+ agent-image/);
-				assert.match(pages.text, /parent \d\d:\d\d[\s\S]*?▏ inspect the screenshot/);
-				assert.match(pages.text, /▣ #\d+ shot\.png[\s\S]*?64×32/);
-				assert.match(pages.text, /▤ #\d+ notes\.md · text\/markdown/);
-				assert.match(pages.text, /\[▣ #\d+ tool-image\.png · 8×4 ▸\]/);
-				assert.match(pages.text, /▣ #\d+ tool-image\.png[\s\S]*?8×4/);
-				assert.match(pages.text, /▣ #\d+ agent-image\.png[\s\S]*?8×4/);
-				assert.ok(showsRedOverBlue(pages.vt), "the screenshot is drawn in truecolor half-blocks in the child's pane");
-			});
+			check(
+				"the child pane shows the task's picture and file, and the pictures its agent and its tool sent back",
+				() => {
+					assert.match(childScreen, /fake \d\d:\d\d[\s\S]*▣ #\d+ agent-image/);
+					assert.match(pages.text, /parent \d\d:\d\d[\s\S]*?▏ inspect the screenshot/);
+					assert.match(pages.text, /▣ #\d+ shot\.png[\s\S]*?64×32/);
+					assert.match(pages.text, /▤ #\d+ notes\.md · text\/markdown/);
+					assert.match(pages.text, /\[▣ #\d+ tool-image\.png · 8×4 ▸\]/);
+					assert.match(pages.text, /▣ #\d+ tool-image\.png[\s\S]*?8×4/);
+					assert.match(pages.text, /▣ #\d+ agent-image\.png[\s\S]*?8×4/);
+					assert.ok(showsRedOverBlue(pages.vt), "the screenshot is drawn in truecolor half-blocks in the child's pane");
+				},
+			);
 
 			await rex.send(session, block, "/exit");
 			await rex.sendKey(session, block, "enter");
 			await parentLeft(session, block);
-			const reopened = await rex.runInSession(session, command("attach", runDir), { cwd: ws, label: "pirex attach (attachments)" });
+			const reopened = await rex.runInSession(session, command("attach", runDir), {
+				cwd: ws,
+				label: "pirex attach (attachments)",
+			});
 			const again = reopened.blockId;
 			assert.ok(again);
 			const reopenedScreen = await until("the reopened conversation", async () => {
@@ -505,10 +632,14 @@ async function main(): Promise<void> {
 			});
 			// Scroll back to the top of the transcript: the task and its picture.
 			await rex.sendKey(session, again, "pageup", "pageup", "pageup", "pageup", "pageup", "pageup");
-			const top = await until("the task's picture", async () => {
-				const vt = await rex.capture(session, again, { format: "vt" });
-				return showsRedOverBlue(vt) && vt;
-			}, 10_000).catch(() => "");
+			const top = await until(
+				"the task's picture",
+				async () => {
+					const vt = await rex.capture(session, again, { format: "vt" });
+					return showsRedOverBlue(vt) && vt;
+				},
+				10_000,
+			).catch(() => "");
 			check("`pirex attach` reopens the conversation with its pictures", () => {
 				assert.match(reopenedScreen, /▸ ✓ finished · inspect the screenshot/);
 				assert.doesNotMatch(reopenedScreen, /▣ #\d+ (agent|tool)-image\.png/);
@@ -518,7 +649,9 @@ async function main(): Promise<void> {
 			await rex.sendKey(session, again, "enter");
 		}
 
-		console.log("9. `pirex run --attach`: the task's file reaches the parent and the child; a working child's pane steers with an attachment");
+		console.log(
+			"9. `pirex run --attach`: the task's file reaches the parent and the child; a working child's pane steers with an attachment",
+		);
 		{
 			const ws = workspace();
 			fs.writeFileSync(path.join(ws, "shot.png"), redOverBlue(64, 32));
@@ -532,7 +665,11 @@ async function main(): Promise<void> {
 				assert.ok(!fs.existsSync(runs) || fs.readdirSync(runs).length === 0, "no run directory is left behind");
 			});
 			const running = run(ws, "--attach", path.join(ws, "shot.png"), "delegate: build the gallery [slow:4000]");
-			const runDir = await until("the run", () => (fs.existsSync(path.join(ws, ".pirex", "runs")) && fs.readdirSync(path.join(ws, ".pirex", "runs")).length > 0 ? runDirOf(ws) : undefined));
+			const runDir = await until("the run", () =>
+				fs.existsSync(path.join(ws, ".pirex", "runs")) && fs.readdirSync(path.join(ws, ".pirex", "runs")).length > 0
+					? runDirOf(ws)
+					: undefined,
+			);
 			const id = await until("the child", () => children(runDir)[0]);
 			const block = await until("the child's pane", () => blockOf(runDir, id));
 			await until("the task to start", () => fs.existsSync(childPaths(runDir, id).started));
@@ -544,30 +681,49 @@ async function main(): Promise<void> {
 			await rex.sendKey(session, block, "enter");
 			const exit = await running;
 			const sha = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex");
-			const steer = readTranscript(childPaths(runDir, id).transcript).find((entry) => entry.kind === "steer");
+			const steer = readTranscript(childPaths(runDir, id).transcript).find(entry => entry.kind === "steer");
 			check("the run's task carries the file; the parent passed it to the child", () => {
 				assert.equal(exit.code, 0, exit.stderr);
-				assert.deepEqual(readRecord(Records.run, runPaths(runDir).manifest)?.taskAttachments?.map((a) => a.name), ["shot.png"]);
-				assert.ok(readTranscript(runPaths(runDir).transcript).some((entry) => entry.kind === "message" && entry.text === "delegated 1 task(s) [got: image image/png]"));
-				assert.deepEqual(readRecord(Records.child, childPaths(runDir, id).manifest)?.attachments?.map((a) => a.name), ["shot.png"]);
+				assert.deepEqual(
+					readRecord(Records.run, runPaths(runDir).manifest)?.taskAttachments?.map(a => a.name),
+					["shot.png"],
+				);
+				assert.ok(
+					readTranscript(runPaths(runDir).transcript).some(
+						entry => entry.kind === "message" && entry.text === "delegated 1 task(s) [got: image image/png]",
+					),
+				);
+				assert.deepEqual(
+					readRecord(Records.child, childPaths(runDir, id).manifest)?.attachments?.map(a => a.name),
+					["shot.png"],
+				);
 			});
-			check("the steer typed while the child worked carried its attachment to the agent, and the parent saw the outcome", () => {
-				assert.equal(steer?.text, "also add captions");
-				assert.equal(steer?.attachments?.[0]?.sha256, sha(second));
-				assert.equal(childResult(runDir, id)?.answer, "done: also add captions [got: image image/png]");
-				assert.match(exit.stdout, /parent saw: done: also add captions \[got: image image\/png\]/);
-			});
+			check(
+				"the steer typed while the child worked carried its attachment to the agent, and the parent saw the outcome",
+				() => {
+					assert.equal(steer?.text, "also add captions");
+					assert.equal(steer?.attachments?.[0]?.sha256, sha(second));
+					assert.equal(childResult(runDir, id)?.answer, "done: also add captions [got: image image/png]");
+					assert.match(exit.stdout, /parent saw: done: also add captions \[got: image image\/png\]/);
+				},
+			);
 			await rex.send(session, block, "/exit");
 			await rex.sendKey(session, block, "enter");
 		}
 
-		console.log("10. /model changes a running pane: separate provider sessions, the conversation handed off, persistent selection");
+		console.log(
+			"10. /model changes a running pane: separate provider sessions, the conversation handed off, persistent selection",
+		);
 		{
 			const ws = workspace();
 			const added = await pirex(["agents", "add", "other", "--", process.execPath, FAKE]);
 			assert.equal(added.code, 0, added.stderr);
 			const open = async (...args: string[]) => {
-				const pane = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...PIREX, ...args], { cwd: ws, label: "models" });
+				const pane = await rex.runInSession(
+					session,
+					["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...PIREX, ...args],
+					{ cwd: ws, label: "models" },
+				);
 				assert.ok(pane.blockId);
 				return pane.blockId;
 			};
@@ -598,16 +754,22 @@ async function main(): Promise<void> {
 			await enter("second");
 			await see("done: second [model: fake-smart] [handoff]");
 			await see("handed off from fake");
-			await until("the second answer", () => parentResult(dir)?.answer === "done: second [model: fake-smart] [handoff]");
-			const promptText = (n: number) => (readPromptLog(ws)[n]?.blocks ?? []).map((block) => block.text ?? "").join("\n");
+			await until(
+				"the second answer",
+				() => parentResult(dir)?.answer === "done: second [model: fake-smart] [handoff]",
+			);
+			const promptText = (n: number) => (readPromptLog(ws)[n]?.blocks ?? []).map(block => block.text ?? "").join("\n");
 			check("switching providers starts a separate session and hands it the conversation once", () => {
 				assert.notEqual(saved()?.sessionId, first);
 				assert.equal(readPromptLog(ws).length, 2);
 				// A new ACP session gets Pirex's instructions first, then the handoff, then the message.
-				assert.match(promptText(1), /^(<instructions>[\s\S]*?<\/instructions>\n\n)?\[Pirex handoff · full_thread_summary\]/);
+				assert.match(
+					promptText(1),
+					/^(<instructions>[\s\S]*?<\/instructions>\n\n)?\[Pirex handoff · full_thread_summary\]/,
+				);
 				assert.match(promptText(1), /done: first \[model: fake-smart\]/);
 				assert.match(promptText(1), /\n\nUser message:\nsecond$/);
-				assert.equal(readTranscript(runPaths(dir).transcript).filter((entry) => entry.kind === "handoff").length, 1);
+				assert.equal(readTranscript(runPaths(dir).transcript).filter(entry => entry.kind === "handoff").length, 1);
 				assert.equal(saved()?.handoff?.state, "injected");
 			});
 			await enter("/exit");
@@ -642,18 +804,36 @@ async function main(): Promise<void> {
 			await see("done: fourth [model: fake-smart]");
 			check("/resume replays the selected thread and sends the next message to its original session", () => {
 				assert.equal(readPromptLog(ws).at(-1)?.sessionId, first);
-				assert.ok(readTranscript(runPaths(dir).transcript).some(entry => entry.kind === "user" && entry.text === "fourth"));
+				assert.ok(
+					readTranscript(runPaths(dir).transcript).some(entry => entry.kind === "user" && entry.text === "fourth"),
+				);
 			});
 			await enter("/exit");
 		}
 
-		console.log("11. supervised: a child's approval request shows in the parent's header and /status until the child's pane answers it");
+		console.log(
+			"11. supervised: a child's approval request shows in the parent's header and /status until the child's pane answers it",
+		);
 		{
 			const ws = workspace();
-			const placed = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...PIREX, "--agent", "fake", "--access", "supervised", "--rex-session", session], {
-				cwd: ws,
-				label: "pirex parent (supervised)",
-			});
+			const placed = await rex.runInSession(
+				session,
+				[
+					"/usr/bin/env",
+					...Object.entries(env).map(([k, v]) => `${k}=${v}`),
+					...PIREX,
+					"--agent",
+					"fake",
+					"--access",
+					"supervised",
+					"--rex-session",
+					session,
+				],
+				{
+					cwd: ws,
+					label: "pirex parent (supervised)",
+				},
+			);
 			const block = placed.blockId;
 			assert.ok(block);
 			const enter = async (target: string, line: string) => {
@@ -671,57 +851,107 @@ async function main(): Promise<void> {
 				return text.includes(`⚠ ${id} needs approval`) && text;
 			});
 			await enter(block, "/status");
-			const status = await until("/status", async () => {
-				const text = await rex.capture(session, block);
-				// Lines wrap at spaces and after hyphens: compare without whitespace.
-				return /needsapprovalsince\d\d:\d\d:writepirex-fixture\/write-the-config\.txt\[edit\];answeryorninitspane/.test(text.replace(/\s+/g, "")) && text;
-			}, 10_000).catch(() => "");
+			const status = await until(
+				"/status",
+				async () => {
+					const text = await rex.capture(session, block);
+					// Lines wrap at spaces and after hyphens: compare without whitespace.
+					return (
+						/needsapprovalsince\d\d:\d\d:writepirex-fixture\/write-the-config\.txt\[edit\];answeryorninitspane/.test(
+							text.replace(/\s+/g, ""),
+						) && text
+					);
+				},
+				10_000,
+			).catch(() => "");
 			const childBlock = await until("the child's pane", () => blockOf(runDir, id));
 			const childScreen = await rex.capture(session, childBlock);
-			const programStatus = await new Promise<string>((resolve) =>
-				execFile(process.env["PIREX_REX_BIN"] || "rex", ["block", "call", "-s", session, "-b", childBlock, "program_status"], (_error, stdout) => resolve(stdout)),
+			const programStatus = await new Promise<string>(resolve =>
+				execFile(
+					process.env["PIREX_REX_BIN"] || "rex",
+					["block", "call", "-s", session, "-b", childBlock, "program_status"],
+					(_error, stdout) => resolve(stdout),
+				),
 			);
 			check("the request is recorded, and the parent shows it while the child still waits", () => {
 				assert.equal(pending.requests[0]?.summary, "write pirex-fixture/write-the-config.txt");
 				assert.equal(pending.requests[0]?.tool, "edit");
 				assert.equal(childResult(runDir, id), undefined, "the child has not answered yet");
-				assert.ok(!fs.existsSync(path.join(ws, "pirex-fixture", "write-the-config.txt")), "nothing written before the answer");
+				assert.ok(
+					!fs.existsSync(path.join(ws, "pirex-fixture", "write-the-config.txt")),
+					"nothing written before the answer",
+				);
 				assert.ok(header);
-				assert.match(header.replace(/\s+/g, ""), new RegExp(`${id}needsapproval:writepirex-fixture/write-the-config\\.txt\\.Answeryorninitspane`), "the supervisor's note");
+				assert.match(
+					header.replace(/\s+/g, ""),
+					new RegExp(`${id}needsapproval:writepirex-fixture/write-the-config\\.txt\\.Answeryorninitspane`),
+					"the supervisor's note",
+				);
 				assert.ok(status, "/status lists the request");
 				assert.match(childScreen, /allow write pirex-fixture\/write-the-config\.txt/);
-				assert.ok(readEvents(runPaths(runDir).events).some((event) => event.type === "approval_requested" && event["childId"] === id));
+				assert.ok(
+					readEvents(runPaths(runDir).events).some(
+						event => event.type === "approval_requested" && event["childId"] === id,
+					),
+				);
 			});
 			check("the child's pane tells Rex it is blocked on a permission", () => {
 				assert.match(programStatus, /"state":\s*"blocked"/, programStatus);
 				assert.match(programStatus, /permission/, programStatus);
 			});
 			await enter(childBlock, "y");
-			const after = await until("the child's result in the parent, and the header cleared", async () => {
-				const text = await rex.capture(session, block);
-				return /parent saw: done: write the config/.test(text) && !text.includes(`⚠ ${id} needs approval`) && text;
-			}, 20_000).catch(() => "");
-			const programStatusAfter = await new Promise<string>((resolve) =>
-				execFile(process.env["PIREX_REX_BIN"] || "rex", ["block", "call", "-s", session, "-b", childBlock, "program_status"], (_error, stdout) => resolve(stdout)),
+			const after = await until(
+				"the child's result in the parent, and the header cleared",
+				async () => {
+					const text = await rex.capture(session, block);
+					return /parent saw: done: write the config/.test(text) && !text.includes(`⚠ ${id} needs approval`) && text;
+				},
+				20_000,
+			).catch(() => "");
+			const programStatusAfter = await new Promise<string>(resolve =>
+				execFile(
+					process.env["PIREX_REX_BIN"] || "rex",
+					["block", "call", "-s", session, "-b", childBlock, "program_status"],
+					(_error, stdout) => resolve(stdout),
+				),
 			);
-			check("answering clears it: no approval.json, no header warning, an approval_answered event, and the work goes on", () => {
-				assert.ok(after, "the header cleared once the result arrived");
-				assert.equal(fs.existsSync(approvalFile), false);
-				assert.ok(readEvents(runPaths(runDir).events).some((event) => event.type === "approval_answered" && event["outcome"] === "allowed"));
-				assert.equal(childResult(runDir, id)?.status, "done");
-				assert.equal(fixture(ws, "write-the-config"), "write the config [ask]\n");
-				assert.doesNotMatch(programStatusAfter, /blocked/, programStatusAfter);
-			});
+			check(
+				"answering clears it: no approval.json, no header warning, an approval_answered event, and the work goes on",
+				() => {
+					assert.ok(after, "the header cleared once the result arrived");
+					assert.equal(fs.existsSync(approvalFile), false);
+					assert.ok(
+						readEvents(runPaths(runDir).events).some(
+							event => event.type === "approval_answered" && event["outcome"] === "allowed",
+						),
+					);
+					assert.equal(childResult(runDir, id)?.status, "done");
+					assert.equal(fixture(ws, "write-the-config"), "write the config [ask]\n");
+					assert.doesNotMatch(programStatusAfter, /blocked/, programStatusAfter);
+				},
+			);
 			await enter(childBlock, "/exit");
 			await enter(block, "/exit");
 		}
 		console.log("12. usage limits: a waiting child is visible in both panes and /continue continues on its session");
 		{
 			const ws = workspace();
-			const placed = await rex.runInSession(session, ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...PIREX, "--agent", "fake", "--rex-session", session], {
-				cwd: ws,
-				label: "pirex parent (usage wait)",
-			});
+			const placed = await rex.runInSession(
+				session,
+				[
+					"/usr/bin/env",
+					...Object.entries(env).map(([k, v]) => `${k}=${v}`),
+					...PIREX,
+					"--agent",
+					"fake",
+					"--rex-session",
+					session,
+				],
+				{
+					cwd: ws,
+					label: "pirex parent (usage wait)",
+				},
+			);
 			const parent = placed.blockId;
 			assert.ok(parent);
 			const enter = async (block: string, line: string) => {
@@ -735,8 +965,12 @@ async function main(): Promise<void> {
 			const child = await until("the child's pane", () => blockOf(dir, id));
 			const paths = childPaths(dir, id);
 			const wait = await until("the usage wait", () => readRecord(Records.usageWait, paths.usageWait));
-			const badge = await until("the parent's wait badge", async () => /1 waiting · resumes \d\d:\d\d/.test(await rex.capture(session, parent)));
-			const status = await until("the child's wait status", async () => /waiting for usage reset · resumes \d\d:\d\d/.test(await rex.capture(session, child)));
+			const badge = await until("the parent's wait badge", async () =>
+				/1 waiting · resumes \d\d:\d\d/.test(await rex.capture(session, parent)),
+			);
+			const status = await until("the child's wait status", async () =>
+				/waiting for usage reset · resumes \d\d:\d\d/.test(await rex.capture(session, child)),
+			);
 			check("a child showing a usage wait has no task result and the parent shows its resume time", () => {
 				assert.ok(badge && status);
 				assert.equal(childResult(dir, id), undefined);
@@ -747,13 +981,18 @@ async function main(): Promise<void> {
 			check("/continue continues in the same session and delivers the result", () => {
 				assert.equal(result.status, "done");
 				assert.equal(fs.existsSync(paths.usageWait), false);
-				const prompt = readPromptLog(ws).find((entry) => entry.blocks.some((block) => block.text?.includes("The user asked to try again now")));
+				const prompt = readPromptLog(ws).find(entry =>
+					entry.blocks.some(block => block.text?.includes("The user asked to try again now")),
+				);
 				assert.equal(prompt?.sessionId, wait.sessionId);
 			});
 			await enter(child, "follow-up [fail:usage_limit:120]");
 			await until("the follow-up usage wait", () => readRecord(Records.usageWait, paths.usageWait));
 			await enter(child, "/continue");
-			await until("the follow-up finishing", () => readTranscript(paths.transcript).filter((entry) => entry.kind === "idle").length === 2);
+			await until(
+				"the follow-up finishing",
+				() => readTranscript(paths.transcript).filter(entry => entry.kind === "idle").length === 2,
+			);
 			check("a follow-up wait leaves the original delegated result intact", () => {
 				assert.deepEqual(childResult(dir, id), result);
 				assert.equal(fs.existsSync(paths.usageWait), false);
@@ -767,8 +1006,10 @@ async function main(): Promise<void> {
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}
 	}
-	const failed = checks.filter((c) => !c.ok);
-	console.log(`\n${checks.length - failed.length}/${checks.length} checks passed${keep ? ` (kept ${tmp} and the Rex session)` : ""}`);
+	const failed = checks.filter(c => !c.ok);
+	console.log(
+		`\n${checks.length - failed.length}/${checks.length} checks passed${keep ? ` (kept ${tmp} and the Rex session)` : ""}`,
+	);
 	process.exitCode = failed.length ? 1 : 0;
 }
 

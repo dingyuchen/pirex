@@ -52,7 +52,7 @@ export class ScrollableTable extends BoxRenderable implements Selectable {
 			verticalScrollbarOptions: { visible: false },
 			horizontalScrollbarOptions: { visible: false },
 		});
-		this.scrollTarget.horizontalScrollBar.onChange = (position) => {
+		this.scrollTarget.horizontalScrollBar.onChange = position => {
 			const clamped = Math.max(0, Math.min(Math.round(position), this.maxScroll));
 			if (clamped !== this.#scrollLeft) {
 				this.#scrollLeft = clamped;
@@ -82,8 +82,8 @@ export class ScrollableTable extends BoxRenderable implements Selectable {
 			wrapMode: "none",
 			flexShrink: 0,
 			visible: this.overflows,
-			onMouseDown: (event) => this.#barDown(event),
-			onMouseDrag: (event) => this.#barDrag(event),
+			onMouseDown: event => this.#barDown(event),
+			onMouseDrag: event => this.#barDrag(event),
 			onMouseUp: () => {
 				this.#dragOffset = undefined;
 			},
@@ -199,7 +199,7 @@ export class ScrollableTable extends BoxRenderable implements Selectable {
 			this.#header.content = styled(this.#headerSpans, this.#defaultColor);
 			return;
 		}
-		const text = this.#headerSpans.map((part) => part.text).join("");
+		const text = this.#headerSpans.map(part => part.text).join("");
 		const pad = Math.max(0, this.#tableWidth - stringWidth(text));
 		this.#header.content = highlight(pad ? text + " ".repeat(pad) : text);
 	}

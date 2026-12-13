@@ -4,7 +4,18 @@ import fs from "node:fs";
 import { readApprovalState } from "./approvals.js";
 import { type ChildUsage, childUsage, describeChildUsage, listChildren } from "./children.js";
 import { endsBusy, readTranscript } from "./conversation.js";
-import { type ApprovalState, type ChildResult, type LaunchExit, type LoggedEvent, type ParentResult, Records, type RunManifest, type SessionRecord, type StoreOwner, type TranscriptEntry } from "./domain.js";
+import {
+	type ApprovalState,
+	type ChildResult,
+	type LaunchExit,
+	type LoggedEvent,
+	type ParentResult,
+	Records,
+	type RunManifest,
+	type SessionRecord,
+	type StoreOwner,
+	type TranscriptEntry,
+} from "./domain.js";
 import { readEvents, readJson, readRecordLenient } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
 import { probeStoreLock } from "./lock.js";
@@ -59,8 +70,12 @@ const lockView = (base: string): LockView => {
 	return probe.held ? { held: true, owner: probe.owner ?? null } : { held: false, owner: null };
 };
 
-function summary(entries: readonly TranscriptEntry[]): { entries: number; working: boolean; lastMessage: string | null } {
-	const last = [...entries].reverse().find((entry) => entry.kind === "message");
+function summary(entries: readonly TranscriptEntry[]): {
+	entries: number;
+	working: boolean;
+	lastMessage: string | null;
+} {
+	const last = [...entries].reverse().find(entry => entry.kind === "message");
 	return { entries: entries.length, working: endsBusy(entries), lastMessage: last?.text ?? null };
 }
 
@@ -131,7 +146,9 @@ const one = (text: string | null | undefined, max = 160): string => {
 	return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 };
 const holder = (lock: LockView): string =>
-	lock.held ? `held${lock.owner ? ` by ${lock.owner.role} pid ${lock.owner.pid} since ${lock.owner.acquiredAt}` : ""}` : "free";
+	lock.held
+		? `held${lock.owner ? ` by ${lock.owner.role} pid ${lock.owner.pid} since ${lock.owner.acquiredAt}` : ""}`
+		: "free";
 
 export function formatInspection(view: RunView): string {
 	const { run, parent } = view;
@@ -160,12 +177,16 @@ export function formatInspection(view: RunView): string {
 		for (const launch of child.launches) {
 			const exit = launch.exit ? `, worker exited ${launch.exit.code}` : "";
 			const ended = launch.ended ? `, ended: ${launch.ended.reason}` : "";
-			lines.push(`  launch ${launch.n}   ${launch.placement} ${launch.blockId ?? ""}${launch.pane ? ` (pane ${launch.pane})` : ""}${exit}${ended}`);
+			lines.push(
+				`  launch ${launch.n}   ${launch.placement} ${launch.blockId ?? ""}${launch.pane ? ` (pane ${launch.pane})` : ""}${exit}${ended}`,
+			);
 		}
 		for (const request of child.approval?.requests ?? []) {
 			const tool = request.tool ? ` [${request.tool}]` : "";
 			const stale = child.approval?.live ? "" : " (stale: no worker is running)";
-			lines.push(`  approval   ${child.approval?.live ? "needs approval" : "was asking"} since ${request.requestedAt}: ${one(request.summary)}${tool}${stale}`);
+			lines.push(
+				`  approval   ${child.approval?.live ? "needs approval" : "was asking"} since ${request.requestedAt}: ${one(request.summary)}${tool}${stale}`,
+			);
 		}
 		const result = child.result;
 		lines.push(
@@ -177,7 +198,14 @@ export function formatInspection(view: RunView): string {
 	return lines.join("\n");
 }
 
-export type RunListing = { runId: string; createdAt: string; agent: string; task: string | null; workspace: string; status: string };
+export type RunListing = {
+	runId: string;
+	createdAt: string;
+	agent: string;
+	task: string | null;
+	workspace: string;
+	status: string;
+};
 
 /** What a run written by a newer Pirex still says about itself, as far as it can be read. Status `newer`. */
 function newerListing(manifest: string, fallbackId: string): RunListing {
@@ -186,7 +214,8 @@ function newerListing(manifest: string, fallbackId: string): RunListing {
 		raw = readJson(manifest);
 	} catch {}
 	const field = (name: string): string | undefined => {
-		const value = typeof raw === "object" && raw !== null && name in raw ? (raw as Record<string, unknown>)[name] : undefined;
+		const value =
+			typeof raw === "object" && raw !== null && name in raw ? (raw as Record<string, unknown>)[name] : undefined;
 		return typeof value === "string" ? value : undefined;
 	};
 	return {
@@ -207,21 +236,24 @@ export function listRuns(stateDir: string, query: string): RunListing[] {
 	const root = path.resolve(stateDir, "runs");
 	if (!fs.existsSync(root)) return [];
 	const needle = query.toLowerCase();
-	return fs.readdirSync(root, { withFileTypes: true }).flatMap((entry): RunListing[] => {
-		if (!entry.isDirectory()) return [];
-		const paths = runPaths(path.join(root, entry.name));
-		let listing: RunListing;
-		try {
-			const run = readVersionedLenient(VERSIONED.run, paths.manifest);
-			if (!run) return [];
-			const { runId, createdAt, agent, task, workspace } = run;
-			const status = readVersionedLenient(VERSIONED.parentResult, paths.result)?.status ?? "open";
-			listing = { runId, createdAt, agent, task, workspace, status };
-		} catch (error) {
-			if (!(error instanceof NewerRecordError)) throw error;
-			listing = newerListing(paths.manifest, entry.name);
-		}
-		const { runId, agent, task } = listing;
-		return [runId, agent, task ?? ""].some((value) => value.toLowerCase().includes(needle)) ? [listing] : [];
-	}).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+	return fs
+		.readdirSync(root, { withFileTypes: true })
+		.flatMap((entry): RunListing[] => {
+			if (!entry.isDirectory()) return [];
+			const paths = runPaths(path.join(root, entry.name));
+			let listing: RunListing;
+			try {
+				const run = readVersionedLenient(VERSIONED.run, paths.manifest);
+				if (!run) return [];
+				const { runId, createdAt, agent, task, workspace } = run;
+				const status = readVersionedLenient(VERSIONED.parentResult, paths.result)?.status ?? "open";
+				listing = { runId, createdAt, agent, task, workspace, status };
+			} catch (error) {
+				if (!(error instanceof NewerRecordError)) throw error;
+				listing = newerListing(paths.manifest, entry.name);
+			}
+			const { runId, agent, task } = listing;
+			return [runId, agent, task ?? ""].some(value => value.toLowerCase().includes(needle)) ? [listing] : [];
+		})
+		.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }

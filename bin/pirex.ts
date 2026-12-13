@@ -4,7 +4,7 @@ import { cli } from "../src/cli.js";
 
 /** Resolve once everything written to `stream` has reached the OS (or the stream can take no more). */
 function drained(stream: NodeJS.WriteStream): Promise<void> {
-	return new Promise((resolve) => {
+	return new Promise(resolve => {
 		const check = (): void => {
 			if (stream.writableLength === 0 || stream.destroyed || stream.writableEnded) {
 				stream.off("drain", check);

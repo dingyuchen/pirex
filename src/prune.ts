@@ -53,7 +53,10 @@ const pruningDir = (stateDir: string): string => path.join(stateDir, ".pruning")
 /** Every regular file directly in `dir` (none when it does not exist). */
 function filesIn(dir: string): string[] {
 	try {
-		return fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(dir, entry.name));
+		return fs
+			.readdirSync(dir, { withFileTypes: true })
+			.filter(entry => entry.isFile())
+			.map(entry => path.join(dir, entry.name));
 	} catch {
 		return [];
 	}
@@ -62,7 +65,10 @@ function filesIn(dir: string): string[] {
 /** The child directories of a run, with or without a readable `child.json`. */
 function childDirs(runDir: string): string[] {
 	try {
-		return fs.readdirSync(runPaths(runDir).children, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+		return fs
+			.readdirSync(runPaths(runDir).children, { withFileTypes: true })
+			.filter(entry => entry.isDirectory())
+			.map(entry => entry.name);
 	} catch {
 		return [];
 	}
@@ -73,7 +79,9 @@ const isLockFile = (file: string): boolean => /\.lock(-journal)?$|\.owner\.json$
 
 /** The newest modification time among the run's own files and its children's (attachments and locks aside). */
 function lastActivity(runDir: string): number {
-	const files = [...filesIn(runDir), ...childDirs(runDir).flatMap((id) => filesIn(childPaths(runDir, id).dir))].filter((file) => !isLockFile(file));
+	const files = [...filesIn(runDir), ...childDirs(runDir).flatMap(id => filesIn(childPaths(runDir, id).dir))].filter(
+		file => !isLockFile(file),
+	);
 	let latest = 0;
 	for (const file of files) latest = Math.max(latest, fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0);
 	return latest || fs.statSync(runDir).mtimeMs;
@@ -106,11 +114,15 @@ function unfinishedRecords(runDir: string): string | undefined {
 	const transcript = readTranscript(paths.transcript);
 	const result = readVersionedLenient(VERSIONED.parentResult, paths.result);
 	if (!result && (run.task || children.length || transcript.length)) return "the parent has no recorded result";
-	const undelivered = children.filter((state) => !state.delivered).map((state) => state.child.childId);
+	const undelivered = children.filter(state => !state.delivered).map(state => state.child.childId);
 	if (undelivered.length) return `not delivered to the parent yet: ${undelivered.join(", ")}`;
 	const stray = childDirs(runDir).length - children.length;
 	if (stray > 0) return `${stray} child director${stray === 1 ? "y has" : "ies have"} no readable child.json`;
-	if ([paths.inbox, ...children.map(({ child }) => childPaths(runDir, child.childId).inbox)].some((inbox) => readInbox(inbox).some((item) => !item.delivered))) {
+	if (
+		[paths.inbox, ...children.map(({ child }) => childPaths(runDir, child.childId).inbox)].some(inbox =>
+			readInbox(inbox).some(item => !item.delivered),
+		)
+	) {
 		return "an agent inbox has undelivered messages";
 	}
 	if (endsBusy(transcript)) return "the parent was cut off mid-turn (pirex resume carries on)";
@@ -123,7 +135,7 @@ const describeOwner = (what: string, owner: StoreOwner | undefined): string =>
 /** The run's lock bases with a name for each: the parent's, then each child's worker lock. */
 const lockBases = (runDir: string): { base: string; name: string }[] => [
 	{ base: runPaths(runDir).lock, name: "the parent" },
-	...childDirs(runDir).map((id) => ({ base: childPaths(runDir, id).lock, name: `child ${id}'s worker` })),
+	...childDirs(runDir).map(id => ({ base: childPaths(runDir, id).lock, name: `child ${id}'s worker` })),
 ];
 
 /** Whether any of the run's locks is held, without taking them (for `--dry-run`). */
@@ -161,7 +173,12 @@ function releaseAll(locks: readonly StoreLock[]): void {
 }
 
 /** Decide one run at a time. A dry run stops before acquiring locks or moving any files. */
-function pruneRun(runDir: string, cutoff: number, { stateDir, olderThan, dryRun }: PruneReport, beforeLocks?: (runDir: string) => void): KeptRun | PrunedRun {
+function pruneRun(
+	runDir: string,
+	cutoff: number,
+	{ stateDir, olderThan, dryRun }: PruneReport,
+	beforeLocks?: (runDir: string) => void,
+): KeptRun | PrunedRun {
 	const name = path.basename(runDir);
 	let runId = name;
 	try {
@@ -197,7 +214,8 @@ function pruneRun(runDir: string, cutoff: number, { stateDir, olderThan, dryRun 
 	try {
 		// Recheck under the locks in case the run changed since the probe: used again, or left unfinished.
 		const now = lastActivity(runDir);
-		if (now > cutoff) return { ...keep("recent", `active within ${olderThan}`), lastActivity: new Date(now).toISOString() };
+		if (now > cutoff)
+			return { ...keep("recent", `active within ${olderThan}`), lastActivity: new Date(now).toISOString() };
 		const still = unfinished(runDir);
 		if (still) return keep("unfinished", still);
 		const bytes = diskBytes(runDir);
@@ -236,11 +254,20 @@ export function pruneRuns(
 	if (age === undefined) throw new Error(`--older-than takes an age such as 30d, 12h or 90m, not "${olderThan}"`);
 	const root = path.resolve(stateDir);
 	const cutoff = now - age;
-	const report: PruneReport = { stateDir: root, olderThan, cutoff: new Date(cutoff).toISOString(), dryRun, deleted: [], kept: [] };
+	const report: PruneReport = {
+		stateDir: root,
+		olderThan,
+		cutoff: new Date(cutoff).toISOString(),
+		dryRun,
+		deleted: [],
+		kept: [],
+	};
 	// What an interrupted prune left behind.
 	if (!dryRun) fs.rmSync(pruningDir(root), { recursive: true, force: true });
 	const runsDir = path.join(root, "runs");
-	const entries = fs.existsSync(runsDir) ? fs.readdirSync(runsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
+	const entries = fs.existsSync(runsDir)
+		? fs.readdirSync(runsDir, { withFileTypes: true }).filter(entry => entry.isDirectory())
+		: [];
 	for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
 		const run = pruneRun(path.join(runsDir, entry.name), cutoff, report, beforeLocks);
 		if ("reason" in run) report.kept.push(run);
@@ -251,7 +278,11 @@ export function pruneRuns(
 }
 
 const size = (bytes: number): string =>
-	bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+	bytes >= 1024 * 1024
+		? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+		: bytes >= 1024
+			? `${(bytes / 1024).toFixed(1)} KB`
+			: `${bytes} B`;
 
 export function formatPrune(report: PruneReport): string {
 	const lines: string[] = [];
@@ -262,7 +293,7 @@ export function formatPrune(report: PruneReport): string {
 		lines.push(`${verb} ${plural(report.deleted.length)} (${size(total)}) last active before ${report.cutoff}:`);
 		for (const run of report.deleted) lines.push(`  ${run.runId}  ${run.lastActivity}  ${size(run.bytes)}`);
 	} else lines.push(`No finished runs last active before ${report.cutoff} in ${report.stateDir}`);
-	const old = report.kept.filter((run) => run.reason !== "recent");
+	const old = report.kept.filter(run => run.reason !== "recent");
 	if (old.length) {
 		lines.push(`Kept ${plural(old.length)} that ${old.length === 1 ? "is" : "are"} old enough:`);
 		for (const run of old) lines.push(`  ${run.runId}  ${run.reason}: ${run.detail}`);

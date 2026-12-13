@@ -2,14 +2,19 @@
 export type Limit = { window: string; used: number; reset?: number };
 
 function fields(value: unknown): Record<string, unknown> {
-	return typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
+	return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 }
 
 export function accountLimits(agent: "claude" | "codex", info: unknown): Limit[] {
 	const data = fields(info);
 	const claude = agent === "claude";
 	const windows = claude ? fields(data["unifiedWindows"]) : data;
-	const labels: Record<string, string> = { five_hour: "5h", seven_day: "7d", seven_day_opus: "Opus 7d", seven_day_sonnet: "Sonnet 7d" };
+	const labels: Record<string, string> = {
+		five_hour: "5h",
+		seven_day: "7d",
+		seven_day_opus: "Opus 7d",
+		seven_day_sonnet: "Sonnet 7d",
+	};
 	const keys = claude ? Object.keys(labels) : ["primary", "secondary"];
 	return keys.flatMap(key => {
 		const raw = fields(windows[key] ?? (claude && data["rateLimitType"] === key ? data : null));
@@ -17,7 +22,15 @@ export function accountLimits(agent: "claude" | "codex", info: unknown): Limit[]
 		if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return [];
 		const used = Math.round(value * (claude ? 100 : 1));
 		const minutes = raw["windowDurationMins"];
-		const window = labels[key] ?? (typeof minutes !== "number" ? key : minutes % 1440 === 0 ? minutes / 1440 + "d" : minutes % 60 === 0 ? minutes / 60 + "h" : minutes + "m");
+		const window =
+			labels[key] ??
+			(typeof minutes !== "number"
+				? key
+				: minutes % 1440 === 0
+					? minutes / 1440 + "d"
+					: minutes % 60 === 0
+						? minutes / 60 + "h"
+						: minutes + "m");
 		const reset = raw["resetsAt"];
 		return [{ window, used, ...(typeof reset === "number" && Number.isFinite(reset) ? { reset } : {}) }];
 	});
@@ -28,6 +41,8 @@ export function accountLimits(agent: "claude" | "codex", info: unknown): Limit[]
  * no window is exhausted or none says when it resets, so a limit that is not the account's is never waited out.
  */
 export function exhaustedReset(limits: readonly Limit[], now = Date.now()): number | undefined {
-	const resets = limits.filter((limit) => limit.used >= 100 && limit.reset !== undefined && limit.reset * 1000 > now).map((limit) => limit.reset ?? 0);
+	const resets = limits
+		.filter(limit => limit.used >= 100 && limit.reset !== undefined && limit.reset * 1000 > now)
+		.map(limit => limit.reset ?? 0);
 	return resets.length ? Math.max(...resets) : undefined;
 }

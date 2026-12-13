@@ -92,7 +92,8 @@ export function createChild(
 	{ task, agent, attachments = [] }: { task: string; agent?: string | undefined; attachments?: readonly string[] },
 ): ChildManifest {
 	const ref = resolveAgentRef(agent?.trim() || run.childAgent || run.agent);
-	if (attachments.length > LIMITS.maxPerMessage) throw new Error(`at most ${LIMITS.maxPerMessage} attachments per task`);
+	if (attachments.length > LIMITS.maxPerMessage)
+		throw new Error(`at most ${LIMITS.maxPerMessage} attachments per task`);
 	for (const spec of attachments) checkToolPath(spec, runDir, run);
 	checkChildLimits(runDir, run);
 	for (;;) {
@@ -100,7 +101,7 @@ export function createChild(
 		const paths = childPaths(runDir, childId);
 		let stored: Attachment[];
 		try {
-			stored = attachments.map((spec) => importFile(spec, attachmentsDir(paths.transcript), { cwd: run.workspace }));
+			stored = attachments.map(spec => importFile(spec, attachmentsDir(paths.transcript), { cwd: run.workspace }));
 		} catch (error) {
 			fs.rmSync(paths.dir, { recursive: true, force: true });
 			throw error;
@@ -163,11 +164,16 @@ export function listChildren(runDir: string): ChildState[] {
  */
 export function cancelChildren(runDir: string, childId?: string, by: CancelRequest["by"] = process.pid): string[] {
 	if (childId !== undefined && !isChildId(childId)) return [];
-	const ids = childId !== undefined ? [childId] : listChildren(runDir).map((state) => state.child.childId);
+	const ids = childId !== undefined ? [childId] : listChildren(runDir).map(state => state.child.childId);
 	const requested: string[] = [];
 	for (const id of ids) {
 		const paths = childPaths(runDir, id);
-		if (!fs.existsSync(paths.manifest) || fs.existsSync(paths.delivered) || readVersioned(VERSIONED.childResult, paths.result)) continue;
+		if (
+			!fs.existsSync(paths.manifest) ||
+			fs.existsSync(paths.delivered) ||
+			readVersioned(VERSIONED.childResult, paths.result)
+		)
+			continue;
 		const request: CancelRequest = { requestedAt: new Date().toISOString(), by, pid: process.pid };
 		writeJsonAtomic(paths.cancel, request);
 		appendEvent(runPaths(runDir).events, {

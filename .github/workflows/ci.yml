@@ -1,6 +1,6 @@
-# Type-check and unit-test Pirex on Bun, and check that the single binary builds. On a `v*` tag, build the binaries for
-# every release target and attach them to a GitHub release. The acceptance tests need a Rex server and run separately
-# (acceptance.yml).
+# Lint, check formatting and types, run unit tests on Bun, and verify the binary builds.
+# On a `v*` tag, build the binaries for every release target and attach them to a GitHub release.
+# The acceptance tests need a Rex server and run separately (acceptance.yml).
 name: CI
 
 on:
@@ -29,6 +29,8 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun run format:check
       - run: bun run typecheck
       # Without these the Codex and Claude tests skip. They talk only to the fake Responses and Messages servers in
       # test/fixtures, with throwaway config directories and dummy keys: no login or network model access is needed.

@@ -23,7 +23,9 @@ export function resumeSequence(secret: string, pid: number, time: number, target
 		if (!path.isAbsolute(target.cwd) || [...args, target.cwd].some(arg => /\p{Cc}/u.test(arg))) return "";
 		body += `:argv=${args.map(base64).join(",")}:cwd=${base64(target.cwd)}`;
 	} else body += ":clear=1";
-	const mac = createHash("sha256").update(body + ":" + secret).digest("hex");
+	const mac = createHash("sha256")
+		.update(body + ":" + secret)
+		.digest("hex");
 	return `\x1b]7577;${body}:mac=${mac}\x1b\\`;
 }
 
@@ -39,5 +41,9 @@ export function registerResume(target: ResumeTarget): (() => void) | undefined {
 			return false; // A disappearing terminal must not prevent cleanup.
 		}
 	};
-	return report(target) ? () => { report(); } : undefined;
+	return report(target)
+		? () => {
+				report();
+			}
+		: undefined;
 }

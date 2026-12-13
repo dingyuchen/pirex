@@ -2,7 +2,12 @@ import type { KeyEvent } from "@opentui/core";
 
 export type Shortcut = Pick<KeyEvent, "name" | "ctrl" | "meta" | "shift" | "sequence">;
 
-const directions = new Map([["p", "up"], ["n", "down"], ["b", "left"], ["f", "right"]]);
+const directions = new Map([
+	["p", "up"],
+	["n", "down"],
+	["b", "left"],
+	["f", "right"],
+]);
 
 /** Normalize Cocoa movement for every pane control. Unhandled keys still reach OpenTUI unchanged. */
 export function shortcut(key: KeyEvent): Shortcut {

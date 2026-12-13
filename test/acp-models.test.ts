@@ -15,8 +15,8 @@ afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const cwd = () => fs.mkdtempSync(path.join(tmp, "session-"));
 
 function run(session: AcpSession, text: string): Promise<TurnOutcome> {
-	return new Promise((resolve) => {
-		const off = session.on((event) => {
+	return new Promise(resolve => {
+		const off = session.on(event => {
 			if (event.type === "idle") {
 				off();
 				resolve(event.outcome);
@@ -50,7 +50,7 @@ test("ACP models: lists the model config option and switches models", async () =
 		await session.setModel("fake-smart");
 		assert.equal(session.model, "fake-smart");
 		assert.equal(session.agent, "fake:fake-smart");
-		assert.deepEqual((await session.listModels()).find((m) => m.current)?.id, "fake-smart");
+		assert.deepEqual((await session.listModels()).find(m => m.current)?.id, "fake-smart");
 		assert.equal((await run(session, "hello")).text, "done: hello [model: fake-smart]");
 		await assert.rejects(session.setModel("nope"), /no model "nope"/);
 		assert.equal(session.agent, "fake:fake-smart");
@@ -73,7 +73,11 @@ test("ACP models: refused while busy", async () => {
 });
 
 test("ACP models: --agent provider:model selects the model at start", async () => {
-	const session = await AcpSession.start("fake:fake-smart", fake(), { cwd: cwd(), access: "full", model: "fake-smart" });
+	const session = await AcpSession.start("fake:fake-smart", fake(), {
+		cwd: cwd(),
+		access: "full",
+		model: "fake-smart",
+	});
 	try {
 		assert.equal(session.model, "fake-smart");
 		assert.equal(session.agent, "fake:fake-smart");
@@ -95,18 +99,43 @@ test("ACP models: no catalog means an empty list", async () => {
 
 test("ACP models: the legacy models state and grouped config options are read", () => {
 	assert.deepEqual(
-		acpModelCatalog({ models: { currentModelId: "b", availableModels: [{ modelId: "a", name: "A" }, { modelId: "b", name: "B" }] } }),
-		{ models: [{ id: "a", label: "A" }, { id: "b", label: "B", current: true }], current: "b" },
+		acpModelCatalog({
+			models: {
+				currentModelId: "b",
+				availableModels: [
+					{ modelId: "a", name: "A" },
+					{ modelId: "b", name: "B" },
+				],
+			},
+		}),
+		{
+			models: [
+				{ id: "a", label: "A" },
+				{ id: "b", label: "B", current: true },
+			],
+			current: "b",
+		},
 	);
 	const grouped = acpModelCatalog({
 		models: { currentModelId: "old", availableModels: [{ modelId: "old" }] },
 		configOptions: [
 			{ id: "mode", category: "mode", type: "select", currentValue: "x", options: [{ value: "x", name: "X" }] },
-			{ id: "m", category: "model", type: "select", currentValue: "c", options: [
-				{ value: "b" }, null, { group: "g", name: "G", options: [{ value: 1 }, { value: "c", name: "C" }] },
-			] },
+			{
+				id: "m",
+				category: "model",
+				type: "select",
+				currentValue: "c",
+				options: [{ value: "b" }, null, { group: "g", name: "G", options: [{ value: 1 }, { value: "c", name: "C" }] }],
+			},
 		],
 	});
-	assert.deepEqual(grouped, { configId: "m", models: [{ id: "b", label: "b" }, { id: "c", label: "C", current: true }], current: "c" });
+	assert.deepEqual(grouped, {
+		configId: "m",
+		models: [
+			{ id: "b", label: "b" },
+			{ id: "c", label: "C", current: true },
+		],
+		current: "c",
+	});
 	assert.deepEqual(acpModelCatalog({}), { models: [] });
 });

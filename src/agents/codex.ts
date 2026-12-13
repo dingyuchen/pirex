@@ -10,7 +10,14 @@ import { accountLimits } from "./limits.js";
 import { decodeBase64, inlineText, textWithNotes } from "../attachments.js";
 import { asyncQuestions, type Attachment } from "../domain.js";
 import { JsonRpcProcess } from "./jsonrpc.js";
-import { type Failure, type McpServerSpec, oneLine, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
+import {
+	type Failure,
+	type McpServerSpec,
+	oneLine,
+	SessionBase,
+	type ModelChoice,
+	type StartOptions,
+} from "./types.js";
 import { VERSION } from "../version.js";
 
 const CLIENT = { name: "pirex", title: "Pirex", version: VERSION };
@@ -44,11 +51,14 @@ function describeItem(item: Obj): { name: string; detail: string; changedPaths?:
 			return { name: "shell", detail: oneLine(item["command"]) };
 		case "fileChange": {
 			const changes = Array.isArray(item["changes"]) ? item["changes"] : [];
-			const paths = changes.flatMap((change) => str(obj(change)["path"]) ?? []);
+			const paths = changes.flatMap(change => str(obj(change)["path"]) ?? []);
 			return { name: "edit", detail: oneLine(paths.join(", ")), changedPaths: paths };
 		}
 		case "mcpToolCall":
-			return { name: `${str(item["server"]) ?? "mcp"}.${str(item["tool"]) ?? "tool"}`, detail: oneLine(item["arguments"]) };
+			return {
+				name: `${str(item["server"]) ?? "mcp"}.${str(item["tool"]) ?? "tool"}`,
+				detail: oneLine(item["arguments"]),
+			};
 		case "dynamicToolCall":
 			return { name: str(item["tool"]) ?? "tool", detail: oneLine(item["arguments"]) };
 		case "webSearch":
@@ -72,12 +82,18 @@ function itemResult(item: Obj): { ok: boolean; detail?: string | undefined } {
 			return { ok, detail: typeof code === "number" ? `exit ${code}` : str(item["status"]) };
 		}
 		case "fileChange":
-			return { ok: str(item["status"]) === "completed", ...(str(item["status"]) ? { detail: str(item["status"]) } : {}) };
+			return {
+				ok: str(item["status"]) === "completed",
+				...(str(item["status"]) ? { detail: str(item["status"]) } : {}),
+			};
 		case "mcpToolCall": {
 			const error = obj(item["error"]);
 			const result = obj(item["result"]);
 			const content = Array.isArray(result["content"]) ? result["content"] : [];
-			const text = content.map((block) => str(obj(block)["text"]) ?? "").join("").trim();
+			const text = content
+				.map(block => str(obj(block)["text"]) ?? "")
+				.join("")
+				.trim();
 			const failed = str(item["status"]) === "failed" || result["isError"] === true;
 			return { ok: !failed, detail: oneLine(str(error["message"]) ?? text, 400) };
 		}
@@ -129,13 +145,13 @@ export class CodexSession extends SessionBase {
 			handlers: {
 				notification: (method, params) => this.#notification(method, obj(params)),
 				request: (method, params) => this.#request(method, obj(params)),
-				exit: (reason) => {
+				exit: reason => {
 					if (this.closed) return;
 					this.emit({ type: "notice", level: "error", text: `Codex app-server stopped: ${reason}` });
 					this.#turnId = undefined;
 					this.finish("failed", reason);
 				},
-				log: (line) => options.log?.(`codex: ${line}`),
+				log: line => options.log?.(`codex: ${line}`),
 			},
 		});
 	}
@@ -157,7 +173,7 @@ export class CodexSession extends SessionBase {
 		const choices = new Map<string, ModelChoice>();
 		const cursors = new Set<string>();
 		let cursor: string | undefined;
-		do {
+		for (;;) {
 			const page = obj(await this.#rpc.request("model/list", { cursor, includeHidden: false }));
 			if (!Array.isArray(page["data"])) throw new Error("Invalid Codex model list");
 			for (const row of page["data"].map(obj)) {
@@ -166,14 +182,21 @@ export class CodexSession extends SessionBase {
 				const defaultEffort = str(row["defaultReasoningEffort"]);
 				if (defaultEffort) this.#defaultEfforts.set(id, defaultEffort);
 				const supported = row["supportedReasoningEfforts"];
-				const efforts = Array.isArray(supported) ? supported.flatMap(item => str(obj(item)["reasoningEffort"]) || []) : [];
-				choices.set(id, { id, label: str(row["displayName"]) || id, current: id === this.model,
-					...(defaultEffort ? { defaultEffort } : {}), ...(efforts.length ? { efforts } : {}) });
+				const efforts = Array.isArray(supported)
+					? supported.flatMap(item => str(obj(item)["reasoningEffort"]) || [])
+					: [];
+				choices.set(id, {
+					id,
+					label: str(row["displayName"]) || id,
+					current: id === this.model,
+					...(defaultEffort ? { defaultEffort } : {}),
+					...(efforts.length ? { efforts } : {}),
+				});
 			}
 			cursor = str(page["nextCursor"]);
 			if (!cursor || cursors.has(cursor)) break;
 			cursors.add(cursor);
-		} while (true);
+		}
 		// A custom configured model can be usable even when absent from the public catalog.
 		if (this.model && !choices.has(this.model)) {
 			choices.set(this.model, { id: this.model, label: this.model, current: true });
@@ -224,16 +247,14 @@ export class CodexSession extends SessionBase {
 			this.#startTurn(items);
 		} else if (this.#turnId !== undefined) {
 			const turnId = this.#turnId;
-			this.#rpc
-				.request("turn/steer", { threadId: this.#threadId, input: items, expectedTurnId: turnId })
-				.catch(() => {
-					// The turn ended before the steer arrived: run it as the next turn of this busy period, or of a new
-					// one when that period is over (unless it ended interrupted: then the input goes with it).
-					if (this.closed) return;
-					this.#queue.push(...items);
-					if (!this.busy && !this.#interrupted) this.begin();
-					this.#drain();
-				});
+			this.#rpc.request("turn/steer", { threadId: this.#threadId, input: items, expectedTurnId: turnId }).catch(() => {
+				// The turn ended before the steer arrived: run it as the next turn of this busy period, or of a new
+				// one when that period is over (unless it ended interrupted: then the input goes with it).
+				if (this.closed) return;
+				this.#queue.push(...items);
+				if (!this.busy && !this.#interrupted) this.begin();
+				this.#drain();
+			});
 		} else {
 			this.#queue.push(...items); // a turn is starting; it goes next
 		}
@@ -244,13 +265,17 @@ export class CodexSession extends SessionBase {
 		let endedEarly = false;
 		this.#starting = this.#rpc
 			.request("turn/start", { threadId: this.#threadId, input: items, model: this.#model, effort: this.#effort })
-			.then((response) => {
+			.then(response => {
 				const id = str(obj(obj(response)["turn"])["id"]);
 				endedEarly = id !== undefined && id === this.#endedTurnId;
 				if (!endedEarly) this.#turnId = id ?? this.#turnId;
 			})
 			.catch((error: unknown) => {
-				this.emit({ type: "notice", level: "error", text: `Codex refused the turn: ${error instanceof Error ? error.message : String(error)}` });
+				this.emit({
+					type: "notice",
+					level: "error",
+					text: `Codex refused the turn: ${error instanceof Error ? error.message : String(error)}`,
+				});
 				this.#lastStatus = "failed";
 				this.#lastError = error instanceof Error ? error.message : String(error);
 				this.#lastFailure = classifyFailure({ message: this.#lastError, limits: this.limits });
@@ -298,11 +323,16 @@ export class CodexSession extends SessionBase {
 				const turnError = obj(turn["error"]);
 				const error = str(turnError["message"]);
 				// The same failure usually arrived as an `error` notification already.
-				if (this.#lastStatus === "failed" && error && error !== this.#lastNotice) this.emit({ type: "notice", level: "error", text: error });
+				if (this.#lastStatus === "failed" && error && error !== this.#lastNotice)
+					this.emit({ type: "notice", level: "error", text: error });
 				this.#lastError = error;
 				this.#lastFailure =
 					this.#lastStatus === "failed"
-						? classifyFailure({ message: error ?? "the turn failed", ...codexErrorInfo(turnError["codexErrorInfo"]), limits: this.limits })
+						? classifyFailure({
+								message: error ?? "the turn failed",
+								...codexErrorInfo(turnError["codexErrorInfo"]),
+								limits: this.limits,
+							})
 						: undefined;
 				this.#endedTurnId = str(turn["id"]);
 				this.#turnId = undefined;
@@ -328,7 +358,9 @@ export class CodexSession extends SessionBase {
 						phase === "commentary" || phase === "final_answer" ? phase : undefined,
 					);
 				} else if (item["type"] === "reasoning") {
-					const summary = Array.isArray(item["summary"]) ? item["summary"].filter((s) => typeof s === "string").join(" ") : "";
+					const summary = Array.isArray(item["summary"])
+						? item["summary"].filter(s => typeof s === "string").join(" ")
+						: "";
 					if (summary.trim()) this.emit({ type: "reasoning", text: summary });
 				} else {
 					const shown = describeItem(item);
@@ -352,7 +384,11 @@ export class CodexSession extends SessionBase {
 				const error = obj(params["error"]);
 				const retry = params["willRetry"] === true;
 				this.#lastNotice = str(error["message"]);
-				this.emit({ type: "notice", level: retry ? "warn" : "error", text: `${retry ? "retrying: " : ""}${str(error["message"]) ?? "error"}` });
+				this.emit({
+					type: "notice",
+					level: retry ? "warn" : "error",
+					text: `${retry ? "retrying: " : ""}${str(error["message"]) ?? "error"}`,
+				});
 				break;
 			}
 			default:
@@ -363,8 +399,10 @@ export class CodexSession extends SessionBase {
 	/** The image an `imageView` or `imageGeneration` item shows, as media of that tool call. */
 	#itemMedia(item: Obj, id: string): void {
 		const savedPath = str(item["savedPath"]);
-		if (item["type"] === "imageView" && str(item["path"])) this.emit({ type: "media", media: { path: str(item["path"]) ?? "" }, toolId: id });
-		else if (item["type"] === "imageGeneration" && savedPath) this.emit({ type: "media", media: { path: savedPath }, toolId: id });
+		if (item["type"] === "imageView" && str(item["path"]))
+			this.emit({ type: "media", media: { path: str(item["path"]) ?? "" }, toolId: id });
+		else if (item["type"] === "imageGeneration" && savedPath)
+			this.emit({ type: "media", media: { path: savedPath }, toolId: id });
 		else if (item["type"] === "imageGeneration" && str(item["result"])) {
 			const data = decodeBase64(str(item["result"]) ?? "");
 			if (data) this.emit({ type: "media", media: { data, name: "generated-image" }, toolId: id });
@@ -385,7 +423,11 @@ export class CodexSession extends SessionBase {
 			case "execCommandApproval":
 			case "applyPatchApproval": {
 				const exec = method === "execCommandApproval";
-				const allow = await this.#approve(exec ? `run ${oneLine(params["command"])}` : "apply a patch", str(params["reason"]), exec ? "command" : "file change");
+				const allow = await this.#approve(
+					exec ? `run ${oneLine(params["command"])}` : "apply a patch",
+					str(params["reason"]),
+					exec ? "command" : "file change",
+				);
 				return { decision: allow ? "approved" : "denied" };
 			}
 			default:
@@ -403,7 +445,8 @@ export class CodexSession extends SessionBase {
 		this.#queue = [];
 		await this.#starting?.catch(() => {});
 		const turnId = this.#turnId;
-		if (turnId !== undefined) await this.#rpc.request("turn/interrupt", { threadId: this.#threadId, turnId }).catch(() => {});
+		if (turnId !== undefined)
+			await this.#rpc.request("turn/interrupt", { threadId: this.#threadId, turnId }).catch(() => {});
 	}
 
 	async close(): Promise<void> {
@@ -426,7 +469,12 @@ export function codexInput(text: string, attachments: readonly Attachment[] = []
 			continue;
 		}
 		const content = inlineText(attachment);
-		if (content !== undefined) items.push(textItem(`<attachment name=${JSON.stringify(attachment.name)} path=${JSON.stringify(attachment.path)}>\n${content}\n</attachment>`));
+		if (content !== undefined)
+			items.push(
+				textItem(
+					`<attachment name=${JSON.stringify(attachment.name)} path=${JSON.stringify(attachment.path)}>\n${content}\n</attachment>`,
+				),
+			);
 	}
 	return items;
 }
@@ -434,7 +482,9 @@ export function codexInput(text: string, attachments: readonly Attachment[] = []
 /** A separate account query doesn't open a thread or interrupt an active turn. */
 export async function codexUsage(cwd: string, signal: AbortSignal): Promise<unknown> {
 	const rpc = new JsonRpcProcess(codexBin(), ["app-server"], { cwd, handlers: {} });
-	const stop = () => { void rpc.close(); };
+	const stop = () => {
+		void rpc.close();
+	};
 	signal.addEventListener("abort", stop, { once: true });
 	try {
 		await rpc.request("initialize", { clientInfo: CLIENT, capabilities: null });

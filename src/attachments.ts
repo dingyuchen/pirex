@@ -40,7 +40,12 @@ export const LIMITS = {
 export const IMAGE_MIMES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 export type ImageMime = (typeof IMAGE_MIMES)[number];
 export const isImageMime = (mime: string): mime is ImageMime => (IMAGE_MIMES as readonly string[]).includes(mime);
-const IMAGE_EXTENSIONS: Record<ImageMime, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp" };
+const IMAGE_EXTENSIONS: Record<ImageMime, string> = {
+	"image/png": ".png",
+	"image/jpeg": ".jpg",
+	"image/gif": ".gif",
+	"image/webp": ".webp",
+};
 
 export class AttachmentError extends Error {}
 
@@ -70,7 +75,8 @@ export function safeName(name: string, fallback = "attachment"): string {
 // ── content sniffing ───────────────────────────────────────────────────────────────────────────────────────────────
 
 const startsWith = (bytes: Uint8Array, ...prefix: number[]): boolean => prefix.every((byte, i) => bytes[i] === byte);
-const ascii = (bytes: Uint8Array, at: number, text: string): boolean => [...text].every((ch, i) => bytes[at + i] === ch.charCodeAt(0));
+const ascii = (bytes: Uint8Array, at: number, text: string): boolean =>
+	[...text].every((ch, i) => bytes[at + i] === ch.charCodeAt(0));
 
 function imageMime(bytes: Uint8Array): ImageMime | undefined {
 	if (startsWith(bytes, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
@@ -134,11 +140,13 @@ export function imageSize(bytes: Uint8Array, mime: ImageMime): { width: number; 
 			if (bytes.length >= 10) size = { width: u16le(bytes, 6), height: u16le(bytes, 8) };
 			break;
 		case "image/webp":
-			if (ascii(bytes, 12, "VP8 ") && bytes.length >= 30) size = { width: u16le(bytes, 26) & 0x3fff, height: u16le(bytes, 28) & 0x3fff };
+			if (ascii(bytes, 12, "VP8 ") && bytes.length >= 30)
+				size = { width: u16le(bytes, 26) & 0x3fff, height: u16le(bytes, 28) & 0x3fff };
 			else if (ascii(bytes, 12, "VP8L") && bytes.length >= 25) {
 				const bits = (bytes[21] ?? 0) | ((bytes[22] ?? 0) << 8) | ((bytes[23] ?? 0) << 16) | ((bytes[24] ?? 0) << 24);
 				size = { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
-			} else if (ascii(bytes, 12, "VP8X") && bytes.length >= 30) size = { width: u24le(bytes, 24) + 1, height: u24le(bytes, 27) + 1 };
+			} else if (ascii(bytes, 12, "VP8X") && bytes.length >= 30)
+				size = { width: u24le(bytes, 24) + 1, height: u24le(bytes, 27) + 1 };
 			break;
 		case "image/jpeg": {
 			// Walk the segments to the first start-of-frame marker (SOF0-SOF15, except DHT, JPG and DAC).
@@ -174,7 +182,8 @@ export function imageSize(bytes: Uint8Array, mime: ImageMime): { width: number; 
  */
 export function resolveAttachmentPath(spec: string, cwd: string): string {
 	let p = spec.trim();
-	if (p.length >= 2 && ((p.startsWith("'") && p.endsWith("'")) || (p.startsWith('"') && p.endsWith('"')))) p = p.slice(1, -1);
+	if (p.length >= 2 && ((p.startsWith("'") && p.endsWith("'")) || (p.startsWith('"') && p.endsWith('"'))))
+		p = p.slice(1, -1);
 	if (p.startsWith("file://")) p = fileURLToPath(p);
 	if (p === "~" || p.startsWith("~/")) p = path.join(os.homedir(), p.slice(1));
 	const resolved = path.resolve(cwd, p);
@@ -187,7 +196,9 @@ export function checkToolPath(spec: string, runDir: string, run: RunManifest): v
 	if (run.access !== "supervised") return;
 	const file = resolveAttachmentPath(spec, run.workspace);
 	if (!isWithin(file, run.workspace) && !isWithin(file, runDir)) {
-		throw new Error(`${path.basename(file)} is outside the workspace; under supervised access only workspace files and the user's attachments can be passed on`);
+		throw new Error(
+			`${path.basename(file)} is outside the workspace; under supervised access only workspace files and the user's attachments can be passed on`,
+		);
 	}
 }
 
@@ -198,13 +209,19 @@ function readBounded(file: string): Buffer {
 		fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
 	} catch (error) {
 		const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
-		throw new AttachmentError(code === "ENOENT" ? `no such file: ${displaySafe(file)}` : `cannot open ${displaySafe(file)} (${code || "error"})`);
+		throw new AttachmentError(
+			code === "ENOENT"
+				? `no such file: ${displaySafe(file)}`
+				: `cannot open ${displaySafe(file)} (${code || "error"})`,
+		);
 	}
 	try {
 		const stat = fs.fstatSync(fd);
 		if (!stat.isFile()) throw new AttachmentError(`${displaySafe(file)} is not a regular file`);
 		if (stat.size > LIMITS.maxBytes) {
-			throw new AttachmentError(`${displaySafe(path.basename(file))} is ${formatBytes(stat.size)}; Pirex attaches files up to ${formatBytes(LIMITS.maxBytes)}`);
+			throw new AttachmentError(
+				`${displaySafe(path.basename(file))} is ${formatBytes(stat.size)}; Pirex attaches files up to ${formatBytes(LIMITS.maxBytes)}`,
+			);
 		}
 		const buffer = Buffer.alloc(stat.size);
 		let read = 0;
@@ -220,9 +237,15 @@ function readBounded(file: string): Buffer {
 }
 
 /** Store `bytes` in `storeDir` (by content hash) and describe them. */
-export function importBytes(bytes: Uint8Array, storeDir: string, { name, source, imageOnly }: { name: string; source?: string | undefined; imageOnly?: boolean | undefined }): Attachment {
+export function importBytes(
+	bytes: Uint8Array,
+	storeDir: string,
+	{ name, source, imageOnly }: { name: string; source?: string | undefined; imageOnly?: boolean | undefined },
+): Attachment {
 	if (bytes.length > LIMITS.maxBytes) {
-		throw new AttachmentError(`${displaySafe(name)} is ${formatBytes(bytes.length)}; Pirex attaches files up to ${formatBytes(LIMITS.maxBytes)}`);
+		throw new AttachmentError(
+			`${displaySafe(name)} is ${formatBytes(bytes.length)}; Pirex attaches files up to ${formatBytes(LIMITS.maxBytes)}`,
+		);
 	}
 	if (bytes.length === 0) throw new AttachmentError(`${displaySafe(name)} is empty`);
 	const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -255,7 +278,11 @@ export function importBytes(bytes: Uint8Array, storeDir: string, { name, source,
 }
 
 /** Copy the file `spec` names (see resolveAttachmentPath) into `storeDir` and describe it. */
-export function importFile(spec: string, storeDir: string, { cwd = process.cwd(), source, imageOnly }: { cwd?: string; source?: string; imageOnly?: boolean } = {}): Attachment {
+export function importFile(
+	spec: string,
+	storeDir: string,
+	{ cwd = process.cwd(), source, imageOnly }: { cwd?: string; source?: string; imageOnly?: boolean } = {},
+): Attachment {
 	const file = resolveAttachmentPath(spec, cwd);
 	return importBytes(readBounded(file), storeDir, { name: path.basename(file), source: source ?? file, imageOnly });
 }
@@ -270,13 +297,15 @@ export function decodeBase64(data: string): Buffer | undefined {
 /** Re-read a stored attachment for sending, checking it is still what was recorded. */
 export function readAttachment(attachment: Attachment): Buffer {
 	const bytes = readBounded(attachment.path);
-	if (bytes.length !== attachment.bytes) throw new AttachmentError(`${displaySafe(attachment.name)} changed since it was attached`);
+	if (bytes.length !== attachment.bytes)
+		throw new AttachmentError(`${displaySafe(attachment.name)} changed since it was attached`);
 	return bytes;
 }
 
 /** A stored text attachment's content, when it is small enough to send inline. */
 export function inlineText(attachment: Attachment): string | undefined {
-	if (attachment.kind !== "file" || !isTextMime(attachment.mime) || attachment.bytes > LIMITS.maxInlineText) return undefined;
+	if (attachment.kind !== "file" || !isTextMime(attachment.mime) || attachment.bytes > LIMITS.maxInlineText)
+		return undefined;
 	try {
 		return readAttachment(attachment).toString("utf8");
 	} catch {

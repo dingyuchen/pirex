@@ -41,7 +41,15 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { encodePng } from "./png.js";
 
 type McpServer = { name: string; command: string; args: string[]; env: { name: string; value: string }[] };
-type Session = { cwd: string; mcpServers: McpServer[]; cancel?: AbortController; prompts: number; model: string; effort?: string; modelChanged?: boolean };
+type Session = {
+	cwd: string;
+	mcpServers: McpServer[];
+	cancel?: AbortController;
+	prompts: number;
+	model: string;
+	effort?: string;
+	modelChanged?: boolean;
+};
 const sessions = new Map<string, Session>();
 
 const slug = (text: string): string =>
@@ -52,21 +60,59 @@ const slug = (text: string): string =>
 		.replace(/^-+|-+$/g, "")
 		.slice(0, 40) || "task";
 
-const stripInstructions = (text: string): string => text.replace(/<instructions>[\s\S]*?<\/instructions>\s*/g, "").trim();
+const stripInstructions = (text: string): string =>
+	text.replace(/<instructions>[\s\S]*?<\/instructions>\s*/g, "").trim();
 
 const plain = process.env["FAKE_ACP_PLAIN"] === "1";
-const MODELS = process.env["FAKE_ACP_NO_MODELS"] === "1" ? [] : [
-	{ value: "fake-fast", name: "Fake Fast" },
-	{ value: "fake-smart", name: "Fake Smart" },
-];
+const MODELS =
+	process.env["FAKE_ACP_NO_MODELS"] === "1"
+		? []
+		: [
+				{ value: "fake-fast", name: "Fake Fast" },
+				{ value: "fake-smart", name: "Fake Smart" },
+			];
 const configOptions = (session: Session) =>
-	MODELS.length ? [{ id: "model", name: "Model", category: "model", type: "select" as const, currentValue: session.model, options: MODELS },
-		...(process.env["FAKE_ACP_EFFORT"] ? [{ id: "thinking", name: "Thinking", category: "thought_level", type: "select" as const,
-			currentValue: session.effort ?? "low", options: ["low", "high"].map(value => ({ value, name: value })) }] : [])] : [];
-const newSession = (cwd: string, mcpServers: unknown): Session => ({ cwd, mcpServers: mcpServers as McpServer[], prompts: 0, model: MODELS[0]?.value ?? "" });
+	MODELS.length
+		? [
+				{
+					id: "model",
+					name: "Model",
+					category: "model",
+					type: "select" as const,
+					currentValue: session.model,
+					options: MODELS,
+				},
+				...(process.env["FAKE_ACP_EFFORT"]
+					? [
+							{
+								id: "thinking",
+								name: "Thinking",
+								category: "thought_level",
+								type: "select" as const,
+								currentValue: session.effort ?? "low",
+								options: ["low", "high"].map(value => ({ value, name: value })),
+							},
+						]
+					: []),
+			]
+		: [];
+const newSession = (cwd: string, mcpServers: unknown): Session => ({
+	cwd,
+	mcpServers: mcpServers as McpServer[],
+	prompts: 0,
+	model: MODELS[0]?.value ?? "",
+});
 
 /** A record of one prompt block, without its payload. */
-type BlockRecord = { type: string; mimeType?: string; bytes?: number; sha256?: string; uri?: string; name?: string; text?: string };
+type BlockRecord = {
+	type: string;
+	mimeType?: string;
+	bytes?: number;
+	sha256?: string;
+	uri?: string;
+	name?: string;
+	text?: string;
+};
 
 function describeBlock(block: ContentBlock): BlockRecord {
 	const digest = (data: Buffer) => ({ bytes: data.length, sha256: createHash("sha256").update(data).digest("hex") });
@@ -74,14 +120,30 @@ function describeBlock(block: ContentBlock): BlockRecord {
 		case "text":
 			return { type: "text", text: block.text };
 		case "image":
-			return { type: "image", mimeType: block.mimeType, ...digest(Buffer.from(block.data, "base64")), ...(block.uri ? { uri: block.uri } : {}) };
+			return {
+				type: "image",
+				mimeType: block.mimeType,
+				...digest(Buffer.from(block.data, "base64")),
+				...(block.uri ? { uri: block.uri } : {}),
+			};
 		case "resource": {
 			const { resource } = block;
 			const data = "text" in resource ? Buffer.from(resource.text, "utf8") : Buffer.from(resource.blob, "base64");
-			return { type: "text" in resource ? "resource:text" : "resource:blob", uri: resource.uri, ...(resource.mimeType ? { mimeType: resource.mimeType } : {}), ...digest(data) };
+			return {
+				type: "text" in resource ? "resource:text" : "resource:blob",
+				uri: resource.uri,
+				...(resource.mimeType ? { mimeType: resource.mimeType } : {}),
+				...digest(data),
+			};
 		}
 		case "resource_link":
-			return { type: "resource_link", uri: block.uri, name: block.name, ...(block.mimeType ? { mimeType: block.mimeType } : {}), ...(block.size ? { bytes: block.size } : {}) };
+			return {
+				type: "resource_link",
+				uri: block.uri,
+				name: block.name,
+				...(block.mimeType ? { mimeType: block.mimeType } : {}),
+				...(block.size ? { bytes: block.size } : {}),
+			};
 		default:
 			return { type: block.type };
 	}
@@ -89,14 +151,15 @@ function describeBlock(block: ContentBlock): BlockRecord {
 
 /** The local files a prompt's blocks point at (`file://` URIs). */
 const attachedFiles = (records: readonly BlockRecord[]): string[] => [
-	...new Set(records.flatMap((record) => (record.uri?.startsWith("file://") ? [fileURLToPath(record.uri)] : []))),
+	...new Set(records.flatMap(record => (record.uri?.startsWith("file://") ? [fileURLToPath(record.uri)] : []))),
 ];
 
 /** A small picture: a horizontal gradient from green to magenta. */
-const replyImage = (): string => encodePng(8, 4, (x) => [Math.round((x / 7) * 255), 200 - x * 20, Math.round((x / 7) * 255), 255]).toString("base64");
+const replyImage = (): string =>
+	encodePng(8, 4, x => [Math.round((x / 7) * 255), 200 - x * 20, Math.round((x / 7) * 255), 255]).toString("base64");
 
 async function callTool(session: Session, name: string, args: Record<string, unknown>): Promise<string> {
-	const server = session.mcpServers.find((s) => s.name === "pirex");
+	const server = session.mcpServers.find(s => s.name === "pirex");
 	if (!server) return "no pirex MCP server";
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
@@ -114,7 +177,7 @@ async function callTool(session: Session, name: string, args: Record<string, unk
 }
 
 const sleep = (ms: number, signal: AbortSignal): Promise<boolean> =>
-	new Promise((resolve) => {
+	new Promise(resolve => {
 		if (signal.aborted) return resolve(false);
 		const timer = setTimeout(() => resolve(true), ms);
 		signal.addEventListener("abort", () => {
@@ -147,7 +210,8 @@ const app = agent({ name: "fake-acp-agent" })
 			session.effort = String(params.value);
 			return { configOptions: configOptions(session) };
 		}
-		if (params.configId !== "model" || !MODELS.some((m) => m.value === params.value)) throw new Error(`bad config ${params.configId}=${String(params.value)}`);
+		if (params.configId !== "model" || !MODELS.some(m => m.value === params.value))
+			throw new Error(`bad config ${params.configId}=${String(params.value)}`);
 		session.model = String(params.value);
 		session.modelChanged = true;
 		return { configOptions: configOptions(session) };
@@ -159,16 +223,21 @@ const app = agent({ name: "fake-acp-agent" })
 		const session = sessions.get(params.sessionId);
 		if (!session) throw new Error(`unknown session ${params.sessionId}`);
 		session.prompts++;
-		const full = stripInstructions(params.prompt.map((block) => (block.type === "text" ? block.text : "")).join("\n"));
+		const full = stripInstructions(params.prompt.map(block => (block.type === "text" ? block.text : "")).join("\n"));
 		const handoff = /^\[Pirex handoff[\s\S]*?\n\[End of handoff history\]\n\nUser message:\n/.exec(full);
 		const text = handoff ? full.slice(handoff[0].length) : full;
 		if (text === "[reject-prompt]") throw new Error("prompt rejected before work started");
 		const records = params.prompt.map(describeBlock);
 		fs.mkdirSync(path.join(session.cwd, "pirex-fixture"), { recursive: true });
-		fs.appendFileSync(path.join(session.cwd, "pirex-fixture", "prompts.jsonl"), `${JSON.stringify({ sessionId: params.sessionId, blocks: records })}\n`);
-		const extras = records.filter((record) => record.type !== "text");
+		fs.appendFileSync(
+			path.join(session.cwd, "pirex-fixture", "prompts.jsonl"),
+			`${JSON.stringify({ sessionId: params.sessionId, blocks: records })}\n`,
+		);
+		const extras = records.filter(record => record.type !== "text");
 		const got =
-			(extras.length ? ` [got: ${extras.map((record) => `${record.type}${record.mimeType ? ` ${record.mimeType}` : ""}`).join(", ")}]` : "") +
+			(extras.length
+				? ` [got: ${extras.map(record => `${record.type}${record.mimeType ? ` ${record.mimeType}` : ""}`).join(", ")}]`
+				: "") +
 			(session.modelChanged ? ` [model: ${session.model}]` : "") +
 			(handoff ? " [handoff]" : "");
 		const say = (message: string) =>
@@ -179,7 +248,10 @@ const app = agent({ name: "fake-acp-agent" })
 		const sayImage = () =>
 			client.notify(methods.client.session.update, {
 				sessionId: params.sessionId,
-				update: { sessionUpdate: "agent_message_chunk", content: { type: "image", mimeType: "image/png", data: replyImage() } },
+				update: {
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "image", mimeType: "image/png", data: replyImage() },
+				},
 			});
 		const cancel = new AbortController();
 		session.cancel = cancel;
@@ -187,12 +259,23 @@ const app = agent({ name: "fake-acp-agent" })
 		if (text.startsWith("[display]")) {
 			await client.notify(methods.client.session.update, {
 				sessionId: params.sessionId,
-				update: { sessionUpdate: "tool_call", toolCallId: "show", title: "pirex.display", kind: "other", status: "in_progress" },
+				update: {
+					sessionUpdate: "tool_call",
+					toolCallId: "show",
+					title: "pirex.display",
+					kind: "other",
+					status: "in_progress",
+				},
 			});
 			const reply = await callTool(session, "display", { path: "plot.png", markdown: "**Build** succeeded" });
 			await client.notify(methods.client.session.update, {
 				sessionId: params.sessionId,
-				update: { sessionUpdate: "tool_call_update", toolCallId: "show", status: "completed", content: [{ type: "content", content: { type: "text", text: reply } }] },
+				update: {
+					sessionUpdate: "tool_call_update",
+					toolCallId: "show",
+					status: "completed",
+					content: [{ type: "content", content: { type: "text", text: reply } }],
+				},
 			});
 			await say("Here is the *result*.");
 			return { stopReason: "end_turn" };
@@ -203,9 +286,19 @@ const app = agent({ name: "fake-acp-agent" })
 			const part = (t: string) => ({ type: "content" as const, content: { type: "text" as const, text: t } });
 			await client.notify(methods.client.session.update, {
 				sessionId: params.sessionId,
-				update: { sessionUpdate: "tool_call", toolCallId: "run", title: "run tests", kind: "execute", status: "in_progress" },
+				update: {
+					sessionUpdate: "tool_call",
+					toolCallId: "run",
+					title: "run tests",
+					kind: "execute",
+					status: "in_progress",
+				},
 			});
-			for (const [status, content] of [["in_progress", [part("line a")]], ["in_progress", [part("line a"), part("line b")]], ["completed", [part("line a"), part("line b")]]] as const) {
+			for (const [status, content] of [
+				["in_progress", [part("line a")]],
+				["in_progress", [part("line a"), part("line b")]],
+				["completed", [part("line a"), part("line b")]],
+			] as const) {
 				await client.notify(methods.client.session.update, {
 					sessionId: params.sessionId,
 					update: { sessionUpdate: "tool_call_update", toolCallId: "run", status, content: [...content] },
@@ -221,12 +314,27 @@ const app = agent({ name: "fake-acp-agent" })
 				const id = `delegate-${i}`;
 				await client.notify(methods.client.session.update, {
 					sessionId: params.sessionId,
-					update: { sessionUpdate: "tool_call", toolCallId: id, title: `delegate ${match[2]}`, kind: "other", status: "in_progress" },
+					update: {
+						sessionUpdate: "tool_call",
+						toolCallId: id,
+						title: `delegate ${match[2]}`,
+						kind: "other",
+						status: "in_progress",
+					},
 				});
-				const reply = await callTool(session, "delegate", { task: match[2], agent: match[1], attachments: attachedFiles(records) });
+				const reply = await callTool(session, "delegate", {
+					task: match[2],
+					agent: match[1],
+					attachments: attachedFiles(records),
+				});
 				await client.notify(methods.client.session.update, {
 					sessionId: params.sessionId,
-					update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", content: [{ type: "content", content: { type: "text", text: reply } }] },
+					update: {
+						sessionUpdate: "tool_call_update",
+						toolCallId: id,
+						status: "completed",
+						content: [{ type: "content", content: { type: "text", text: reply } }],
+					},
 				});
 			}
 			await say(`delegated ${delegations.length} task(s)${got}`);
@@ -235,19 +343,31 @@ const app = agent({ name: "fake-acp-agent" })
 		const sends = [...text.matchAll(/^send\[to=([^\]]+)\]:\s*(.+)$/gm)];
 		if (sends.length) {
 			const wait = Number(/^\[slow:(\d+)\]$/m.exec(text)?.[1] ?? 0);
-			for (let waited = 0; waited < wait; waited += 100) if (!(await sleep(100, cancel.signal))) return { stopReason: "cancelled" };
+			for (let waited = 0; waited < wait; waited += 100)
+				if (!(await sleep(100, cancel.signal))) return { stopReason: "cancelled" };
 			const results: string[] = [];
 			for (const [i, match] of sends.entries()) {
 				const id = `send-${i}`;
 				await client.notify(methods.client.session.update, {
 					sessionId: params.sessionId,
-					update: { sessionUpdate: "tool_call", toolCallId: id, title: `send_message ${match[1]}`, kind: "other", status: "in_progress" },
+					update: {
+						sessionUpdate: "tool_call",
+						toolCallId: id,
+						title: `send_message ${match[1]}`,
+						kind: "other",
+						status: "in_progress",
+					},
 				});
 				const reply = await callTool(session, "send_message", { to: match[1], text: match[2] });
 				results.push(reply);
 				await client.notify(methods.client.session.update, {
 					sessionId: params.sessionId,
-					update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", content: [{ type: "content", content: { type: "text", text: reply } }] },
+					update: {
+						sessionUpdate: "tool_call_update",
+						toolCallId: id,
+						status: "completed",
+						content: [{ type: "content", content: { type: "text", text: reply } }],
+					},
 				});
 			}
 			await say(`sent ${sends.length} message(s)\n${results.join("\n")}`);
@@ -267,15 +387,24 @@ const app = agent({ name: "fake-acp-agent" })
 		const fail = /\[fail:(usage_limit|auth|overloaded)(?::(\d+))?\]/.exec(text);
 		if (fail?.[1] === "auth") throw RequestError.authRequired();
 		if (fail?.[1] === "usage_limit") {
-			throw new RequestError(-32603, "Usage limit reached for this account", { status: 429, resetsAt: Math.floor(Date.now() / 1000) + Number(fail[2] ?? 60) });
+			throw new RequestError(-32603, "Usage limit reached for this account", {
+				status: 429,
+				resetsAt: Math.floor(Date.now() / 1000) + Number(fail[2] ?? 60),
+			});
 		}
 		if (fail) throw new RequestError(-32603, "The model is overloaded", { status: 529 });
-		const firstLine = text.split("\n").find((line) => line.trim() && !line.startsWith("Pirex restarted")) ?? text;
+		const firstLine = text.split("\n").find(line => line.trim() && !line.startsWith("Pirex restarted")) ?? text;
 		const slow = Number(/\[slow:(\d+)\]/.exec(text)?.[1] ?? 0);
 		const file = path.join(session.cwd, "pirex-fixture", `${slug(firstLine)}.txt`);
 		await client.notify(methods.client.session.update, {
 			sessionId: params.sessionId,
-			update: { sessionUpdate: "tool_call", toolCallId: "write", title: `write ${path.relative(session.cwd, file)}`, kind: "edit", status: "in_progress" },
+			update: {
+				sessionUpdate: "tool_call",
+				toolCallId: "write",
+				title: `write ${path.relative(session.cwd, file)}`,
+				kind: "edit",
+				status: "in_progress",
+			},
 		});
 		if (text.includes("[ask]")) {
 			const answer = await client.request(methods.client.session.requestPermission, {
@@ -315,14 +444,30 @@ const app = agent({ name: "fake-acp-agent" })
 				status: "completed",
 				content: [
 					{ type: "content", content: { type: "text", text: `wrote ${file}` } },
-					...(pictures ? [{ type: "content" as const, content: { type: "image" as const, mimeType: "image/png", data: replyImage() } }] : []),
+					...(pictures
+						? [
+								{
+									type: "content" as const,
+									content: { type: "image" as const, mimeType: "image/png", data: replyImage() },
+								},
+							]
+						: []),
 				],
 			},
 		});
-		await say(`done: ${firstLine.replace(/\[slow:\d+\]/g, "").replace("[reply-image]", "").replace("[ask]", "").trim()}${got}`);
+		await say(
+			`done: ${firstLine
+				.replace(/\[slow:\d+\]/g, "")
+				.replace("[reply-image]", "")
+				.replace("[ask]", "")
+				.trim()}${got}`,
+		);
 		if (pictures) await sayImage();
 		return { stopReason: "end_turn" };
 	});
 
-const stream = ndJsonStream(Writable.toWeb(process.stdout) as WritableStream<Uint8Array>, Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>);
+const stream = ndJsonStream(
+	Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
+	Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
+);
 app.connect(stream);

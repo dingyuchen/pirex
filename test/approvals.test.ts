@@ -29,7 +29,7 @@ class AskingSession extends SessionBase {
 		this.begin();
 	}
 	ask(title: string, tool?: string): void {
-		const request: ApprovalRequest = { title, tool, respond: (allow) => this.answers.push({ title, allow }) };
+		const request: ApprovalRequest = { title, tool, respond: allow => this.answers.push({ title, allow }) };
 		this.emit({ type: "approval", request });
 	}
 	done(): void {
@@ -73,34 +73,51 @@ function makeRun(): { runDir: string; childId: string } {
 		agent: "fake",
 		task: "write the config",
 		createdAt: new Date().toISOString(),
-		launches: [{ n: 1, at: new Date().toISOString(), sessionId: "unused", label: `pirex ${childId}`, placement: "placed", blockId: "block:x" }],
+		launches: [
+			{
+				n: 1,
+				at: new Date().toISOString(),
+				sessionId: "unused",
+				label: `pirex ${childId}`,
+				placement: "placed",
+				blockId: "block:x",
+			},
+		],
 	};
 	writeJsonAtomic(childPaths(runDir, childId).manifest, child);
 	return { runDir, childId };
 }
 
-const types = (runDir: string) => readEvents(runPaths(runDir).events).map((event) => [event.type, event["outcome"] ?? event["summary"]]);
+const types = (runDir: string) =>
+	readEvents(runPaths(runDir).events).map(event => [event.type, event["outcome"] ?? event["summary"]]);
 
 test("the conversation settles each approval once: answered here, or withdrawn when the work ends", async () => {
 	const session = new AskingSession();
 	const conversation = new Conversation(session, path.join(tmp, "settle.jsonl"));
 	const settled: string[] = [];
 	const asked: ApprovalRequest[] = [];
-	conversation.on((event) => {
+	conversation.on(event => {
 		if (event.type === "approval") asked.push(event.request);
 		if (event.type === "approval-settled") settled.push(`${event.request.title}: ${event.outcome}`);
 	});
 	conversation.send("go");
 	session.ask("run npm test", "command");
 	session.ask("write a.txt");
-	assert.deepEqual(conversation.approvals.map((request) => request.title), ["run npm test", "write a.txt"]);
+	assert.deepEqual(
+		conversation.approvals.map(request => request.title),
+		["run npm test", "write a.txt"],
+	);
 	assert.equal(asked[0]?.tool, "command", "the tool goes along with the question");
 	asked[0]?.respond(true);
 	asked[0]?.respond(false);
 	assert.deepEqual(session.answers, [{ title: "run npm test", allow: true }], "a second answer is ignored");
 	session.done();
 	assert.deepEqual(settled, ["run npm test: allowed", "write a.txt: cancelled"]);
-	assert.deepEqual(session.answers.at(-1), { title: "write a.txt", allow: false }, "a withdrawn question is declined to the runtime");
+	assert.deepEqual(
+		session.answers.at(-1),
+		{ title: "write a.txt", allow: false },
+		"a withdrawn question is declined to the runtime",
+	);
 	assert.equal(conversation.approvals.length, 0);
 
 	conversation.send("again");
@@ -116,25 +133,39 @@ test("the conversation settles each approval once: answered here, or withdrawn w
 test("a worker's approval.json and events follow its pending questions; a stale file is removed", () => {
 	const { runDir, childId } = makeRun();
 	const file = childPaths(runDir, childId).approval;
-	writeJsonAtomic(file, { childId, launch: 0, pid: 1, requests: [{ id: "old", summary: "left behind", tool: null, requestedAt: new Date().toISOString() }] });
+	writeJsonAtomic(file, {
+		childId,
+		launch: 0,
+		pid: 1,
+		requests: [{ id: "old", summary: "left behind", tool: null, requestedAt: new Date().toISOString() }],
+	});
 	const session = new AskingSession();
 	const conversation = new Conversation(session, childPaths(runDir, childId).transcript);
 	const stop = trackApprovals(conversation, { runDir, childId, launch: 2 });
 	assert.equal(fs.existsSync(file), false, "an earlier worker's file is removed");
 
 	const asked: ApprovalRequest[] = [];
-	conversation.on((event) => event.type === "approval" && asked.push(event.request));
+	conversation.on(event => event.type === "approval" && asked.push(event.request));
 	conversation.send("go");
 	session.ask("run npm test", "command");
 	session.ask("write b.txt", "edit");
 	const pending = readRecord(Records.approval, file);
 	assert.equal(pending?.launch, 2);
 	assert.equal(pending?.pid, process.pid);
-	assert.deepEqual(pending?.requests.map((r) => [r.summary, r.tool]), [["run npm test", "command"], ["write b.txt", "edit"]]);
-	assert.ok(pending?.requests.every((r) => r.id && !Number.isNaN(Date.parse(r.requestedAt))));
+	assert.deepEqual(
+		pending?.requests.map(r => [r.summary, r.tool]),
+		[
+			["run npm test", "command"],
+			["write b.txt", "edit"],
+		],
+	);
+	assert.ok(pending?.requests.every(r => r.id && !Number.isNaN(Date.parse(r.requestedAt))));
 
 	asked[1]?.respond(false);
-	assert.deepEqual(readRecord(Records.approval, file)?.requests.map((r) => r.summary), ["run npm test"]);
+	assert.deepEqual(
+		readRecord(Records.approval, file)?.requests.map(r => r.summary),
+		["run npm test"],
+	);
 	asked[0]?.respond(true);
 	assert.equal(fs.existsSync(file), false, "removed once nothing is pending");
 	session.ask("one more");
@@ -158,7 +189,12 @@ test("only a live worker's requests count; inspect shows them, and marks a stale
 	const { runDir, childId } = makeRun();
 	const file = childPaths(runDir, childId).approval;
 	const requestedAt = new Date().toISOString();
-	writeJsonAtomic(file, { childId, launch: 1, pid: 1, requests: [{ id: "a-1", summary: "run make deploy", tool: "command", requestedAt }] });
+	writeJsonAtomic(file, {
+		childId,
+		launch: 1,
+		pid: 1,
+		requests: [{ id: "a-1", summary: "run make deploy", tool: "command", requestedAt }],
+	});
 
 	assert.equal(readApprovalState(runDir, childId)?.live, false);
 	assert.deepEqual(pendingApprovals(runDir, childId), [], "no worker holds the child: the file is stale");
@@ -167,11 +203,20 @@ test("only a live worker's requests count; inspect shows them, and marks a stale
 
 	const lock = acquireStoreLock(childPaths(runDir, childId).lock, { role: "worker", info: { childId, launch: 1 } });
 	try {
-		assert.deepEqual(pendingApprovals(runDir, childId).map((r) => r.summary), ["run make deploy"]);
+		assert.deepEqual(
+			pendingApprovals(runDir, childId).map(r => r.summary),
+			["run make deploy"],
+		);
 		const view = await inspectRun(runDir, { rexStatus: false });
 		assert.equal(view.children[0]?.approval?.live, true);
 		text = formatInspection(view);
-		assert.match(text, new RegExp(`approval {3}needs approval since ${requestedAt.replace(/\./g, "\\.")}: run make deploy \\[command\\]$`, "m"));
+		assert.match(
+			text,
+			new RegExp(
+				`approval {3}needs approval since ${requestedAt.replace(/\./g, "\\.")}: run make deploy \\[command\\]$`,
+				"m",
+			),
+		);
 	} finally {
 		lock.release();
 	}
@@ -185,19 +230,41 @@ test("the supervisor reports each request of a live worker once", async () => {
 	const lock = acquireStoreLock(childPaths(runDir, childId).lock, { role: "worker", info: { childId, launch: 1 } });
 	const lines: string[] = [];
 	const abort = new AbortController();
-	const supervised = superviseChild({ run, runDir, childId, signal: abort.signal, log: (line) => lines.push(line), options: { pollMs: 10 } }).catch((error: Error) => error);
+	const supervised = superviseChild({
+		run,
+		runDir,
+		childId,
+		signal: abort.signal,
+		log: line => lines.push(line),
+		options: { pollMs: 10 },
+	}).catch((error: Error) => error);
 	try {
-		const request = (id: string, summary: string) => ({ id, summary, tool: null, requestedAt: new Date().toISOString() });
-		writeJsonAtomic(childPaths(runDir, childId).approval, { childId, launch: 1, pid: process.pid, requests: [request("a-1", "run npm test")] });
+		const request = (id: string, summary: string) => ({
+			id,
+			summary,
+			tool: null,
+			requestedAt: new Date().toISOString(),
+		});
+		writeJsonAtomic(childPaths(runDir, childId).approval, {
+			childId,
+			launch: 1,
+			pid: process.pid,
+			requests: [request("a-1", "run npm test")],
+		});
 		await sleep(80);
-		writeJsonAtomic(childPaths(runDir, childId).approval, { childId, launch: 1, pid: process.pid, requests: [request("a-1", "run npm test"), request("a-2", "write c.txt")] });
+		writeJsonAtomic(childPaths(runDir, childId).approval, {
+			childId,
+			launch: 1,
+			pid: process.pid,
+			requests: [request("a-1", "run npm test"), request("a-2", "write c.txt")],
+		});
 		await sleep(80);
 	} finally {
 		abort.abort();
 		lock.release();
 	}
-	assert.equal((await supervised as Error).name, "AbortError");
-	const asks = lines.filter((line) => line.includes("needs approval"));
+	assert.equal(((await supervised) as Error).name, "AbortError");
+	const asks = lines.filter(line => line.includes("needs approval"));
 	assert.deepEqual(asks, [
 		`child ${childId} needs approval: run npm test. Answer y or n in its pane ("pirex ${childId}").`,
 		`child ${childId} needs approval: write c.txt. Answer y or n in its pane ("pirex ${childId}").`,

@@ -21,7 +21,9 @@ export type FakeMessagesServer = {
 };
 
 const field = (value: unknown, key: string): unknown =>
-	typeof value === "object" && value !== null && key in value ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
+	typeof value === "object" && value !== null && key in value
+		? Object.getOwnPropertyDescriptor(value, key)?.value
+		: undefined;
 const list = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
 
 /** The content blocks of the last user message of a Messages request body. */
@@ -54,42 +56,71 @@ export async function startFakeMessagesServer(): Promise<FakeMessagesServer> {
 			} catch {}
 			requests.push({ url, body });
 			const blocks = lastUserBlocks(body);
-			const texts = blocks.map((block) => field(block, "text")).filter((text): text is string => typeof text === "string");
+			const texts = blocks
+				.map(block => field(block, "text"))
+				.filter((text): text is string => typeof text === "string");
 			const readImage = /\[read-image ([^\]]+)\]/.exec(texts.join("\n"))?.[1];
-			const hasToolResult = blocks.some((block) => field(block, "type") === "tool_result");
+			const hasToolResult = blocks.some(block => field(block, "type") === "tool_result");
 			const id = `msg_${++n}`;
 			const delay = Number(/\[slow:(\d+)\]/.exec(texts.join("\n"))?.[1] ?? 0);
 			// Only the newest text: after a failed turn Claude Code merges the next message into the same user message.
-			const newest = texts.filter((text) => !text.trimStart().startsWith("<")).at(-1) ?? "";
+			const newest = texts.filter(text => !text.trimStart().startsWith("<")).at(-1) ?? "";
 			const fail = /\[fail:(\d{3})(?::(\d+))?\]/.exec(newest);
 			if (fail) {
 				const status = Number(fail[1]);
 				const reset = Math.floor(Date.now() / 1000) + Number(fail[2] ?? 60);
 				const [type, message] =
-					status === 429 ? ["rate_limit_error", `Claude AI usage limit reached|${reset}`]
-					: status === 401 ? ["authentication_error", "invalid x-api-key"]
-					: status === 529 ? ["overloaded_error", "Overloaded"]
-					: ["api_error", "Internal server error"];
-				res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type, message } }));
+					status === 429
+						? ["rate_limit_error", `Claude AI usage limit reached|${reset}`]
+						: status === 401
+							? ["authentication_error", "invalid x-api-key"]
+							: status === 529
+								? ["overloaded_error", "Overloaded"]
+								: ["api_error", "Internal server error"];
+				res
+					.writeHead(status, { "content-type": "application/json" })
+					.end(JSON.stringify({ type: "error", error: { type, message } }));
 				return;
 			}
 			const answer = (): void => {
 				res.writeHead(200, { "content-type": "text/event-stream" });
-				const send = (type: string, data: Record<string, unknown>) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+				const send = (type: string, data: Record<string, unknown>) =>
+					res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
 				send("message_start", {
-					message: { id, type: "message", role: "assistant", model: field(body, "model"), content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } },
+					message: {
+						id,
+						type: "message",
+						role: "assistant",
+						model: field(body, "model"),
+						content: [],
+						stop_reason: null,
+						stop_sequence: null,
+						usage: { input_tokens: 1, output_tokens: 1 },
+					},
 				});
 				if (readImage && !hasToolResult) {
-					send("content_block_start", { index: 0, content_block: { type: "tool_use", id: `toolu_${n}`, name: "Read", input: {} } });
-					send("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify({ file_path: readImage }) } });
+					send("content_block_start", {
+						index: 0,
+						content_block: { type: "tool_use", id: `toolu_${n}`, name: "Read", input: {} },
+					});
+					send("content_block_delta", {
+						index: 0,
+						delta: { type: "input_json_delta", partial_json: JSON.stringify({ file_path: readImage }) },
+					});
 					send("content_block_stop", { index: 0 });
-					send("message_delta", { delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 3 } });
+					send("message_delta", {
+						delta: { stop_reason: "tool_use", stop_sequence: null },
+						usage: { output_tokens: 3 },
+					});
 				} else {
-					const types = blocks.map((block) => String(field(block, "type"))).join(",");
+					const types = blocks.map(block => String(field(block, "type"))).join(",");
 					send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
 					send("content_block_delta", { index: 0, delta: { type: "text_delta", text: `fake claude saw: ${types}` } });
 					send("content_block_stop", { index: 0 });
-					send("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 3 } });
+					send("message_delta", {
+						delta: { stop_reason: "end_turn", stop_sequence: null },
+						usage: { output_tokens: 3 },
+					});
 				}
 				send("message_stop", {});
 				res.end();
@@ -97,12 +128,12 @@ export async function startFakeMessagesServer(): Promise<FakeMessagesServer> {
 			setTimeout(answer, delay);
 		});
 	});
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
 	const address = server.address();
 	if (address === null || typeof address === "string") throw new Error("fake Messages server has no TCP address");
 	return {
 		requests,
-		env: (configDir) => ({
+		env: configDir => ({
 			CLAUDE_CONFIG_DIR: configDir,
 			ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}`,
 			ANTHROPIC_API_KEY: "offline-dummy",
@@ -111,6 +142,6 @@ export async function startFakeMessagesServer(): Promise<FakeMessagesServer> {
 			DISABLE_ERROR_REPORTING: "1",
 			CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
 		}),
-		close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+		close: () => new Promise<void>(resolve => server.close(() => resolve())),
 	};
 }

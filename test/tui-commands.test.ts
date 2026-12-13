@@ -4,7 +4,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "bun:test";
-import { COMMANDS, complete, findCommand, fuzzyMatch, helpLines, lastWord, quotePath, rank, suggest, usage } from "../src/tui-commands.js";
+import {
+	COMMANDS,
+	complete,
+	findCommand,
+	fuzzyMatch,
+	helpLines,
+	lastWord,
+	quotePath,
+	rank,
+	suggest,
+	usage,
+} from "../src/tui-commands.js";
 
 const names = (query: string): string[] => rank(query, COMMANDS, c => c.name).map(({ item }) => item.name);
 
@@ -41,10 +52,17 @@ test("commands rank by fuzzy match: /chg → /changes, /uf → /unfold", () => {
 
 test("one table drives help, usage and lookup", () => {
 	const help = helpLines();
-	for (const command of COMMANDS) assert.ok(help.some(line => line.startsWith("/" + command.name)), command.name);
+	for (const command of COMMANDS)
+		assert.ok(
+			help.some(line => line.startsWith("/" + command.name)),
+			command.name,
+		);
 	assert.ok(help.some(line => line.includes("/diff [--staged]") && line.includes("staged edits")));
 	assert.ok(help.some(line => line.startsWith("↑↓")));
-	assert.ok(help.some(line => line.includes("/quit")), "aliases are listed");
+	assert.ok(
+		help.some(line => line.includes("/quit")),
+		"aliases are listed",
+	);
 	assert.equal(findCommand("quit")?.name, "exit");
 	assert.equal(findCommand("nope"), undefined);
 	assert.equal(usage("work"), "usage: /work collapse|expand|auto");
@@ -56,7 +74,10 @@ test("one table drives help, usage and lookup", () => {
 test("/clear completes as an alias for /new and appears in help", () => {
 	assert.equal(findCommand("clear"), findCommand("new"));
 	assert.ok(helpLines().some(line => line.startsWith("/new ") && line.includes("/clear")));
-	for (const [query, label] of [["/ne", "/new"], ["/cle", "/clear"]] as const) {
+	for (const [query, label] of [
+		["/ne", "/new"],
+		["/cle", "/clear"],
+	] as const) {
 		const found = suggest(query, { cwd: "." })!;
 		const first = found.items[0]!;
 		assert.equal(first.command?.name, "new");
@@ -75,8 +96,14 @@ test("arguments complete from fixed words, providers, attachment numbers and pat
 		fs.writeFileSync(path.join(dir, "design drafts", "v1.png"), "");
 		const sources = {
 			cwd: dir,
-			providers: () => [{ id: "codex", label: "Codex", current: true }, { id: "claude", label: "Claude Code" }],
-			transcript: () => [{ number: 1, name: "shot.png" }, { number: 2, name: "notes.md" }],
+			providers: () => [
+				{ id: "codex", label: "Codex", current: true },
+				{ id: "claude", label: "Claude Code" },
+			],
+			transcript: () => [
+				{ number: 1, name: "shot.png" },
+				{ number: 2, name: "notes.md" },
+			],
 			tray: () => [{ number: 3, name: "a.png" }],
 		};
 		const labels = (line: string) => suggest(line, sources)?.items.map(i => i.label);
