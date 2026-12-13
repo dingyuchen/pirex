@@ -102,6 +102,7 @@ export class ChatUI {
 	#transcript: TranscriptView;
 	#selected = -1;
 	#picker?: ModelPicker;
+	#startingSession = false;
 	#suggestions: SuggestionList;
 	#questions: QuestionList;
 	#approvalDraft: string | undefined;
@@ -236,6 +237,7 @@ export class ChatUI {
 			}
 		});
 		this.#input.on(InputRenderableEvents.ENTER, (value: string) => {
+			if (this.#startingSession) return;
 			const answering = this.#answering && !value.trimStart().startsWith("/");
 			const text = answering ? this.#questions.answer(value) : value.trim();
 			this.#input.value = "";
@@ -372,7 +374,7 @@ export class ChatUI {
 	#suggest(): void {
 		const value = this.#input.value;
 		if (this.#dismissed !== undefined && value !== this.#dismissed) this.#dismissed = undefined;
-		const closed = this.#dismissed !== undefined || this.#approvals.length > 0 || this.#picker?.active || this.#renderer.isDestroyed;
+		const closed = this.#startingSession || this.#dismissed !== undefined || this.#approvals.length > 0 || this.#picker?.active || this.#renderer.isDestroyed;
 		const was = this.#suggestions.open;
 		this.#suggestions.show(closed ? undefined : suggest(value, {
 			cwd: this.#options.cwd ?? process.cwd(),
@@ -618,6 +620,12 @@ export class ChatUI {
 		this.#updateHeader();
 		this.#input.placeholder = this.#answering ? "type your own answer" : messagePlaceholder;
 		this.#questions.draw(!!this.#approvals.length || !!this.#picker?.active || this.#suggestions.open, !!this.#input.value);
+		if (this.#startingSession) {
+			this.#inputBox.title = " starting a new session… ";
+			this.#inputBox.borderColor = COLORS.yellow;
+			this.#status.content = styled([span("Wait for the new session before sending", "yellow")]);
+			return;
+		}
 		if (this.#approvals.length) {
 			this.#inputBox.title = " approve? y / n ";
 			this.#inputBox.borderColor = COLORS.yellow;
@@ -717,6 +725,30 @@ export class ChatUI {
 				if (this.#picker) this.#picker.show(rest);
 				else this.note("Model selection is unavailable in this pane", "yellow");
 				break;
+			case "new": {
+				if (rest) return this.note(usage(name), "yellow");
+				if (!o.models?.newSession) return this.note("Starting a new session is unavailable in this pane", "yellow");
+				this.#startingSession = true;
+				this.#suggest();
+				this.refresh();
+				try {
+					await o.models.newSession();
+					if (this.#renderer.isDestroyed) return;
+					this.#pending = [];
+					this.#renderTray();
+					while (this.#questions.pending) this.#questions.dismiss(false);
+					this.line([span("── new session · fresh context ──", "cyan")]);
+				} catch (error) {
+					if (!this.#renderer.isDestroyed) this.note(`Could not start a new session: ${displaySafe(errorMessage(error), 300)}`, "yellow");
+				} finally {
+					this.#startingSession = false;
+					if (!this.#renderer.isDestroyed) {
+						this.#suggest();
+						this.refresh();
+					}
+				}
+				break;
+			}
 			case "handoff": {
 				const preview = o.models?.preview;
 				if (!preview) return this.note("Handoff preview is unavailable in this pane", "yellow");

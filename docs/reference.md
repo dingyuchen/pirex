@@ -207,9 +207,12 @@ Native sessions are never shared between harnesses, so a provider that takes ove
 | A provider this pane has not used | A new session | `full_thread_summary`: the whole conversation |
 | A provider this pane used before | Its earlier session, resumed | `delta_since_target_last_seen`: what happened after the pane left it. If the harness opens a new session instead, that session gets the whole conversation |
 | `/model PROVIDER --fresh` | A new session | None |
+| `/new` or `/clear` (no arguments) | A new session with the current provider and model in this pane | None |
+
+Use `/new` or `/clear` when the pane is idle and has no outstanding child tasks. Pirex refuses the command while work is pending. You can draft a message during startup. Press Enter once the fresh context divider appears to send it. Success clears pending attachments and keeps the scrollback and stored transcript. If startup fails, the tray stays intact.
 
 - **Timing.** A switch never happens mid-turn. A switch chosen while the pane works applies when the busy period ends. In an idle parent with outstanding delegated tasks, it applies before the next message. A child result can carry the handoff to the new provider.
-- **Content.** The handoff is rendered deterministically from `transcript.jsonl`. It is not an LLM summary.
+- **Content.** The handoff is rendered deterministically from `transcript.jsonl`. After `/new`, Pirex only uses entries from the new context for handoffs and stops resuming previous provider sessions from before the reset. It is not an LLM summary.
   - The history includes user, steer and task messages, assistant messages, Pirex messages such as child results, tool calls with their available command, exit code and output, file-change paths, displays, warnings, errors and interrupted turns.
   - Output keeps its last 2,000 characters, prefixed `[truncated]`. Attachments are listed by name and stored path, not re-sent.
   - Excluded: reasoning, native tool state, informational notices and earlier handoffs.

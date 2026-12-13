@@ -28,6 +28,7 @@ export type Catalog = {
 export type HandoffPreview = { readonly note: string; readonly handoff?: Handoff | undefined };
 
 export type ModelSource = {
+	newSession?: () => Promise<void>;
 	usage?: (signal: AbortSignal) => Promise<UsageReport[]>;
 	providers: () => ModelChoice[];
 	open: (provider: string, signal: AbortSignal, options?: { fresh?: boolean }) => Promise<Catalog>;
@@ -51,9 +52,14 @@ const providerOf = (agent: string): string => parseAgentRef(agent).name;
 export function handoffAfterReopen(earlier: SessionRecord | undefined, resumed: boolean): PendingHandoff | undefined {
 	const handoff = earlier?.handoff;
 	if (!resumed && handoff?.state === "pending" && handoff.strategy === "delta_since_target_last_seen") {
-		return { ...handoff, strategy: "full_thread_summary", since: 0 };
+		return { ...handoff, strategy: "full_thread_summary", since: earlier?.contextStart ?? 0 };
 	}
 	return handoff;
+}
+
+/** Keep the resolved model even for a bare provider ref when reopening a reset pane. */
+export function sessionModel(record: SessionRecord | undefined): string | undefined {
+	return record?.contextStart !== undefined && record.model !== "default" ? record.model ?? undefined : undefined;
 }
 
 export function paneModels(pane: PaneOptions): ModelSource {
@@ -63,7 +69,14 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		for (const key of Object.keys(record)) delete (record as Record<string, unknown>)[key];
 		Object.assign(record, next);
 	};
-	const entries = () => readTranscript(conversation.transcript);
+	const entries = () => readTranscript(conversation.transcript, { strict: true });
+	// Keep persisted offsets absolute, including when a delta falls back to a full handoff on reopen.
+	const history = (strategy: HandoffStrategy, since: number, from: string, to: string) => {
+		const start = record.contextStart ?? 0;
+		return buildHandoff(entries().slice(start), { strategy, since: Math.max(0, since - start), from, to });
+	};
+	const previousFor = (provider: string) => record.previous?.find(s =>
+		providerOf(s.agent) === provider && (record.contextStart === undefined || (s.seen ?? 0) > record.contextStart));
 	/** The provider the history comes from: the one that last worked here (a new session that never got a prompt did not). */
 	const origin = (): string => (record.unused && record.handoff ? record.handoff.from : conversation.session.agent);
 
@@ -71,7 +84,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 	conversation.prelude = () => {
 		const pending = record.handoff;
 		if (pending?.state !== "pending") return undefined;
-		const handoff = buildHandoff(entries(), { strategy: pending.strategy, since: pending.since, from: pending.from, to: conversation.session.agent });
+		const handoff = history(pending.strategy, pending.since, pending.from, conversation.session.agent);
 		if (!handoff) {
 			delete record.handoff;
 			save();
@@ -90,6 +103,51 @@ export function paneModels(pane: PaneOptions): ModelSource {
 
 	type Queued = { provider: string; label: string; apply: () => Promise<void>; discard: () => void; fresh: boolean };
 	let queued: Queued | undefined;
+	let closed = false;
+	let changing = false;
+	async function change<T>(action: () => Promise<T>): Promise<T> {
+		if (closed) throw new Error("The pane is closed");
+		if (changing) throw new Error("A session change is already in progress");
+		changing = true;
+		try {
+			return await action();
+		} finally {
+			changing = false;
+		}
+	}
+
+	async function reset(): Promise<void> {
+		const active = conversation.session;
+		const count = conversation.recorded.length;
+		const check = () => {
+			if (closed || active !== conversation.session) throw new Error("The pane closed or changed session");
+			if (conversation.busy || count !== conversation.recorded.length) throw new Error("Wait for the pane to be idle before starting a new session");
+			if (pane.hasOutstandingChildren?.()) throw new Error("Wait for outstanding children before starting a new session");
+			if (queued) throw new Error("A model switch is queued");
+		};
+		check();
+		const candidate = await startAgent(active.agent, {
+			...pane.options, resume: undefined, effort: record.effort, model: active.model === "default" ? undefined : active.model,
+		});
+		try {
+			check();
+			if (candidate.sessionId === active.sessionId) throw new Error("The provider reused the current session");
+			const now = new Date().toISOString();
+			const next: SessionRecord = {
+				version: currentVersion(VERSIONED.session),
+				agent: candidate.agent, sessionId: candidate.sessionId, model: candidate.model ?? null,
+				...(record.effort ? { effort: record.effort } : {}),
+				startedAt: now, updatedAt: now, unused: true, contextStart: entries().length,
+			};
+			save(next);
+			replace(next);
+		} catch (error) {
+			await candidate.close().catch(() => {});
+			throw error;
+		}
+		conversation.replaceSession(candidate, { reset: true });
+	}
+
 	const dropQueued = (): void => {
 		queued?.discard();
 		queued = undefined;
@@ -98,14 +156,17 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		const next = queued;
 		if (!next) return;
 		queued = undefined;
-		void next.apply().catch((error: unknown) => {
+		void change(next.apply).catch((error: unknown) => {
 			next.discard();
 			conversation.record({ kind: "notice", level: "warn", text: `Switching to ${next.label} failed: ${errorMessage(error)}` });
 		});
 	};
 	conversation.beforePrompt = applyQueued;
 	conversation.on((event) => {
-		if (event.type === "closed") return dropQueued();
+		if (event.type === "closed") {
+			closed = true;
+			return dropQueued();
+		}
 		if (event.type !== "entry") return;
 		const { kind } = event.entry;
 		if (kind === "busy" && record.unused && record.handoff?.state !== "pending") {
@@ -128,9 +189,9 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		const option = providers().find(p => p.id === provider);
 		if (!option) throw new Error(`Provider "${provider}" is unavailable. See pirex agents`);
 		const active = conversation.session;
-		const saved = option.current || fresh ? undefined : record.previous?.find(s => providerOf(s.agent) === provider);
+		const saved = option.current || fresh ? undefined : previousFor(provider);
 		const candidate = option.current ? active : await startAgent(saved?.agent ?? provider, {
-			...pane.options, effort: saved?.effort, signal, resume: saved?.sessionId,
+			...pane.options, model: undefined, effort: saved?.effort, signal, resume: saved?.sessionId,
 		});
 		let retained = candidate === active;
 		const discard = () => {
@@ -153,7 +214,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			const strategy = "handoff" in transition ? transition.handoff : undefined;
 			return {
 				provider, context, models, handoff: strategy,
-				async select(choice, effort) {
+				select: (choice, effort) => change(async () => {
 					signal.throwIfAborted();
 					if (!models.includes(choice) || active !== conversation.session) throw new Error("Reopen /model to refresh the list");
 					if (effort && effort !== choice.effort && !choice.efforts?.includes(effort)) throw new Error("Unsupported effort");
@@ -212,7 +273,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 						}
 						const owed: PendingHandoff | undefined =
 							context === "active" ? record.handoff
-							: handoff ? { state: "pending", strategy: handoff, from: origin(), since: handoff === "delta_since_target_last_seen" ? (saved?.seen ?? 0) : 0, at: now }
+							: handoff ? { state: "pending", strategy: handoff, from: origin(), since: context === "resumed" ? (saved?.seen ?? 0) : (record.contextStart ?? 0), at: now }
 							: undefined;
 						const next: SessionRecord = {
 							version: currentVersion(VERSIONED.session),
@@ -220,6 +281,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 							agent: candidate.agent, sessionId: candidate.sessionId, model: candidate.model ?? null,
 							startedAt: context === "active" ? record.startedAt : context === "resumed" ? saved!.startedAt : now,
 							updatedAt: now, previous, unused: context === "active" ? Boolean(record.unused) : context === "new",
+							...(record.contextStart !== undefined ? { contextStart: record.contextStart } : {}),
 							...(owed ? { handoff: owed } : {}),
 						};
 						save(next);
@@ -258,7 +320,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 						throw error;
 					}
 					return "applied";
-				},
+				}),
 			};
 		} catch (error) {
 			discard();
@@ -276,22 +338,19 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			if (pending?.state !== "pending") {
 				return { note: `No handoff is pending: ${conversation.session.agent} has seen this conversation. /handoff PROVIDER previews a switch.` };
 			}
-			const handoff = buildHandoff(entries(), { strategy: pending.strategy, since: pending.since, from: pending.from, to: conversation.session.agent });
+			const handoff = history(pending.strategy, pending.since, pending.from, conversation.session.agent);
 			return handoff
 				? { note: `Pending for ${conversation.session.agent} (${pending.strategy}): sent before your next message`, handoff }
 				: { note: "Nothing to hand off yet" };
 		}
 		if (target === providerOf(conversation.session.agent)) return { note: `${target} is the active provider: switching models keeps its session, with no handoff` };
 		if (!providers().some(p => p.id === target)) throw new Error(`Provider "${target}" is unavailable. See pirex agents`);
-		const saved = record.previous?.find(s => providerOf(s.agent) === target);
+		const saved = previousFor(target);
 		const strategy = transitionPolicy({ sameProvider: false, sameModel: false, resumable: saved !== undefined });
-		const handoff = buildHandoff(entries(), {
-			strategy: "handoff" in strategy && strategy.handoff ? strategy.handoff : "full_thread_summary",
-			since: saved?.seen ?? 0, from: origin(), to: target,
-		});
+		const handoff = history("handoff" in strategy && strategy.handoff ? strategy.handoff : "full_thread_summary", saved?.seen ?? 0, origin(), target);
 		const how = saved ? `resumes its earlier session and hands off what it missed` : `starts a new session and hands off the conversation`;
 		return handoff ? { note: `Switching to ${target} ${how} (/model ${target} --fresh skips it)`, handoff } : { note: `Switching to ${target} would hand off nothing: it has seen everything` };
 	}
 
-	return { providers, open, preview, usage: signal => queryUsage(providers(), pane.options.cwd, signal) };
+	return { providers, open, preview, newSession: () => change(reset), usage: signal => queryUsage(providers(), pane.options.cwd, signal) };
 }

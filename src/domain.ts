@@ -139,7 +139,8 @@ export const SessionRecordSchema = obj(
 		/** The record's version (migrate.ts); absent in records written before records carried one. */
 		version: opt(int()),
 		agent: str(), sessionId: str(), effort: opt(str()), model: nullable(str()), startedAt: str(), updatedAt: str(),
-		/** Other providers have their own native conversations. Never pass an ID to a different harness. */
+		/** Absolute transcript entry count at the last /new. Earlier entries are archival only. */
+		contextStart: opt(int()),
 		unused: opt(bool()),
 		/** `seen`: how many transcript entries that session had seen when the pane switched away from it. */
 		previous: opt(arr(obj({ agent: str(), effort: opt(str()), sessionId: str(), startedAt: str(), seen: opt(int()) }, open))),

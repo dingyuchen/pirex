@@ -21,7 +21,7 @@ import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import { testHooks } from "./testhooks.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
-import { handoffAfterReopen, paneModels } from "./models.js";
+import { handoffAfterReopen, paneModels, sessionModel } from "./models.js";
 import { ChatUI, chatTitle, type Span, span } from "./tui.js";
 
 export const WORKER_INSTRUCTIONS =
@@ -180,6 +180,7 @@ export async function runWorker({
 	const startOptions = {
 		effort: earlier?.effort,
 		cwd: child.workspace,
+		model: sessionModel(earlier),
 		instructions: WORKER_INSTRUCTIONS,
 		mcpServers: [paneMcpServer(runDir, childId)],
 		access: run.access,
@@ -214,6 +215,7 @@ export async function runWorker({
 		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
 		updatedAt: now,
 		unused: Boolean(recorded) && !resumed,
+		...(earlier?.contextStart !== undefined ? { contextStart: earlier.contextStart } : {}),
 		...(earlier?.previous ? { previous: earlier.previous } : {}),
 		...(handoff ? { handoff } : {}),
 	};

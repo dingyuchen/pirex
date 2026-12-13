@@ -23,7 +23,7 @@ export { attachmentsDir } from "./attachments.js";
 import { attachmentsDir, displaySafe, importBytes, importFile, LIMITS } from "./attachments.js";
 import type { AgentSession, ApprovalRequest, Failure, IncomingMedia, TurnOutcome } from "./agents/types.js";
 import { type ApprovalOutcome, type Attachment, Records, type TranscriptEntry, type TranscriptKind, type UsageWait } from "./domain.js";
-import { appendJsonl, errorMessage, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
+import { appendJsonl, errorCode, errorMessage, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
 import { capOutput, OUTPUT_CAP, withHandoff } from "./handoff.js";
 
 export type ConversationEvent =
@@ -95,11 +95,12 @@ type Held = { readonly text: string; readonly attachments: readonly Attachment[]
 type Wait = { readonly record: UsageWait; readonly outcome: TurnOutcome; timer: NodeJS.Timeout | undefined; readonly prompt: Held | undefined };
 
 /** Every entry of a transcript file (none when it does not exist); malformed lines are skipped. */
-export function readTranscript(file: string): TranscriptEntry[] {
+export function readTranscript(file: string, { strict = false } = {}): TranscriptEntry[] {
 	let text: string;
 	try {
 		text = fs.readFileSync(file, "utf8");
-	} catch {
+	} catch (error) {
+		if (strict && errorCode(error) !== "ENOENT") throw error;
 		return [];
 	}
 	return text.split("\n").flatMap((line) => {
@@ -184,7 +185,11 @@ export class Conversation {
 	}
 
 	/** Keep the UI, idle waiters and child supervisor subscribed across provider changes. */
-	replaceSession(session: AgentSession): void {
+	replaceSession(session: AgentSession, { reset = false } = {}): void {
+		if (reset) {
+			this.lastOutcome = undefined;
+			this.#pendingPrelude = undefined;
+		}
 		const old = this.#session;
 		this.#off();
 		this.#withdrawApprovals();

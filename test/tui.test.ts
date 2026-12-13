@@ -530,6 +530,64 @@ test("scrollback remains accessible without a scrollbar", async () => {
 	await frame(() => text().includes("row 29"), "page down");
 });
 
+test("/new preserves scrollback, blocks sends during startup and clears the tray on success", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "new-"));
+	fs.writeFileSync(path.join(dir, "notes.md"), "notes");
+	let ready!: () => void;
+	const models: ModelSource = {
+		providers: () => [],
+		open: async () => { throw new Error("unexpected picker"); },
+		newSession: () => new Promise<void>(resolve => { ready = resolve; }),
+	};
+	const { t, frame, type, text, ui, session, conversation } = await open(dir, { models });
+	await type("old message");
+	session.reply("old reply");
+	conversation.record({ kind: "message", text: "Old question", questions: [{ title: "Continue?", options: null }] });
+	await type("/attach notes.md");
+	await type("/new");
+	await frame(() => text().includes("starting a new session"), "startup");
+	await type("new message");
+	assert.equal(session.sent.length, 1);
+	assert.equal(ui.pending.length, 1);
+	ready();
+	await frame(() => text().includes("new session · fresh context"), "new context divider");
+	assert.match(text(), /old reply/);
+	assert.doesNotMatch(text(), /Esc dismiss/);
+	assert.equal(ui.pending.length, 0);
+	t.mockInput.pressEnter();
+	assert.deepEqual(session.sent[1], { text: "new message", attachments: [] });
+});
+
+test("/new reports when the pane cannot start sessions", async () => {
+	const { frame, type, text, session } = await open(fs.mkdtempSync(path.join(tmp, "unavailable-")));
+	await type("/new");
+	await frame(() => text().includes("unavailable in this pane"), "unavailable command");
+	assert.equal(session.sent.length, 0);
+});
+
+test("/clear rejects arguments and reports a refused reset without losing attachments", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "clear-"));
+	fs.writeFileSync(path.join(dir, "notes.md"), "notes");
+	let calls = 0;
+	const models: ModelSource = {
+		providers: () => [],
+		open: async () => { throw new Error("unexpected picker"); },
+		newSession: async () => { calls++; throw new Error("child still working"); },
+	};
+	const { frame, type, text, ui, session } = await open(dir, { models });
+	await type("/attach notes.md");
+	await type("/clear now");
+	await frame(() => text().includes("usage: /new"), "usage");
+	assert.equal(calls, 0);
+	await type("/clear");
+	await frame(() => text().includes("child still working"), "refusal");
+	assert.equal(calls, 1);
+	assert.doesNotMatch(text(), /fresh context/);
+	assert.equal(ui.pending.length, 1);
+	await type("continue");
+	assert.equal(session.sent[0]?.attachments.length, 1);
+});
+
 test("the picker selects the model default unless a saved effort takes precedence", async () => {
 	const selected: (string | undefined)[] = [];
 	const models: ModelSource = {

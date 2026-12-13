@@ -30,6 +30,7 @@ export type CommandSpec = {
 
 export const COMMANDS = [
 	{ name: "model", args: "[PROVIDER[:MODEL]] [--fresh]", description: "search models across providers (use --fresh to skip handoff)" },
+	{ name: "new", aliases: ["clear"], description: "start a fresh session with the same model" },
 	{ name: "handoff", args: "[PROVIDER]", source: "providers", description: "preview the handoff the next message carries, or what switching to PROVIDER would send" },
 	{ name: "tools", args: "[list|expand|collapse]", values: ["collapse", "list", "expand"], description: "toggle all tool details, or pick a level" },
 	{ name: "attach", args: "PATH…|#N", required: true, source: "paths", multiple: true, description: "attach files or images (quote paths with spaces), or #N to reuse one" },
@@ -282,9 +283,14 @@ export function suggest(line: string, sources: SuggestionSources): Suggestions |
 	const space = line.search(/\s/);
 	if (space < 0) {
 		const query = line.slice(1);
-		const items = rank(query, specs, c => c.name).map(({ item, match }): Suggestion => ({
-			label: "/" + item.name, positions: match.positions.map(p => p + 1), insert: "/" + item.name,
-			...(item.args ? { hint: item.args } : {}), description: item.description, command: item,
+		// Offer aliases when filtering, but list each command only once for a bare slash.
+		const names = specs.flatMap(command => {
+			const aliases = query && command.aliases ? command.aliases : [];
+			return [command.name, ...aliases].map(name => ({ name, command }));
+		});
+		const items = rank(query, names, c => c.name).map(({ item: { name, command }, match }): Suggestion => ({
+			label: "/" + name, positions: match.positions.map(p => p + 1), insert: "/" + name,
+			...(command.args ? { hint: command.args } : {}), description: command.description, command,
 		}));
 		return items.length ? { kind: "command", start: 0, word: query, items } : undefined;
 	}

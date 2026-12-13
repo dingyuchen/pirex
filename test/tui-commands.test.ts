@@ -52,6 +52,18 @@ test("one table drives help, usage and lookup", () => {
 	assert.equal(usage("status"), "usage: /status");
 });
 
+test("/clear completes as an alias for /new and appears in help", () => {
+	assert.equal(findCommand("clear"), findCommand("new"));
+	assert.ok(helpLines().some(line => line.startsWith("/new ") && line.includes("/clear")));
+	for (const [query, label] of [["/ne", "/new"], ["/cle", "/clear"]] as const) {
+		const found = suggest(query, { cwd: "." })!;
+		const first = found.items[0]!;
+		assert.equal(first.command?.name, "new");
+		assert.equal(complete(query, found, first), label);
+	}
+	assert.equal(suggest("/", { cwd: "." })?.items.length, COMMANDS.length);
+});
+
 test("arguments complete from fixed words, providers, attachment numbers and paths", () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-commands-"));
 	try {

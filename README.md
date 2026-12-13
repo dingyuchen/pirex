@@ -102,6 +102,8 @@ Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Close
 
 Use `/model codex` to go straight to a provider or `/model claude:opus` to pick a specific model. The selection persists when you reopen the pane. Models from the same provider share a session.
 
+To start over in the same pane, type **`/new`** or **`/clear`** with no arguments. Wait until the pane and its delegated tasks are idle. Pirex opens a fresh session with the current provider and model, without a handoff. When it succeeds, a divider marks the new context and the attachment tray empties. Earlier messages remain in scrollback and in the saved transcript.
+
 **Switching provider hands off the conversation**, so a mid-task switch, for example when one account hits its usage limit, keeps the work so far. Each provider keeps its own native session. A provider that has never seen the conversation gets its history with your next message. A provider you switch back to resumes its session and gets only what it missed. The history comes from Pirex's own transcript. It includes messages, tool calls with their results and output tail, file changes as paths, and errors. Reasoning is left out, attachments are listed rather than re-sent, and the handoff fits a 16,000-token budget. The transcript shows `⇄ handed off from codex · 23 items · 2 omitted`. Click it to see the exact text that was sent.
 
 - `/handoff` shows what the next message will carry. `/handoff claude` previews what switching to Claude Code would send.
@@ -122,6 +124,7 @@ The header shows child progress and the percentage used in each account window w
 | --- | --- |
 | `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-P / Ctrl-N move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, `/handoff` providers, attachment numbers and `/attach` file paths |
 | `/model` | Search models across providers. Add `--fresh` to switch provider without a handoff |
+| `/new` or `/clear` | Start a fresh session with the current model and keep scrollback |
 | `/handoff [PROVIDER]` | Preview the conversation handoff the next message carries, or what switching to `PROVIDER` would send |
 | `/tools` | Toggle all details. Use `/tools collapse` for summaries, `/tools list` for individual calls or `/tools expand` for full details |
 | `/changes` | Current Git branch, changed paths and untracked files |

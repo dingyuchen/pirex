@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { registerAgent, startAgent } from "../src/agents/registry.js";
+import { registerAgent, startAgent, unregisterAgent } from "../src/agents/registry.js";
 import { Conversation, readTranscript } from "../src/conversation.js";
 import type { SessionRecord, TranscriptEntry } from "../src/domain.js";
 import { writeJsonAtomic } from "../src/fsutil.js";
@@ -339,6 +339,135 @@ test("a child result starts the queued provider's next turn with the handoff", a
 		assert.match(p.conversation.session.agent, /^other/);
 		assert.match(promptText(readPromptLog(dir).at(-1)!), /ORIGINAL context[\s\S]*User message:\nCHILD RESULT$/);
 		assert.equal(p.saved()?.handoff?.state, "injected");
+	} finally {
+		await p.conversation.close();
+	}
+});
+
+test("/new keeps the selected model and effort, archives history and bounds full and delta handoffs", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "new-"));
+	registerAgent("thinking", { command: process.execPath, args: [FAKE_ACP], env: { FAKE_ACP_EFFORT: "1" } });
+	const p = await pane(dir);
+	try {
+		await p.turn("ARCHIVED");
+		const original = p.record.sessionId;
+		const catalog = await p.models.open("thinking", new AbortController().signal);
+		await catalog.select(catalog.models.find(m => m.id === "fake-smart")!, "high");
+		assert.equal(p.saved()?.handoff?.state, "pending");
+		const stale = p.record.previous!;
+		const active = p.conversation.session;
+		const before = readTranscript(p.conversation.transcript);
+		let events = 0;
+		p.conversation.on(event => { if (event.type === "session") events++; });
+		await p.models.newSession!();
+		assert.equal(events, 1);
+		assert.equal(p.conversation.lastOutcome, undefined);
+		assert.deepEqual(readTranscript(p.conversation.transcript), before);
+		assert.deepEqual(p.saved(), p.record);
+		assert.equal(p.record.contextStart, before.length);
+		assert.equal(p.record.previous, undefined);
+		assert.equal(p.record.handoff, undefined);
+		assert.equal(p.record.unused, true);
+		assert.notEqual(p.record.sessionId, active.sessionId);
+		assert.equal(p.record.agent, "thinking:fake-smart");
+		assert.equal(p.record.effort, "high");
+		const current = (await p.conversation.session.listModels!()).find(m => m.current);
+		assert.equal(current?.id, "fake-smart");
+		assert.equal(current?.effort, "high");
+		const fresh = p.record.sessionId;
+		assert.equal(readPromptLog(dir).length, 1);
+		await p.turn("BRAVO");
+		assert.equal(promptText(readPromptLog(dir).at(-1)!), "BRAVO");
+
+		// Even a stale previous entry cannot resurrect a session that saw earlier work.
+		p.record.previous = stale;
+		const preview = p.models.preview!("fake").handoff!.text;
+		assert.match(preview, /BRAVO/);
+		assert.doesNotMatch(preview, /ARCHIVED/);
+		assert.equal((await p.switchTo("fake")).catalog.context, "new");
+		assert.notEqual(p.record.sessionId, original);
+		assert.equal(p.saved()?.contextStart, before.length);
+		assert.match(p.models.preview!().handoff!.text, /BRAVO/);
+		assert.doesNotMatch(p.models.preview!().handoff!.text, /ARCHIVED/);
+		await p.turn("CHARLIE");
+		const full = promptText(readPromptLog(dir).at(-1)!);
+		assert.match(full, /BRAVO/);
+		assert.doesNotMatch(full, /ARCHIVED/);
+		assert.equal((await p.switchTo("thinking")).catalog.context, "resumed");
+		assert.equal(p.record.sessionId, fresh);
+		await p.turn("DELTA");
+		const delta = promptText(readPromptLog(dir).at(-1)!);
+		assert.match(delta, /CHARLIE/);
+		assert.doesNotMatch(delta, /ARCHIVED|BRAVO/);
+	} finally {
+		await p.conversation.close();
+	}
+});
+
+test("/new refuses work, outstanding children and concurrent switches, and checks again after startup", async () => {
+	let children = true;
+	const p = await pane(fs.mkdtempSync(path.join(tmp, "guards-")), "fake", () => children);
+	try {
+		const active = p.conversation.session;
+		await assert.rejects(p.models.newSession!(), /children/);
+		children = false;
+		const turn = p.turn("working [slow:100]");
+		await assert.rejects(p.models.newSession!(), /idle/);
+		await turn;
+		const catalog = await p.models.open("fake", new AbortController().signal);
+		const reset = p.models.newSession!();
+		children = true;
+		await assert.rejects(p.models.newSession!(), /in progress/);
+		await assert.rejects(catalog.select(catalog.models[1]!), /in progress/);
+		await assert.rejects(reset, /children/);
+		assert.equal(p.conversation.session, active);
+		children = false;
+		const switching = catalog.select(catalog.models[1]!);
+		await assert.rejects(p.models.newSession!(), /in progress/);
+		await switching;
+		await p.models.newSession!();
+		await assert.rejects(catalog.select(catalog.models[0]!), /refresh/);
+	} finally {
+		await p.conversation.close();
+	}
+});
+
+test("/new leaves the original session usable when persistence fails", async () => {
+	const p = await pane(fs.mkdtempSync(path.join(tmp, "failure-")));
+	try {
+		const active = p.conversation.session;
+		const before = p.saved();
+		fs.renameSync(p.sessionFile, p.sessionFile + ".saved");
+		fs.mkdirSync(p.sessionFile);
+		await assert.rejects(p.models.newSession!(), /EISDIR|ENOTDIR|directory/i);
+		assert.equal(p.conversation.session, active);
+		assert.deepEqual(p.record, before);
+		fs.rmdirSync(p.sessionFile);
+		fs.renameSync(p.sessionFile + ".saved", p.sessionFile);
+		assert.equal((await p.turn("still here")).text, "done: still here");
+		await p.models.newSession!();
+		assert.notEqual(p.conversation.session, active);
+	} finally {
+		await p.conversation.close();
+	}
+});
+
+test("/new preserves the existing session on startup failure and refuses a queued switch", async () => {
+	registerAgent("temporary", { command: process.execPath, args: [FAKE_ACP], env: {} });
+	let children = false;
+	const p = await pane(fs.mkdtempSync(path.join(tmp, "startup-")), "temporary", () => children);
+	try {
+		const before = p.saved();
+		unregisterAgent("temporary");
+		await assert.rejects(p.models.newSession!(), /unknown agent/);
+		assert.deepEqual(p.saved(), before);
+		assert.equal((await p.turn("still working")).text, "done: still working");
+		children = true;
+		assert.equal((await p.switchTo("fake")).result, "queued");
+		children = false;
+		await assert.rejects(p.models.newSession!(), /queued/);
+		await p.turn("continue");
+		assert.equal(p.record.agent, "fake:fake-fast");
 	} finally {
 		await p.conversation.close();
 	}

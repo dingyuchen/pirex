@@ -202,3 +202,26 @@ test("parent: resume preserves a recorded usage wait even with --continue and an
 	assert.equal(ended?.["reason"], "reset");
 	assert.ok(Date.parse(ended?.at ?? "") >= reset);
 });
+
+test("parent: reopening after /new preserves the boundary and only restarts post-reset work", async () => {
+	const { runDir, workspace } = fakeRun();
+	const paths = runPaths(runDir);
+	const at = new Date().toISOString();
+	for (const entry of [
+		{ kind: "task", text: "parent task" }, { kind: "busy" }, { kind: "idle" },
+		{ kind: "user", text: "CURRENT" }, { kind: "busy" },
+	]) appendJsonl(paths.transcript, { at, ...entry });
+	writeJsonAtomic(paths.session, {
+		agent: "fake", sessionId: "fresh", model: "fake-smart", startedAt: at, updatedAt: at, contextStart: 3,
+	});
+	await driveParent(runDir, { log: () => {} });
+	const session = readVersioned(VERSIONED.session, paths.session);
+	assert.equal(session?.contextStart, 3);
+	assert.equal(session?.model, "fake-smart");
+	const prompts = readPromptLog(workspace);
+	assert.equal(prompts.length, 1);
+	assert.equal(prompts[0]?.sessionId, "fresh");
+	const text = prompts[0]!.blocks.map(block => block.text).join("");
+	assert.match(text, /CURRENT/);
+	assert.doesNotMatch(text, /parent task/);
+});

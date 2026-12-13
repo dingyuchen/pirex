@@ -27,7 +27,7 @@ import { testHooks } from "./testhooks.js";
 import { type SupervisorOptions, superviseChild } from "./supervise.js";
 export { parseDelivery } from "./tui-layout.js";
 import { clock } from "./tui-layout.js";
-import { handoffAfterReopen, paneModels, type ModelSource } from "./models.js";
+import { handoffAfterReopen, paneModels, sessionModel, type ModelSource } from "./models.js";
 import { ChatUI, chatTitle, span } from "./tui.js";
 
 export function parentInstructions(run: RunManifest): string {
@@ -238,6 +238,8 @@ type OpenParent = {
 	supervisor: ChildSupervisor;
 	/** The transcript as it was before this process opened the conversation. */
 	replay: ReturnType<typeof readTranscript>;
+	/** The original run task may predate /new. */
+	contextStart: number | undefined;
 	/** Whether this process reopened an earlier session. */
 	resumed: boolean;
 	/** Whether the conversation picked up a usage wait recorded before (it carries on by itself at the reset). */
@@ -264,6 +266,7 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 	const effort = earlier ? earlier.effort : run.effort;
 	const options = {
 		cwd: run.workspace, effort,
+		model: sessionModel(earlier),
 		instructions: parentInstructions(run),
 		access: run.access,
 		mcpServers: [paneMcpServer(runDir)],
@@ -298,6 +301,7 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
 		updatedAt: now,
 		unused: !resumed,
+		...(earlier?.contextStart !== undefined ? { contextStart: earlier.contextStart } : {}),
 		...(earlier?.previous ? { previous: earlier.previous } : {}),
 		...(handoff ? { handoff } : {}),
 	};
@@ -317,8 +321,9 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		jitterMs: testHooks().usageJitterMs,
 	});
 	// A usage wait recorded before a restart carries on: the parent stays busy until the reset.
-	const fallback = !resumed && run.task
-		? { text: restartPrompt(run.task), attachments: run.taskAttachments ?? [] }
+	const task = recoveryTask(run, replay, record.contextStart);
+	const fallback = !resumed && task
+		? { text: restartPrompt(task.text), attachments: task.attachments }
 		: undefined;
 	const waiting = Boolean(conversation.restoreWait(fallback));
 	const supervisor = new ChildSupervisor(runDir, run, conversation, log, supervisorOptions);
@@ -336,7 +341,7 @@ async function openParent(runDir: string, { log, supervisorOptions }: { log: Log
 		hasOutstandingChildren: () => listChildren(runDir).some(state => !state.delivered),
 		updateRun,
 	});
-	return { run, conversation, models, supervisor, replay, resumed, waiting, lastOutcome: () => conversation.lastOutcome, close };
+	return { run, conversation, models, supervisor, replay, contextStart: record.contextStart, resumed, waiting, lastOutcome: () => conversation.lastOutcome, close };
 }
 
 /** Resolve once the parent is idle and every child's result has been delivered. */
@@ -371,13 +376,20 @@ const restartPrompt = (task: string): string =>
 	"[Pirex] Pirex was restarted while you were working on this run. Children you delegated keep working and their " +
 	`results will still arrive. Check where things stand and carry on with the user's request:\n\n${task}`;
 
+/** Recover interrupted work only from the current context, including its attachments. */
+function recoveryTask(run: RunManifest, replay: OpenParent["replay"], contextStart: number | undefined) {
+	if (contextStart === undefined) return run.task ? { text: run.task, attachments: run.taskAttachments ?? [] } : undefined;
+	const latest = replay.slice(contextStart).findLast(entry => entry.kind === "user" || entry.kind === "task");
+	return latest?.text ? { text: latest.text, attachments: latest.attachments ?? [] } : undefined;
+}
+
 /** What the parent should be sent when its conversation is (re)opened, if anything. */
 function openingMessage(parent: OpenParent): { text: string; kind: "task" | "pirex"; attachments: readonly Attachment[] } | undefined {
-	const task = parent.run.task;
+	const task = recoveryTask(parent.run, parent.replay, parent.contextStart);
 	if (!task || parent.waiting) return undefined;
-	const attachments = parent.run.taskAttachments ?? [];
-	if (!parent.replay.some((entry) => entry.kind === "task")) return { text: task, kind: "task", attachments };
-	if (endsBusy(parent.replay)) return { text: restartPrompt(task), kind: "pirex", attachments };
+	const { text, attachments } = task;
+	if (parent.contextStart === undefined && !parent.replay.some((entry) => entry.kind === "task")) return { text, kind: "task", attachments };
+	if (endsBusy(parent.replay.slice(parent.contextStart))) return { text: restartPrompt(text), kind: "pirex", attachments };
 	return undefined;
 }
 
@@ -419,7 +431,7 @@ export async function driveParent(
 		if (opening) parent.conversation.send(opening.text, opening.kind, opening.attachments);
 		else if (!parent.waiting && continueRun && recorded && recorded.status !== "done") parent.conversation.send("[Pirex] Continue the user's request.", "pirex");
 		await quiescent(parent);
-		return writeParentResult(runDir, parent.run, parent.lastOutcome() ?? lastOutcomeFromTranscript(runDir));
+		return writeParentResult(runDir, parent.run, parent.lastOutcome() ?? lastOutcomeFromTranscript(runDir, parent.contextStart));
 	} finally {
 		for (const [signal, handler] of handlers) process.removeListener(signal, handler);
 		await parent.close();
@@ -427,8 +439,8 @@ export async function driveParent(
 }
 
 /** The outcome the transcript shows for the latest work, when this process saw none itself. */
-function lastOutcomeFromTranscript(runDir: string): TurnOutcome | undefined {
-	const entries = readTranscript(runPaths(runDir).transcript);
+function lastOutcomeFromTranscript(runDir: string, contextStart: number | undefined): TurnOutcome | undefined {
+	const entries = readTranscript(runPaths(runDir).transcript).slice(contextStart);
 	const idle = entries.findLast((entry) => entry.kind === "idle");
 	if (!idle) return undefined;
 	const message = entries.findLast((entry) => entry.kind === "message");
