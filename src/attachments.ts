@@ -13,12 +13,10 @@
 //   - images are PNG, JPEG, GIF or WebP whose header gives a size within LIMITS.maxImagePixels. Anything else is a file;
 //   - names are reduced to a base name without control or bidi characters before they are stored or shown.
 // Pixels are never decoded here: images.ts decodes them for previews, under the same limits.
-import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { isWithin } from "./fsutil.js";
+import { isWithin, randomHex } from "./fsutil.js";
 import type { Attachment, RunManifest } from "./domain.js";
 
 export const attachmentsDir = (transcript: string): string => path.join(path.dirname(transcript), "attachments");
@@ -184,7 +182,7 @@ export function resolveAttachmentPath(spec: string, cwd: string): string {
 	let p = spec.trim();
 	if (p.length >= 2 && ((p.startsWith("'") && p.endsWith("'")) || (p.startsWith('"') && p.endsWith('"'))))
 		p = p.slice(1, -1);
-	if (p.startsWith("file://")) p = fileURLToPath(p);
+	if (p.startsWith("file://")) p = Bun.fileURLToPath(p);
 	if (p === "~" || p.startsWith("~/")) p = path.join(os.homedir(), p.slice(1));
 	const resolved = path.resolve(cwd, p);
 	if (!fs.existsSync(resolved) && /\\./.test(p)) return path.resolve(cwd, p.replace(/\\(.)/g, "$1"));
@@ -248,7 +246,7 @@ export function importBytes(
 		);
 	}
 	if (bytes.length === 0) throw new AttachmentError(`${displaySafe(name)} is empty`);
-	const sha256 = createHash("sha256").update(bytes).digest("hex");
+	const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 	const mime = sniffMime(bytes, name);
 	// A stored copy attached again (the parent passing its attachment to a child) keeps its own name.
 	const copy = /^([0-9a-f]{16})-(.+)$/.exec(name);
@@ -261,7 +259,7 @@ export function importBytes(
 	const file = path.join(storeDir, `${sha256.slice(0, 16)}-${stored}`);
 	if (!fs.existsSync(file)) {
 		fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
-		const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+		const tmp = `${file}.${process.pid}.${randomHex(4)}.tmp`;
 		fs.writeFileSync(tmp, bytes, { mode: 0o600 });
 		fs.renameSync(tmp, file);
 	}

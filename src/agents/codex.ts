@@ -262,13 +262,12 @@ export class CodexSession extends SessionBase {
 
 	#startTurn(items: Obj[]): void {
 		// Notifications can overtake turn/start's response: the turn may have started, and even completed, already.
-		let endedEarly = false;
+		let turnId: string | undefined;
 		this.#starting = this.#rpc
 			.request("turn/start", { threadId: this.#threadId, input: items, model: this.#model, effort: this.#effort })
 			.then(response => {
-				const id = str(obj(obj(response)["turn"])["id"]);
-				endedEarly = id !== undefined && id === this.#endedTurnId;
-				if (!endedEarly) this.#turnId = id ?? this.#turnId;
+				turnId = str(obj(obj(response)["turn"])["id"]);
+				if (turnId !== undefined && turnId !== this.#endedTurnId) this.#turnId = turnId;
 			})
 			.catch((error: unknown) => {
 				this.emit({
@@ -285,8 +284,8 @@ export class CodexSession extends SessionBase {
 			})
 			.finally(() => {
 				this.#starting = undefined;
-				// turn/completed came first and could not drain while the turn was starting.
-				if (endedEarly) this.#drain();
+				// turn/completed came before turn/start settled and could not drain while the turn was starting.
+				if (turnId !== undefined && turnId === this.#endedTurnId) this.#drain();
 			});
 	}
 

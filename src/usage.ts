@@ -1,7 +1,5 @@
 // Read-only account queries. None of these start a turn, read chat history or reuse an earlier reading.
-import { execFile } from "node:child_process";
 import path from "node:path";
-import { promisify } from "node:util";
 import { claudeUsage } from "./agents/claude.js";
 import { codexUsage } from "./agents/codex.js";
 import { accountLimits, type Limit } from "./agents/limits.js";
@@ -85,11 +83,23 @@ export async function queryUsage(providers: ModelChoice[], cwd: string, cancel: 
 				if (id === "claude") return claudePlan(await claudeUsage(cwd, signal));
 				if (id === "codex") return codexPlan(await codexUsage(cwd, signal));
 				if (command && path.basename(command.command) === "agy") {
-					const { stdout } = await promisify(execFile)(command.command, ["usage", "--json"], {
+					const proc = Bun.spawn([command.command, "usage", "--json"], {
 						cwd,
+						stdin: "ignore",
+						stdout: "pipe",
+						stderr: "pipe",
 						signal,
 						env: { ...process.env, ...command.env },
 					});
+					const [stdout, stderr] = await Promise.all([
+						new Response(proc.stdout).text(),
+						new Response(proc.stderr).text(),
+						proc.exited,
+					]);
+					signal.throwIfAborted();
+					if (proc.exitCode !== 0 || proc.signalCode !== null) {
+						throw new Error(stderr.trim() || `agy usage failed (${proc.signalCode ?? `code ${proc.exitCode}`})`);
+					}
 					return antigravityPlan(JSON.parse(stdout));
 				}
 				return { limits: [], note: "Account quotas unavailable over ACP" };

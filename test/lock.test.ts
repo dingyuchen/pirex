@@ -1,16 +1,14 @@
 // Writer locks are OS file locks: another process sees them held, and the kernel releases them when the holder dies,
 // even by SIGKILL, with no stale-lock cleanup.
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
-import { fileURLToPath } from "node:url";
 import { createJsonExclusive, readJson } from "../src/fsutil.js";
 import { acquireStoreLock, probeStoreLock, StoreLockedError } from "../src/lock.js";
 
-const LOCK_MODULE = fileURLToPath(new URL("../src/lock.ts", import.meta.url));
+const LOCK_MODULE = path.resolve(import.meta.dir, "../src/lock.ts");
 let tmp = "";
 beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-lock-"));
@@ -21,7 +19,7 @@ afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
  * Another process that takes the lock of `store`, says "held", and keeps it until killed or `releaseAfterMs`. Without
  * `releaseAfterMs` it drops its reference to the lock, as a long-lived holder may.
  */
-async function holder(store: string, releaseAfterMs?: number): Promise<ChildProcess> {
+async function holder(store: string, releaseAfterMs?: number): Promise<Bun.Subprocess<"ignore", "pipe", "inherit">> {
 	const script = `
 		const { acquireStoreLock } = await import(${JSON.stringify(LOCK_MODULE)});
 		const lock = acquireStoreLock(${JSON.stringify(store)}, { role: "worker" });
@@ -30,11 +28,16 @@ async function holder(store: string, releaseAfterMs?: number): Promise<ChildProc
 		console.log("held");
 		${releaseAfterMs === undefined ? "setInterval(() => {}, 1000);" : `setTimeout(() => lock.release(), ${releaseAfterMs}); setTimeout(() => {}, ${releaseAfterMs + 2000});`}
 	`;
-	const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] });
-	await new Promise<void>((resolve, reject) => {
-		child.stdout!.on("data", (d: Buffer) => d.toString().includes("held") && resolve());
-		child.on("exit", code => reject(new Error(`holder exited early (${code})`)));
-	});
+	const child = Bun.spawn([process.execPath, "-e", script], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+	const reader = child.stdout.getReader();
+	const decoder = new TextDecoder();
+	let out = "";
+	while (!out.includes("held")) {
+		const { value, done } = await reader.read();
+		if (done) throw new Error(`holder exited early (${await child.exited})`);
+		out += decoder.decode(value, { stream: true });
+	}
+	reader.releaseLock();
 	return child;
 }
 
@@ -48,9 +51,8 @@ test("a lock held by another process is seen and refused; SIGKILL releases it", 
 		assert.equal(probe.held && probe.owner?.pid, child.pid);
 		assert.throws(() => acquireStoreLock(store, { role: "parent" }), StoreLockedError);
 	} finally {
-		const exited = new Promise(resolve => child.on("exit", resolve));
 		child.kill("SIGKILL");
-		await exited;
+		await child.exited;
 	}
 	// The owner file is left behind (informational only); the lock itself is gone with the process.
 	assert.ok(fs.existsSync(`${store}.owner.json`));
@@ -92,5 +94,6 @@ test("waitMs waits for the holder to release the lock", async () => {
 		lock.release();
 	} finally {
 		child.kill("SIGKILL");
+		await child.exited;
 	}
 });

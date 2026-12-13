@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -132,8 +131,8 @@ test("hunkDiffLauncher writes extension.mjs, launches focused Rex tab, routes re
 		}
 
 		// Publishing a valid <uuid>.json review submission routes reviewPrompt(sessionId) to onReview.
-		const sessionId = randomUUID();
-		fs.writeFileSync(path.join(reviewDir, `${randomUUID()}.json`), JSON.stringify({ sessionId }));
+		const sessionId = crypto.randomUUID();
+		fs.writeFileSync(path.join(reviewDir, `${crypto.randomUUID()}.json`), JSON.stringify({ sessionId }));
 		await waitFor(() => reviews.length === 1, "review delivery");
 		assert.equal(errors.length, 0);
 		assert.ok(reviews[0]!.includes(sessionId), "reviewPrompt targets the submitted Hunk session ID");

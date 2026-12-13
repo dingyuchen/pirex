@@ -1,22 +1,29 @@
 // Local review commands. Their output stays in the UI, outside the agent conversation.
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { displaySafe } from "./attachments.js";
 import type { TranscriptEntry } from "./domain.js";
 import { clock } from "./tui-layout.js";
-
-const exec = promisify(execFile);
 
 export async function gitReview(cwd: string, action: "changes" | "diff", staged = false): Promise<string[]> {
 	const args =
 		action === "changes"
 			? ["status", "--short", "--branch"]
 			: ["diff", "--no-ext-diff", "--no-textconv", "--no-color", ...(staged ? ["--cached"] : []), "--"];
-	const { stdout } = await exec("git", ["--no-pager", "--no-optional-locks", ...args], {
+	const proc = Bun.spawn(["git", "--no-pager", "--no-optional-locks", ...args], {
 		cwd,
-		timeout: 10000,
+		stdin: "ignore",
+		stdout: "pipe",
+		stderr: "pipe",
+		timeout: 10_000,
 		maxBuffer: 4 * 1024 * 1024,
 	});
+	const [stdout, stderr] = await Promise.all([
+		new Response(proc.stdout).text(),
+		new Response(proc.stderr).text(),
+		proc.exited,
+	]);
+	if (proc.exitCode !== 0 || proc.signalCode !== null) {
+		throw new Error(stderr.trim() || `git ${action} failed (${proc.signalCode ?? `code ${proc.exitCode}`})`);
+	}
 	if (!stdout) return [staged ? "No staged changes" : "No unstaged changes to tracked files"];
 	const lines = stdout.trimEnd().split("\n");
 	const shown = lines.slice(0, 200).map(line => displaySafe(line.replaceAll("\t", "    "), 400));

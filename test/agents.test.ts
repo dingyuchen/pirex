@@ -3,14 +3,10 @@
 // and (with PIREX_LIVE=1) the signed-in Claude Code. Attachments are checked on the wire: the blocks the ACP agent
 // received, the request bodies Codex and Claude Code sent upstream.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
-import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
-import { pathToFileURL } from "node:url";
 import { AcpSession } from "../src/agents/acp.js";
 import { ClaudeSession, claudeBin } from "../src/agents/claude.js";
 import { CodexSession, codexErrorInfo } from "../src/agents/codex.js";
@@ -49,7 +45,7 @@ import { readPromptLog } from "./fixtures/prompt-log.js";
 import { startFakeResponsesServer } from "./fixtures/fake-responses-server.js";
 import { encodePng, redOverBlue } from "./fixtures/png.js";
 
-const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
+const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 const fakeAcp = { command: process.execPath, args: [FAKE_ACP], env: {} };
 let tmp = "";
 beforeAll(() => {
@@ -57,7 +53,7 @@ beforeAll(() => {
 });
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-const sha = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex");
+const sha = (data: Uint8Array): string => new Bun.CryptoHasher("sha256").update(data).digest("hex");
 
 /** Attachments as the composer makes them: an image, a text file, and a binary file, stored in `dir`. */
 function attachments(dir: string): { png: Buffer; image: Attachment; notes: Attachment; blob: Attachment } {
@@ -308,8 +304,9 @@ test("ACP: a prompt queued behind a failed one settles the busy period on its ow
 
 const hasCodex = (() => {
 	try {
-		execFileSync("codex", ["--version"], { stdio: "ignore" });
-		return true;
+		return (
+			Bun.spawnSync(["codex", "--version"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exitCode === 0
+		);
 	} catch {
 		return false;
 	}
@@ -336,8 +333,8 @@ test("Codex phases and async questions reach live and persisted messages without
 	fs.writeFileSync(
 		bin,
 		`#!${process.execPath}
-import { createInterface } from "node:readline";
-for await (const line of createInterface({ input: process.stdin })) {
+for await (const line of console) {
+	if (!line) continue;
 	const { id, method } = JSON.parse(line);
 	if (id === undefined) continue;
 	console.log(JSON.stringify({ id, result: { thread: { id: "thread" } } }));
@@ -405,10 +402,10 @@ async function scriptedCodex(cwd: string, script: string): Promise<CodexSession>
 	fs.writeFileSync(
 		bin,
 		`#!${process.execPath}
-import { createInterface } from "node:readline";
 const send = (message) => console.log(JSON.stringify(message));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-for await (const line of createInterface({ input: process.stdin })) {
+for await (const line of console) {
+	if (!line) continue;
 	const { id, method, params } = JSON.parse(line);
 	if (id === undefined) continue;
 	if (method === "initialize" || method === "thread/start") { send({ id, result: { thread: { id: "thread" } } }); continue; }
@@ -624,18 +621,18 @@ test("ACP wire: an image block, embedded text and blob resources, and a note per
 			mimeType: "image/png",
 			bytes: png.length,
 			sha256: sha(png),
-			uri: pathToFileURL(image.path).href,
+			uri: Bun.pathToFileURL(image.path).href,
 		});
 		assert.deepEqual(notesBlock, {
 			type: "resource:text",
-			uri: pathToFileURL(notes.path).href,
+			uri: Bun.pathToFileURL(notes.path).href,
 			mimeType: "text/markdown",
 			bytes: notes.bytes,
 			sha256: notes.sha256,
 		});
 		assert.deepEqual(blobBlock, {
 			type: "resource:blob",
-			uri: pathToFileURL(blob.path).href,
+			uri: Bun.pathToFileURL(blob.path).href,
 			mimeType: "application/octet-stream",
 			bytes: 5,
 			sha256: blob.sha256,
@@ -663,14 +660,14 @@ test("ACP wire: an agent without image or embedded-context support gets resource
 		assert.deepEqual(blocks.slice(1), [
 			{
 				type: "resource_link",
-				uri: pathToFileURL(image.path).href,
+				uri: Bun.pathToFileURL(image.path).href,
 				name: "shot.png",
 				mimeType: "image/png",
 				bytes: image.bytes,
 			},
 			{
 				type: "resource_link",
-				uri: pathToFileURL(notes.path).href,
+				uri: Bun.pathToFileURL(notes.path).href,
 				name: "notes.md",
 				mimeType: "text/markdown",
 				bytes: notes.bytes,
@@ -1210,7 +1207,7 @@ test("recovery: a usage limit with a near reset waits, then resumes on the same 
 		conversation.send("work [fail:usage_limit:2]", "user");
 		await waitUntil(() => conversation.usageWait !== undefined);
 		assert.equal(conversation.busy, true, "busy while it waits");
-		const recorded = parseRecord(Records.usageWait, JSON.parse(fs.readFileSync(waitFile, "utf8")), waitFile);
+		const recorded = parseRecord(Records.usageWait, await Bun.file(waitFile).json(), waitFile);
 		assert.equal(recorded.sessionId, session.sessionId);
 		assert.equal(recorded.failure.kind, "usage_limit");
 		const outcome = await done;

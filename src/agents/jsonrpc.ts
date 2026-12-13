@@ -1,7 +1,5 @@
 // A small JSON-RPC peer over newline-delimited JSON on a child process's stdio, as Codex's app-server speaks it:
 // requests and responses in both directions, plus notifications.
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { createInterface } from "node:readline";
 import { errorMessage } from "../fsutil.js";
 
 export type JsonRpcHandlers = {
@@ -30,8 +28,33 @@ type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => vo
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
+async function readLines(stream: ReadableStream<Uint8Array>, onLine: (line: string) => void): Promise<void> {
+	const reader = stream.getReader();
+	const decoder = new TextDecoder();
+	let buffer = "";
+	try {
+		for (;;) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			buffer += decoder.decode(value, { stream: true });
+			let nl: number;
+			while ((nl = buffer.indexOf("\n")) !== -1) {
+				const line = buffer.slice(0, nl);
+				buffer = buffer.slice(nl + 1);
+				onLine(line.endsWith("\r") ? line.slice(0, -1) : line);
+			}
+		}
+		buffer += decoder.decode();
+		if (buffer.length > 0) onLine(buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer);
+	} catch {
+		// Stream aborted or closed while tearing down the child process.
+	} finally {
+		reader.releaseLock();
+	}
+}
+
 export class JsonRpcProcess {
-	readonly child: ChildProcessWithoutNullStreams;
+	readonly child: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined;
 	#next = 1;
 	#pending = new Map<number | string, Pending>();
 	#handlers: JsonRpcHandlers;
@@ -56,21 +79,40 @@ export class JsonRpcProcess {
 		this.#handlers = handlers;
 		this.#gone = new Promise(resolve => (this.#markGone = resolve));
 		this.#version = jsonrpc2 ? { jsonrpc: "2.0" } : {};
-		this.child = spawn(command, args, { cwd, env: env ?? process.env, stdio: ["pipe", "pipe", "pipe"] });
-		this.child.on("error", error => {
-			this.#exit(`could not start ${command}: ${error.message}`);
-			if (this.child.pid === undefined) this.#markGone();
-		});
-		this.child.on("exit", (code, signal) => {
-			this.#exit(`${command} exited (${signal ?? `code ${code}`})${this.#tail()}`);
+		let child: Bun.Subprocess<"pipe", "pipe", "pipe">;
+		try {
+			child = Bun.spawn([command, ...args], {
+				cwd,
+				env: env ?? process.env,
+				stdin: "pipe",
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+		} catch (error) {
+			this.#exit(`could not start ${command}: ${errorMessage(error)}`);
 			this.#markGone();
-		});
-		this.child.stdin.on("error", () => {});
-		createInterface({ input: this.child.stdout }).on("line", line => this.#line(line));
-		createInterface({ input: this.child.stderr }).on("line", line => {
+			return;
+		}
+		this.child = child;
+		const outDone = readLines(child.stdout, line => this.#line(line));
+		const errDone = readLines(child.stderr, line => {
 			this.#stderrTail.push(line);
 			if (this.#stderrTail.length > 20) this.#stderrTail.shift();
 			this.#handlers.log?.(`stderr: ${line}`);
+		});
+		void child.exited.then(async code => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			await Promise.race([
+				Promise.allSettled([outDone, errDone]),
+				new Promise<void>(resolve => {
+					timer = setTimeout(resolve, 100);
+					timer.unref();
+				}),
+			]);
+			clearTimeout(timer);
+			const signal = child.signalCode;
+			this.#exit(`${command} exited (${signal ?? `code ${code}`})${this.#tail()}`);
+			this.#markGone();
 		});
 	}
 
@@ -92,8 +134,10 @@ export class JsonRpcProcess {
 	}
 
 	#write(message: Record<string, unknown>): void {
-		if (this.#exited !== undefined) throw new Error(`the agent process has ended: ${this.#exited}`);
-		this.child.stdin.write(`${JSON.stringify({ ...this.#version, ...message })}\n`);
+		if (this.#exited !== undefined || !this.child) throw new Error(`the agent process has ended: ${this.#exited}`);
+		try {
+			this.child.stdin.write(`${JSON.stringify({ ...this.#version, ...message })}\n`);
+		} catch {}
 	}
 
 	request<T = unknown>(method: string, params: unknown): Promise<T> {
@@ -158,10 +202,13 @@ export class JsonRpcProcess {
 
 	/** End the process: close stdin, then SIGTERM, then SIGKILL. */
 	async close(): Promise<void> {
-		if (this.#exited !== undefined) return;
-		this.child.stdin.end();
-		const term = setTimeout(() => this.child.kill("SIGTERM"), 1500);
-		const kill = setTimeout(() => this.child.kill("SIGKILL"), 4000);
+		if (this.#exited !== undefined || !this.child) return;
+		const child = this.child;
+		try {
+			void Promise.resolve(child.stdin.end()).catch(() => {});
+		} catch {}
+		const term = setTimeout(() => child.kill("SIGTERM"), 1500);
+		const kill = setTimeout(() => child.kill("SIGKILL"), 4000);
 		try {
 			await this.#gone;
 		} finally {

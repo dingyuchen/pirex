@@ -2,9 +2,9 @@
 // (`--focus=false`), so Pirex never acts on whatever session or pane the user happens to be looking at unless a
 // command explicitly asks to focus the new tab. Rex's JSON output is checked against the fields Pirex reads before it
 // is used.
-import { execFile } from "node:child_process";
 import { arr, compile, int, nullable, obj, opt, type Schema, type Static, str } from "@earendil-works/pi-schema";
 import { type JsonObject, JsonObjectSchema, parseRecord, recordKind } from "./domain.js";
+import { errorCode, errorMessage } from "./fsutil.js";
 
 /** The Rex CLI Pirex runs: `$PIREX_REX_BIN`, else `rex` on PATH. */
 export const REX_BIN = (): string => process.env["PIREX_REX_BIN"] || "rex";
@@ -26,20 +26,38 @@ export class RexError extends Error {
 	}
 }
 
-function rex(args: readonly string[], { timeoutMs = 20_000 }: { timeoutMs?: number } = {}): Promise<string> {
-	return new Promise((resolve, reject) => {
-		execFile(REX_BIN(), args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
-			if (error) {
-				reject(
-					new RexError(`rex ${args[0] ?? ""} failed: ${(stderr || error.message).trim()}`, {
-						args,
-						stderr,
-						code: error.code ?? null,
-					}),
-				);
-			} else resolve(stdout);
+async function rex(args: readonly string[], { timeoutMs = 20_000 }: { timeoutMs?: number } = {}): Promise<string> {
+	let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
+	try {
+		proc = Bun.spawn([REX_BIN(), ...args], {
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: timeoutMs,
+			maxBuffer: 16 * 1024 * 1024,
 		});
-	});
+	} catch (error) {
+		throw new RexError(`rex ${args[0] ?? ""} failed: ${errorMessage(error).trim()}`, {
+			args,
+			stderr: "",
+			code: errorCode(error) ?? null,
+		});
+	}
+	const [stdout, stderr] = await Promise.all([
+		new Response(proc.stdout).text(),
+		new Response(proc.stderr).text(),
+		proc.exited,
+	]);
+	if (proc.exitCode !== 0 || proc.signalCode !== null) {
+		const detail =
+			stderr.trim() || (proc.signalCode ? `terminated by ${proc.signalCode}` : `exit code ${proc.exitCode}`);
+		throw new RexError(`rex ${args[0] ?? ""} failed: ${detail}`, {
+			args,
+			stderr,
+			code: proc.exitCode,
+		});
+	}
+	return stdout;
 }
 
 const open = { open: true } as const;

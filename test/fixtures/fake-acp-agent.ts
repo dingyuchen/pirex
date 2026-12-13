@@ -30,11 +30,9 @@
 //   - A Pirex handoff before the prompt (`[Pirex handoff ...]` ... `User message:`) is read as context: the agent acts
 //     on the user message after it, and its answer ends ` [handoff]`.
 // Sessions can be loaded (any ID): the agent keeps no history of its own.
-import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
-import { fileURLToPath } from "node:url";
 import { agent, type ContentBlock, methods, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -115,7 +113,10 @@ type BlockRecord = {
 };
 
 function describeBlock(block: ContentBlock): BlockRecord {
-	const digest = (data: Buffer) => ({ bytes: data.length, sha256: createHash("sha256").update(data).digest("hex") });
+	const digest = (data: Buffer) => ({
+		bytes: data.length,
+		sha256: new Bun.CryptoHasher("sha256").update(data).digest("hex"),
+	});
 	switch (block.type) {
 		case "text":
 			return { type: "text", text: block.text };
@@ -151,7 +152,7 @@ function describeBlock(block: ContentBlock): BlockRecord {
 
 /** The local files a prompt's blocks point at (`file://` URIs). */
 const attachedFiles = (records: readonly BlockRecord[]): string[] => [
-	...new Set(records.flatMap(record => (record.uri?.startsWith("file://") ? [fileURLToPath(record.uri)] : []))),
+	...new Set(records.flatMap(record => (record.uri?.startsWith("file://") ? [Bun.fileURLToPath(record.uri)] : []))),
 ];
 
 /** A small picture: a horizontal gradient from green to magenta. */
@@ -193,7 +194,7 @@ const app = agent({ name: "fake-acp-agent" })
 		agentInfo: { name: "fake-acp-agent", version: "1.0.0" },
 	}))
 	.onRequest(methods.agent.session.new, ({ params }) => {
-		const sessionId = randomUUID();
+		const sessionId = crypto.randomUUID();
 		const session = newSession(params.cwd, params.mcpServers);
 		sessions.set(sessionId, session);
 		return { sessionId, configOptions: configOptions(session) };

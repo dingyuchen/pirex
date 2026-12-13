@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 import { registerAgent, startAgent } from "../src/agents/registry.js";
@@ -17,7 +16,7 @@ import { paneModels } from "../src/models.js";
 import { ChatUI, HANDOFF_CONTINUE_PROMPT, span } from "../src/tui.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
 
-const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
+const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";
 const savedEnv = { ...process.env };
 beforeAll(() => {

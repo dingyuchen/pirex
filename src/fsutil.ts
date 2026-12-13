@@ -1,8 +1,11 @@
 // Small filesystem helpers: atomic JSON writes and tolerant reads.
-import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { type LoggedEvent, parseRecord, type RecordKind, Records, type RunEvent } from "./domain.js";
+
+/** `bytes` cryptographically random bytes as lowercase hex. */
+export const randomHex = (bytes: number): string =>
+	Buffer.from(crypto.getRandomValues(new Uint8Array(bytes))).toString("hex");
 
 /** The `code` of a Node system error (`ENOENT`, `EEXIST`, ...), if `error` is one. */
 export function errorCode(error: unknown): string | undefined {
@@ -16,7 +19,7 @@ export const errorMessage = (error: unknown): string => (error instanceof Error 
 /** Stage JSON beside its destination so both rename and link publish a complete record atomically. */
 function stageJson(file: string, value: unknown, sync: boolean): string {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
-	const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+	const tmp = `${file}.${process.pid}.${randomHex(4)}.tmp`;
 	const text = `${JSON.stringify(value, null, 2)}\n`;
 	const fd = fs.openSync(tmp, "wx");
 	try {
@@ -140,19 +143,9 @@ export const sleep = (ms: number): Promise<void> => new Promise(resolve => setTi
 
 /** The absolute path of `command` (a path, or a name on PATH), or undefined when there is none. */
 export function findExecutable(command: string): string | undefined {
-	const candidates = command.includes("/")
-		? [path.resolve(command)]
-		: (process.env["PATH"] ?? "")
-				.split(path.delimiter)
-				.filter(Boolean)
-				.map(dir => path.join(dir, command));
-	for (const candidate of candidates) {
-		try {
-			fs.accessSync(candidate, fs.constants.X_OK);
-			if (fs.statSync(candidate).isFile()) return candidate;
-		} catch {}
-	}
-	return undefined;
+	if (!command) return undefined;
+	const found = Bun.which(command, { PATH: process.env["PATH"] ?? "" });
+	return found ? path.resolve(found) : undefined;
 }
 
 /** `p` with its longest existing ancestor resolved through symlinks (so /tmp and /private/tmp compare equal). */

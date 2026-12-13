@@ -18,7 +18,6 @@ import {
 	imageInfo,
 	NativeImage,
 } from "@opentui/core";
-import fs from "node:fs";
 import { displaySafe, IMAGE_MIMES, LIMITS, readAttachment } from "./attachments.js";
 import type { Attachment } from "./domain.js";
 import { errorMessage } from "./fsutil.js";
@@ -170,7 +169,7 @@ export async function readClipboardImage(): Promise<ClipboardImage | string> {
 	const fake = testHooks().clipboardImage;
 	if (fake) {
 		try {
-			return { bytes: fs.readFileSync(fake), mime: "image/png" };
+			return { bytes: await Bun.file(fake).bytes(), mime: "image/png" };
 		} catch (error) {
 			return `test clipboard: ${errorMessage(error)}`;
 		}

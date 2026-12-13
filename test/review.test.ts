@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +10,10 @@ import type { TranscriptEntry } from "../src/domain.js";
 test("gitReview separates staged and unstaged diffs and reports /changes", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pirex-review-"));
 	try {
-		const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+		const git = (...args: string[]) => {
+			const result = Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+			if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString()}`);
+		};
 		git("init", "-q", "-b", "main");
 		git("config", "user.email", "t@example.com");
 		git("config", "user.name", "T");

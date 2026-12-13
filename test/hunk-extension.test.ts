@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { test } from "bun:test";
 import { hunkExtensionSource } from "../src/hunk-extension.js";
 
@@ -24,7 +22,7 @@ async function loadExtensionFrom(dir: string): Promise<{
 	const extPath = path.join(dir, "extension.mjs");
 	fs.writeFileSync(extPath, hunkExtensionSource, { encoding: "utf8", mode: 0o600 });
 	// Unique query busts Bun's ESM cache so each test gets a fresh closure (e.g. `submitting` state).
-	const mod = (await import(`${pathToFileURL(extPath).href}?t=${Date.now()}-${Math.random()}`)) as {
+	const mod = (await import(`${Bun.pathToFileURL(extPath).href}?t=${Date.now()}-${Math.random()}`)) as {
 		default?: unknown;
 	};
 	assert.equal(typeof mod.default, "function", "extension must default-export a factory function");
@@ -63,12 +61,7 @@ async function withEnv(overrides: Record<string, string | undefined>, fn: () => 
 }
 
 function findRealHunk(): string | undefined {
-	try {
-		const out = execFileSync("which", ["hunk"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-		return out.length > 0 ? out : undefined;
-	} catch {
-		return undefined;
-	}
+	return Bun.which("hunk") ?? undefined;
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs: number, intervalMs = 50): Promise<boolean> {
@@ -134,11 +127,11 @@ test("hunkExtensionSource registers Ctrl+Enter command and publishes {sessionId}
 
 		for (const file of jsonFiles) {
 			assert.match(file, UUID_JSON_RE);
-			const parsed = JSON.parse(fs.readFileSync(path.join(reviewDir, file), "utf8")) as Record<string, unknown>;
+			const parsed = (await Bun.file(path.join(reviewDir, file)).json()) as Record<string, unknown>;
 			assert.deepEqual(parsed, { sessionId: expectedSessionId });
 		}
 
-		assert.deepEqual(fs.readFileSync(argsLog, "utf8").trim().split("\n"), [
+		assert.deepEqual((await Bun.file(argsLog).text()).trim().split("\n"), [
 			"session list --json",
 			"session list --json",
 		]);
@@ -320,7 +313,10 @@ test("real Hunk 0.25.0 loads extension and triggers Ctrl+Enter on modifyOtherKey
 		fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
 		fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
 
-		const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" });
+		const git = (...args: string[]) => {
+			const result = Bun.spawnSync(["git", ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
+			if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString()}`);
+		};
 		git("init", "-q", "-b", "main");
 		git("config", "user.email", "t@example.com");
 		git("config", "user.name", "T");
@@ -410,7 +406,7 @@ test("real Hunk 0.25.0 loads extension and triggers Ctrl+Enter on modifyOtherKey
 		assert.equal(published.length, 2);
 		for (const file of published) {
 			assert.match(file, UUID_JSON_RE);
-			const parsed = JSON.parse(fs.readFileSync(path.join(reviewDir, file), "utf8")) as { sessionId?: unknown };
+			const parsed = (await Bun.file(path.join(reviewDir, file)).json()) as { sessionId?: unknown };
 			assert.deepEqual(parsed, { sessionId: expectedSessionId });
 			assert.match(String(parsed.sessionId), UUID_RE);
 		}
@@ -419,7 +415,7 @@ test("real Hunk 0.25.0 loads extension and triggers Ctrl+Enter on modifyOtherKey
 			[],
 		);
 
-		const seenPids = fs.readFileSync(pidLog, "utf8").trim().split("\n");
+		const seenPids = (await Bun.file(pidLog).text()).trim().split("\n");
 		assert.deepEqual(seenPids, [String(proc.pid), String(proc.pid)]);
 	} finally {
 		if (proc) {

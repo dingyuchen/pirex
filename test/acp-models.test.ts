@@ -4,11 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, test } from "bun:test";
-import { fileURLToPath } from "node:url";
 import { AcpSession, acpModelCatalog } from "../src/agents/acp.js";
 import type { TurnOutcome } from "../src/agents/types.js";
 
-const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
+const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 const fake = (env: Record<string, string> = {}) => ({ command: process.execPath, args: [FAKE_ACP], env });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-acp-models-"));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));

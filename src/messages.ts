@@ -14,13 +14,12 @@
 // it steers) goes back to the sender as a `reply`, and `<id>.answered` records that the turn ended. A `reply` or a
 // `result` never gets a reply, so two agents cannot answer each other forever, and `send_message` refuses more than
 // MESSAGE_LIMIT messages per run.
-import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { attachmentsDir, checkToolPath, importFile, LIMITS } from "./attachments.js";
 import type { TurnOutcome } from "./agents/types.js";
 import type { Conversation } from "./conversation.js";
 import { type AgentMessage, type Attachment, MESSAGE_LIMIT, type MessageKind, type RunManifest } from "./domain.js";
-import { appendEvent, createJsonExclusive, errorMessage, readJson, writeJsonAtomic } from "./fsutil.js";
+import { appendEvent, createJsonExclusive, errorMessage, randomHex, readJson, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, inboxFiles, isChildId, isMessageId, runPaths } from "./layout.js";
 import { acquireStoreLock, probeStoreLock } from "./lock.js";
 import { currentVersion, NewerRecordError, readVersionedLenient, upgradeRecord, VERSIONED } from "./migrate.js";
@@ -162,7 +161,7 @@ export function awaitingReplies(runDir: string, from: string = PARENT): number {
 /** The ID of the message carrying a child's result: one per child, so posting it again changes nothing. */
 export const resultMessageId = (childId: string): string => `r-${childId}`;
 
-const newMessageId = (): string => `m-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+const newMessageId = (): string => `m-${Date.now().toString(36)}-${randomHex(4)}`;
 
 /** What `postMessage` writes, without what it fills in itself. */
 export type Outgoing = {

@@ -3,11 +3,10 @@
 // Under `--access supervised` a child's agent asks before it acts, and waits for a `y` or `n` in its own pane. Child
 // panes open without focus, so the worker publishes what it waits on in `children/<id>/approval.json` (and the
 // events log). The parent's supervisor, its header and `/status`, and `pirex inspect` read it from there.
-import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import type { Conversation } from "./conversation.js";
 import { type ApprovalState, type PendingApproval, Records } from "./domain.js";
-import { appendEvent, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
+import { appendEvent, randomHex, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
 import { probeStoreLock } from "./lock.js";
 import type { ApprovalRequest } from "./agents/types.js";
@@ -46,7 +45,7 @@ export function trackApprovals(
 	const off = conversation.on(event => {
 		if (event.type === "approval") {
 			const entry: PendingApproval = {
-				id: `a-${randomBytes(4).toString("hex")}`,
+				id: `a-${randomHex(4)}`,
 				summary: approvalSummary(event.request),
 				tool: event.request.tool ?? null,
 				requestedAt: new Date().toISOString(),

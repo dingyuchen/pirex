@@ -1,6 +1,5 @@
 // Program Resume Protocol (OSC 7577). Only the interactive pane registers a command.
 // Keep the pane token out of child processes and never embed user prompts or shell code.
-import { createHash } from "node:crypto";
 import { writeSync } from "node:fs";
 import path from "node:path";
 import { PIREX_COMMAND } from "./pane.js";
@@ -23,9 +22,7 @@ export function resumeSequence(secret: string, pid: number, time: number, target
 		if (!path.isAbsolute(target.cwd) || [...args, target.cwd].some(arg => /\p{Cc}/u.test(arg))) return "";
 		body += `:argv=${args.map(base64).join(",")}:cwd=${base64(target.cwd)}`;
 	} else body += ":clear=1";
-	const mac = createHash("sha256")
-		.update(body + ":" + secret)
-		.digest("hex");
+	const mac = new Bun.CryptoHasher("sha256").update(body + ":" + secret).digest("hex");
 	return `\x1b]7577;${body}:mac=${mac}\x1b\\`;
 }
 

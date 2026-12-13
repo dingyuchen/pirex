@@ -2,12 +2,10 @@
 // they still open with `inspect`, `list` and `resume`, also once a (hypothetical) newer version adds an upgrade, and a
 // record from a newer Pirex is refused.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
-import { fileURLToPath } from "node:url";
 import type { JsonObject } from "../src/domain.js";
 import { readJson, writeJsonAtomic } from "../src/fsutil.js";
 import { formatInspection, inspectRun, listRuns } from "../src/inspect.js";
@@ -24,8 +22,8 @@ import {
 import { driveParent } from "../src/parent.js";
 import { PIREX_COMMAND } from "../src/pane.js";
 
-const FIXTURES = fileURLToPath(new URL("./fixtures/runs/", import.meta.url));
-const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
+const FIXTURES = path.resolve(import.meta.dir, "fixtures/runs");
+const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 const [pirex, ...pirexArgs] = PIREX_COMMAND;
 const NEWER = /this run was written by a newer Pirex/;
 
@@ -192,14 +190,18 @@ test("a record from a newer Pirex is refused by inspect, resume and list", async
 	await assert.rejects(inspectRun(finished, { rexStatus: false }), NEWER);
 
 	// The command line says so, and fails.
-	const cli = await new Promise<{ code: number | null; stderr: string }>(resolve => {
-		const child = spawn(pirex, [...pirexArgs, "resume", interrupted], { stdio: ["ignore", "pipe", "pipe"] });
-		let stderr = "";
-		child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
-		child.on("close", code => resolve({ code, stderr }));
+	const child = Bun.spawn([pirex, ...pirexArgs, "resume", interrupted], {
+		stdin: "ignore",
+		stdout: "pipe",
+		stderr: "pipe",
 	});
-	assert.equal(cli.code, 1, cli.stderr);
-	assert.match(cli.stderr, NEWER);
+	const [code, , stderr] = await Promise.all([
+		child.exited,
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+	]);
+	assert.equal(code, 1, stderr);
+	assert.match(stderr, NEWER);
 });
 
 test("readVersioned upgrades in order, validates, and rewrites only under a held lock", () => {

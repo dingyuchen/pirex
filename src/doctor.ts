@@ -6,9 +6,7 @@
 // Every check ends ✓ (ok), ⚠ (warn: Pirex may still work) or ✗ (fail), and every non-ok check carries a one-line fix.
 // A problem with Codex or Claude fails only when that agent is the default one (otherwise it warns): many people use
 // only one of them. A registered ACP agent that does not start always fails, since someone registered it to use it.
-import { execFile } from "node:child_process";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { displaySafe } from "./attachments.js";
 import { PROTOCOL_VERSION, type AcpCommand } from "./agents/acp.js";
@@ -16,7 +14,7 @@ import { claudeBin, claudeUnavailable } from "./agents/claude.js";
 import { codexBin } from "./agents/codex.js";
 import { JsonRpcError, JsonRpcProcess } from "./agents/jsonrpc.js";
 import { agentsFile, defaultAgentRef, findExecutable, parseAgentRef, registeredAgents } from "./agents/registry.js";
-import { errorMessage, leavesDir, realish } from "./fsutil.js";
+import { errorCode, errorMessage, leavesDir, realish } from "./fsutil.js";
 import { COMPILED } from "./pane.js";
 import { REX_BIN } from "./rex.js";
 import { VERSION } from "./version.js";
@@ -91,27 +89,39 @@ type Ran = {
 };
 
 /** Run a command without a shell, within `timeoutMs`; never rejects. */
-function run(
+async function run(
 	command: string,
 	args: readonly string[],
 	{ timeoutMs, cwd }: { timeoutMs: number; cwd?: string },
 ): Promise<Ran> {
-	return new Promise(resolve => {
-		execFile(
-			command,
-			args,
-			{ timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024, ...(cwd ? { cwd } : {}) },
-			(error, stdout, stderr) => {
-				if (!error) return resolve({ ok: true, code: 0, stdout, stderr, reason: "" });
-				const timedOut = error.killed && error.signal === "SIGKILL";
-				const code = error.code ?? null;
-				const reason = timedOut
-					? `no answer within ${timeoutMs / 1000}s`
-					: firstLine(stderr) || firstLine(stdout) || (typeof code === "number" ? `exit code ${code}` : error.message);
-				resolve({ ok: false, code, stdout, stderr, reason });
-			},
-		);
-	});
+	let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
+	try {
+		proc = Bun.spawn([command, ...args], {
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: timeoutMs,
+			killSignal: "SIGKILL",
+			maxBuffer: 4 * 1024 * 1024,
+			...(cwd ? { cwd } : {}),
+		});
+	} catch (error) {
+		return { ok: false, code: errorCode(error) ?? null, stdout: "", stderr: "", reason: errorMessage(error) };
+	}
+	const [stdout, stderr] = await Promise.all([
+		new Response(proc.stdout).text(),
+		new Response(proc.stderr).text(),
+		proc.exited,
+	]);
+	if (proc.exitCode === 0 && proc.signalCode === null) return { ok: true, code: 0, stdout, stderr, reason: "" };
+	const timedOut = proc.signalCode === "SIGKILL";
+	const code = proc.exitCode;
+	const reason = timedOut
+		? `no answer within ${timeoutMs / 1000}s`
+		: firstLine(stderr) ||
+			firstLine(stdout) ||
+			(code !== null ? `exit code ${code}` : `terminated by ${proc.signalCode}`);
+	return { ok: false, code, stdout, stderr, reason };
 }
 
 /** The first non-empty line of `text`, display-safe. */
@@ -255,12 +265,12 @@ async function codexChecks(severity: CheckStatus, timeoutMs: number): Promise<Ch
 
 /** The Claude Code the Agent SDK bundles for this platform, when installed. */
 function bundledClaudeBin(): string | undefined {
-	const require = createRequire(import.meta.url);
 	const exe = process.platform === "win32" ? "claude.exe" : "claude";
 	for (const suffix of ["", "-musl"]) {
 		try {
-			const pkg = require.resolve(
+			const pkg = Bun.resolveSync(
 				`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}${suffix}/package.json`,
+				import.meta.dir,
 			);
 			const candidate = path.join(path.dirname(pkg), exe);
 			if (fs.existsSync(candidate)) return candidate;
@@ -360,7 +370,7 @@ export async function probeAcpAgent(
 		return { ok: false, reason: errorMessage(error).replace(/^initialize: /, "") };
 	} finally {
 		clearTimeout(timer);
-		if (timedOut) rpc.child.kill("SIGTERM");
+		if (timedOut) rpc.child?.kill("SIGTERM");
 		await rpc.close();
 	}
 }

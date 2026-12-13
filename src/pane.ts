@@ -7,8 +7,6 @@
 //
 // Because the pane outlives the worker as a shell, the parent never judges the worker by the pane's process state:
 // it uses the child's result file, the child's worker lock, and this exit record.
-import { fileURLToPath } from "node:url";
-
 /**
  * Whether this process is the compiled `pirex` binary (`bun build --compile`). Its modules then live in Bun's embedded
  * file system (`/$bunfs/root/…`, or `B:\~BUN\root\…` on Windows) instead of on disk.
@@ -26,8 +24,8 @@ export const PIREX_COMMAND: readonly [string, ...string[]] = COMPILED
 	: [
 			process.execPath,
 			"--no-env-file",
-			`--config=${fileURLToPath(new URL("../bunfig.toml", import.meta.url))}`,
-			fileURLToPath(new URL("../bin/pirex.ts", import.meta.url)),
+			`--config=${Bun.fileURLToPath(new URL("../bunfig.toml", import.meta.url))}`,
+			Bun.fileURLToPath(new URL("../bin/pirex.ts", import.meta.url)),
 		];
 
 // Positional parameters: $1 run dir, $2 child ID, $3 launch, $4 exit record, $5 shell|close, $6 workspace, then the

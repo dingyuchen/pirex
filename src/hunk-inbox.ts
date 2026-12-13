@@ -1,5 +1,4 @@
 // Only the live conversation that launched Hunk consumes this directory. The ordinary agent inbox ignores subdirectories.
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { errorMessage } from "./fsutil.js";
@@ -26,7 +25,7 @@ export function createReviewInbox(
 	onError: (error: Error) => void,
 ): { dir: string; close(): void } {
 	if (!inbox.trim()) throw new Error("Review inbox path must be non-empty");
-	const dir = path.resolve(inbox, `hunk-${randomUUID()}`);
+	const dir = path.resolve(inbox, `hunk-${crypto.randomUUID()}`);
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const seen = new Set<string>();
 	let closed = false;

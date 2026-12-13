@@ -9,7 +9,6 @@
 // file an embedded `resource` (text, or a base64 blob) when it accepts embedded context, and otherwise a
 // `resource_link` to Pirex's stored copy, which every ACP agent must accept. Image blocks the agent sends back, in its
 // messages or in tool call content, come back as media.
-import { pathToFileURL } from "node:url";
 import type { ContentBlock } from "@agentclientprotocol/sdk";
 import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
@@ -32,7 +31,7 @@ export function acpPrompt(
 ): ContentBlock[] {
 	const prompt: ContentBlock[] = [{ type: "text", text: textWithNotes(text, attachments) }];
 	for (const attachment of attachments) {
-		const uri = pathToFileURL(attachment.path).href;
+		const uri = Bun.pathToFileURL(attachment.path).href;
 		const { mime, name } = attachment;
 		if (attachment.kind === "image" && isImageMime(mime) && capabilities.image) {
 			prompt.push({ type: "image", mimeType: mime, data: readAttachment(attachment).toString("base64"), uri });

@@ -30,8 +30,8 @@
 //     launch-<n>.exit.json   how launch n's worker process ended, written by its pane wrapper; the pane itself goes on
 //                            as a shell, so the pane's process state says nothing about the worker
 // The records' types are in domain.ts.
-import { randomBytes } from "node:crypto";
 import path from "node:path";
+import { randomHex } from "./fsutil.js";
 
 export type RunPaths = {
 	readonly runDir: string;
@@ -106,10 +106,10 @@ export const defaultStateDir = (workspace: string): string => path.join(workspac
 
 export function newRunId(): string {
 	const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
-	return `r${stamp}-${randomBytes(2).toString("hex")}`;
+	return `r${stamp}-${randomHex(2)}`;
 }
 
-export const newChildId = (): string => `c-${randomBytes(5).toString("hex")}`;
+export const newChildId = (): string => `c-${randomHex(5)}`;
 
 /** Whether `id` has the shape `newChildId` gives (so it names a directory inside the run's `children`). */
 export const isChildId = (id: string): boolean => /^c-[0-9a-f]{10}$/.test(id);

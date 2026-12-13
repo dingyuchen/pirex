@@ -6,7 +6,6 @@
 // `[fail:STATUS]` fails the request instead: `[fail:429:SECONDS]` is a usage limit that resets in SECONDS (with Codex's
 // rate-limit headers showing the window used up), 401 a refused key, any other status a server error.
 import fs from "node:fs";
-import http from "node:http";
 import path from "node:path";
 
 /** A content part of a user message: its type, and its text or image URL. */
@@ -80,17 +79,11 @@ function parseBody(raw: string): unknown {
 }
 
 /** Answer with an error, as the Responses API (and ChatGPT's usage limits) would. */
-function failWith(res: http.ServerResponse, status: number, resetIn: number): void {
+function failWith(status: number, resetIn: number): Response {
 	const json = { "content-type": "application/json" };
 	if (status === 429) {
 		const reset = Math.floor(Date.now() / 1000) + resetIn;
-		res.writeHead(429, {
-			...json,
-			"x-codex-primary-used-percent": "100",
-			"x-codex-primary-window-minutes": "300",
-			"x-codex-primary-reset-at": String(reset),
-		});
-		res.end(
+		return new Response(
 			JSON.stringify({
 				error: {
 					type: "usage_limit_reached",
@@ -100,30 +93,42 @@ function failWith(res: http.ServerResponse, status: number, resetIn: number): vo
 					resets_in_seconds: resetIn,
 				},
 			}),
+			{
+				status: 429,
+				headers: {
+					...json,
+					"x-codex-primary-used-percent": "100",
+					"x-codex-primary-window-minutes": "300",
+					"x-codex-primary-reset-at": String(reset),
+				},
+			},
 		);
-	} else if (status === 401) {
-		res
-			.writeHead(401, json)
-			.end(JSON.stringify({ error: { type: "invalid_api_key", message: "Incorrect API key provided" } }));
-	} else {
-		res
-			.writeHead(status, json)
-			.end(JSON.stringify({ error: { type: "server_error", message: "The server is overloaded" } }));
 	}
+	if (status === 401) {
+		return new Response(JSON.stringify({ error: { type: "invalid_api_key", message: "Incorrect API key provided" } }), {
+			status: 401,
+			headers: json,
+		});
+	}
+	return new Response(JSON.stringify({ error: { type: "server_error", message: "The server is overloaded" } }), {
+		status,
+		headers: json,
+	});
 }
 
 export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
 	const requests: FakeRequest[] = [];
-	const server = http.createServer((req, res) => {
-		let raw = "";
-		req.on("data", (chunk: Buffer) => (raw += chunk.toString()));
-		req.on("end", () => {
-			const url = req.url ?? "";
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		idleTimeout: 0,
+		async fetch(req) {
+			const parsed = new URL(req.url);
+			const url = `${parsed.pathname}${parsed.search}`;
 			if (req.method !== "POST" || !url.endsWith("/responses")) {
-				res.writeHead(404).end();
-				return;
+				return new Response(null, { status: 404 });
 			}
-			const body = parseBody(raw);
+			const body = parseBody(await req.text());
 			requests.push({
 				url,
 				model: field(body, "model"),
@@ -136,45 +141,43 @@ export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
 			const delay = Number(/\[slow:(\d+)\]/.exec(last)?.[1] ?? 0);
 			const fail = /\[fail:(\d{3})(?::(\d+))?\]/.exec(last);
 			if (fail) {
-				failWith(res, Number(fail[1]), Number(fail[2] ?? 60));
-				return;
+				return failWith(Number(fail[1]), Number(fail[2] ?? 60));
 			}
-			const answer = (): void => {
-				res.writeHead(200, { "content-type": "text/event-stream" });
-				const send = (event: { type: string; [field: string]: unknown }) =>
-					res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-				send({ type: "response.created", response: { id } });
-				send({
-					type: "response.output_item.done",
-					item: {
-						type: "message",
-						role: "assistant",
-						id: `msg_${requests.length}`,
-						content: [{ type: "output_text", text: `real codex (offline upstream) handled: ${quoted}` }],
+			if (delay > 0) await Bun.sleep(delay);
+			const chunks: string[] = [];
+			const send = (event: { type: string; [field: string]: unknown }) =>
+				chunks.push(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+			send({ type: "response.created", response: { id } });
+			send({
+				type: "response.output_item.done",
+				item: {
+					type: "message",
+					role: "assistant",
+					id: `msg_${requests.length}`,
+					content: [{ type: "output_text", text: `real codex (offline upstream) handled: ${quoted}` }],
+				},
+			});
+			send({
+				type: "response.completed",
+				response: {
+					id,
+					usage: {
+						input_tokens: 10,
+						input_tokens_details: { cached_tokens: 0 },
+						output_tokens: 5,
+						output_tokens_details: { reasoning_tokens: 0 },
+						total_tokens: 15,
 					},
-				});
-				send({
-					type: "response.completed",
-					response: {
-						id,
-						usage: {
-							input_tokens: 10,
-							input_tokens_details: { cached_tokens: 0 },
-							output_tokens: 5,
-							output_tokens_details: { reasoning_tokens: 0 },
-							total_tokens: 15,
-						},
-					},
-				});
-				res.end();
-			};
-			setTimeout(answer, delay);
-		});
+				},
+			});
+			return new Response(chunks.join(""), {
+				status: 200,
+				headers: { "content-type": "text/event-stream" },
+			});
+		},
 	});
-	await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-	const address = server.address();
-	if (address === null || typeof address === "string") throw new Error("fake Responses server has no TCP address");
-	const { port } = address;
+	const { port } = server;
+	if (port === undefined) throw new Error("fake Responses server has no TCP address");
 	return {
 		port,
 		requests,
@@ -199,6 +202,6 @@ export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
 			);
 			return { CODEX_HOME: home, PIREX_FAKE_UPSTREAM_KEY: "offline-dummy" };
 		},
-		close: () => new Promise<void>(resolve => server.close(() => resolve())),
+		close: () => server.stop(true),
 	};
 }

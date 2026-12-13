@@ -1,18 +1,22 @@
 // Keep Pirex's state directory out of version control without touching the user's `.gitignore`: when a run is
 // created in a git work tree and its state directory lies inside it, add the directory to the repository's
 // `info/exclude` (shared by every worktree), unless git already ignores it there.
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { leavesDir } from "./fsutil.js";
 
 const git = (cwd: string, args: readonly string[]): { status: number | null; stdout: string } => {
-	const result = spawnSync("git", ["-C", cwd, ...args], {
-		encoding: "utf8",
-		stdio: ["ignore", "pipe", "ignore"],
-		timeout: 5000,
-	});
-	return { status: result.error ? null : result.status, stdout: result.stdout ?? "" };
+	try {
+		const result = Bun.spawnSync(["git", "-C", cwd, ...args], {
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "ignore",
+			timeout: 5000,
+		});
+		return { status: result.exitCode, stdout: result.stdout.toString("utf8") };
+	} catch {
+		return { status: null, stdout: "" };
+	}
 };
 
 /**

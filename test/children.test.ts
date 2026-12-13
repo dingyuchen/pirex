@@ -1,7 +1,6 @@
 // Limits on a run's children: how many `delegate` may start in all and how many may work at once, how they are
 // stored, refused, and shown.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -191,8 +190,9 @@ test("inspect shows the limits and how much of each is used", async () => {
 
 test("the limit options take whole numbers; bad values are usage errors before anything is created", () => {
 	const run = (...args: string[]) =>
-		spawnSync(pirex, [...pirexArgs, "run", "--state-dir", path.join(tmp, "cli-state"), ...args, "task"], {
-			encoding: "utf8",
+		Bun.spawnSync([pirex, ...pirexArgs, "run", "--state-dir", path.join(tmp, "cli-state"), ...args, "task"], {
+			stdout: "pipe",
+			stderr: "pipe",
 		});
 	for (const [option, value] of [
 		["--max-children", "x"],
@@ -202,8 +202,9 @@ test("the limit options take whole numbers; bad values are usage errors before a
 		["--max-concurrent-children", ""],
 	] as const) {
 		const result = run(`${option}=${value}`);
-		assert.equal(result.status, 2, `${option}=${value}: ${result.stderr}`);
-		assert.match(result.stderr, new RegExp(`${option} takes a whole number`));
+		const stderr = result.stderr.toString();
+		assert.equal(result.exitCode, 2, `${option}=${value}: ${stderr}`);
+		assert.match(stderr, new RegExp(`${option} takes a whole number`));
 	}
 	assert.equal(fs.existsSync(path.join(tmp, "cli-state")), false);
 });

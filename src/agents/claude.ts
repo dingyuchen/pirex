@@ -9,7 +9,6 @@
 // note. Image blocks in Claude's replies and in tool results (the Read tool on an image) come back as media.
 import { classifyFailure } from "./failures.js";
 import { accountLimits } from "./limits.js";
-import { randomUUID } from "node:crypto";
 import {
 	type CanUseTool,
 	type EffortLevel,
@@ -167,7 +166,7 @@ export class ClaudeSession extends SessionBase {
 	private constructor(agent: string, options: StartOptions) {
 		super();
 		this.agent = agent;
-		this.sessionId = options.resume ?? randomUUID();
+		this.sessionId = options.resume ?? crypto.randomUUID();
 		this.#model = options.model;
 		this.#effort = options.effort;
 		const mcpServers: Record<string, McpServerConfig> = {};

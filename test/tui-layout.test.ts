@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { createHash } from "node:crypto";
 import { agentLabel, attachmentKey, clock, foldedByDefault, gutter, originOf, speakerOf } from "../src/tui-layout.js";
 import { deliveryText, parseDelivery } from "../src/parent.js";
 import type { Attachment, ChildResult, TranscriptEntry } from "../src/domain.js";
@@ -97,9 +96,7 @@ test("OSC 7577 authenticates parent, child and clear reports without disclosing 
 		const argv = [...PIREX_COMMAND, "attach", target.runDir, ...(childId ? ["--child", childId] : [])];
 		const body =
 			"pid=42:time=100:argv=" + argv.map(a => Buffer.from(a).toString("base64")).join(",") + ":cwd=L3RtcC9hIGI=";
-		const mac = createHash("sha256")
-			.update(body + ":" + token)
-			.digest("hex");
+		const mac = new Bun.CryptoHasher("sha256").update(body + ":" + token).digest("hex");
 		assert.equal(resumeSequence(token, 42, 100, target), "\x1b]7577;" + body + ":mac=" + mac + "\x1b\\");
 		assert.equal(resumeSequence(token, 42, 100, { ...target, cwd: "/bad\n" }), "");
 	}

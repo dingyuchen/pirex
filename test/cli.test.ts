@@ -1,11 +1,9 @@
 // The CLI entry point itself: output must be complete when the process exits.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
-import { fileURLToPath } from "node:url";
 import { arr, obj } from "@earendil-works/pi-schema";
 import { LoggedEventSchema, parseRecord, recordKind, type RunManifest } from "../src/domain.js";
 import { writeJsonAtomic } from "../src/fsutil.js";
@@ -45,19 +43,22 @@ test("a multi-megabyte `inspect --json` reaches a slow reader whole, and the exi
 	fs.writeFileSync(path.join(runDir, "events.jsonl"), `${lines.join("\n")}\n`);
 
 	// Run as `bun bin/pirex.ts`, the way `pirex` starts from a checkout: the output still arrives whole.
-	const child = spawn(pirex, [...pirexArgs, "inspect", runDir, "--json", "--no-rex"], {
-		stdio: ["ignore", "pipe", "pipe"],
+	const child = Bun.spawn([pirex, ...pirexArgs, "inspect", runDir, "--json", "--no-rex"], {
+		stdin: "ignore",
+		stdout: "pipe",
+		stderr: "pipe",
 	});
-	const chunks: Buffer[] = [];
-	let stderr = "";
-	child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
+	const chunks: Uint8Array[] = [];
+	const stderrPromise = new Response(child.stderr).text();
 	// A slow reader: take a chunk, pause, then come back for the next one.
-	child.stdout.on("data", (chunk: Buffer) => {
-		chunks.push(chunk);
-		child.stdout.pause();
-		setTimeout(() => child.stdout.resume(), 5);
-	});
-	const code = await new Promise<number | null>(resolve => child.on("close", resolve));
+	const reader = child.stdout.getReader();
+	while (true) {
+		const { value, done } = await reader.read();
+		if (done) break;
+		chunks.push(value);
+		await Bun.sleep(5);
+	}
+	const [code, stderr] = await Promise.all([child.exited, stderrPromise]);
 	const text = Buffer.concat(chunks).toString("utf8");
 	assert.equal(code, 0, stderr);
 	assert.ok(text.length > 4 * 1024 * 1024, `got ${text.length} bytes`);
@@ -68,20 +69,26 @@ test("a multi-megabyte `inspect --json` reaches a slow reader whole, and the exi
 
 test("`pirex agents` lists the built-in agents and registered ACP agents", async () => {
 	const agentsFile = path.join(tmp, "agents.json");
-	const run = (args: string[]) =>
-		new Promise<{ code: number | null; stdout: string }>(resolve => {
-			const child = spawn(pirex, [...pirexArgs, ...args], { env: { ...process.env, PIREX_AGENTS_FILE: agentsFile } });
-			let stdout = "";
-			child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
-			child.on("close", code => resolve({ code, stdout }));
+	const run = async (args: string[]) => {
+		const child = Bun.spawn([pirex, ...pirexArgs, ...args], {
+			env: { ...process.env, PIREX_AGENTS_FILE: agentsFile },
+			stdout: "pipe",
+			stderr: "pipe",
 		});
+		const [code, stdout] = await Promise.all([
+			child.exited,
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+		]);
+		return { code, stdout };
+	};
 	assert.equal((await run(["agents", "add", "gem", "--env", "A=b", "--", "gemini", "--experimental-acp"])).code, 0);
 	const listed = await run(["agents"]);
 	assert.equal(listed.code, 0);
 	assert.match(listed.stdout, /codex +codex app-server/);
 	assert.match(listed.stdout, /claude +Claude Agent SDK/);
 	assert.match(listed.stdout, /gem +ACP +gemini --experimental-acp/);
-	assert.deepEqual(JSON.parse(fs.readFileSync(agentsFile, "utf8")), {
+	assert.deepEqual(await Bun.file(agentsFile).json(), {
 		agents: { gem: { command: "gemini", args: ["--experimental-acp"], env: { A: "b" } } },
 	});
 	assert.equal((await run(["agents", "remove", "gem"])).code, 0);
@@ -90,9 +97,10 @@ test("`pirex agents` lists the built-in agents and registered ACP agents", async
 
 test("saved-run commands validate their own options and one target before opening a run", () => {
 	const usageError = (...args: string[]) => {
-		const result = spawnSync(pirex, [...pirexArgs, ...args], { encoding: "utf8" });
-		assert.equal(result.status, 2, result.stderr);
-		return result.stderr;
+		const result = Bun.spawnSync([pirex, ...pirexArgs, ...args], { stdout: "pipe", stderr: "pipe" });
+		const stderr = result.stderr.toString();
+		assert.equal(result.exitCode, 2, stderr);
+		return stderr;
 	};
 	for (const command of ["resume", "inspect", "attach", "cancel"]) {
 		assert.ok(usageError(command, "one", "two").startsWith(`pirex: ${command} takes one <run>\n`));
@@ -103,7 +111,7 @@ test("saved-run commands validate their own options and one target before openin
 });
 
 test("--help succeeds for every command; --max-worker-launches takes a whole number of at least 1", () => {
-	const run = (...args: string[]) => spawnSync(pirex, [...pirexArgs, ...args], { encoding: "utf8" });
+	const run = (...args: string[]) => Bun.spawnSync([pirex, ...pirexArgs, ...args], { stdout: "pipe", stderr: "pipe" });
 	for (const args of [
 		["resume", "--help"],
 		["cancel", "-h"],
@@ -113,22 +121,29 @@ test("--help succeeds for every command; --max-worker-launches takes a whole num
 		["--help"],
 	]) {
 		const result = run(...args);
-		assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}`);
-		assert.match(result.stderr, /^pirex —/m, args.join(" "));
+		const stderr = result.stderr.toString();
+		assert.equal(result.exitCode, 0, `${args.join(" ")}: ${stderr}`);
+		assert.match(stderr, /^pirex —/m, args.join(" "));
 	}
 	const state = path.join(tmp, "launches-state");
 	for (const value of ["0", "-1", "1.5", "abc", ""]) {
 		const result = run("run", "--state-dir", state, `--max-worker-launches=${value}`, "task");
-		assert.equal(result.status, 2, `${value}: ${result.stderr}`);
-		assert.match(result.stderr, /--max-worker-launches takes a whole number of at least 1/);
+		const stderr = result.stderr.toString();
+		assert.equal(result.exitCode, 2, `${value}: ${stderr}`);
+		assert.match(stderr, /--max-worker-launches takes a whole number of at least 1/);
 	}
 	assert.equal(fs.existsSync(state), false, "nothing was created");
 });
 
-test("list searches saved tasks newest first without starting Rex or an agent", async () => {
-	const { execFileSync } = await import("node:child_process");
-	const list = (...args: string[]) =>
-		execFileSync(pirex, [...pirexArgs, "list", "--state-dir", tmp, ...args], { encoding: "utf8" });
+test("list searches saved tasks newest first without starting Rex or an agent", () => {
+	const list = (...args: string[]) => {
+		const result = Bun.spawnSync([pirex, ...pirexArgs, "list", "--state-dir", tmp, ...args], {
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		if (result.exitCode !== 0) throw new Error(`pirex list failed: ${result.stderr.toString()}`);
+		return result.stdout.toString();
+	};
 	assert.deepEqual(JSON.parse(list("--json")), []);
 	for (const id of ["a", "b"]) {
 		const run: RunManifest = {
@@ -189,28 +204,25 @@ function doctorSetup(name: string): { dir: string; env: NodeJS.ProcessEnv } {
 	return { dir, env };
 }
 
-function runDoctor(
+async function runDoctor(
 	env: NodeJS.ProcessEnv,
 	args: string[],
-): Promise<{ code: number | null; stdout: string; checks: DoctorCheck[] }> {
-	return new Promise((resolve, reject) => {
-		const child = spawn(pirex, [...pirexArgs, "doctor", ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
-		let stdout = "";
-		let stderr = "";
-		child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
-		child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
-		child.on("error", reject);
-		child.on("close", code => {
-			try {
-				const json = args.includes("--json");
-				if (json) assert.ok(stdout, `no output; stderr: ${stderr}`);
-				const checks = json ? (JSON.parse(stdout) as { checks: DoctorCheck[] }).checks : [];
-				resolve({ code, stdout, checks });
-			} catch (error) {
-				reject(error);
-			}
-		});
+): Promise<{ code: number; stdout: string; checks: DoctorCheck[] }> {
+	const child = Bun.spawn([pirex, ...pirexArgs, "doctor", ...args], {
+		env,
+		stdin: "ignore",
+		stdout: "pipe",
+		stderr: "pipe",
 	});
+	const [code, stdout, stderr] = await Promise.all([
+		child.exited,
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+	]);
+	const json = args.includes("--json");
+	if (json) assert.ok(stdout, `no output; stderr: ${stderr}`);
+	const checks = json ? (JSON.parse(stdout) as { checks: DoctorCheck[] }).checks : [];
+	return { code, stdout, checks };
 }
 
 const named = (checks: DoctorCheck[], name: string): DoctorCheck => {
@@ -221,7 +233,7 @@ const named = (checks: DoctorCheck[], name: string): DoctorCheck => {
 
 test("`pirex doctor` passes when everything is in place, and starts each registered ACP agent", async () => {
 	const { dir, env } = doctorSetup("doctor-ok");
-	const fakeAcp = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
+	const fakeAcp = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 	fs.writeFileSync(
 		path.join(dir, "agents.json"),
 		JSON.stringify({ agents: { fake: { command: process.execPath, args: [fakeAcp] } } }),
@@ -321,8 +333,8 @@ test("`pirex doctor` fails only for the default agent's sign-in, and warns about
 	});
 	const workspace = path.join(dir, "repo");
 	fs.mkdirSync(workspace);
-	const { execFileSync } = await import("node:child_process");
-	execFileSync("git", ["init", "-q", workspace]);
+	const init = Bun.spawnSync(["git", "init", "-q", workspace], { stdout: "pipe", stderr: "pipe" });
+	assert.equal(init.exitCode, 0, init.stderr.toString());
 
 	// Codex is the default (it is installed): its sign-in fails; Claude's only warns.
 	let { code, checks } = await runDoctor(env, ["--json", "--workspace", workspace]);
@@ -348,6 +360,6 @@ test("`pirex doctor` fails only for the default agent's sign-in, and warns about
 
 test("the version Pirex reports to agents is package.json's", async () => {
 	const { VERSION } = await import("../src/version.js");
-	const pkg: unknown = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
+	const pkg: unknown = await Bun.file(path.resolve(import.meta.dir, "../package.json")).json();
 	assert.equal(VERSION, typeof pkg === "object" && pkg !== null && "version" in pkg ? pkg.version : undefined);
 });

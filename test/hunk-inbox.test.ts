@@ -1,7 +1,6 @@
 // Per-launch Hunk review inbox (hunk-inbox.ts): private directory isolation, atomic file consumption, UUID and payload
 // validation, repeated and concurrent submissions, duplicate prevention, teardown cleanup, and reviewPrompt().
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,7 +22,7 @@ function makeInboxDir(prefix = "conv-"): string {
 	return path.join(fs.mkdtempSync(path.join(tmp, prefix)), "inbox");
 }
 
-function publishSubmission(dir: string, payload: unknown, id = randomUUID()): string {
+function publishSubmission(dir: string, payload: unknown, id = crypto.randomUUID()): string {
 	const target = path.join(dir, `${id}.json`);
 	writeJsonAtomic(target, payload);
 	return target;
@@ -85,14 +84,14 @@ test("creates private unique absolute subdirectories and isolates concurrent lau
 	// Launcher writes extension.mjs into dir; watcher must leave it untouched and report no errors.
 	const extPath = path.join(reviewA.dir, "extension.mjs");
 	fs.writeFileSync(extPath, "export default function () {}\n", "utf8");
-	fs.writeFileSync(path.join(reviewA.dir, `${randomUUID()}.json.tmp`), '{"sessionId":"in-flight"}', "utf8");
+	fs.writeFileSync(path.join(reviewA.dir, `${crypto.randomUUID()}.json.tmp`), '{"sessionId":"in-flight"}', "utf8");
 
 	// Pirex's own readInbox ignores review subdirectories and keeps reading agent messages normally.
 	assert.equal(readInbox(inbox).length, 1);
 
-	const sessionA = randomUUID();
-	const sessionB = randomUUID();
-	const sessionOther = randomUUID();
+	const sessionA = crypto.randomUUID();
+	const sessionB = crypto.randomUUID();
+	const sessionOther = crypto.randomUUID();
 	publishSubmission(reviewA.dir, { sessionId: sessionA, extra: true });
 	publishSubmission(reviewB.dir, { sessionId: sessionB });
 	publishSubmission(reviewOther.dir, { sessionId: sessionOther });
@@ -140,10 +139,10 @@ test("rejects invalid records, non-UUID IDs, non-UUID filenames, symlinks, direc
 
 	// Non-UUID .json filename is ignored even if its payload has a valid UUID.
 	const ignoredName = path.join(review.dir, "not-a-uuid.json");
-	writeJsonAtomic(ignoredName, { sessionId: randomUUID() });
+	writeJsonAtomic(ignoredName, { sessionId: crypto.randomUUID() });
 
 	// Malformed JSON
-	fs.writeFileSync(path.join(review.dir, `${randomUUID()}.json`), "{broken json", "utf8");
+	fs.writeFileSync(path.join(review.dir, `${crypto.randomUUID()}.json`), "{broken json", "utf8");
 	// Non-object JSON
 	publishSubmission(review.dir, ["not", "an", "object"]);
 	publishSubmission(review.dir, null);
@@ -152,23 +151,26 @@ test("rejects invalid records, non-UUID IDs, non-UUID filenames, symlinks, direc
 	publishSubmission(review.dir, { sessionId: 42 });
 	publishSubmission(review.dir, { sessionId: "not-a-uuid" });
 	publishSubmission(review.dir, { sessionId: "--repo ." });
-	publishSubmission(review.dir, { sessionId: `${randomUUID()}\n` });
+	publishSubmission(review.dir, { sessionId: `${crypto.randomUUID()}\n` });
 
 	// Symlink named <uuid>.json pointing outside dir must be rejected without touching target.
-	const outsideTarget = path.join(tmp, `target-${randomUUID()}.json`);
-	writeJsonAtomic(outsideTarget, { sessionId: randomUUID() });
-	fs.symlinkSync(outsideTarget, path.join(review.dir, `${randomUUID()}.json`));
+	const outsideTarget = path.join(tmp, `target-${crypto.randomUUID()}.json`);
+	writeJsonAtomic(outsideTarget, { sessionId: crypto.randomUUID() });
+	fs.symlinkSync(outsideTarget, path.join(review.dir, `${crypto.randomUUID()}.json`));
 
 	// Broken symlink named <uuid>.json
-	fs.symlinkSync(path.join(tmp, `missing-${randomUUID()}.json`), path.join(review.dir, `${randomUUID()}.json`));
+	fs.symlinkSync(
+		path.join(tmp, `missing-${crypto.randomUUID()}.json`),
+		path.join(review.dir, `${crypto.randomUUID()}.json`),
+	);
 
 	// Directory named <uuid>.json
-	fs.mkdirSync(path.join(review.dir, `${randomUUID()}.json`));
+	fs.mkdirSync(path.join(review.dir, `${crypto.randomUUID()}.json`));
 
 	// Oversized <uuid>.json (> 64 KiB)
 	fs.writeFileSync(
-		path.join(review.dir, `${randomUUID()}.json`),
-		JSON.stringify({ sessionId: randomUUID(), pad: "x".repeat(70 * 1024) }),
+		path.join(review.dir, `${crypto.randomUUID()}.json`),
+		JSON.stringify({ sessionId: crypto.randomUUID(), pad: "x".repeat(70 * 1024) }),
 		"utf8",
 	);
 
@@ -179,7 +181,7 @@ test("rejects invalid records, non-UUID IDs, non-UUID filenames, symlinks, direc
 	assert.ok(fs.existsSync(ignoredName), "non-UUID filename must not be consumed");
 
 	// A valid submission after errors still succeeds cleanly.
-	const validSession = randomUUID().toUpperCase();
+	const validSession = crypto.randomUUID().toUpperCase();
 	publishSubmission(review.dir, { sessionId: validSession });
 	await waitFor(() => received.length === 1);
 	assert.deepEqual(received, [validSession]);
@@ -192,7 +194,7 @@ test("delivers repeated submissions for the same session, handles bursts, ignore
 	const errors: Error[] = [];
 	let triggerNested = false;
 	let throwNext = false;
-	const sessionId = randomUUID();
+	const sessionId = crypto.randomUUID();
 
 	const review = createReviewInbox(
 		inbox,
@@ -212,7 +214,7 @@ test("delivers repeated submissions for the same session, handles bursts, ignore
 	onTestFinished(() => review.close());
 
 	// Same sessionId submitted repeatedly across distinct <randomUUID>.json files (follow-up rounds).
-	const firstFileId = randomUUID();
+	const firstFileId = crypto.randomUUID();
 	publishSubmission(review.dir, { sessionId }, firstFileId);
 	await waitFor(() => received.length === 1);
 
@@ -262,8 +264,8 @@ test("close cleans up directory, is idempotent, prevents stale delivery, and ext
 	const dir = review.dir;
 	fs.writeFileSync(path.join(dir, "extension.mjs"), "export default () => {}\n", "utf8");
 
-	const firstSession = randomUUID();
-	const secondSession = randomUUID();
+	const firstSession = crypto.randomUUID();
+	const secondSession = crypto.randomUUID();
 	// Write two files before drain runs; close() during the first must drop the second.
 	publishSubmission(dir, { sessionId: firstSession });
 	publishSubmission(dir, { sessionId: secondSession });
@@ -278,7 +280,7 @@ test("close cleans up directory, is idempotent, prevents stale delivery, and ext
 
 	// Even if someone recreates dir externally after close(), nothing is delivered.
 	fs.mkdirSync(dir, { recursive: true });
-	publishSubmission(dir, { sessionId: randomUUID() });
+	publishSubmission(dir, { sessionId: crypto.randomUUID() });
 	await sleep(180);
 	assert.equal(received.length, 1);
 	assert.equal(errors.length, 0);
@@ -301,7 +303,7 @@ test("close cleans up directory, is idempotent, prevents stale delivery, and ext
 });
 
 test("reviewPrompt validates UUID and instructs native Hunk review workflow targeting only supplied ID", () => {
-	const sessionId = randomUUID();
+	const sessionId = crypto.randomUUID();
 	const prompt = reviewPrompt(sessionId);
 
 	assert.ok(prompt.includes(sessionId));

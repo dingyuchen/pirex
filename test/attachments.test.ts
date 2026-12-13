@@ -1,12 +1,9 @@
 // Attachments: what is accepted, how it is typed and stored, and the boundaries (size, kind of file, names, paths).
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
-import { pathToFileURL } from "node:url";
 import {
 	AttachmentError,
 	attachmentNotes,
@@ -50,7 +47,7 @@ test("an image is sniffed from its content, sized from its header, and stored by
 	assert.equal(attachment.width, 40);
 	assert.equal(attachment.height, 20);
 	assert.equal(attachment.bytes, png.length);
-	assert.equal(attachment.sha256, createHash("sha256").update(png).digest("hex"));
+	assert.equal(attachment.sha256, new Bun.CryptoHasher("sha256").update(png).digest("hex"));
 	assert.equal(attachment.source, file);
 	assert.equal(path.dirname(attachment.path), store);
 	assert.ok(path.basename(attachment.path).startsWith(attachment.sha256.slice(0, 16)));
@@ -106,7 +103,8 @@ test("boundaries: size, non-regular files, missing files, empty files", () => {
 	assert.throws(() => importFile(path.join(tmp, "nope.png"), store), /no such file/);
 	assert.throws(() => importFile(write("empty.txt", ""), store), /is empty/);
 	const fifo = path.join(tmp, "fifo");
-	execFileSync("mkfifo", [fifo]);
+	const mkfifo = Bun.spawnSync(["mkfifo", fifo]);
+	assert.equal(mkfifo.exitCode, 0, mkfifo.stderr.toString());
 	assert.throws(() => importFile(fifo, store), /not a regular file/, "a FIFO is refused without blocking");
 	// A symlink to a regular file is followed; to a directory, refused.
 	fs.symlinkSync(write("target.txt", "target"), path.join(tmp, "link.txt"));
@@ -140,7 +138,7 @@ test("names are reduced to safe base names; display text has no control or bidi 
 test("paths as people give them: quotes, file:// URLs, ~, escaped spaces; pastes of paths", () => {
 	const spaced = write("dir with space/a b.png", redOverBlue(2, 2));
 	assert.equal(resolveAttachmentPath(`'${spaced}'`, "/"), spaced);
-	assert.equal(resolveAttachmentPath(pathToFileURL(spaced).href, "/"), spaced);
+	assert.equal(resolveAttachmentPath(Bun.pathToFileURL(spaced).href, "/"), spaced);
 	assert.equal(resolveAttachmentPath(spaced.replace(/ /g, "\\ "), "/"), spaced);
 	assert.equal(resolveAttachmentPath("~/x", "/"), path.join(os.homedir(), "x"));
 	assert.equal(resolveAttachmentPath("rel/x", "/base"), "/base/rel/x");

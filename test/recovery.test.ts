@@ -6,7 +6,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
-import { fileURLToPath } from "node:url";
 import { registerAgent } from "../src/agents/registry.js";
 import { describeChild, listChildren } from "../src/children.js";
 import { Conversation, endsBusy, readTranscript } from "../src/conversation.js";
@@ -21,7 +20,7 @@ import { ChildSupervisor, driveParent, openParent } from "../src/parent.js";
 import { runWorker } from "../src/worker.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
 
-const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
+const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";
 beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-recovery-"));

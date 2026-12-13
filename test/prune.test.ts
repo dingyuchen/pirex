@@ -1,6 +1,5 @@
 // Run-state hygiene: `pirex prune`, the state directory's git exclude entry, and diagnostic log rotation.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -175,11 +174,17 @@ test("activity between the first look and taking the locks keeps the run: the cu
 	assert.ok(fs.existsSync(path.join(runDir, "run.json")));
 });
 
+const find = (...args: string[]): string => {
+	const result = Bun.spawnSync(["find", ...args], { stdout: "pipe", stderr: "pipe" });
+	if (result.exitCode !== 0) throw new Error(`find ${args.join(" ")} failed: ${result.stderr.toString()}`);
+	return result.stdout.toString();
+};
+
 test("--dry-run reports what it would delete and deletes nothing", () => {
 	const state = fresh("state");
 	const done = makeRun(state, "r-done", { children: [{}] });
 	makeRun(state, "r-open", { result: false });
-	const before = execFileSync("find", [state], { encoding: "utf8" });
+	const before = find(state);
 	const report = pruneRuns(state, { olderThan: "30d", dryRun: true });
 	assert.equal(report.dryRun, true);
 	assert.deepEqual(
@@ -190,7 +195,7 @@ test("--dry-run reports what it would delete and deletes nothing", () => {
 		report.kept.map(run => run.reason),
 		["unfinished"],
 	);
-	assert.equal(execFileSync("find", [state], { encoding: "utf8" }), before);
+	assert.equal(find(state), before);
 	assert.ok(fs.existsSync(done));
 });
 
@@ -199,9 +204,9 @@ test("prune never touches a run whose parent or worker lock is held", async () =
 	const parentHeld = makeRun(state, "r-parent", { children: [{}] });
 	const workerHeld = makeRun(state, "r-worker", { children: [{}, {}] });
 	// Locks held by another process, as a real parent or worker would hold them.
-	const holder = spawn(
-		process.execPath,
+	const holder = Bun.spawn(
 		[
+			process.execPath,
 			"-e",
 			`import { acquireStoreLock } from ${JSON.stringify(new URL("../src/lock.ts", import.meta.url).href)};
 			 globalThis.locks = [
@@ -213,14 +218,19 @@ test("prune never touches a run whose parent or worker lock is held", async () =
 			runPaths(parentHeld).lock,
 			childPaths(workerHeld, "c-r-worker-1").lock,
 		],
-		{ stdio: ["ignore", "pipe", "inherit"] },
+		{ stdin: "ignore", stdout: "pipe", stderr: "inherit" },
 	);
 	try {
-		await new Promise<void>((resolve, reject) => {
-			holder.stdout.on("data", (chunk: Buffer) => chunk.toString().includes("held") && resolve());
-			holder.on("exit", code => reject(new Error(`lock holder exited ${code}`)));
-		});
-		const snapshot = execFileSync("find", [state, "-type", "f"], { encoding: "utf8" });
+		const reader = holder.stdout.getReader();
+		const decoder = new TextDecoder();
+		let out = "";
+		while (!out.includes("held")) {
+			const { value, done } = await reader.read();
+			if (done) throw new Error(`lock holder exited ${await holder.exited}`);
+			out += decoder.decode(value, { stream: true });
+		}
+		reader.releaseLock();
+		const snapshot = find(state, "-type", "f");
 		for (const dryRun of [true, false]) {
 			const report = pruneRuns(state, { olderThan: "30d", dryRun });
 			assert.equal(report.deleted.length, 0);
@@ -230,10 +240,10 @@ test("prune never touches a run whose parent or worker lock is held", async () =
 			assert.equal(kept["r-worker"]?.reason, "locked");
 			assert.match(kept["r-worker"]?.detail ?? "", /child c-r-worker-1's worker lock is held by worker pid/);
 		}
-		assert.equal(execFileSync("find", [state, "-type", "f"], { encoding: "utf8" }), snapshot);
+		assert.equal(find(state, "-type", "f"), snapshot);
 	} finally {
 		holder.kill("SIGKILL");
-		await new Promise(resolve => holder.once("close", resolve));
+		await holder.exited;
 	}
 	// Released by the kernel with the holder: now both go.
 	assert.deepEqual(
@@ -245,8 +255,14 @@ test("prune never touches a run whose parent or worker lock is held", async () =
 test("`pirex prune` on the command line: --json, --dry-run, and a bad --older-than", () => {
 	const state = fresh("state");
 	makeRun(state, "r-done");
-	const run = (...args: string[]): string =>
-		execFileSync(pirex, [...pirexArgs, "prune", "--state-dir", state, ...args], { encoding: "utf8" });
+	const run = (...args: string[]): string => {
+		const result = Bun.spawnSync([pirex, ...pirexArgs, "prune", "--state-dir", state, ...args], {
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		if (result.exitCode !== 0) throw new Error(`pirex prune failed (${result.exitCode}): ${result.stderr.toString()}`);
+		return result.stdout.toString();
+	};
 	assert.match(run("--dry-run"), /^Would delete 1 run \([\d.]+ KB\) last active before .*\n {2}r-done {2}/);
 	const report = JSON.parse(run("--json", "--older-than", "1w")) as { deleted: { runId: string }[]; dryRun: boolean };
 	assert.equal(report.dryRun, false);
@@ -255,14 +271,18 @@ test("`pirex prune` on the command line: --json, --dry-run, and a bad --older-th
 		["r-done"],
 	);
 	assert.match(run(), /^No finished runs last active before/);
-	assert.throws(
-		() => execFileSync(pirex, [...pirexArgs, "prune", "--state-dir", state, "--older-than", "soon"], { stdio: "pipe" }),
-		(error: { status: number }) => error.status === 2,
-	);
+	const bad = Bun.spawnSync([pirex, ...pirexArgs, "prune", "--state-dir", state, "--older-than", "soon"], {
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	assert.equal(bad.exitCode, 2);
 });
 
-const git = (cwd: string, ...args: string[]): string =>
-	execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+const git = (cwd: string, ...args: string[]): string => {
+	const result = Bun.spawnSync(["git", "-C", cwd, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+	if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString()}`);
+	return result.stdout.toString();
+};
 
 test("a fresh git workspace gets the state directory in .git/info/exclude exactly once", () => {
 	const repo = fresh("repo");
