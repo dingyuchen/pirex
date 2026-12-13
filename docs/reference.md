@@ -360,6 +360,12 @@ In an interactive parent pane, `/resume [SEARCH]` does what `attach` does withou
 - **The switch.** The chosen thread opens beside the current one: its lock is taken and its agent session reopened, as `attach` would. If that fails, the pane stays where it was and says why. If the current thread becomes busy meanwhile (a child's result arriving, say), the opened thread is released and the pane stays. Esc while it opens stays too. Otherwise the pane leaves its thread, as `/exit` would, and shows the chosen one with its transcript replayed and its usage wait, cut-off work and pending inbox messages and child results picked up.
 - **Children.** Children of the thread you leave keep working in their panes; their pending messages and results are delivered when that thread is opened again (`/resume`, `attach` or `resume`).
 
+In both parent and child panes, `/lineage` opens a filetree picker scoped to the current run (the `parent` root and all current and previously opened subagents, with the current instance selected):
+
+- **Navigate.** ↑ / ↓ (or Ctrl-p / Ctrl-n) move through the tree, ← / → (or Ctrl-b / Ctrl-f) fold or unfold branches, and Esc closes the picker.
+- **Focus or reopen.** Pressing Enter (or clicking a row) jumps focus to that instance's live Rex pane when it is open (verified against its writer lock and Rex so stale shells are never targeted and duplicates are never opened), or reopens a closed instance in a new focused tab via `pirex attach` with its transcript and session intact. Pressing Enter on the current instance simply closes the picker.
+- **Explicit exit.** Leaving a pane explicitly with `/exit`, `/quit`, or Ctrl-D on an empty line stops its active and idle subagents and closes their Pirex-owned worker panes, while preserving transcripts, siblings, ancestors, and unrelated user shells (including shells left behind by workers that exited earlier). Thread switching via `/resume` and unexpected termination (SIGTERM, SIGKILL, closed terminal) do not stop subagents.
+
 - `resume` on a finished run, with every child delivered and nothing pending for the parent, prints the recorded answer and starts nothing.
 - Otherwise `resume` reopens the parent's agent session and delivers pending inbox messages and child results. If the parent was cut off mid-turn, Pirex tells it so and asks it to carry on. `--continue` asks a run that ended `failed` to carry on.
 - `list` shows a run written by a newer Pirex with status `newer`; `inspect`, `resume` and `attach` refuse it (see [Record versions](#record-versions)).
@@ -448,10 +454,11 @@ The supervisor runs in the process driving the parent. It records every launch i
 
 ### Interruption
 
-- **Parent stopped** (Ctrl-C, SIGTERM, SIGKILL):
+- **Parent stopped** (Ctrl-C, SIGTERM, SIGKILL, or terminal closed):
   - Children keep working in their panes and record their results.
   - `pirex resume` or `pirex attach` reopens the parent's agent session and delivers what's waiting.
   - A parent cut off mid-turn is told it was restarted and continues.
+  - By contrast, leaving an interactive parent explicitly (`/exit`, `/quit`, or Ctrl-D on empty input) stops active and idle subagents and closes their Pirex-owned worker panes, while preserving transcripts and unrelated shells.
 - **Worker killed, or its pane closed:**
   - The agent process ends with it.
   - The supervisor sees that the worker is missing and relaunches it, up to `--max-worker-launches` launches.
@@ -475,6 +482,7 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
 ## Testing
 
 - `test/tui-commands.test.ts` checks the slash-command table behind `/help`, the parser and the suggestions, the fuzzy scorer's ranking, and argument and path completion.
+- `test/lineage.test.ts` checks `/lineage` (filetree flattening, parent and child selection, focusing live Rex panes vs reopening closed ones via `attach`, stale-shell and duplicate avoidance, `exitReason` distinction between explicit exit, `/resume` thread switch and external close, and `stopDescendants` teardown and supervisor drain races).
 - `test/handoff.test.ts` checks the provider handoff. It covers selection order, the token and byte budgets, output truncation, naming omitted items, the transition policy and the delta strategy. It also switches a pane between two fake ACP providers: the history goes once, a switch-back carries only the delta, a switch chosen mid-turn waits for the turn to end, and `--fresh` sends nothing.
 - `test/tui-layout.test.ts` checks speaker selection, child delivery parsing, palette choices and signed OSC 7577 commands.
 - `test/review.test.ts` checks staged and unstaged changes in a temporary Git repository and local transcript search.

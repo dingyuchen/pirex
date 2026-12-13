@@ -447,12 +447,32 @@ export const StoreOwnerSchema = obj(
 		childId: opt(str()),
 		launch: opt(int()),
 		interactive: opt(bool()),
+		/** The Rex block (pane) running this interactive Pirex process, when known. */
+		blockId: opt(str()),
+		/** The Rex session holding `blockId`, when known. */
+		rexSessionId: opt(str()),
+		/** True when Pirex created this pane for the worker/reopened instance (safe to close on parent exit). */
+		ownedPane: opt(bool()),
 	},
 	open,
 );
 export type StoreOwner = Static<typeof StoreOwnerSchema>;
 /** What a lock taker adds to its owner record. */
-export type StoreOwnerInfo = Pick<StoreOwner, "runId" | "childId" | "launch" | "interactive">;
+export type StoreOwnerInfo = Pick<
+	StoreOwner,
+	"runId" | "childId" | "launch" | "interactive" | "blockId" | "rexSessionId" | "ownedPane"
+>;
+
+/** `stop.json`: parent requested this child worker to exit cleanly and close its owned pane. */
+export const StopRequestSchema = obj(
+	{
+		requestedAt: str(),
+		pid: opt(int()),
+		closePane: opt(bool()),
+	},
+	open,
+);
+export type StopRequest = Static<typeof StopRequestSchema>;
 
 /** `cancel.json`: cancellation was requested. Only its presence matters. */
 export type CancelRequest = {
@@ -571,6 +591,7 @@ export const Records = {
 	transcript: recordKind("transcript entry", TranscriptEntrySchema),
 	launchExit: recordKind("worker exit record", LaunchExitSchema),
 	owner: recordKind("lock owner record", StoreOwnerSchema),
+	stopRequest: recordKind("worker stop record", StopRequestSchema),
 	testHooks: recordKind("PIREX_TEST_HOOKS value", TestHooksSchema),
 	event: jsonObjectKind("event", LoggedEventSchema),
 } as const;

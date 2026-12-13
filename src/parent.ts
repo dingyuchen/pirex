@@ -37,6 +37,7 @@ import { excludeStateDir } from "./git-exclude.js";
 import { hunkDiffLauncher } from "./hunk-launch.js";
 import { type ThreadHistory, workspaceThreads } from "./history.js";
 import { childPaths, defaultStateDir, inboxFiles, isChildId, newRunId, runPaths } from "./layout.js";
+import { currentPaneOwnerInfo, runLineage, stopDescendants, type StopDescendantsResult } from "./lineage.js";
 import { acquireStoreLock, type StoreLock } from "./lock.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
 import { awaitingReplies, InboxPump, PARENT, postMessage, readInbox, resultMessageId } from "./messages.js";
@@ -219,6 +220,7 @@ export class ChildSupervisor {
 	#log: Log;
 	#options: SupervisorOptions | undefined;
 	#active = new Set<string>();
+	#tasks = new Set<Promise<void>>();
 	/** Children whose result this process posted: their supervision is over, and the inbox pump delivers the result. */
 	#posted = new Set<string>();
 	#inbox: InboxPump;
@@ -280,7 +282,9 @@ export class ChildSupervisor {
 			const id = state.child.childId;
 			if (this.#active.has(id) || this.#posted.has(id)) continue;
 			this.#active.add(id);
-			void this.#supervise(id, state.child.task, state.child.agent);
+			const task = this.#supervise(id, state.child.task, state.child.agent);
+			this.#tasks.add(task);
+			void task.finally(() => this.#tasks.delete(task));
 		}
 		return outstanding + this.#inbox.pending() + awaitingReplies(this.#runDir);
 	}
@@ -302,7 +306,7 @@ export class ChildSupervisor {
 		} catch (error) {
 			if (this.#abort.signal.aborted) return;
 			this.#log(`child ${childId}: supervision failed: ${errorMessage(error)}; retrying`);
-			await sleep(2000);
+			await sleep(2000, this.#abort.signal);
 		} finally {
 			this.#active.delete(childId);
 		}
@@ -312,6 +316,11 @@ export class ChildSupervisor {
 		clearInterval(this.#timer);
 		this.#abort.abort();
 		this.#inbox.stop();
+	}
+
+	/** Wait for every in-flight supervision call (e.g. a `rex run` placement) to settle after `stop()`. */
+	async drain(): Promise<void> {
+		await Promise.allSettled(this.#tasks);
 	}
 }
 
@@ -376,7 +385,7 @@ type OpenParent = {
 	 */
 	start: () => void;
 	lastOutcome: () => TurnOutcome | undefined;
-	close: () => Promise<void>;
+	close: (options?: { stopSubagents?: boolean }) => Promise<StopDescendantsResult | undefined>;
 };
 
 /**
@@ -385,11 +394,18 @@ type OpenParent = {
  */
 export async function openParent(
 	runDir: string,
-	{ log, supervisorOptions }: { log: Log; supervisorOptions?: SupervisorOptions | undefined },
+	{
+		log,
+		interactive = false,
+		supervisorOptions,
+	}: { log: Log; interactive?: boolean; supervisorOptions?: SupervisorOptions | undefined },
 ): Promise<OpenParent> {
 	const paths = runPaths(runDir);
 	const { runId } = requireVersioned(VERSIONED.run, paths.manifest);
-	const lock: StoreLock = acquireStoreLock(paths.lock, { role: "parent", info: { runId } });
+	const lock: StoreLock = acquireStoreLock(paths.lock, {
+		role: "parent",
+		info: { runId, ...currentPaneOwnerInfo(interactive) },
+	});
 	// Under the lock, older records are upgraded on disk too.
 	let run: RunManifest;
 	let earlier: SessionRecord | undefined;
@@ -484,12 +500,23 @@ export async function openParent(
 			supervisor.start();
 		};
 
-		const close = async (): Promise<void> => {
-			if (closed) return;
+		const close = async ({ stopSubagents = false } = {}): Promise<StopDescendantsResult | undefined> => {
+			if (closed) return undefined;
 			closed = true;
 			supervisor.stop();
-			await conversation.close().catch(() => {});
-			lock.release();
+			await Promise.allSettled([supervisor.drain(), conversation.close().catch(() => {})]);
+			try {
+				if (stopSubagents) {
+					return await stopDescendants(runDir, {
+						parentId: PARENT,
+						selfBlockId: process.env["REX_BLOCK"]?.trim() || undefined,
+						log,
+					});
+				}
+				return undefined;
+			} finally {
+				lock.release();
+			}
 		};
 		const models = paneModels({
 			conversation,
@@ -652,9 +679,8 @@ function lastOutcomeFromTranscript(runDir: string, contextStart: number | undefi
  * The parent conversation in this terminal (plain `pirex`, `pirex attach <run>`). The first message, `task` or the
  * first line typed, becomes the run's task; later lines are further turns, or steer the parent while it works.
  * Children open in their own panes and their results arrive here as messages. `result.json` is rewritten each time
- * the parent is idle with every child delivered. Leaving stops the parent; children keep working, and `pirex attach`
- * delivers what they finished meanwhile. `/resume` switches the pane to another saved thread of the workspace: that
- * thread's parent opens beside this one, then this one is left as `/exit` would leave it, and the pane shows the other.
+ * the parent is idle with every child delivered. Explicit exit stops descendants. Switching threads with
+ * /resume or losing the terminal leaves children working until their results can be delivered on reopen.
  */
 export async function interactiveParent(
 	runDir: string,
@@ -665,20 +691,27 @@ export async function interactiveParent(
 	}: { task?: string | undefined; attach?: readonly string[]; supervisorOptions?: SupervisorOptions } = {},
 ): Promise<number> {
 	let log = paneLog();
-	let parent = await openParent(runDir, { log: log.write, supervisorOptions });
+	let parent = await openParent(runDir, { log: log.write, interactive: true, supervisorOptions });
 	let start: { task?: string | undefined; attach: readonly string[]; left?: string } = { task, attach };
 	for (;;) {
-		let next: { parent: OpenParent; log: PaneLog } | undefined;
+		let outcome: { next?: { parent: OpenParent; log: PaneLog }; explicitExit: boolean } = { explicitExit: false };
+		let stopped: StopDescendantsResult | undefined;
 		try {
-			next = await parentPane(parent, log, start, supervisorOptions);
+			outcome = await parentPane(parent, log, start, supervisorOptions);
 		} finally {
-			// The thread left (or the last one) closes before another is shown; a failed pane closes the next one too.
-			await parent.close();
+			// Explicit exit stops active and idle subagents and closes their panes; /resume and external close preserve them.
+			stopped = await parent.close({ stopSubagents: outcome.explicitExit });
 		}
-		if (!next) {
-			console.log(
-				`Left the parent conversation; children keep working in their panes. Reopen: pirex attach ${parent.runDir}`,
-			);
+		if (!outcome.next) {
+			if (outcome.explicitExit) {
+				const count = stopped?.stopped.length ?? 0;
+				const detail = count ? `; stopped ${count} subagent${count === 1 ? "" : "s"}` : "";
+				console.log(`Left the parent conversation${detail}. Reopen: pirex attach ${parent.runDir}`);
+			} else {
+				console.log(
+					`Left the parent conversation; children keep working in their panes. Reopen: pirex attach ${parent.runDir}`,
+				);
+			}
 			return 0;
 		}
 		const waiting = listChildren(parent.runDir).filter(state => !state.delivered).length;
@@ -690,7 +723,7 @@ export async function interactiveParent(
 					? `; its ${waiting} unfinished child${waiting === 1 ? "" : "ren"} keep${waiting === 1 ? "s" : ""} working, and the results arrive when you open it again (/resume)`
 					: ""),
 		};
-		({ parent, log } = next);
+		({ parent, log } = outcome.next);
 	}
 }
 
@@ -718,7 +751,7 @@ async function parentPane(
 	log: PaneLog,
 	{ task, attach, left }: { task?: string | undefined; attach: readonly string[]; left?: string },
 	supervisorOptions: SupervisorOptions | undefined,
-): Promise<{ parent: OpenParent; log: PaneLog } | undefined> {
+): Promise<{ next?: { parent: OpenParent; log: PaneLog }; explicitExit: boolean }> {
 	const runDir = parent.runDir;
 	const paths = runPaths(runDir);
 	const { run, conversation } = parent;
@@ -731,7 +764,7 @@ async function parentPane(
 		threads: () => workspaceThreads(path.dirname(path.dirname(runDir)), run.workspace, { current: runDir }),
 		open: async thread => {
 			const nextLog = paneLog();
-			const opened = await openParent(thread.runDir, { log: nextLog.write, supervisorOptions });
+			const opened = await openParent(thread.runDir, { log: nextLog.write, interactive: true, supervisorOptions });
 			return {
 				runDir: thread.runDir,
 				commit: () => {
@@ -808,6 +841,7 @@ async function parentPane(
 			conversation,
 			replay: parent.replay,
 			history,
+			lineage: runLineage(runDir, PARENT),
 			cwd: run.workspace,
 			diff: hunkDiffLauncher({ rexSessionId: run.rex.sessionId, cwd: run.workspace, inbox: paths.inbox }),
 			intro: run.task
@@ -861,8 +895,9 @@ async function parentPane(
 			}
 		})();
 		const next = await ui.run();
+		const explicitExit = !next && ui.exitReason === "exit";
 		log.hide();
-		return next ? chosen : undefined;
+		return { ...(next && chosen ? { next: chosen } : {}), explicitExit };
 	} catch (error) {
 		// The pane failed after a thread was chosen: release that thread too.
 		await chosen?.parent.close();

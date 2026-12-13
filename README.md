@@ -129,6 +129,7 @@ The header shows child progress and the percentage used in each account window w
 | `/model` | Search models across providers. Add `--fresh` to switch provider without a handoff |
 | `/new` or `/clear` | Start a fresh session and clear scrollback |
 | `/resume [SEARCH]` | Pick a saved thread of this workspace, most recent first, and continue it in this pane. Type to search, ↑ / ↓ to move, Enter to open, Esc to stay |
+| `/lineage` | Open a filetree picker of this run's parent and all current and previously opened subagents (current instance selected). ↑ / ↓ move, ← / → fold, Enter jumps focus to a live Rex pane or reopens a closed instance, Esc closes |
 | `/handoff [PROVIDER]` | Preview the conversation handoff the next message carries, or what switching to `PROVIDER` would send |
 | `/tools` | Toggle all details. Use `/tools collapse` for summaries, `/tools list` for individual calls or `/tools expand` for full details |
 | `/changes` | Current Git branch, changed paths and untracked files |
@@ -141,7 +142,7 @@ The header shows child progress and the percentage used in each account window w
 | `/cancel` | Interrupt work in this pane, or stop waiting for a usage reset |
 | `/continue` | Carry on now instead of waiting for a usage reset or a retry. After `/model` to another provider, carry on there with the handoff |
 | Ctrl-C | Clear the input |
-| `/exit` (or `/quit`), or Ctrl-D on empty input | Leave the conversation. Finish or cancel a pending delegated task first |
+| `/exit` (or `/quit`), or Ctrl-D on empty input | Leave the conversation and stop this instance's subagents (closing their Pirex worker panes while preserving unrelated shells). In a child pane, finish or cancel a pending delegated task first |
 | `/help` | See the commands and shortcuts |
 
 `/changes`, `/find` and the Git fallback for `/diff` run locally and stay out of the model conversation. When `/diff` opens Hunk, pressing **Ctrl+Enter** in Hunk routes a prompt to the pane that opened it so the agent replies inline to your comments (queued until idle if busy).

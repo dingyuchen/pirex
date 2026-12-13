@@ -31,6 +31,7 @@ import { type Conversation, resumeLabel } from "./conversation.js";
 import type { ApprovalOutcome, Attachment, TranscriptEntry } from "./domain.js";
 import { errorMessage } from "./fsutil.js";
 import type { HistoryThread, OpenedThread, ThreadHistory } from "./history.js";
+import type { LineageSource } from "./lineage.js";
 import { effectiveProtocol, type ClipboardImage, readClipboardImage, Thumbnails } from "./images.js";
 import { registerResume, type ResumeTarget } from "./resume.js";
 import type { ModelSource } from "./models.js";
@@ -39,6 +40,7 @@ import { usageLines } from "./tui-usage.js";
 import { QuestionList } from "./tui-questions.js";
 import { ModelPicker } from "./tui-models.js";
 import { HistoryPicker } from "./tui-history.js";
+import { LineagePicker } from "./tui-lineage.js";
 import { findEntries, gitReview } from "./review.js";
 import type { DiffLauncher } from "./hunk-launch.js";
 import { homedir } from "node:os";
@@ -98,6 +100,8 @@ export type ChatOptions = {
 	cwd?: string;
 	/** `/resume`: this workspace's saved threads, and how to open one in this pane. */
 	history?: ThreadHistory;
+	/** `/lineage`: this run's parent and subagents, and how to focus or reopen one. */
+	lineage?: LineageSource;
 	/** Reads a screenshot from the clipboard (default: the system clipboard). */
 	clipboard?: () => Promise<ClipboardImage | string>;
 	/** `/diff`: launch an interactive diff viewer (Hunk) that feeds review prompts back to this conversation. */
@@ -123,6 +127,8 @@ export class ChatUI {
 	#transcript: TranscriptView;
 	#picker?: ModelPicker;
 	#threads?: HistoryPicker;
+	#lineage?: LineagePicker;
+	#exitReason: "exit" | "switch" | "closed" | undefined;
 	#startingSession = false;
 	/** A thread chosen with /resume is opening: the composer waits. */
 	#switching = false;
@@ -273,6 +279,17 @@ export class ChatUI {
 			);
 			root.add(this.#threads.panel);
 		}
+		if (options.lineage) {
+			this.#lineage = new LineagePicker(r, options.lineage, result => {
+				if (renderer.isDestroyed) return;
+				if (result?.action === "focused") this.note(`focused ${result.address}`);
+				else if (result?.action === "reopened") this.note(`reopened ${result.address} in a new Rex pane`);
+				this.#input.focus();
+				this.#suggest();
+				this.refresh();
+			});
+			root.add(this.#lineage.panel);
+		}
 		root.add(this.#inputBox);
 		renderer.root.add(root);
 		renderer.once("destroy", () => {
@@ -350,6 +367,9 @@ export class ChatUI {
 			} else if (this.#threads?.active) {
 				key.preventDefault();
 				this.#threads.key(binding);
+			} else if (this.#lineage?.active) {
+				key.preventDefault();
+				this.#lineage.key(binding);
 			} else if (this.#navigation(key, binding)) {
 				key.preventDefault();
 			} else if (key.ctrl && key.name === "c") {
@@ -380,6 +400,7 @@ export class ChatUI {
 			this.#transcript.relayout(this.#renderer.width - 2);
 			this.#picker?.draw();
 			this.#threads?.draw();
+			this.#lineage?.draw();
 			this.#suggestions.draw();
 			this.refresh();
 			this.#drawRule();
@@ -427,10 +448,16 @@ export class ChatUI {
 		return this.#switching && !this.#abandoned;
 	}
 
-	/** Whether a picker (models, threads) owns the keyboard. */
+	/** Whether a picker (models, threads, lineage) owns the keyboard. */
 	get #overlay(): boolean {
-		return !!this.#picker?.active || !!this.#threads?.active;
+		return !!this.#picker?.active || !!this.#threads?.active || !!this.#lineage?.active;
 	}
+
+	/** Why `run()` finished: explicit `/exit`/`Ctrl-D`, `/resume` switch, or external close/signal. */
+	get exitReason(): "exit" | "switch" | "closed" | undefined {
+		return this.#exitReason;
+	}
+
 
 	get #answering(): boolean {
 		return this.#questions.pending && !this.#questions.deferred && !this.#approvals.length && !this.#overlay;
@@ -729,6 +756,7 @@ export class ChatUI {
 		this.#picker?.close();
 		// The keys answer the question now; a switch still opening is given up (new work would refuse it anyway).
 		this.#threads?.close(true);
+		this.#lineage?.close();
 		const first = !this.#approvals.length;
 		this.#approvals.push(request);
 		if (first && this.#questions.pending && this.#input.value) {
@@ -926,6 +954,7 @@ export class ChatUI {
 		switch (name) {
 			case "model":
 				// While the pane works, a choice is queued and applies when the work ends.
+				this.#lineage?.close();
 				if (this.#picker) this.#picker.show(rest);
 				else this.note("Model selection is unavailable in this pane", "yellow");
 				break;
@@ -1030,6 +1059,10 @@ export class ChatUI {
 				break;
 			case "resume":
 				this.#resume(rest);
+				break;
+			case "lineage":
+				if (rest) return this.note(usage(name), "yellow");
+				this.#showLineage();
 				break;
 			case "cancel":
 				if (!o.conversation.busy) {
@@ -1225,11 +1258,26 @@ export class ChatUI {
 		const refusal = this.#switchRefusal();
 		if (refusal) return this.note(refusal, "yellow");
 		this.#picker?.close();
+		this.#lineage?.close();
 		try {
 			this.#threads.show(query);
 		} catch (error) {
 			this.#threads.close();
 			return this.note(`Could not read saved threads: ${displaySafe(errorMessage(error), 300)}`, "red");
+		}
+		this.#suggest();
+		this.refresh();
+	}
+
+	#showLineage(): void {
+		if (!this.#lineage) return this.note("Lineage is unavailable in this pane", "yellow");
+		this.#picker?.close();
+		this.#threads?.close(true);
+		try {
+			this.#lineage.show();
+		} catch (error) {
+			this.#lineage.close();
+			return this.note(`Could not read run lineage: ${displaySafe(errorMessage(error), 300)}`, "red");
 		}
 		this.#suggest();
 		this.refresh();
@@ -1288,6 +1336,7 @@ export class ChatUI {
 		}
 		this.#closeReviews();
 		opened.commit();
+		this.#exitReason = "switch";
 		this.#leave(opened);
 	}
 
@@ -1296,6 +1345,7 @@ export class ChatUI {
 		if (refusal) this.note(refusal, "yellow");
 		else {
 			this.#closeReviews();
+			this.#exitReason = "exit";
 			this.#leave();
 		}
 	}
@@ -1307,7 +1357,10 @@ export class ChatUI {
 	async run(): Promise<OpenedThread | undefined> {
 		const next = await Promise.race([
 			new Promise<OpenedThread | undefined>(resolve => (this.#leave = resolve)),
-			this.#closed.then(() => undefined),
+			this.#closed.then(() => {
+				if (this.#exitReason === undefined) this.#exitReason = "closed";
+				return undefined;
+			}),
 		]);
 		this.close();
 		await this.#renderer.closed.catch(() => {});
@@ -1322,6 +1375,7 @@ export class ChatUI {
 		clearInterval(this.#timer);
 		this.#picker?.close();
 		this.#threads?.close();
+		this.#lineage?.close();
 		this.#offConversation();
 		// Unanswered questions are withdrawn when the conversation closes, right after its UI.
 		this.#approvals = [];

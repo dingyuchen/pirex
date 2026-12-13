@@ -60,6 +60,7 @@ export type ChildPaths = {
 	readonly result: string;
 	readonly delivered: string;
 	readonly cancel: string;
+	readonly stop: string;
 	readonly approval: string;
 	readonly usageWait: string;
 	/** Messages to this child (messages.ts). */
@@ -94,6 +95,7 @@ export const childPaths = (runDir: string, childId: string): ChildPaths => {
 		result: path.join(dir, "result.json"),
 		delivered: path.join(dir, "delivered.json"),
 		cancel: path.join(dir, "cancel.json"),
+		stop: path.join(dir, "stop.json"),
 		approval: path.join(dir, "approval.json"),
 		usageWait: path.join(dir, "usage-wait.json"),
 		inbox: path.join(dir, "inbox"),

@@ -21,25 +21,11 @@ import {
 import { appendEvent, errorMessage, readRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { type ChildPaths, childPaths, runPaths } from "./layout.js";
 import { acquireStoreLock, probeStoreLock, StoreLockedError } from "./lock.js";
+import { forwardedEnv, OWNED_PANE_ENV, REX_SESSION_ENV } from "./lineage.js";
 import { readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import { workerPaneArgv } from "./pane.js";
 import * as rex from "./rex.js";
-import { HOOKS_ENV, testHooks } from "./testhooks.js";
-
-/**
- * Pirex's own settings, passed on to worker panes (which otherwise start from the login shell's environment): which
- * agents file and binaries to use, and test hooks. None of them are secrets; Rex saves them with the pane.
- */
-const FORWARDED_ENV = [
-	"PIREX_IMAGE_PROTOCOL",
-	"PIREX_AGENTS_FILE",
-	"PIREX_CODEX_BIN",
-	"PIREX_CLAUDE_BIN",
-	"PIREX_REX_BIN",
-	HOOKS_ENV,
-];
-const forwardedEnv = (): Record<string, string> =>
-	Object.fromEntries(FORWARDED_ENV.flatMap(name => (process.env[name] ? [[name, process.env[name]]] : [])));
+import { testHooks } from "./testhooks.js";
 
 function abortError(signal: AbortSignal): Error {
 	const error = new Error("Supervision cancelled", { cause: signal.reason });
@@ -183,7 +169,7 @@ export async function superviseChild({
 		if (probe.held) {
 			if (probe.owner?.role === "worker") lockSeenForLaunch = probe.owner.launch ?? last?.n;
 			watchApprovals();
-			await sleep(pollMs);
+			await sleep(pollMs, signal);
 			continue;
 		}
 
@@ -209,13 +195,13 @@ export async function superviseChild({
 					event({ type: "worker_adopted", launch: last.n, blockId: block.block_id });
 					log(`child ${childId}: found unrecorded launch ${last.n} in Rex block ${block.block_id}`);
 				});
-				if (adopted === LOCKED) await sleep(pollMs);
+				if (adopted === LOCKED) await sleep(pollMs, signal);
 			} else if (blocks !== undefined || age >= startupTimeoutMs) {
 				await endLaunch(last.n, `placement not confirmed: no Rex block labelled "${last.label}"`, {
 					placement: "unconfirmed",
 				});
 			} else {
-				await sleep(pollMs);
+				await sleep(pollMs, signal);
 			}
 			continue;
 		}
@@ -223,14 +209,16 @@ export async function superviseChild({
 		if (last && last.ended === undefined) {
 			const reason = await missingReason(last);
 			// A worker that takes the lock after endLaunch sees its launch ended and refuses to run.
-			if (reason === undefined || (await endLaunch(last.n, reason)) === LOCKED) await sleep(pollMs);
+			if (reason === undefined || (await endLaunch(last.n, reason)) === LOCKED) await sleep(pollMs, signal);
 			continue;
 		}
 
+		if (signal?.aborted) throw abortError(signal);
 		// No live launch: give up, or record the next launch before asking Rex to place it.
 		const next = await underChildLock(
 			paths,
 			async (): Promise<{ missing: WorkerMissing } | { launch: Launch } | undefined> => {
+				if (signal?.aborted) throw abortError(signal);
 				if (readVersioned(VERSIONED.childResult, paths.result)) return undefined;
 				const current = readManifest();
 				if (current.launches.some(launch => launch.ended === undefined)) return undefined; // look again
@@ -260,10 +248,11 @@ export async function superviseChild({
 			},
 		);
 		if (next === LOCKED || next === undefined) {
-			if (next === LOCKED) await sleep(pollMs);
+			if (next === LOCKED) await sleep(pollMs, signal);
 			continue;
 		}
 		if ("missing" in next) return next.missing;
+		if (signal?.aborted) throw abortError(signal);
 
 		const { n, label } = next.launch;
 		const argv = workerPaneArgv({
@@ -279,7 +268,11 @@ export async function superviseChild({
 			placed = await rex.runInSession(run.rex.sessionId, argv, {
 				cwd: run.workspace,
 				label,
-				env: forwardedEnv(),
+				env: {
+					...forwardedEnv(),
+					[OWNED_PANE_ENV]: "1",
+					[REX_SESSION_ENV]: run.rex.sessionId,
+				},
 			});
 		} catch (error) {
 			await endLaunch(n, `placement failed: ${errorMessage(error)}`, { placement: "failed" });
@@ -295,6 +288,7 @@ export async function superviseChild({
 		}
 		event({ type: n === 1 ? "worker_launched" : "worker_relaunched", launch: n, ...placed });
 		log(`child ${childId}: worker ${n > 1 ? "re" : ""}launched in Rex block ${placed.blockId}`);
-		await sleep(pollMs);
+		if (signal?.aborted) throw abortError(signal);
+		await sleep(pollMs, signal);
 	}
 }

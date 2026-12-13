@@ -180,6 +180,21 @@ export const send = (sessionId: string, blockId: string, text: string): Promise<
 export const sendKey = (sessionId: string, blockId: string, ...keys: string[]): Promise<string> =>
 	rex(["send-key", "-s", sessionId, "-b", blockId, ...keys]);
 
+/** Focus `target` (a block or window ID) in `sessionId`. */
+export const focus = (sessionId: string, target: string): Promise<string> => rex(["focus", "-s", sessionId, target]);
+
+/** Close `blockId` in `sessionId`. Returns false when the block is already gone. */
+export async function closeBlock(sessionId: string, blockId: string): Promise<boolean> {
+	try {
+		await rex(["block", "close", "-s", sessionId, blockId]);
+		return true;
+	} catch (error) {
+		const text = error instanceof RexError ? (error.stderr ?? error.message) : String(error);
+		if (/not found/i.test(text)) return false;
+		throw error;
+	}
+}
+
 export const killSession = (sessionId: string): Promise<string> => rex(["kill", sessionId]);
 
 /** `blockProcess` of a launch's block; `unknown` while the launch has no block recorded. */

@@ -41,6 +41,10 @@ export const COMMANDS = [
 		description: "pick a saved thread of this workspace and continue it in this pane",
 	},
 	{
+		name: "lineage",
+		description: "browse this run's parent and subagents, and focus or reopen one",
+	},
+	{
 		name: "handoff",
 		args: "[PROVIDER]",
 		source: "providers",
@@ -105,7 +109,7 @@ export const COMMANDS = [
 	{ name: "usage", description: "check remaining quota and resets across providers" },
 	{ name: "status", description: "show what this pane is attached to" },
 	{ name: "help", description: "list the commands and shortcuts" },
-	{ name: "exit", aliases: ["quit"], description: "leave (Ctrl-D on an empty line)" },
+	{ name: "exit", aliases: ["quit"], description: "leave and stop subagents (Ctrl-D on an empty line)" },
 ] as const satisfies readonly CommandSpec[];
 
 export type CommandName = (typeof COMMANDS)[number]["name"];

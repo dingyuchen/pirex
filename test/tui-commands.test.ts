@@ -64,10 +64,12 @@ test("one table drives help, usage and lookup", () => {
 		"aliases are listed",
 	);
 	assert.equal(findCommand("quit")?.name, "exit");
+	assert.equal(findCommand("lineage")?.name, "lineage");
 	assert.equal(findCommand("nope"), undefined);
 	assert.equal(usage("work"), "usage: /work collapse|expand|auto");
 	assert.equal(usage("tools"), "usage: /tools [list|expand|collapse]");
 	assert.equal(usage("find"), "usage: /find TEXT");
+	assert.equal(usage("lineage"), "usage: /lineage");
 	assert.equal(usage("status"), "usage: /status");
 });
 

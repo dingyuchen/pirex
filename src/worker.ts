@@ -38,6 +38,7 @@ import {
 import { appendEvent, appendLog, errorMessage, readRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { hunkDiffLauncher } from "./hunk-launch.js";
 import { childPaths, runPaths } from "./layout.js";
+import { currentPaneOwnerInfo, isStopRequested, runLineage, stopDescendants } from "./lineage.js";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import { testHooks } from "./testhooks.js";
@@ -120,6 +121,7 @@ export async function runWorker({
 }): Promise<number> {
 	const paths = childPaths(runDir, childId);
 	const events = runPaths(runDir).events;
+	const workerStartedAt = Date.now();
 	let ui: ChatUI | undefined;
 	const log = (line: string, { show = !interactive }: { show?: boolean } = {}): void => {
 		const stamped = `[${new Date().toISOString()}] ${line}`;
@@ -143,6 +145,8 @@ export async function runWorker({
 		while (!fs.existsSync(hooks.holdWorkerUntil)) await sleep(100);
 	}
 
+	const paneOwner = currentPaneOwnerInfo(interactive);
+
 	// Another worker holding the lock is refused after 5 s; the supervisor holds it only briefly, so it is waited for.
 	let lock: StoreLock;
 	const waitStarted = Date.now();
@@ -151,7 +155,7 @@ export async function runWorker({
 			lock = acquireStoreLock(paths.lock, {
 				role: "worker",
 				waitMs: 250,
-				info: { runId: run.runId, childId, launch, interactive },
+				info: { runId: run.runId, childId, launch, ...paneOwner },
 			});
 			break;
 		} catch (error) {
@@ -180,13 +184,16 @@ export async function runWorker({
 		lock.release();
 		throw error;
 	}
-	const refusal = recorded ? undefined : fenced(child, launch);
+	const delivered = fs.existsSync(paths.delivered);
+	const refusal =
+		launchArg !== undefined ? fenced(child, launchArg) : recorded || delivered ? undefined : fenced(child, launch);
 	if (refusal) {
 		log(`refusing to start: ${refusal}`, { show: true });
 		appendEvent(events, { at: new Date().toISOString(), type: "worker_refused", childId, launch, reason: refusal });
 		lock.release();
 		return EXIT_SUPERSEDED;
 	}
+	const taskDone = Boolean(recorded || (launchArg === undefined && delivered));
 	if (recorded && !interactive) {
 		lock.release();
 		return 0;
@@ -220,8 +227,26 @@ export async function runWorker({
 		});
 	};
 	const cancelRequested = (): boolean => fs.existsSync(paths.cancel);
+	const stopRequested = (): boolean => isStopRequested(paths.stop, workerStartedAt);
 
-	if (!recorded && !started && cancelRequested()) {
+	if (stopRequested()) {
+		if (!taskDone) {
+			log("parent exited before the child started; stopping", { show: false });
+			writeResult(
+				{
+					status: "cancelled",
+					answer: "",
+					reason: started ? "parent_exited" : "cancelled_before_start",
+					interrupted: Boolean(started),
+				},
+				null,
+			);
+		}
+		lock.release();
+		return 0;
+	}
+
+	if (!taskDone && !started && cancelRequested()) {
 		log("cancellation was requested before the child started; nothing was sent", { show: true });
 		writeResult({ status: "cancelled", answer: "", reason: "cancelled_before_start", interrupted: false }, null);
 		lock.release();
@@ -261,6 +286,22 @@ export async function runWorker({
 		lock.release();
 		return 1;
 	}
+	if (stopRequested()) {
+		if (!taskDone) {
+			writeResult(
+				{
+					status: "cancelled",
+					answer: "",
+					reason: started ? "parent_exited" : "cancelled_before_start",
+					interrupted: Boolean(started),
+				},
+				session.model ?? null,
+			);
+		}
+		await session.close().catch(() => {});
+		lock.release();
+		return 0;
+	}
 	const now = new Date().toISOString();
 	const handoff = handoffAfterReopen(earlier, resumed);
 	const sessionRecord: SessionRecord = {
@@ -271,7 +312,7 @@ export async function runWorker({
 		...(earlier?.effort ? { effort: earlier.effort } : {}),
 		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
 		updatedAt: now,
-		unused: Boolean(recorded) && !resumed,
+		unused: taskDone && !resumed,
 		...(earlier?.contextStart !== undefined ? { contextStart: earlier.contextStart } : {}),
 		...(earlier?.previous ? { previous: earlier.previous } : {}),
 		...(handoff ? { handoff } : {}),
@@ -298,7 +339,7 @@ export async function runWorker({
 			event: event => appendEvent(events, { at: new Date().toISOString(), childId, ...event }),
 			jitterMs: hooks.usageJitterMs,
 		});
-		if (recorded) conversation.restoreWait();
+		if (taskDone) conversation.restoreWait();
 		// While the agent waits for an answer in this pane, the parent sees it (approval.json).
 		const stopApprovals = trackApprovals(conversation, { runDir, childId, launch });
 		// Before anything is sent: a handoff owed to this provider goes with the next prompt, interactive or not.
@@ -330,10 +371,14 @@ export async function runWorker({
 
 	let stopModels: (() => void) | undefined;
 	let closing = false;
+	let stopping = false;
+	let cancelTimer: NodeJS.Timeout | undefined;
+	let stopTimer: NodeJS.Timeout | undefined;
 	const finish = async (code: number): Promise<number> => {
 		if (closing) return code;
 		closing = true;
 		clearInterval(cancelTimer);
+		clearInterval(stopTimer);
 		inbox.stop();
 		stopModels?.();
 		ui?.close();
@@ -342,7 +387,6 @@ export async function runWorker({
 		lock.release();
 		return code;
 	};
-	let cancelTimer: NodeJS.Timeout | undefined;
 	if (!interactive) {
 		for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 			process.once(signal, () => {
@@ -355,8 +399,35 @@ export async function runWorker({
 	// The delegated task: send it (or continue it after a cut-off worker), and record its outcome when the work ends.
 	let initial: Promise<void> = Promise.resolve();
 	let resultLine: Span[] | undefined;
+	const handleStop = async (): Promise<void> => {
+		if (stopping || closing) return;
+		stopping = true;
+		clearInterval(stopTimer);
+		clearInterval(cancelTimer);
+		log("parent exited; stopping child worker", { show: false });
+		if (pending) {
+			await Promise.race([conversation.interrupt().catch(() => {}), sleep(1500)]);
+			await Promise.race([initial.catch(() => {}), sleep(500)]);
+			if (pending && !readVersioned(VERSIONED.childResult, paths.result)) {
+				writeResult(
+					{ status: "cancelled", answer: "", reason: "parent_exited", interrupted: Boolean(started) },
+					conversation.session.model ?? null,
+					conversation.session.agent,
+				);
+				pending = false;
+			}
+		} else if (conversation.busy) {
+			await Promise.race([conversation.interrupt().catch(() => {}), sleep(1000)]);
+		}
+		if (ui) ui.close();
+		else if (!interactive) void finish(0).then(code => process.exit(code));
+	};
+	stopTimer = setInterval(() => {
+		if (stopRequested()) void handleStop();
+	}, 150);
+	stopTimer.unref();
 	try {
-		if (!recorded) {
+		if (!taskDone) {
 			const sentAt = taskSentAt(replay);
 			const seen = started ? recordedOutcome(replay, sentAt) : undefined;
 			// Images the agent sends back while it works on the task go to the parent with the result: those already in
@@ -473,12 +544,15 @@ export async function runWorker({
 			],
 			conversation,
 			replay,
+			lineage: runLineage(runDir, childId),
 			cwd: child.workspace,
 			diff: hunkDiffLauncher({ rexSessionId: run.rex.sessionId, cwd: child.workspace, inbox: paths.inbox }),
 			taskLabel: "task (from parent)",
 			intro: recorded
 				? `The delegated task already has its result (${recorded.status}). Type to keep talking to this agent; /exit for a shell.`
-				: "Working on the delegated task. Type to steer it (Enter sends); /help for commands.",
+				: taskDone
+					? "The parent already stopped waiting for this task (worker missing). Type to keep talking to this agent; /exit for a shell."
+					: "Working on the delegated task. Type to steer it (Enter sends); /help for commands.",
 			canExit: () =>
 				pending
 					? "The parent is still waiting for this task. Steer it, wait for it, or /cancel it before you /exit."
@@ -500,11 +574,26 @@ export async function runWorker({
 			},
 		});
 		if (resultLine) ui.line(resultLine);
+		if (stopping) {
+			ui.close();
+			return finish(0);
+		}
 		await ui.run();
 	} catch (error) {
 		log(`worker UI error: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`, { show: false });
 		console.error(`pirex: ${errorMessage(error)}`);
 		return finish(1);
+	}
+	if (stopping) {
+		log("stopped by parent exit", { show: false });
+		return finish(0);
+	}
+	if (ui.exitReason === "exit") {
+		await stopDescendants(runDir, {
+			parentId: childId,
+			selfBlockId: process.env["REX_BLOCK"]?.trim() || undefined,
+			log: line => log(line, { show: false }),
+		});
 	}
 	if (pending)
 		log("the pane closed while the task was still running; a relaunched worker continues it", { show: false });

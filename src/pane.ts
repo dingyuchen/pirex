@@ -37,10 +37,11 @@ shift 6
 "$@" worker --run-dir "$run" --child "$child" --launch "$launch"
 code=$?
 printf '{"code":%d,"at":"%s","pid":%d}\\n' "$code" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" > "$record.tmp" && mv -f "$record.tmp" "$record"
-if [ "$mode" = shell ]; then
+if [ "$mode" = shell ] && [ ! -f "$run/children/$child/stop.json" ]; then
   printf '\\n[pirex] worker exited (code %d). Shell in %s. Re-enter the conversation: %s attach %s --child %s\\n' "$code" "$workspace" "$*" "$run" "$child"
   cd "$workspace" || cd
   trap - INT
+  unset PIREX_OWNED_PANE PIREX_REX_SESSION
   exec "\${SHELL:-/bin/sh}" -l
 fi
 exit "$code"`;
