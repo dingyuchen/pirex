@@ -51,7 +51,7 @@ simply stops, even though `src/agents/limits.ts` already knows when the window r
   The wait survives restarts: persist it (e.g. `usage-wait.json`) so `resume`, `attach` and a relaunched worker pick
   it up. A run with no known reset time fails with `usage_limit` as before. Add a flag to opt out
   (`--no-auto-resume`).
-- The `delegate` result tells the parent model the failure kind, so it can delegate again with another `agent`.
+- The `delegate` result tells the parent model the failure kind, so it can delegate again with another `provider`.
 
 **Done when.** The fake Responses and Messages servers in `test/fixtures` can return 429-with-reset, 401 and 529/503,
 and tests show the right `kind` for each; a test with a near-future reset shows the turn resuming on the same session

@@ -183,6 +183,8 @@ export const ChildManifestSchema = obj(
 		workspace: str(),
 		/** The child's agent reference. */
 		agent: str(),
+		/** Optional reasoning/thinking effort level requested for the child. */
+		effort: opt(str()),
 		task: str(),
 		/** Files the parent attached to the task, copied into the child's directory. */
 		attachments: opt(arr(AttachmentSchema)),
@@ -498,7 +500,7 @@ export type RunEvent =
 			"delegation_refused",
 			{ agent: string | null; reason: string; limit?: "max_children" | "max_concurrent_children" }
 	  >
-	| Event<"child_created", { childId: string; agent: string }>
+	| Event<"child_created", { childId: string; agent: string; effort?: string }>
 	| Event<
 			"worker_launched" | "worker_relaunched",
 			{ childId: string; launch: number; windowId?: string; blockId?: string }

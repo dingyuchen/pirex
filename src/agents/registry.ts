@@ -101,6 +101,11 @@ export function acpAgents(): Map<string, AcpCommand> {
 	return agents;
 }
 
+/** A provider name as a model would write it: `claudecode` means Claude unless an ACP agent is registered as such. */
+export function canonicalProvider(name: string): string {
+	return name === "claudecode" && !acpAgents().has(name) ? "claude" : name;
+}
+
 export type AgentInfo = {
 	name: string;
 	kind: "codex app-server" | "Claude Agent SDK" | "ACP";

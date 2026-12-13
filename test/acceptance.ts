@@ -424,10 +424,10 @@ async function main(): Promise<void> {
 			});
 		}
 
-		console.log("6. an unknown agent is refused; nothing starts");
+		console.log("6. an unknown provider is refused; nothing starts");
 		{
 			const ws = workspace();
-			const exit = await run(ws, "delegate[agent=nope]: anything");
+			const exit = await run(ws, "delegate[provider=nope]: anything");
 			const runDir = runDirOf(ws);
 			check("no child, a delegation_refused event, and the parent still answers", () => {
 				assert.equal(exit.code, 0, exit.stderr);

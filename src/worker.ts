@@ -253,8 +253,9 @@ export async function runWorker({
 	const replay = readTranscript(paths.transcript);
 	let session: AgentSession;
 	let resumed = false;
+	const initialEffort = earlier ? earlier.effort : child.effort;
 	const startOptions = {
-		effort: earlier?.effort,
+		effort: initialEffort,
 		cwd: child.workspace,
 		model: sessionModel(earlier),
 		instructions: WORKER_INSTRUCTIONS,
@@ -298,14 +299,22 @@ export async function runWorker({
 		lock.release();
 		return 0;
 	}
+	// A runtime may normalize the reference (ACP's legacy `MODEL-EFFORT` IDs); keep the effort that went with it, or a
+	// reopened session would fall back to the provider's default.
+	let effort = initialEffort;
+	if (!effort && session.agent !== agentRef) {
+		const models = await session.listModels?.().catch(() => undefined);
+		const current = models?.find(m => m.current);
+		if (current?.explicitEffort) effort = current.effort;
+	}
 	const now = new Date().toISOString();
 	const handoff = handoffAfterReopen(earlier, resumed);
 	const sessionRecord: SessionRecord = {
 		version: currentVersion(VERSIONED.session),
-		agent: agentRef,
+		agent: session.agent,
 		sessionId: session.sessionId,
 		model: session.model ?? null,
-		...(earlier?.effort ? { effort: earlier.effort } : {}),
+		...(effort ? { effort } : {}),
 		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
 		updatedAt: now,
 		unused: taskDone && !resumed,

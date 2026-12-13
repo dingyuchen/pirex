@@ -3,8 +3,8 @@
 // against the reference implementation). Register it with `pirex agents add fake -- bun <this file>`.
 //
 // What it does with a prompt:
-//   - Lines `delegate: TASK` or `delegate[agent=REF]: TASK`: as the parent, call Pirex's `delegate` tool through the
-//     MCP server Pirex gave the session, once per line, then answer `delegated N task(s)`.
+//   - Lines `delegate: TASK` or `delegate[provider=NAME,model=ID,effort=LEVEL]: TASK` (any of the three): call Pirex's
+//     `delegate` tool through the MCP server Pirex gave the session, once per line, then answer `delegated N task(s)`.
 //   - A message from Pirex about a child (`[Pirex] Child ...`): answer `parent saw: <first line of the child's final
 //     message>`.
 //   - Lines `send[to=ADDRESS]: TEXT`: call Pirex's `send_message` tool once per line, then answer `sent N message(s)`
@@ -482,7 +482,7 @@ const app = agent({ name: "fake-acp-agent" })
 			return { stopReason: "end_turn" };
 		}
 
-		const delegations = [...text.matchAll(/^delegate(?:\[agent=([^\]]+)\])?:\s*(.+)$/gm)];
+		const delegations = [...text.matchAll(/^delegate(?:\[([^\]]+)\])?:\s*(.+)$/gm)];
 		if (delegations.length) {
 			for (const [i, match] of delegations.entries()) {
 				const id = `delegate-${i}`;
@@ -496,11 +496,20 @@ const app = agent({ name: "fake-acp-agent" })
 						status: "in_progress",
 					},
 				});
-				const reply = await callTool(session, "delegate", {
+				const delegateArgs: Record<string, unknown> = {
 					task: match[2],
-					agent: match[1],
 					attachments: attachedFiles(records),
-				});
+				};
+				for (const part of (match[1] ?? "").split(",").filter(Boolean)) {
+					const eq = part.indexOf("=");
+					if (eq < 0) continue;
+					const key = part.slice(0, eq).trim();
+					const val = part.slice(eq + 1).trim();
+					if ((key === "provider" || key === "model" || key === "effort") && val) {
+						delegateArgs[key] = val;
+					}
+				}
+				const reply = await callTool(session, "delegate", delegateArgs);
 				await client.notify(methods.client.session.update, {
 					sessionId: params.sessionId,
 					update: {

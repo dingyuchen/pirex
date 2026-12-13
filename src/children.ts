@@ -3,7 +3,7 @@
 // result. Nothing here needs the parent process, so the tool can run in the MCP server the agent starts.
 import fs from "node:fs";
 import { checkToolPath, importFile, LIMITS } from "./attachments.js";
-import { resolveAgentRef } from "./agents/registry.js";
+import { canonicalProvider, formatAgentRef, parseAgentRef, resolveAgentRef } from "./agents/registry.js";
 import { attachmentsDir } from "./conversation.js";
 import {
 	type Attachment,
@@ -37,17 +37,43 @@ export function describeChildUsage(usage: ChildUsage): string {
 }
 
 /**
- * Record a new child of `run` for `task`, on `agent` (default: the run's child agent, else the parent's), with
- * `attachments` (paths, relative to the workspace) copied into the child's directory for its worker to send. `delegate`
- * never asks for approval, so under supervised access a parent may only pass files from the workspace or the run's
- * own directory (where the person's attachments are kept): nothing else leaves the machine without the person seeing.
+ * Record a new child of `run` for `task`, on `agent` (or `{ provider, model, effort }`; default: the run's child
+ * agent, else the parent's), with `attachments` (paths, relative to the workspace) copied into the child's directory
+ * for its worker to send. `delegate` never asks for approval, so under supervised access a parent may only pass files
+ * from the workspace or the run's own directory (where the person's attachments are kept): nothing else leaves the
+ * machine without the person seeing.
  */
 export function createChild(
 	runDir: string,
 	run: RunManifest,
-	{ task, agent, attachments = [] }: { task: string; agent?: string | undefined; attachments?: readonly string[] },
+	{
+		task,
+		agent,
+		provider,
+		model,
+		effort,
+		attachments = [],
+	}: {
+		task: string;
+		agent?: string | undefined;
+		provider?: string | undefined;
+		model?: string | undefined;
+		effort?: string | undefined;
+		attachments?: readonly string[];
+	},
 ): ChildManifest {
-	const ref = resolveAgentRef(agent?.trim() || run.childAgent || run.agent);
+	const rawProvider = provider?.trim();
+	const rawModel = model?.trim();
+	const rawEffort = effort?.trim();
+	let targetRef: string;
+	if (rawProvider || rawModel) {
+		const fallback = parseAgentRef(run.childAgent || run.agent);
+		const name = rawProvider ? canonicalProvider(rawProvider) : fallback.name;
+		targetRef = formatAgentRef({ name, model: rawModel || undefined });
+	} else {
+		targetRef = agent?.trim() || run.childAgent || run.agent;
+	}
+	const ref = resolveAgentRef(targetRef);
 	if (attachments.length > LIMITS.maxPerMessage)
 		throw new Error(`at most ${LIMITS.maxPerMessage} attachments per task`);
 	for (const spec of attachments) checkToolPath(spec, runDir, run);
@@ -67,13 +93,20 @@ export function createChild(
 			runId: run.runId,
 			workspace: run.workspace,
 			agent: ref,
+			...(rawEffort ? { effort: rawEffort } : {}),
 			task,
 			...(stored.length ? { attachments: stored } : {}),
 			createdAt: new Date().toISOString(),
 			launches: [],
 		};
 		if (createJsonExclusive(paths.manifest, child)) {
-			appendEvent(runPaths(runDir).events, { at: child.createdAt, type: "child_created", childId, agent: ref });
+			appendEvent(runPaths(runDir).events, {
+				at: child.createdAt,
+				type: "child_created",
+				childId,
+				agent: ref,
+				...(rawEffort ? { effort: rawEffort } : {}),
+			});
 			return child;
 		}
 	}
@@ -142,11 +175,20 @@ export function cancelChildren(runDir: string, childId?: string, by: CancelReque
 	return requested;
 }
 
-/** One line about a child, for the agent and for people. */
-export function describeChild({ child, result, delivered, cancelRequested, usageWait }: ChildState): string {
+/** What a child runs on now: its session's agent and effort once its worker started (a switch changes them). */
+export function currentChoice(runDir: string, child: ChildManifest): { agent: string; effort?: string | undefined } {
+	const session = readVersionedLenient(VERSIONED.session, childPaths(runDir, child.childId).session);
+	return session ? { agent: session.agent, effort: session.effort } : { agent: child.agent, effort: child.effort };
+}
+
+/** One line about a child, for the agent and for people; `now` is what it runs on now (`currentChoice`). */
+export function describeChild(
+	{ child, result, delivered, cancelRequested, usageWait }: ChildState,
+	now: { agent: string; effort?: string | undefined } = child,
+): string {
 	const task = child.task.replace(/\s+/g, " ").trim();
 	const files = child.attachments?.length ? ` (+${child.attachments.length} attached)` : "";
-	const head = `${child.childId} [${child.agent}] ${task.length > 120 ? `${task.slice(0, 120)}…` : task}${files}`;
+	const head = `${child.childId} [${now.agent}${now.effort ? ` · ${now.effort}` : ""}] ${task.length > 120 ? `${task.slice(0, 120)}…` : task}${files}`;
 	if (result) {
 		const kind = result.status === "failed" && result.failure ? ` [${result.failure.kind}]` : "";
 		return `${head} — ${result.status}${kind}${delivered ? "" : " (result not yet delivered)"}`;

@@ -21,6 +21,7 @@ import {
 	cancelChildren,
 	childUsage,
 	createChild,
+	currentChoice,
 	describeChild,
 	describeChildUsage,
 	listChildren,
@@ -96,6 +97,17 @@ function pathList(value: unknown): string[] | undefined {
 	return paths.length === value.length ? paths : undefined;
 }
 
+function optionalToken(name: "provider" | "model" | "effort", value: unknown): string | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== "string") throw new Error(`delegate's \`${name}\` must be a non-empty string`);
+	const trimmed = value.trim();
+	if (!trimmed || /\s/.test(trimmed))
+		throw new Error(`delegate's \`${name}\` must be a non-empty token without spaces`);
+	if (name === "provider" && trimmed.includes(":"))
+		throw new Error("delegate's `provider` must be a provider name without `:model`; pass `model` separately");
+	return trimmed;
+}
+
 const text = (value: string, isError = false) => ({ content: [{ type: "text" as const, text: value }], isError });
 
 export async function serveMcp(runDir: string, childId?: string): Promise<number> {
@@ -116,8 +128,9 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 					{
 						name: "delegate",
 						description:
-							"Use task to start a child, or child_id and agent (PROVIDER:MODEL) alone to switch an open child's model " +
-							"even after result delivery. A switch reports applied or queued until work ends, without sending a prompt. " +
+							"Use task to start a child, or child_id with provider, model, and/or effort alone to switch an open " +
+							"child's model or effort even after result delivery. A switch reports applied or queued until work ends, " +
+							"without sending a prompt. " +
 							"A new child works on a self-contained task, in its own terminal pane in the shared workspace, where a person can " +
 							"watch and steer it. Returns at once with the child's ID; the child's result arrives later as a message from Pirex. " +
 							"Delegate independent tasks together so they run in parallel; don't delegate conflicting edits at the same time.",
@@ -127,13 +140,24 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 								task: { type: "string", description: "Required for a new child. Complete, self-contained instruction" },
 								child_id: {
 									type: "string",
-									description: "Existing child ID for a model switch. Supply only child_id and agent.",
+									description:
+										"Existing child ID for a model/effort switch. Supply only child_id with provider, model, and/or effort.",
 								},
-								agent: {
+								provider: {
 									type: "string",
 									description:
-										`For a new child, optional NAME or NAME:MODEL (available: ${agents.join(", ")}). ` +
-										"Omit for the default. With child_id, PROVIDER:MODEL is required.",
+										`Optional provider name (available: ${agents.join(", ")}). ` +
+										"Omit for the default child provider, or with child_id to keep the child's current provider.",
+								},
+								model: {
+									type: "string",
+									description:
+										"Optional model ID for the provider (e.g. gemini-4-neon, gpt-6-luna). " +
+										"Pass effort separately instead of appending an effort suffix to model.",
+								},
+								effort: {
+									type: "string",
+									description: "Optional reasoning/thinking effort level for the model (e.g. low, medium, high).",
 								},
 								attachments: {
 									type: "array",
@@ -210,7 +234,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 			];
 			for (const state of listChildren(runDir)) {
 				const id = state.child.childId;
-				if (id !== childId) lines.push(`${describeChild(state)} (${open(id)})`);
+				if (id !== childId) lines.push(`${describeChild(state, currentChoice(runDir, state.child))} (${open(id)})`);
 			}
 			return text(lines.join("\n"));
 		}
@@ -224,10 +248,25 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 						return text("Model switch failed: " + errorMessage(error), true);
 					}
 				}
+				if ("agent" in args) {
+					return text(
+						"delegate accepts `provider`, `model`, and `effort` instead of `agent`. Nothing was started.",
+						true,
+					);
+				}
 				// Agents used to Agent-style tools sometimes say `prompt`; take it as the task.
 				const given = [args["task"], args["prompt"]].find(value => typeof value === "string" && value.trim());
 				const task = typeof given === "string" ? given.trim() : "";
-				const agent = typeof args["agent"] === "string" ? args["agent"] : undefined;
+				let provider: string | undefined;
+				let model: string | undefined;
+				let effort: string | undefined;
+				try {
+					provider = optionalToken("provider", args["provider"]);
+					model = optionalToken("model", args["model"]);
+					effort = optionalToken("effort", args["effort"]);
+				} catch (error) {
+					return text(`${errorMessage(error)}. Nothing was started.`, true);
+				}
 				const attachments = pathList(args["attachments"]);
 				if (!attachments) return text("delegate's `attachments` is a list of file paths. Nothing was started.", true);
 				if (!task) {
@@ -238,19 +277,28 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 					);
 				}
 				try {
-					const child = createChild(runDir, requireVersioned(VERSIONED.run, manifest), { task, agent, attachments });
+					const child = createChild(runDir, requireVersioned(VERSIONED.run, manifest), {
+						task,
+						provider,
+						model,
+						effort,
+						attachments,
+					});
 					const files = child.attachments?.length
 						? ` with ${child.attachments.length} attachment${child.attachments.length === 1 ? "" : "s"}`
 						: "";
+					const chosen = `${child.agent}${child.effort ? ` · ${child.effort}` : ""}`;
 					return text(
-						`Delegated to ${child.childId} (${child.agent})${files}. It opens in its own pane and works there; its result will ` +
+						`Delegated to ${child.childId} (${chosen})${files}. It opens in its own pane and works there; its result will ` +
 							"arrive as a message from Pirex when it finishes. Don't wait or poll for it: carry on, or end your turn.",
 					);
 				} catch (error) {
+					// A model without a provider is for the default provider: never record the model as an agent name.
+					const requested = provider || model ? `${provider ?? "(default)"}${model ? `:${model}` : ""}` : null;
 					appendEvent(runPaths(runDir).events, {
 						at: new Date().toISOString(),
 						type: "delegation_refused",
-						agent: agent ?? null,
+						agent: requested,
 						reason: errorMessage(error),
 					});
 					return text(`Delegation refused: ${errorMessage(error)}. Nothing was started.`, true);
@@ -259,7 +307,11 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 			case "children": {
 				const states = listChildren(runDir);
 				const usage = `Usage: ${describeChildUsage(childUsage(states))}.`;
-				return text(states.length ? [...states.map(describeChild), usage].join("\n") : `No children yet. ${usage}`);
+				return text(
+					states.length
+						? [...states.map(state => describeChild(state, currentChoice(runDir, state.child))), usage].join("\n")
+						: `No children yet. ${usage}`,
+				);
 			}
 			case "cancel_child": {
 				const id = typeof args["child_id"] === "string" ? args["child_id"].trim() : "";

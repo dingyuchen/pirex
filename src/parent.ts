@@ -52,9 +52,9 @@ export function parentInstructions(run: RunManifest): string {
 		"waiting or polling. Files the user attaches arrive with a note giving the path where Pirex saved each; to give a " +
 		"child an attached file, pass those paths in `delegate`'s `attachments`. When results arrive (with any images a " +
 		"child sent back attached), check them, delegate follow-ups if needed, and finally summarize for the " +
-		`user, including failures. Omit agent for the default child agent, or choose a specific agent per ` +
-		`task (NAME or NAME:MODEL; available: ${agents}). Tools \`children\` and \`cancel_child\` list and stop children. ` +
-		"Use `delegate` with only child_id and agent (PROVIDER:MODEL) to change an open child's model without " +
+		`user, including failures. Omit provider/model/effort for the default child agent, or specify \`provider\` ` +
+		`(available: ${agents}), \`model\`, and/or \`effort\` per task. Tools \`children\` and \`cancel_child\` list and stop children. ` +
+		"Use `delegate` with only `child_id` and `provider`, `model`, and/or `effort` to change an open child's model or effort without " +
 		"starting a turn, even after its result arrives. A queued switch waits for current work to end. " +
 		"`send_message` sends a child a message: a correction while it works, or a follow-up while its pane is still open " +
 		"(completed child panes close automatically once their result reaches you, and can be reopened via `/lineage` or `attach`). " +
@@ -154,8 +154,8 @@ type Log = (line: string) => void;
 
 /** What the parent model is told to do about each kind of failure (on the same line as the status). */
 const FAILURE_ADVICE: Record<FailureKind, string> = {
-	usage_limit: "Its account hit a usage limit. To carry on now, delegate again with another `agent`.",
-	auth: "Its agent is not signed in or its credentials were refused; delegate again with another `agent`, or ask the user to sign in.",
+	usage_limit: "Its account hit a usage limit. To carry on now, delegate again with another `provider`.",
+	auth: "Its agent is not signed in or its credentials were refused; delegate again with another `provider`, or ask the user to sign in.",
 	transient: "A temporary provider error persisted after retries; delegating again may work.",
 	other: "Check the reason before delegating it again.",
 };

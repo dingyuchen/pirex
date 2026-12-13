@@ -27,6 +27,8 @@ type LockView = { held: boolean; owner: StoreOwner | null };
 export type ChildView = {
 	childId: string;
 	agent: string;
+	/** The effort requested at delegation; the session's own (`session.effort`) is what it runs on now. */
+	effort?: string;
 	task: string;
 	createdAt: string;
 	session: SessionRecord | null;
@@ -113,6 +115,7 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 		children.push({
 			childId: state.child.childId,
 			agent: state.child.agent,
+			...(state.child.effort ? { effort: state.child.effort } : {}),
 			task: state.child.task,
 			createdAt: state.child.createdAt,
 			session: readVersionedLenient(VERSIONED.session, cp.session) ?? null,
@@ -169,9 +172,9 @@ export function formatInspection(view: RunView): string {
 	for (const child of view.children) {
 		lines.push(
 			"",
-			`Child ${child.childId}  [${child.agent}]`,
+			`Child ${child.childId}  [${child.agent}${child.effort ? ` · ${child.effort}` : ""}]`,
 			`  task       ${one(child.task)}`,
-			`  session    ${child.session ? `${child.session.sessionId}${child.session.model ? ` (${child.session.model})` : ""}` : "(not started)"}`,
+			`  session    ${child.session ? `${child.session.sessionId}${child.session.model ? ` (${child.session.model}${child.session.effort ? ` · ${child.session.effort}` : ""})` : ""}` : "(not started)"}`,
 			`  lock       ${holder(child.lock)}`,
 		);
 		for (const launch of child.launches) {

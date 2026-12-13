@@ -295,7 +295,7 @@ test("SubagentAutoCloser defers on UI draft/interaction, respects grace period, 
 	);
 	onTestFinished(stop);
 	const reqFile = path.join(modelChannel, "00000000-0000-0000-0000-000000000001.request");
-	writeJsonAtomic(reqFile, { model: "fake:fake-smart", deadline: Date.now() + 10000 });
+	writeJsonAtomic(reqFile, { provider: "fake", model: "fake-smart", deadline: Date.now() + 10000 });
 	await until(() => started, "catalog lookup");
 	assert.equal(hasPendingModelRequest(cp.dir, owner), true);
 	closer.tick();

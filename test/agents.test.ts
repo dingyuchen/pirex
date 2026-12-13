@@ -968,7 +968,7 @@ test("the parent is told a failed child's failure kind and what to do about it",
 	});
 	assert.match(
 		text,
-		/Ended failed \(usage_limit: You've hit your usage limit\.\)\. .*delegate again with another `agent`/,
+		/Ended failed \(usage_limit: You've hit your usage limit\.\)\. .*delegate again with another `provider`/,
 	);
 	assert.match(
 		parseDelivery(text)?.status ?? "",

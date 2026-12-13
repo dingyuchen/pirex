@@ -5,7 +5,15 @@ import path from "node:path";
 import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { cancelChildren, childUsage, createChild, describeChildUsage, listChildren } from "../src/children.js";
+import {
+	cancelChildren,
+	childUsage,
+	createChild,
+	currentChoice,
+	describeChild,
+	describeChildUsage,
+	listChildren,
+} from "../src/children.js";
 import { type ChildResult, Records, type RunManifest } from "../src/domain.js";
 import { readEvents, requireRecord, writeJsonAtomic } from "../src/fsutil.js";
 import { formatInspection, inspectRun } from "../src/inspect.js";
@@ -103,6 +111,62 @@ test("delegate ignores both limits in a legacy manifest", async () => {
 		readEvents(runPaths(runDir).events).some(event => event.type === "delegation_refused"),
 		false,
 	);
+});
+
+test("delegate accepts provider, model, and effort and rejects legacy agent", async () => {
+	const { runDir, run } = makeRun("provider-model-effort");
+	writeJsonAtomic(runPaths(runDir).manifest, { ...run, agent: "claude:claude-sonnet-4-5" });
+	const spec = paneMcpServer(runDir);
+	const client = new Client({ name: "test", version: "1" });
+	await client.connect(new StdioClientTransport({ command: spec.command, args: [...spec.args], stderr: "ignore" }));
+	onTestFinished(() => client.close());
+
+	const delegateTool = (await client.listTools()).tools.find(tool => tool.name === "delegate");
+	const props = delegateTool?.inputSchema?.properties as Record<string, unknown> | undefined;
+	assert.ok(props?.["provider"]);
+	assert.ok(props?.["model"]);
+	assert.ok(props?.["effort"]);
+	assert.equal(props?.["agent"], undefined);
+
+	const textOf = (result: Awaited<ReturnType<Client["callTool"]>>): string =>
+		(result.content as { type: string; text: string }[]).map(part => part.text).join("");
+	const call = (args: Record<string, unknown>) => client.callTool({ name: "delegate", arguments: args });
+
+	// Reject legacy `agent` and bad field shapes.
+	assert.equal((await call({ task: "x", agent: "claude:opus" })).isError, true);
+	assert.equal((await call({ task: "x", provider: "claude:opus" })).isError, true);
+	assert.equal((await call({ task: "x", provider: " " })).isError, true);
+	assert.equal((await call({ task: "x", model: "bad model" })).isError, true);
+	assert.equal((await call({ task: "x", effort: "" })).isError, true);
+
+	// Provider + model + effort.
+	const full = await call({ task: "one", provider: "codex", model: "gpt-6-luna", effort: "low" });
+	assert.equal(full.isError, false, textOf(full));
+	assert.match(textOf(full), /codex:gpt-6-luna · low/);
+
+	// Provider alone must not inherit the parent's model.
+	const providerOnly = await call({ task: "two", provider: "codex" });
+	assert.equal(providerOnly.isError, false, textOf(providerOnly));
+
+	// Model alone uses the default child provider.
+	const modelOnly = await call({ task: "three", model: "claude-opus-5-5" });
+	assert.equal(modelOnly.isError, false, textOf(modelOnly));
+
+	// Effort alone keeps the default child agent.
+	const effortOnly = await call({ task: "four", effort: "high" });
+	assert.equal(effortOnly.isError, false, textOf(effortOnly));
+
+	const created = Object.fromEntries(
+		listChildren(runDir).map(s => [s.child.task, { agent: s.child.agent, effort: s.child.effort }]),
+	);
+	assert.deepEqual(created, {
+		one: { agent: "codex:gpt-6-luna", effort: "low" },
+		two: { agent: "codex", effort: undefined },
+		three: { agent: "claude:claude-opus-5-5", effort: undefined },
+		four: { agent: "claude:claude-sonnet-4-5", effort: "high" },
+	});
+	const childCreatedEvents = readEvents(runPaths(runDir).events).filter(e => e.type === "child_created");
+	assert.equal(childCreatedEvents.find(e => e["agent"] === "codex:gpt-6-luna")?.["effort"], "low");
 });
 
 test("inspect shows total starts and concurrent usage", async () => {
@@ -233,4 +297,21 @@ test("a stopped child supervisor starts no more supervision, however often it is
 	}
 	assert.equal(launches(), before, "no launches after stop");
 	assert.deepEqual(sent, []);
+});
+
+test("child listings show the agent and effort a child runs on now, not those it was delegated with", () => {
+	const { runDir, run } = makeRun("live-choice");
+	const child = createChild(runDir, run, { task: "switch me", provider: "codex", model: "gpt-6-luna", effort: "low" });
+	const state = () => listChildren(runDir).find(s => s.child.childId === child.childId)!;
+	assert.match(describeChild(state(), currentChoice(runDir, child)), /\[codex:gpt-6-luna · low\]/);
+	writeJsonAtomic(childPaths(runDir, child.childId).session, {
+		version: 2,
+		agent: "claude:claude-opus-5-5",
+		sessionId: "s1",
+		model: "claude-opus-5-5",
+		effort: "high",
+		startedAt: new Date().toISOString(),
+		updatedAt: new Date().toISOString(),
+	});
+	assert.match(describeChild(state(), currentChoice(runDir, child)), /\[claude:claude-opus-5-5 · high\]/);
 });

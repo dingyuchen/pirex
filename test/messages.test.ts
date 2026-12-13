@@ -8,8 +8,9 @@ import path from "node:path";
 import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { registerAgent } from "../src/agents/registry.js";
+import { registerAgent, unregisterAgent } from "../src/agents/registry.js";
 import { SessionBase } from "../src/agents/types.js";
+import { createChild } from "../src/children.js";
 import { Conversation } from "../src/conversation.js";
 import { readTranscript } from "../src/transcript.js";
 import { type ChildManifest, type ChildResult, MESSAGE_LIMIT, type RunManifest } from "../src/domain.js";
@@ -504,4 +505,27 @@ test("a delivery that fails is tried again, in order, and recorded only once the
 		["first", "second"],
 		"in the order they were sent",
 	);
+});
+
+test("a worker keeps the effort a normalized legacy model ID carried, for a reopened session", async () => {
+	registerAgent("fake-agy", { command: process.execPath, args: [FAKE_ACP], env: { FAKE_ACP_ANTIGRAVITY: "1" } });
+	const { runDir } = makeRun([CHILD]);
+	const paths = childPaths(runDir, CHILD);
+	const manifest = readVersioned(VERSIONED.child, paths.manifest)!;
+	writeJsonAtomic(paths.manifest, { ...manifest, agent: "fake-agy:fake-smart-high", task: "hello" });
+	assert.equal(await runWorker({ runDir, childId: CHILD, launch: 1, interactive: false }), 0);
+	const session = readVersioned(VERSIONED.session, paths.session)!;
+	assert.equal(session.agent, "fake-agy:fake-smart");
+	assert.equal(session.effort, "high");
+});
+
+test("`claudecode` means Claude unless an ACP agent is registered under that name", () => {
+	const { runDir, run } = makeRun([]);
+	assert.equal(createChild(runDir, run, { task: "a", provider: "claudecode" }).agent, "claude");
+	registerAgent("claudecode", { command: process.execPath, args: [FAKE_ACP], env: {} });
+	try {
+		assert.equal(createChild(runDir, run, { task: "b", provider: "claudecode" }).agent, "claudecode");
+	} finally {
+		unregisterAgent("claudecode");
+	}
 });
