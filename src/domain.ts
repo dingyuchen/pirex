@@ -356,6 +356,8 @@ export const TranscriptEntrySchema = obj(
 	{
 		at: str(),
 		kind: oneOf(TRANSCRIPT_KINDS),
+		// Keep messages readable when a provider adds a new phase or leaves it null.
+		phase: opt(nullable(str())),
 		questions: opt(AsyncQuestionsSchema),
 		from: opt(str()),
 		agent: opt(str()),

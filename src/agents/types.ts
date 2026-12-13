@@ -73,12 +73,14 @@ export type IncomingMedia =
 	| { readonly data: Uint8Array; readonly name?: string | undefined }
 	| { readonly path: string; readonly name?: string | undefined };
 
+export type MessagePhase = "commentary" | "final_answer";
+
 /** What a session reports while it works. Tool IDs are the runtime's own and only need to be unique per session. */
 export type AgentEvent =
 	| { readonly type: "busy" }
 	/** The harness acknowledged or began processing the input. */
 	| { readonly type: "prompt-accepted" }
-	| { readonly type: "message"; readonly text: string; readonly questions?: readonly AsyncQuestion[] }
+	| { readonly type: "message"; readonly text: string; readonly phase?: MessagePhase; readonly questions?: readonly AsyncQuestion[] }
 	| { readonly type: "reasoning"; readonly text: string }
 	| { readonly type: "tool"; readonly id: string; readonly name: string; readonly detail: string; readonly changedPaths?: readonly string[] }
 	| { readonly type: "tool-output"; readonly id: string; readonly text: string }
@@ -213,11 +215,11 @@ export abstract class SessionBase implements AgentSession {
 		this.emit({ type: "busy" });
 	}
 
-	protected message(text: string, questions?: readonly AsyncQuestion[]): void {
+	protected message(text: string, questions?: readonly AsyncQuestion[], phase?: MessagePhase): void {
 		if (!questions) text = text.trim();
 		if (!text && !questions) return;
 		this.#lastText = text;
-		this.emit({ type: "message", text, ...(questions ? { questions } : {}) });
+		this.emit({ type: "message", text, ...(phase ? { phase } : {}), ...(questions ? { questions } : {}) });
 	}
 
 	/** End the busy period. A failure the runtime did not classify is classified from its message. */

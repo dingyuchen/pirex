@@ -271,12 +271,15 @@ const hasCodex = (() => {
 	}
 })();
 
-test("Codex async questions reach live and persisted messages without duplicating options", async () => {
+test("Codex phases and async questions reach live and persisted messages without duplicating options", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "codex-questions-"));
 	const text = "Which scope?\n1. All\n2. Selected\n\nAny notes?\n";
 	const questions = [{ title: "Which scope?", options: ["All", "Selected"] }, { title: "Any notes?", options: null }];
 	const items = [
-		{ text, delivery: "async", questions },
+		{ text, delivery: "async", questions, phase: "commentary" },
+		{ text: "Done", phase: "final_answer" },
+		{ text: "Unspecified", phase: null },
+		{ text: "Future", phase: "unknown" },
 		{ text: "Malformed", delivery: "async", questions: [{ title: "Invalid", options: ["A", 1] }] },
 		{ text: "Empty", delivery: "async", questions: [] },
 		{ text: "Ordinary", questions },
@@ -314,7 +317,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 		});
 		conversation.send("Ask me");
 		await waitUntil(() => live.length === items.length);
-		const expected = [{ text, questions }, { text: "Malformed" }, { text: "Empty" }, { text: "Ordinary" }];
+		const expected = [
+			{ text, questions, phase: "commentary" },
+			{ text: "Done", phase: "final_answer" },
+			{ text: "Unspecified" }, { text: "Future" },
+			{ text: "Malformed" }, { text: "Empty" }, { text: "Ordinary" },
+		];
 		assert.deepEqual(events.filter(e => e.type === "message"), expected.map(message => ({ type: "message", ...message })));
 		assert.deepEqual(live.map(({ at, agent, kind, ...message }) => message), expected);
 		assert.deepEqual(readTranscript(transcript).filter(entry => entry.kind === "message"), live);

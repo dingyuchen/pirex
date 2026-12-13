@@ -244,9 +244,11 @@ export class Conversation {
 					this.record({ ...prelude.entry, kind: "handoff", text: prelude.context });
 					break;
 				}
-				case "message":
-					this.record({ kind: "message", text: event.text, ...(event.questions ? { questions: event.questions } : {}) });
+				case "message": {
+					const { type, ...message } = event;
+					this.record({ kind: type, ...message });
 					break;
+				}
 				case "reasoning":
 					this.record({ kind: "reasoning", text: event.text });
 					break;

@@ -319,9 +319,14 @@ export class CodexSession extends SessionBase {
 				const item = obj(params["item"]);
 				const id = str(item["id"]) ?? "";
 				if (item["type"] === "agentMessage") {
+					const phase = item["phase"];
 					const questions = item["delivery"] === "async" ? item["questions"] : undefined;
 					// Codex already includes the options in the message text.
-					this.message(str(item["text"]) ?? "", asyncQuestions.check(questions) ? questions : undefined);
+					this.message(
+						str(item["text"]) ?? "",
+						asyncQuestions.check(questions) ? questions : undefined,
+						phase === "commentary" || phase === "final_answer" ? phase : undefined,
+					);
 				} else if (item["type"] === "reasoning") {
 					const summary = Array.isArray(item["summary"]) ? item["summary"].filter((s) => typeof s === "string").join(" ") : "";
 					if (summary.trim()) this.emit({ type: "reasoning", text: oneLine(summary, 400) });
