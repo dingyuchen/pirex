@@ -1,7 +1,7 @@
 // `pirex prune`: delete finished runs whose last activity is older than a cutoff, with their attachments, transcripts
 // and logs.
 //
-// A run is finished when its parent recorded a result, every child's result was delivered to the parent, and the
+// A run is finished when its parent recorded a result, all mail was delivered, and the
 // parent was not cut off mid-turn; a run that was opened but never given a task or a message (plain `pirex`, then
 // leaving) counts as finished too. A run whose parent or worker lock is held is never touched: deletion happens while
 // this process holds every one of the run's locks, so no Pirex process can open the run meanwhile. The run directory
@@ -15,6 +15,7 @@ import type { StoreOwner } from "./domain.js";
 import { errorMessage } from "./fsutil.js";
 import { childPaths, runPaths } from "./layout.js";
 import { acquireStoreLock, probeStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
+import { readInbox } from "./messages.js";
 import { NewerRecordError, readVersionedLenient, VERSIONED } from "./migrate.js";
 
 export const DEFAULT_PRUNE_AGE = "30d";
@@ -109,6 +110,9 @@ function unfinishedRecords(runDir: string): string | undefined {
 	if (undelivered.length) return `not delivered to the parent yet: ${undelivered.join(", ")}`;
 	const stray = childDirs(runDir).length - children.length;
 	if (stray > 0) return `${stray} child director${stray === 1 ? "y has" : "ies have"} no readable child.json`;
+	if ([paths.inbox, ...children.map(({ child }) => childPaths(runDir, child.childId).inbox)].some((inbox) => readInbox(inbox).some((item) => !item.delivered))) {
+		return "an agent inbox has undelivered messages";
+	}
 	if (endsBusy(transcript)) return "the parent was cut off mid-turn (pirex resume carries on)";
 	return undefined;
 }

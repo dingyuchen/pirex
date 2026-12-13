@@ -295,6 +295,44 @@ export const ParentResultSchema = obj(
 );
 export type ParentResult = Static<typeof ParentResultSchema>;
 
+// ── inbox/<id>.json (run dir and each child dir) ────────────────────────────────────────────────────────────────────
+
+/** What a message between agents of a run is (messages.ts). */
+export const MESSAGE_KINDS = ["message", "reply", "result"] as const;
+export type MessageKind = (typeof MESSAGE_KINDS)[number];
+
+/** Messages `send_message` may send in one run, in all (replies and results are bounded by them and by children). */
+export const MESSAGE_LIMIT = 50;
+
+/**
+ * One message from an agent of the run to another (`parent`, or a child ID), in the recipient's inbox. Written once,
+ * exclusively; never changed afterwards (delivery is recorded beside it, in `<id>.delivered` and `<id>.answered`).
+ * `message` is sent with `send_message` and gets the recipient's final message of the turn it lands in back as a
+ * `reply` (`inReplyTo` its ID). `result` is a child's result, posted by the parent's supervisor.
+ */
+export const AgentMessageSchema = obj(
+	{
+		/** The record's version (migrate.ts). */
+		version: opt(int()),
+		id: str(),
+		from: str(),
+		to: str(),
+		kind: oneOf(MESSAGE_KINDS),
+		/** The sender's agent reference, when known (shown with the message). */
+		agent: opt(str()),
+		/** As the recipient's agent gets it: a result is already formatted; a message or reply gets a header line. */
+		text: str(),
+		/** Pirex's copies, in the recipient's attachments directory. */
+		attachments: opt(arr(AttachmentSchema)),
+		inReplyTo: opt(str()),
+		/** A result's status (`done`, `failed`, `cancelled`, `worker_missing`), recorded in `delivered.json` too. */
+		status: opt(str()),
+		sentAt: str(),
+	},
+	open,
+);
+export type AgentMessage = Static<typeof AgentMessageSchema>;
+
 // ── usage-wait.json (run dir and each child dir) ───────────────────────────────────────────────────────────────────
 
 /**
@@ -385,7 +423,7 @@ export type TranscriptEntry = Static<typeof TranscriptEntrySchema>;
 export const LaunchExitSchema = obj({ code: int(), at: str(), pid: int() }, open);
 export type LaunchExit = Static<typeof LaunchExitSchema>;
 
-export const LOCK_ROLES = ["parent", "worker", "supervisor", "prune"] as const;
+export const LOCK_ROLES = ["parent", "worker", "supervisor", "prune", "mailbox"] as const;
 export type LockRole = (typeof LOCK_ROLES)[number];
 
 /** `<base>.owner.json`: who holds a writer lock. Informational; never decides ownership. */
@@ -444,6 +482,12 @@ export type RunEvent =
 	| Event<"worker_adopted", { childId: string; launch: number; blockId: string }>
 	| Event<"worker_missing", { childId: string; launch: number; reason: string }>
 	| Event<"result_delivered", { childId: string; status: Delivery["status"] }>
+	/** A message was put in `to`'s inbox (messages.ts). */
+	| Event<"message_sent", { id: string; from: string; to: string; kind: MessageKind; inReplyTo?: string }>
+	/** `to`'s agent was sent the message. */
+	| Event<"message_delivered", { id: string; from: string; to: string; kind: MessageKind }>
+	/** `send_message` refused a message (bad address, the run's message limit, an attachment). */
+	| Event<"message_refused", { from: string; to: string; reason: string; limit?: "max_messages" }>
 	| Event<"worker_started", { childId: string; pid: number; launch: number; interactive: boolean; sessionId: string; resumed: boolean }>
 	| Event<"worker_refused", { childId: string; launch: number; reason: string }>
 	| Event<"approval_requested", { childId: string; launch: number; requestId: string; summary: string; tool: string | null }>
@@ -504,6 +548,7 @@ export const Records = {
 	approval: recordKind("pending approval record", ApprovalStateSchema),
 	parentResult: recordKind("run result", ParentResultSchema),
 	usageWait: recordKind("usage wait record", UsageWaitSchema),
+	message: recordKind("agent message", AgentMessageSchema),
 	transcript: recordKind("transcript entry", TranscriptEntrySchema),
 	launchExit: recordKind("worker exit record", LaunchExitSchema),
 	owner: recordKind("lock owner record", StoreOwnerSchema),

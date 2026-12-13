@@ -5,10 +5,14 @@
 //   session.json             the parent agent's own conversation (runtime session ID), for resume and attach
 //   transcript.jsonl         the parent conversation as Pirex saw it
 //   attachments/             Pirex's copies of what the parent conversation's messages carried (attachments.ts)
+//   messages.lock            serializes sends that count against the run limit
 //   parent.lock              held by the process driving the parent (plus parent.owner.json)
 //   result.json              the parent's answer once its work, every delegation included, has ended
 //   events.jsonl             append-only log of delegations, launches, deliveries, and recoveries
 //   usage-wait.json          present while the parent waits for a usage limit to reset (conversation.ts)
+//   inbox/                   messages to the parent from other agents of the run, children's results among them
+//                            (messages.ts): <id>.json, plus <id>.delivered once the agent was sent it and, for a
+//                            `message`, <id>.answered once the turn it landed in ended (its reply sent)
 //   children/<childId>/
 //     child.json             spawn record: agent, task, launches
 //     session.json           the child agent's own conversation, reopened by a relaunched worker or `attach`
@@ -18,6 +22,7 @@
 //     worker.lock            held by the child's worker (plus worker.owner.json)
 //     result.json            the child's recorded result, written atomically by its worker
 //     delivered.json         present once the parent was told the result
+//     inbox/                 messages to this child from the parent and its siblings (same layout as the run's)
 //     cancel.json            present when cancellation was requested
 //     approval.json          present while the child's agent waits for the person to answer an approval request
 //     usage-wait.json        present while the child waits for a usage limit to reset
@@ -37,8 +42,11 @@ export type RunPaths = {
 	readonly lock: string;
 	readonly result: string;
 	readonly events: string;
+	readonly messageLock: string;
 	readonly children: string;
 	readonly usageWait: string;
+	/** Messages to the parent (messages.ts). */
+	readonly inbox: string;
 };
 
 export type ChildPaths = {
@@ -54,6 +62,8 @@ export type ChildPaths = {
 	readonly cancel: string;
 	readonly approval: string;
 	readonly usageWait: string;
+	/** Messages to this child (messages.ts). */
+	readonly inbox: string;
 	readonly log: string;
 	readonly launchExit: (n: number) => string;
 };
@@ -66,8 +76,10 @@ export const runPaths = (runDir: string): RunPaths => ({
 	lock: path.join(runDir, "parent"),
 	result: path.join(runDir, "result.json"),
 	events: path.join(runDir, "events.jsonl"),
+	messageLock: path.join(runDir, "messages"),
 	children: path.join(runDir, "children"),
 	usageWait: path.join(runDir, "usage-wait.json"),
+	inbox: path.join(runDir, "inbox"),
 });
 
 export const childPaths = (runDir: string, childId: string): ChildPaths => {
@@ -84,6 +96,7 @@ export const childPaths = (runDir: string, childId: string): ChildPaths => {
 		cancel: path.join(dir, "cancel.json"),
 		approval: path.join(dir, "approval.json"),
 		usageWait: path.join(dir, "usage-wait.json"),
+		inbox: path.join(dir, "inbox"),
 		log: path.join(dir, "worker.log"),
 		launchExit: (n) => path.join(dir, `launch-${n}.exit.json`),
 	};
@@ -100,3 +113,13 @@ export const newChildId = (): string => `c-${randomBytes(5).toString("hex")}`;
 
 /** Whether `id` has the shape `newChildId` gives (so it names a directory inside the run's `children`). */
 export const isChildId = (id: string): boolean => /^c-[0-9a-f]{10}$/.test(id);
+
+/** The files of one message in an inbox directory: the record, and its delivered and answered markers. */
+export const inboxFiles = (inbox: string, id: string) => ({
+	message: path.join(inbox, `${id}.json`),
+	delivered: path.join(inbox, `${id}.delivered`),
+	answered: path.join(inbox, `${id}.answered`),
+});
+
+/** Whether `id` has the shape of a message ID (`m-...` for a message or reply, `r-<childId>` for a result), safe as a file name. */
+export const isMessageId = (id: string): boolean => /^[mr]-[0-9a-z-]{1,64}$/.test(id);

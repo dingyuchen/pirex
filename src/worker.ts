@@ -8,6 +8,10 @@
 // agent, and the conversation live, tool activity included; whatever the operator types steers the running work or,
 // once idle, starts the next turn. The parent gets the delegated task's result when its work ends, not when the
 // operator leaves. Without a terminal the worker runs the task to its outcome and exits.
+//
+// While the conversation is open, the worker also delivers the child's inbox (messages.ts): messages from the parent
+// and from siblings, sent after the task. The parent's messages during the task get no separate reply, since the
+// task's result answers them; anything else gets the turn's final message back as its reply.
 import fs from "node:fs";
 import { startAgent } from "./agents/registry.js";
 import type { AgentSession, TurnOutcome } from "./agents/types.js";
@@ -21,13 +25,19 @@ import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import { testHooks } from "./testhooks.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
+import { InboxPump } from "./messages.js";
 import { handoffAfterReopen, paneModels, sessionModel } from "./models.js";
 import { ChatUI, chatTitle, type Span, span } from "./tui.js";
 
 export const WORKER_INSTRUCTIONS =
 	"You are a coding agent working on a task that Pirex, a coordinating agent, delegated to you. Do the task in the " +
 	"workspace. A person may watch this conversation and send you messages while you work; follow them. Finish with a " +
-	"short report: what you changed, how you checked it, and anything left undone or failed. " + DISPLAY_INSTRUCTIONS;
+	"short report: what you changed, how you checked it, and anything left undone or failed. " +
+	"With the pirex `send_message` tool you can message the parent (`parent`) mid-task, to ask a question or report a " +
+	"blocker, or a sibling child (IDs from the `agents` tool) to coordinate shared work. It returns at once: don't wait " +
+	"or poll for an answer; keep working on what you can. Replies and messages from other agents arrive as [Pirex] " +
+	"messages; when one asks you something, your final message of that turn goes back to the sender as the reply. " +
+	DISPLAY_INSTRUCTIONS;
 
 /** What the agent is told when a relaunched worker continues a task an earlier worker was cut off from. */
 export const continuationPrompt = (task: string): string =>
@@ -53,8 +63,9 @@ function fenced(manifest: ChildManifest, n: number): string | undefined {
 
 /** Where the delegated task (or its latest continuation) was sent in `entries`; -1 when it was not. */
 function taskSentAt(entries: readonly TranscriptEntry[]): number {
-	// Pirex's own recovery messages (retries, usage resumes) continue the work; they don't restart it.
-	return entries.findLastIndex((entry) => (entry.kind === "task" || entry.kind === "pirex") && entry.name !== RECOVERY);
+	// Pirex's own recovery messages (retries, usage resumes) continue the work, and other agents' messages steer it or
+	// come after it; none of them restarts it.
+	return entries.findLastIndex((entry) => entry.kind === "task" || (entry.kind === "pirex" && entry.name !== RECOVERY && !entry.from));
 }
 
 /**
@@ -248,12 +259,21 @@ export async function runWorker({
 		throw error;
 	}
 	const { conversation, stopApprovals, models } = opened;
+	// The child's inbox starts after the task has been sent.
+	let pending = false;
+	const inbox = new InboxPump({
+		runDir,
+		address: childId,
+		conversation,
+		log: (line) => log(line, { show: false }),
+	});
 
 	let closing = false;
 	const finish = async (code: number): Promise<number> => {
 		if (closing) return code;
 		closing = true;
 		clearInterval(cancelTimer);
+		inbox.stop();
 		ui?.close();
 		await conversation.close().catch(() => {});
 		stopApprovals();
@@ -271,7 +291,6 @@ export async function runWorker({
 	}
 
 	// The delegated task: send it (or continue it after a cut-off worker), and record its outcome when the work ends.
-	let pending = false;
 	let initial: Promise<void> = Promise.resolve();
 	let resultLine: Span[] | undefined;
 	try {
@@ -334,8 +353,14 @@ export async function runWorker({
 			}
 		}
 
+		// After the task, so messages that arrived before it started come after it.
+		inbox.start();
 		if (!interactive) {
 			await initial;
+			while (conversation.busy || inbox.pending()) {
+				await inbox.pass();
+				if (conversation.busy || inbox.pending()) await sleep(100);
+			}
 			return finish(0);
 		}
 	} catch (error) {

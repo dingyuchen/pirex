@@ -31,7 +31,8 @@ export function speakerOf(e: TranscriptEntry, ctx: {child: boolean}) {
 		case "notice": case "handoff": return "system";
 		case "task": return ctx.child ? "parent" : "you";
 		case "user": case "steer": return "you";
-		case "pirex": return e.from || parseDelivery(e.text ?? "") ? "child" : "pirex";
+		// Another agent's message or reply (messages.ts), or a child's result.
+		case "pirex": return e.name === "message" || e.name === "reply" ? "peer" : e.from || parseDelivery(e.text ?? "") ? "child" : "pirex";
 		default: return "agent";
 	}
 }

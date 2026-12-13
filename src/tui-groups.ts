@@ -12,6 +12,7 @@ import { TranscriptAttachment } from "./tui-attachments.js";
 import { ChildReply } from "./tui-replies.js";
 import { agentLabel, attachmentKey, clock, foldedByDefault, gutter, originOf, parseDelivery, speakerOf } from "./tui-layout.js";
 import { handoffSummary } from "./handoff.js";
+import { messageBody } from "./messages.js";
 import { COLORS, span, type Span, styled } from "./tui-style.js";
 
 type Color = keyof typeof COLORS;
@@ -235,6 +236,19 @@ export class TranscriptView {
 				group = this.#group("pirex", false, "blue", [span("pirex", "blue", { bold: true }), span(` ${time}`, "dim")]);
 				if (text) group.text([span(text)]);
 				break;
+			case "peer": {
+				// A message or reply from another agent of the run, under its sender: the parent, or a child.
+				const from = entry.from ?? "agent";
+				const color = from === "parent" ? "blue" : "green";
+				group = this.#group(`peer:${from}:${entry.name}`, false, color, [
+					span(from, color, { bold: true }),
+					span(entry.agent ? ` ${agentLabel(entry.agent)}` : "", color),
+					span(` · ${entry.name === "reply" ? "reply" : "message"} · ${time}`, "dim"),
+				]);
+				const body = messageBody(text);
+				if (body) group.text(markdown(body));
+				break;
+			}
 			case "child": {
 				const parsed = parseDelivery(entry.text ?? "");
 				const from = entry.from ?? parsed?.childId ?? "child";

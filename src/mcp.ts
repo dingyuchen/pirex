@@ -5,6 +5,11 @@
 // `delegate` returns at once. The child works in its own Rex pane; when it finishes, Pirex sends its result to the
 // parent conversation as a message. So a delegation never holds a tool call open, and the agent can delegate several
 // tasks, keep talking, or end its turn while children work.
+//
+// Every pane (`--child ID` for a child's, else the parent's) gets `display` and `send_message`, which puts a message in
+// another agent's inbox and returns at once, saying whether the recipient's pane is open to get it now (messages.ts).
+// The parent also gets `delegate`, `children` and `cancel_child`; a child gets `agents`, a read-only list of the parent
+// and its siblings.
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -16,6 +21,8 @@ import { cancelChildren, ChildLimitError, childLimits, childUsage, createChild, 
 import { appendEvent, errorMessage } from "./fsutil.js";
 import { childPaths, isChildId, runPaths } from "./layout.js";
 import { readVersionedLenient, requireVersioned, VERSIONED } from "./migrate.js";
+import { agentOf, deliveryNote, isOpen, MessageError, PARENT, sendMessage } from "./messages.js";
+import { MESSAGE_LIMIT } from "./domain.js";
 import { VERSION } from "./version.js";
 
 export const MCP_SERVER_NAME = "pirex";
@@ -44,6 +51,42 @@ const displayTool = {
 	},
 };
 
+const sendMessageTool = {
+	name: "send_message",
+	description:
+		"Send a message to another agent of this run: `parent`, or a child by its ID (e.g. c-1a2b3c4d5e). It arrives in " +
+		"their conversation as a [Pirex] message, steering them if they are busy, and their final message of the turn it " +
+		"lands in comes back to you as a [Pirex] reply. Returns at once, saying whether their pane is open to get it now: " +
+		`don't wait or poll for the reply. At most ${MESSAGE_LIMIT} messages per run.`,
+	inputSchema: {
+		type: "object",
+		properties: {
+			to: { type: "string", description: "`parent`, or a child ID such as c-1a2b3c4d5e" },
+			text: { type: "string", description: "The message: complete enough to act on without this conversation" },
+			attachments: {
+				type: "array",
+				items: { type: "string" },
+				description: "Optional files to send with it (images as images): paths, absolute or relative to the workspace. At most 10, each up to 20 MB.",
+			},
+		},
+		required: ["to", "text"],
+	},
+};
+
+const agentsTool = {
+	name: "agents",
+	description: "List the other agents of this run you can message: the parent, and the sibling children with their task and status.",
+	inputSchema: { type: "object", properties: {} },
+};
+
+/** The paths in a tool's `attachments` argument, or undefined when it is not a list of paths. */
+function pathList(value: unknown): string[] | undefined {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) return undefined;
+	const paths = value.filter((item): item is string => typeof item === "string" && item.trim() !== "");
+	return paths.length === value.length ? paths : undefined;
+}
+
 const text = (value: string, isError = false) => ({ content: [{ type: "text" as const, text: value }], isError });
 
 export async function serveMcp(runDir: string, childId?: string): Promise<number> {
@@ -64,8 +107,9 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 	};
 
 	server.setRequestHandler(ListToolsRequestSchema, async () => ({
-		tools: childId ? [displayTool] : [
+		tools: childId ? [displayTool, sendMessageTool, agentsTool] : [
 			displayTool,
+			sendMessageTool,
 			{
 				name: "delegate",
 				description:
@@ -121,18 +165,53 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 				return text("Display failed: " + errorMessage(error), true);
 			}
 		}
-		if (childId) return text("Only display is available in a child pane.", true);
+		const from = childId ?? PARENT;
+		if (request.params.name === "send_message") {
+			const to = typeof args["to"] === "string" ? args["to"].trim() : "";
+			const body = typeof args["text"] === "string" ? args["text"] : "";
+			const attachments = pathList(args["attachments"]);
+			if (!attachments) return text("send_message's `attachments` is a list of file paths. Nothing was sent.", true);
+			let id: string;
+			try {
+				id = sendMessage(runDir, requireVersioned(VERSIONED.run, manifest), { from, to, text: body, attachments }).id;
+			} catch (error) {
+				appendEvent(runPaths(runDir).events, {
+					at: new Date().toISOString(),
+					type: "message_refused",
+					from,
+					to,
+					reason: errorMessage(error),
+					...(error instanceof MessageError && error.limit ? { limit: error.limit } : {}),
+				});
+				return text(`Message refused: ${errorMessage(error)}. Nothing was sent.`, true);
+			}
+			let note = "The message is in the recipient's inbox.";
+			try {
+				note = deliveryNote(runDir, to);
+			} catch {
+				// A status probe cannot undo a send.
+			}
+			return text(`Sent to ${to} (${id}). ${note} Carry on or end your turn. Replies arrive as [Pirex] messages.`);
+		}
+		if (childId) {
+			if (request.params.name !== "agents") return text(`${request.params.name} is not available in a child pane.`, true);
+			const open = (address: string) => (isOpen(runDir, address) ? "pane open" : "pane closed");
+			const parentAgent = agentOf(runDir, PARENT);
+			const lines = [`parent${parentAgent ? ` [${parentAgent}]` : ""} — the coordinator that delegated your task (${open(PARENT)})`];
+			for (const state of listChildren(runDir)) {
+				const id = state.child.childId;
+				if (id !== childId) lines.push(`${describeChild(state)} (${open(id)})`);
+			}
+			return text(lines.join("\n"));
+		}
 		switch (request.params.name) {
 			case "delegate": {
 				// Agents used to Agent-style tools sometimes say `prompt`; take it as the task.
 				const given = [args["task"], args["prompt"]].find((value) => typeof value === "string" && value.trim());
 				const task = typeof given === "string" ? given.trim() : "";
 				const agent = typeof args["agent"] === "string" ? args["agent"] : undefined;
-				const givenAttachments = args["attachments"];
-				const attachments = Array.isArray(givenAttachments) ? givenAttachments.filter((value): value is string => typeof value === "string" && value.trim() !== "") : [];
-				if (givenAttachments !== undefined && (!Array.isArray(givenAttachments) || attachments.length !== givenAttachments.length)) {
-					return text("delegate's `attachments` is a list of file paths. Nothing was started.", true);
-				}
+				const attachments = pathList(args["attachments"]);
+				if (!attachments) return text("delegate's `attachments` is a list of file paths. Nothing was started.", true);
 				if (!task) {
 					const keys = Object.keys(args).join(", ") || "none";
 					return text(`delegate needs \`task\`: the complete, self-contained instruction for the child (got: ${keys}). Nothing was started.`, true);

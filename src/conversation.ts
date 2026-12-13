@@ -136,8 +136,14 @@ export function mediaSince(entries: readonly TranscriptEntry[], from: number, ma
 	return found.filter((attachment) => attachment.kind === "image").slice(-max);
 }
 
+/**
+ * Who a message from Pirex comes from, recorded on its transcript entry: the sending agent of the run (`parent` or a
+ * child ID) and its agent reference, and `name`, what it is (`message`, `reply` or `result`; messages.ts).
+ */
+export type SenderMeta = { readonly from?: string; readonly agent?: string; readonly name?: string };
+
 /** How a caller learns whether its message reached the agent (`Conversation.deliver`). */
-type Delivery = { readonly sent: () => void; readonly unsent: (error: unknown) => void };
+type Delivery = { readonly sent: () => void; readonly onTurn?: (outcome: Promise<TurnOutcome>) => void; readonly unsent: (error: unknown) => void };
 
 /** A prompt held back until a model change settles (`Conversation.hold`). */
 type Deferred = {
@@ -547,26 +553,26 @@ export class Conversation {
 	 * Send `text` as `kind`: the delegated task, a line the person typed, or a message from Pirex itself (a child's
 	 * result). Sent while the agent works, it steers the work; a typed line is then recorded as a steer.
 	 */
-	send(text: string, kind: "task" | "user" | "pirex" = "user", attachments: readonly Attachment[] = [], meta?: { from?: string; agent?: string }): void {
+	send(text: string, kind: "task" | "user" | "pirex" = "user", attachments: readonly Attachment[] = [], meta?: SenderMeta): void {
 		this.#submit(text, kind, attachments, meta);
 	}
 
 	/**
-	 * Send a message from Pirex (a child's result) and resolve once the agent was sent it. Rejects when it could not be
-	 * sent, or when, held back for a model change, it was dropped (`interrupt`, `close`) before it was: the caller may
-	 * then deliver it again.
+	 * Send a message from Pirex (another agent's message or reply, a child's result; see messages.ts) and resolve once
+	 * the agent was sent it. Rejects when it could not be sent, or when, held back for a model change, it was dropped
+	 * (`interrupt`, `close`) before it was: the caller may then deliver it again.
 	 */
-	deliver(text: string, attachments: readonly Attachment[] = [], meta?: { from?: string; agent?: string }): Promise<void> {
+	deliver(text: string, attachments: readonly Attachment[] = [], meta?: SenderMeta, onTurn?: (outcome: Promise<TurnOutcome>) => void): Promise<void> {
 		return new Promise((resolve, reject) => {
 			try {
-				this.#submit(text, "pirex", attachments, meta, { sent: resolve, unsent: reject });
+				this.#submit(text, "pirex", attachments, meta, { sent: resolve, unsent: reject, ...(onTurn ? { onTurn } : {}) });
 			} catch (error) {
 				reject(error);
 			}
 		});
 	}
 
-	#submit(text: string, kind: "task" | "user" | "pirex", attachments: readonly Attachment[], meta?: { from?: string; agent?: string }, delivery?: Delivery): void {
+	#submit(text: string, kind: "task" | "user" | "pirex", attachments: readonly Attachment[], meta?: SenderMeta, delivery?: Delivery): void {
 		if (attachments.length > LIMITS.maxPerMessage) throw new Error(`at most ${LIMITS.maxPerMessage} attachments per message`);
 		// A message sent during a usage wait or a retry delay goes at once, in the same busy period. If it cannot be
 		// sent, that period ends with the failure it was recovering from.
@@ -611,7 +617,7 @@ export class Conversation {
 	 */
 	#sendNow(
 		text: string, kind: "task" | "user" | "pirex", attachments: readonly Attachment[],
-		meta?: { from?: string; agent?: string; name?: string }, failed?: (error: unknown) => void, delivery?: Delivery,
+		meta?: SenderMeta, failed?: (error: unknown) => void, delivery?: Delivery,
 	): void {
 		const busy = this.session.busy;
 		// A retry or resume belongs to the original provider, even with a switch queued.
@@ -641,11 +647,17 @@ export class Conversation {
 		const prelude = busy ? undefined : this.prelude?.();
 		this.record({ ...meta, kind: recorded, text, ...(attachments.length ? { attachments: [...attachments] } : {}) });
 		if (!busy) this.#pendingPrelude = prelude;
+		const previousOutcome = this.lastOutcome;
 		try {
 			this.session.send(prelude ? withHandoff(prelude.context, text) : text, attachments);
 		} catch (error) {
 			if (!busy) this.#pendingPrelude = undefined;
 			throw error;
+		}
+		if (delivery?.onTurn) {
+			// Bind replies at the actual send, including prompts held back for a model change.
+			const settled = this.lastOutcome;
+			delivery.onTurn(settled && settled !== previousOutcome ? Promise.resolve(settled) : this.nextIdle());
 		}
 		delivery?.sent();
 	}

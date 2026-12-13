@@ -182,7 +182,7 @@ export function resolveAttachmentPath(spec: string, cwd: string): string {
 	return resolved;
 }
 
-/** Both display and delegate run without a permission prompt. */
+/** Pirex tools that import attachments run without a permission prompt. */
 export function checkToolPath(spec: string, runDir: string, run: RunManifest): void {
 	if (run.access !== "supervised") return;
 	const file = resolveAttachmentPath(spec, run.workspace);

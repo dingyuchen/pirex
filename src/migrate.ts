@@ -1,5 +1,5 @@
-// Versioned on-disk records: `run.json`, `session.json` (run and child), `child.json`, and `result.json` (run and
-// child). Every read of these goes through `readVersioned` (or its strict and lenient forms here), which
+// Versioned on-disk records: `run.json`, `session.json` (run and child), `child.json`, `result.json` (run and
+// child), and the messages in inboxes (`inbox/<id>.json`). Every read of these goes through `readVersioned` (or its strict and lenient forms here), which
 //
 //   1. reads the record's `version` (a file without one is the first version, as Pirex wrote them before records
 //      carried one; the record read back says so),
@@ -16,7 +16,7 @@
 // To change a record's shape: make the schema in domain.ts describe the new shape, append an upgrade to the record's
 // `upgrades` below that turns the previous version into it, and update the writers. The current version is the first
 // version plus the number of upgrades, so it moves with the list.
-import { type ChildManifest, type ChildResult, type JsonObject, JsonObjectSchema, type ParentResult, type RecordKind, Records, type RunManifest, type SessionRecord } from "./domain.js";
+import { type AgentMessage, type ChildManifest, type ChildResult, type JsonObject, JsonObjectSchema, type ParentResult, type RecordKind, Records, type RunManifest, type SessionRecord } from "./domain.js";
 import { readJson, writeJsonAtomic } from "./fsutil.js";
 import type { StoreLock } from "./lock.js";
 import { compile } from "@earendil-works/pi-schema";
@@ -32,19 +32,24 @@ export type VersionedRecord<T> = {
 	readonly upgrades: Upgrade[];
 };
 
-/** Every versioned record. They all start at version 2: Pirex's format when `run.json` was the only one to say so. */
+/**
+ * Every versioned record. The first five start at version 2: Pirex's format when `run.json` was the only one to say
+ * so. Messages came later, and start at 1.
+ */
 export const VERSIONED: {
 	readonly run: VersionedRecord<RunManifest>;
 	readonly session: VersionedRecord<SessionRecord>;
 	readonly child: VersionedRecord<ChildManifest>;
 	readonly childResult: VersionedRecord<ChildResult>;
 	readonly parentResult: VersionedRecord<ParentResult>;
+	readonly message: VersionedRecord<AgentMessage>;
 } = {
 	run: { kind: Records.run, first: 2, upgrades: [] },
 	session: { kind: Records.session, first: 2, upgrades: [] },
 	child: { kind: Records.child, first: 2, upgrades: [] },
 	childResult: { kind: Records.childResult, first: 2, upgrades: [] },
 	parentResult: { kind: Records.parentResult, first: 2, upgrades: [] },
+	message: { kind: Records.message, first: 1, upgrades: [] },
 };
 
 /** The version this Pirex writes. */

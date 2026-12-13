@@ -86,6 +86,9 @@ const attachmentList = (attachments: readonly Attachment[] | undefined): string 
 		.join("\n");
 
 const joined = (...parts: (string | undefined)[]): string => parts.filter((part) => part).join("\n");
+/** What a message from Pirex was: another agent's message or reply, a child's result, or Pirex's own. */
+const pirexKind = (entry: TranscriptEntry): string =>
+	!entry.from ? "message" : entry.name === "message" ? `message from ${entry.from}` : entry.name === "reply" ? `reply from ${entry.from}` : `result of ${entry.from}`;
 const fileChanges = (paths: readonly string[]): string =>
 	paths.length ? `file changes:\n${paths.join("\n")}` : "file change (no path recorded)";
 
@@ -104,7 +107,7 @@ export function handoffItems(entries: readonly TranscriptEntry[], since = 0): Ha
 				items.push({ ...base, role: "user", kind: entry.kind === "user" ? "message" : entry.kind, body: joined(text, attachmentList(entry.attachments)) });
 				break;
 			case "pirex":
-				items.push({ ...base, role: "pirex", kind: entry.from ? `result of ${entry.from}` : "message", body: joined(text, attachmentList(entry.attachments)) });
+				items.push({ ...base, role: "pirex", kind: pirexKind(entry), body: joined(text, attachmentList(entry.attachments)) });
 				break;
 			case "message":
 				if (text) items.push({ ...base, role: "assistant", kind: "message", body: text });

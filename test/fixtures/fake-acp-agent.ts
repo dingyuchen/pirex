@@ -7,6 +7,10 @@
 //     MCP server Pirex gave the session, once per line, then answer `delegated N task(s)`.
 //   - A message from Pirex about a child (`[Pirex] Child ...`): answer `parent saw: <first line of the child's final
 //     message>`.
+//   - Lines `send[to=ADDRESS]: TEXT`: call Pirex's `send_message` tool once per line, then answer `sent N message(s)`
+//     followed by each tool result on its own line. `[slow:MS]` on a line by itself waits MS first.
+//   - Another agent's message (`[Pirex] Message from ...`): answer `answered: <first line of the message>`; a reply
+//     (`[Pirex] Reply from ...`): answer `got reply: <first line of the reply>`.
 //   - Anything else is a task: report a tool call, write `pirex-fixture/<slug>.txt` in the session's cwd (appending
 //     one line per prompt), and answer `done: <first line>`. `[slow:MS]` waits MS first, in steps, so a test can steer,
 //     cancel, or kill it mid-task; cancellation answers with stopReason `cancelled`.
@@ -226,6 +230,32 @@ const app = agent({ name: "fake-acp-agent" })
 				});
 			}
 			await say(`delegated ${delegations.length} task(s)${got}`);
+			return { stopReason: "end_turn" };
+		}
+		const sends = [...text.matchAll(/^send\[to=([^\]]+)\]:\s*(.+)$/gm)];
+		if (sends.length) {
+			const wait = Number(/^\[slow:(\d+)\]$/m.exec(text)?.[1] ?? 0);
+			for (let waited = 0; waited < wait; waited += 100) if (!(await sleep(100, cancel.signal))) return { stopReason: "cancelled" };
+			const results: string[] = [];
+			for (const [i, match] of sends.entries()) {
+				const id = `send-${i}`;
+				await client.notify(methods.client.session.update, {
+					sessionId: params.sessionId,
+					update: { sessionUpdate: "tool_call", toolCallId: id, title: `send_message ${match[1]}`, kind: "other", status: "in_progress" },
+				});
+				const reply = await callTool(session, "send_message", { to: match[1], text: match[2] });
+				results.push(reply);
+				await client.notify(methods.client.session.update, {
+					sessionId: params.sessionId,
+					update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", content: [{ type: "content", content: { type: "text", text: reply } }] },
+				});
+			}
+			await say(`sent ${sends.length} message(s)\n${results.join("\n")}`);
+			return { stopReason: "end_turn" };
+		}
+		const incoming = /^\[Pirex\] (Message|Reply) from [^\n]*\n(.*)/.exec(text);
+		if (incoming) {
+			await say(`${incoming[1] === "Message" ? "answered" : "got reply"}: ${incoming[2]}${got}`);
 			return { stopReason: "end_turn" };
 		}
 		if (text.startsWith("[Pirex]")) {

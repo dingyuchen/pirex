@@ -2,11 +2,13 @@
 // talks to it in this terminal; `pirex resume` and `pirex attach` reopen it.
 //
 // The parent is an agent session like any other (Codex, Claude, or an ACP agent), started with Pirex's MCP server
-// (mcp.ts), which gives it `delegate`. A delegation only records the child; the process driving the parent supervises
-// every child of the run (supervise.ts): it launches the child's worker in a Rex pane, relaunches it if it goes
-// missing, and when the child's result is recorded, sends it to the parent conversation as a message from Pirex
-// (steering the parent if it is busy). The run's answer is the parent's last message once the parent is idle and every
-// child's result has been delivered.
+// (mcp.ts), which gives it `delegate` and `send_message`. A delegation only records the child; the process driving the
+// parent supervises every child of the run (supervise.ts): it launches the child's worker in a Rex pane, relaunches it
+// if it goes missing, and when the child's result is recorded, posts it to the parent's inbox as a `result` message.
+// The same process runs the parent's inbox pump (messages.ts), which sends the parent conversation each message from
+// Pirex as it arrives (steering the parent if it is busy): children's results, and the messages and replies other
+// agents of the run send it. The run's answer is the parent's last message once the parent is idle, every child's
+// result has been delivered, its inbox is empty, and no open child is still answering one of its messages.
 import fs from "node:fs";
 import path from "node:path";
 import { defaultModel, listAgents, resolveAgentRef, startAgent } from "./agents/registry.js";
@@ -19,9 +21,10 @@ import { type Attachment, DEFAULT_CHILD_LIMITS, type Delivery, type ParentResult
 import { appendEvent, appendLog, errorMessage, sleep, writeJsonAtomic } from "./fsutil.js";
 import { excludeStateDir } from "./git-exclude.js";
 import { type ThreadHistory, workspaceThreads } from "./history.js";
-import { childPaths, defaultStateDir, newRunId, runPaths } from "./layout.js";
+import { childPaths, defaultStateDir, inboxFiles, isChildId, newRunId, runPaths } from "./layout.js";
 import { acquireStoreLock, type StoreLock } from "./lock.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
+import { awaitingReplies, InboxPump, PARENT, postMessage, readInbox, resultMessageId } from "./messages.js";
 import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import * as rex from "./rex.js";
 import { testHooks } from "./testhooks.js";
@@ -47,7 +50,12 @@ export function parentInstructions(run: RunManifest): string {
 		"child an attached file, pass those paths in `delegate`'s `attachments`. When results arrive (with any images a " +
 		"child sent back attached), check them, delegate follow-ups if needed, and finally summarize for the " +
 		`user, including failures. Omit agent for the default child agent, or choose a specific agent per ` +
-		`task (NAME or NAME:MODEL; available: ${agents}). Tools \`children\` and \`cancel_child\` list and stop children. ` + DISPLAY_INSTRUCTIONS
+		`task (NAME or NAME:MODEL; available: ${agents}). Tools \`children\` and \`cancel_child\` list and stop children. ` +
+		"`send_message` sends a child a message: a correction while it works, or a follow-up question after it finished " +
+		"(its pane stays open, so it keeps its context). A child may also message you mid-task with a question or a " +
+		"blocker. Messages and replies arrive as [Pirex] messages; when one asks you something, your final message of " +
+		"that turn goes back to the sender as the reply. Don't wait or poll for replies: carry on, or end your turn. " +
+		DISPLAY_INSTRUCTIONS
 	);
 }
 
@@ -163,30 +171,56 @@ export function deliveryText(task: string, agent: string, childId: string, resul
 	return lines.join("\n");
 }
 
-/** Supervises every child of the run and delivers each result to the parent conversation exactly once per process. */
+/**
+ * Supervises every child of the run, posts each child's result to the parent's inbox as a `result` message, and runs
+ * the parent's inbox pump (messages.ts), which delivers those results and the other agents' messages to the parent
+ * conversation, each exactly once per process.
+ */
 export class ChildSupervisor {
 	#runDir: string;
 	#run: RunManifest;
-	#conversation: Conversation;
 	#log: Log;
 	#options: SupervisorOptions | undefined;
 	#active = new Set<string>();
+	/** Children whose result this process posted: their supervision is over, and the inbox pump delivers the result. */
+	#posted = new Set<string>();
+	#inbox: InboxPump;
 	#abort = new AbortController();
 	#timer: NodeJS.Timeout | undefined;
 
-	/** Nothing is supervised (no pane launched, no result delivered) until `start`. */
+	/** Nothing is supervised (no pane launched, no message delivered) until `start`. */
 	constructor(runDir: string, run: RunManifest, conversation: Conversation, log: Log, options?: SupervisorOptions) {
 		this.#runDir = runDir;
 		this.#run = run;
-		this.#conversation = conversation;
 		this.#log = log;
 		this.#options = options;
+		this.#inbox = new InboxPump({
+			runDir,
+			address: PARENT,
+			conversation,
+			log,
+			pollMs: options?.pollMs,
+			// A result is recorded delivered (`delivered.json`) only once the agent was sent it: one held back for a model
+			// change and then dropped (the conversation closed, /cancel) or failed is tried again, here or when the thread
+			// reopens.
+			delivered: (message) => {
+				if (message.kind !== "result" || !isChildId(message.from)) return;
+				const delivered = childPaths(runDir, message.from).delivered;
+				if (fs.existsSync(delivered)) return;
+				const at = new Date().toISOString();
+				const status = (message.status ?? "done") as Delivery["status"];
+				writeJsonAtomic(delivered, { at, status });
+				appendEvent(runPaths(runDir).events, { at, type: "result_delivered", childId: message.from, status });
+				log(`child ${message.from}: ${status}; result sent to the parent`);
+			},
+		});
 	}
 
-	/** Begin supervising, and keep looking for new children. Does nothing once stopped or already started. */
+	/** Begin supervising and delivering, and keep looking for new children. Does nothing once stopped or already started. */
 	start(): void {
 		if (this.stopped || this.#timer) return;
 		this.#timer = setInterval(() => this.scan(), this.#options?.pollMs ?? 300);
+		this.#inbox.start();
 		this.scan();
 	}
 
@@ -195,7 +229,11 @@ export class ChildSupervisor {
 		return this.#abort.signal.aborted;
 	}
 
-	/** Start supervising children that are not yet delivered. Returns how many children still await delivery. */
+	/**
+	 * Start supervising children that are not yet delivered. Returns how much the parent still awaits: children whose
+	 * result was not delivered, other messages in its inbox not delivered yet, and its messages to open children whose
+	 * reply turn has not ended (`awaitingReplies`).
+	 */
 	scan(): number {
 		if (this.stopped || !this.#timer) return 0;
 		let outstanding = 0;
@@ -203,11 +241,11 @@ export class ChildSupervisor {
 			if (state.delivered) continue;
 			outstanding++;
 			const id = state.child.childId;
-			if (this.#active.has(id)) continue;
+			if (this.#active.has(id) || this.#posted.has(id)) continue;
 			this.#active.add(id);
 			void this.#supervise(id, state.child.task, state.child.agent);
 		}
-		return outstanding;
+		return outstanding + this.#inbox.pending() + awaitingReplies(this.#runDir);
 	}
 
 	async #supervise(childId: string, task: string, agent: string): Promise<void> {
@@ -221,15 +259,9 @@ export class ChildSupervisor {
 				options: this.#options,
 			});
 			if (this.#abort.signal.aborted) return;
-			// Images the child's agent sent back go with its result, as attachments of the message.
-			const images = result.status === "worker_missing" ? [] : (result.attachments ?? []);
-			// Recorded as delivered only once the agent was sent it: a delivery held back for a model change and then
-			// dropped (the conversation closed, /cancel) or failed is tried again, here or when the thread reopens.
-			await this.#conversation.deliver(deliveryText(task, agent, childId, result), images, { from: childId, agent });
-			const at = new Date().toISOString();
-			writeJsonAtomic(childPaths(this.#runDir, childId).delivered, { at, status: result.status });
-			appendEvent(runPaths(this.#runDir).events, { at, type: "result_delivered", childId, status: result.status });
-			this.#log(`child ${childId}: ${result.status}; result sent to the parent`);
+			postResult(this.#runDir, childId, task, agent, result);
+			this.#posted.add(childId);
+			void this.#inbox.pass();
 		} catch (error) {
 			if (this.#abort.signal.aborted) return;
 			this.#log(`child ${childId}: supervision failed: ${errorMessage(error)}; retrying`);
@@ -242,7 +274,48 @@ export class ChildSupervisor {
 	stop(): void {
 		clearInterval(this.#timer);
 		this.#abort.abort();
+		this.#inbox.stop();
 	}
+}
+
+/**
+ * Post a child's result (or that it has no worker) to the parent's inbox as its `result` message: one per child, so
+ * posting it again (a restarted parent) changes nothing. Images the child's agent sent back go with it.
+ */
+function postResult(runDir: string, childId: string, task: string, agent: string, result: Delivery): void {
+	const paths = runPaths(runDir);
+	const id = resultMessageId(childId);
+	const files = inboxFiles(paths.inbox, id);
+	const existing = readVersioned(VERSIONED.message, files.message);
+	if (existing) {
+		// A restart can find the inbox marker even if the child's delivery marker is missing.
+		const delivered = childPaths(runDir, childId).delivered;
+		if (fs.existsSync(files.delivered) && !fs.existsSync(delivered)) {
+			writeJsonAtomic(delivered, { at: new Date().toISOString(), status: existing.status ?? result.status });
+		}
+		return;
+	}
+	const images = result.status === "worker_missing" ? [] : (result.attachments ?? []);
+	const attachments = images.map((image) => importFile(image.path, attachmentsDir(paths.transcript)));
+	postMessage(runDir, {
+		id,
+		from: childId,
+		to: PARENT,
+		kind: "result",
+		agent,
+		text: deliveryText(task, agent, childId, result),
+		attachments,
+		status: result.status,
+	});
+}
+
+/** Whether the parent still awaits anything: a child's result, a message in its inbox, or a reply to its message. */
+export function parentOutstanding(runDir: string): boolean {
+	return (
+		listChildren(runDir).some((state) => !state.delivered) ||
+		readInbox(runPaths(runDir).inbox).some((item) => !item.delivered) ||
+		awaitingReplies(runDir) > 0
+	);
 }
 
 /** The parent conversation, open under the run's lock, with its children supervised. */
@@ -372,7 +445,7 @@ export async function openParent(runDir: string, { log, supervisorOptions }: { l
 		};
 		const models = paneModels({
 			conversation, sessionFile: paths.session, record, options,
-			hasOutstandingChildren: () => listChildren(runDir).some(state => !state.delivered),
+			hasOutstandingChildren: () => parentOutstanding(runDir),
 			updateRun,
 		});
 		return {
@@ -388,8 +461,7 @@ export async function openParent(runDir: string, { log, supervisorOptions }: { l
 }
 
 /**
- * Resolve true once the parent is idle and every child's result has been delivered, or false as soon as the parent is
- * closed (its supervisor stopped).
+ * Resolve true once the parent is idle with nothing outstanding, or false when its supervisor stops.
  */
 async function quiescent(parent: OpenParent): Promise<boolean> {
 	let calm = 0;
@@ -453,8 +525,7 @@ export async function driveParent(
 	const run = requireVersioned(VERSIONED.run, paths.manifest);
 	if (!run.task) throw new Error(`Run ${run.runId} has no task yet; open it with: pirex attach ${runDir}`);
 	const recorded = readVersioned(VERSIONED.parentResult, paths.result);
-	const undelivered = listChildren(runDir).some((state) => !state.delivered);
-	if (recorded && !undelivered && !endsBusy(readTranscript(paths.transcript)) && !(continueRun && recorded.status !== "done")) {
+	if (recorded && !parentOutstanding(runDir) && !endsBusy(readTranscript(paths.transcript)) && !(continueRun && recorded.status !== "done")) {
 		return recorded;
 	}
 	const parent = await openParent(runDir, { log, supervisorOptions });
@@ -576,7 +647,7 @@ async function parentPane(
 				runDir: thread.runDir,
 				commit: () => {
 					chosen = { parent: opened, log: nextLog };
-					// Nothing more is delivered here: undelivered results wait for this thread to be opened again.
+					// Nothing more is delivered here: pending messages wait for this thread to be opened again.
 					parent.supervisor.stop();
 				},
 				cancel: async () => {

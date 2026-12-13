@@ -89,9 +89,20 @@ Child panes open without focus, so a child that asks for approval would otherwis
 
 A question still unanswered when its work ends (the turn is interrupted or cancelled, or the pane closes) is withdrawn: Pirex declines it and records `cancelled`.
 
+
+## Agent messages
+
+Every conversation in a run has an address. The coordinator uses `parent`, and each child uses its ID, such as `c-1a2b3c4d5e`.
+
+- **Send.** Every pane has `send_message {to, text, attachments?}`. A child can ask the parent a question mid-task, siblings can coordinate, and the parent can steer a working child or ask a finished child a follow-up. Optional file paths follow the same rules and limits as `delegate` attachments.
+- **Find peers.** Children use the read-only `agents` tool to see their peers and pane status. The parent's tools include `children`, `delegate` and `cancel_child`.
+- **Receive.** The tool returns immediately with the recipient's pane status. Incoming messages are labelled by sender in the transcript and arrive as `[Pirex]` prompts. A prompt steers a busy agent or starts a turn in an idle one. A closed recipient picks up its inbox on reopen with `pirex attach` or, for the parent, `pirex resume`. Agents can keep working or end their turns while a message is pending.
+- **Reply.** The final answer of the turn that receives a message is sent back automatically, with `inReplyTo` set to the original message ID. Replies and child results don't trigger automatic replies. If a process exits before it sees the turn end, its automatic reply may be lost.
+- **Limit.** A run accepts up to 50 `send_message` calls in total across all panes, including across restarts. Further calls return a tool error. Automatic replies and child results are exempt.
+
 ## Inline display
 
-Pirex registers `display` on its stdio MCP server for Codex, Claude Code and ACP clients with MCP support. The parent also has `delegate`, `children` and `cancel_child`. A child only gets `display`.
+Pirex registers `display` on its stdio MCP server for Codex, Claude Code and ACP clients with MCP support. See [Agent messages](#agent-messages) for the other tools available in each pane.
 
 A model can supply either field or both in one call.
 
@@ -314,14 +325,14 @@ In an interactive parent pane, `/resume [SEARCH]` does what `attach` does withou
 
 - **The list.** This workspace's saved threads, most recently active first (by the transcript's last change), with when, agent and status (`open`, `done`, `failed`, `waiting` for a usage reset). Runs never given a task are left out. Typing filters by task, run ID, agent or status; `/resume login` starts filtered. ↑ / ↓ move, Enter or a click opens, Esc closes.
 - **What it refuses.** The pane's own thread (`this pane`), a thread another Pirex process drives (`open elsewhere`; leave it there or wait for `pirex run` / `resume` to finish), and one written by a newer Pirex. The pane must be idle: no work in progress, usage wait or unanswered approval (`/cancel` first).
-- **The switch.** The chosen thread opens beside the current one: its lock is taken and its agent session reopened, as `attach` would. If that fails, the pane stays where it was and says why. If the current thread becomes busy meanwhile (a child's result arriving, say), the opened thread is released and the pane stays. Esc while it opens stays too. Otherwise the pane leaves its thread, as `/exit` would, and shows the chosen one with its transcript replayed and its usage wait, cut-off work and undelivered child results picked up.
-- **Children.** Children of the thread you leave keep working in their panes; their results are delivered when that thread is opened again (`/resume`, `attach` or `resume`).
+- **The switch.** The chosen thread opens beside the current one: its lock is taken and its agent session reopened, as `attach` would. If that fails, the pane stays where it was and says why. If the current thread becomes busy meanwhile (a child's result arriving, say), the opened thread is released and the pane stays. Esc while it opens stays too. Otherwise the pane leaves its thread, as `/exit` would, and shows the chosen one with its transcript replayed and its usage wait, cut-off work and pending inbox messages and child results picked up.
+- **Children.** Children of the thread you leave keep working in their panes; their pending messages and results are delivered when that thread is opened again (`/resume`, `attach` or `resume`).
 
-- `resume` on a finished run, with every child delivered, prints the recorded answer and starts nothing.
-- Otherwise `resume` reopens the parent's agent session and delivers any child results that are waiting. If the parent was cut off mid-turn, Pirex tells it so and asks it to carry on. `--continue` asks a run that ended `failed` to carry on.
+- `resume` on a finished run, with every child delivered and nothing pending for the parent, prints the recorded answer and starts nothing.
+- Otherwise `resume` reopens the parent's agent session and delivers pending inbox messages and child results. If the parent was cut off mid-turn, Pirex tells it so and asks it to carry on. `--continue` asks a run that ended `failed` to carry on.
 - `list` shows a run written by a newer Pirex with status `newer`; `inspect`, `resume` and `attach` refuse it (see [Record versions](#record-versions)).
 - `cancel` writes `cancel.json` for each unfinished child. Its worker stops the agent, records `cancelled`, and the parent receives that. A child cancelled before it starts records `cancelled_before_start` and runs nothing.
-- `prune` looks at every run under `<state-dir>/runs` (`--state-dir`, or `--workspace` for its default) and deletes each finished run whose last activity is older than `--older-than` (default `30d`; also `s`, `m`, `h`, `w`). Last activity is the newest modification time of the run's and its children's files, so a run you reattached to recently stays. A run is finished when the parent recorded a result, every child's result was delivered, and the parent wasn't cut off mid-turn. A run opened but never given a task counts as finished. Any held parent or worker lock keeps the run. Pirex takes every lock of the run before it deletes it, so nothing can reopen the run during the deletion. The directory is moved to `<state-dir>/.pruning/` and then removed, so `list` never shows a half-deleted run. `--dry-run` lists what would go and changes nothing. Kept runs are reported with a reason (`recent`, `locked`, `unfinished`, `unreadable`, `failed`). Exits 1 if a deletion failed.
+- `prune` looks at every run under `<state-dir>/runs` (`--state-dir`, or `--workspace` for its default) and deletes each finished run whose last activity is older than `--older-than` (default `30d`; also `s`, `m`, `h`, `w`). Last activity is the newest modification time of the run's and its children's files, so a run you reattached to recently stays. A run is finished when the parent recorded a result, every child's result and all inbox messages were delivered, and the parent wasn't cut off mid-turn. A run opened but never given a task counts as finished. Any held parent or worker lock keeps the run. Pirex takes every lock of the run before it deletes it, so nothing can reopen the run during the deletion. The directory is moved to `<state-dir>/.pruning/` and then removed, so `list` never shows a half-deleted run. `--dry-run` lists what would go and changes nothing. Kept runs are reported with a reason (`recent`, `locked`, `unfinished`, `unreadable`, `failed`). Exits 1 if a deletion failed.
 
 ### Exit codes
 
@@ -347,12 +358,16 @@ In an interactive parent pane, `/resume [SEARCH]` does what `attach` does withou
                            2,000 characters of the tool's output; `handoff` is the context sent after a provider switch
   display/                 pending displays for this conversation, removed after recording
   attachments/             Pirex's copies of the parent conversation's attachments, named <sha256 prefix>-<name>
+  inbox/                   versioned <id>.json records for messages, replies and child results
+                           <id>.delivered once sent, <id>.answered once the reply turn is no longer pending
+  messages.lock            held while checking the run's message cap and recording a send
   parent.lock              held by the process driving the parent (+ parent.owner.json)
   parent.log               the parent agent runtime's diagnostic log, rotated like worker.log
-  result.json              the parent's last answer once it is idle and every child is delivered (with `failure`)
+  result.json              the parent's last answer once it is idle and its pending messages and results are delivered (with `failure`)
   usage-wait.json          present while the parent waits for a usage limit to reset
   events.jsonl             run_created, parent_opened, child_created, worker_launched/relaunched/adopted/missing/
-                           refused/started, child_result, result_delivered, delegation_refused, cancel_requested,
+                           refused/started, child_result, result_delivered, message_sent, message_delivered, message_refused,
+                           delegation_refused, cancel_requested,
                            approval_requested, approval_answered, parent_settled, usage_wait_started/ended, turn_retried (the last three with `childId`
                            when a child's)
   children/<childId>/
@@ -360,6 +375,7 @@ In an interactive parent pane, `/resume [SEARCH]` does what `attach` does withou
     session.json           the child agent's session ID, reopened by a relaunched worker or `attach`
     transcript.jsonl       the child conversation as Pirex saw it
     display/               pending displays for the child pane
+    inbox/                 messages and replies to this child (same layout as the parent inbox)
     attachments/           Pirex's copies of the child conversation's attachments (the task's, and images sent back)
     started.json           present once a worker sent the task to the agent
     worker.lock            held by the child's worker (+ worker.owner.json)
@@ -382,7 +398,7 @@ Pirex reads them all through one path (`src/migrate.ts`): it upgrades an older r
 version and validates it. The process that holds the conversation's lock (`parent.lock` for the run's files, the
 child's `worker.lock` for a child's) also rewrites the upgraded file atomically; everyone else, including `inspect`
 and `list`, upgrades it in memory only, so a file another Pirex process holds is never rewritten. A record with a
-higher version than this Pirex knows is refused with `this run was written by a newer Pirex`; upgrade Pirex to open it.
+higher version than this Pirex knows is refused with `this run was written by a newer Pirex`; upgrade Pirex to open it. Inbox records use the same versioning mechanism and currently start at version 1. The pump skips records from newer versions.
 
 ## Guarantees
 
@@ -412,11 +428,13 @@ The supervisor runs in the process driving the parent. It records every launch i
   - If the earlier worker had sent the task but the work never ended, the new worker tells the agent it was restarted mid-task, asks it to check the workspace, and has it finish the task. The result is then marked `interrupted: true`, and the parent's message warns that changes may be partial.
   - If the work had already ended (the transcript has its outcome), that outcome is recorded and nothing runs again.
   - After the last allowed launch, the parent is told the child's worker is missing.
-- **Steering and typed lines** reach only the child's own conversation, never the parent's. The parent sees only the result.
+- **Lines typed in a child pane** stay in that conversation. Use `send_message` to send a message to another pane.
 
-### Result delivery
+### Message and result delivery
 
-A worker writes `result.json` atomically (temp file, fsync, rename) as soon as the delegated task's work ends. The supervisor sends the result to the parent, then writes `delivered.json`. Delivery is at least once: a parent that dies between the two sends the same result again when it resumes.
+Pirex publishes each message atomically as an immutable record. The recipient's driver reads its inbox in timestamp order and records delivery after the runtime accepts the prompt. Delivery is at least once. A crash after acceptance and before the marker is written may cause a repeat on reopen.
+
+A worker writes `result.json` when the delegated task ends. The supervisor posts one result message per child, including when the worker is missing. The parent records `delivered.json` after sending the result to its agent. A run settles when the parent is idle, all child results and parent inbox messages have been delivered, and open children have finished turns prompted by the parent's messages. Messages waiting in closed child panes remain queued for attach.
 
 ### Workspace sharing
 
