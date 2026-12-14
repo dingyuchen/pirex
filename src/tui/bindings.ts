@@ -113,12 +113,12 @@ const threads: Layer = [
 	...bind(["<leader>tn"], "new", "New thread"),
 	...bind(["<leader>tr"], "resume", "Resume thread"),
 ];
-const leader: Layer = [
+const shortcuts: Layer = [
 	...bind(["<leader>m"], "model", "Choose model"),
 	...bind(["<leader>l"], "lineage", "Show lineage"),
 	...threads,
-	...bind(["<leader>j"], "transcript.move", "Next transcript item", c => c.selectable),
-	...bind(["<leader>k"], "transcript.move", "Previous transcript item", c => c.selectable),
+	...bind(["meta+n"], "transcript.move", "Next transcript item", c => c.selectable),
+	...bind(["meta+p"], "transcript.move", "Previous transcript item", c => c.selectable),
 ];
 
 const shared: Layer = [
@@ -196,7 +196,7 @@ export function createBindings(renderer: CliRenderer, read: () => KeyContext) {
 			})),
 		});
 	}
-	layer(70, leader, c => !c.approval && !c.starting);
+	layer(70, shortcuts, c => !c.approval && !c.starting);
 	layer(60, table, c => c.selected === "table");
 	layer(60, link, c => c.selected === "link");
 	layer(50, transcript, c => !!c.selected);

@@ -214,8 +214,7 @@ async function open(
 }
 
 function transcriptKey(t: TestRendererSetup, key: string) {
-	t.mockInput.pressKey("x", { meta: true });
-	t.mockInput.pressKey(key);
+	t.mockInput.pressKey(key, { meta: true });
 }
 
 test("fitCells keeps a picture's shape for the cell's aspect ratio", () => {
@@ -564,7 +563,7 @@ test("display without Markdown stays inline on replay and supports folding, reus
 	await t.renderOnce();
 	assert.deepEqual(opened, [pathToFileURL(path.resolve(image.path)).href]);
 	assert.ok(picture(t.captureSpans()), "clicking inline display opens it without folding");
-	transcriptKey(t, "k");
+	transcriptKey(t, "p");
 	await frame(() => text().includes("#1 selected"), "selected display");
 	t.mockInput.pressKey("z");
 	await frame(f => !picture(f) && text().includes("[▣ #1"), "explicitly folded display");
@@ -802,7 +801,7 @@ test("work previews clip to cells, then give way to a bright final reply and a c
 	});
 	conversation.record({ kind: "tool", name: "Read", id: "r", text: "argument" });
 	conversation.record({ kind: "reasoning", text: "Later thought" });
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	let screen = await frame(
 		() => text().includes("work selected") && text().includes("Checking source.ts"),
 		"commentary wins",
@@ -841,7 +840,7 @@ test("work previews clip to cells, then give way to a bright final reply and a c
 	assert.notDeepEqual(color("Checking"), color("Fixed"));
 	assert.notDeepEqual(color("Fixed"), color("result.ts"));
 	t.mockInput.pressEscape();
-	await frame(() => text().includes("M-x j/k select"), "back to composer");
+	await frame(() => text().includes("Alt-n/p select"), "back to composer");
 	await type("/work collapse");
 	await frame(() => !text().includes("Checking"), "fold by command");
 	await type("/tools expand");
@@ -1006,20 +1005,15 @@ test("mouse folding, numbered reuse and keyboard attachment selection", async ()
 	await type("again");
 	await frame(() => ui.views.length === 3, "reuse");
 	assert.equal(ui.views[2]?.number, 1);
-	for (const key of ["ARROW_UP", "p", "n"]) {
-		t.mockInput.pressKey(key, { meta: true });
+	for (const key of ["j", "k"]) {
+		t.mockInput.pressKey("x", { meta: true });
+		t.mockInput.pressKey(key);
 		await t.renderOnce();
-		assert.doesNotMatch(text(), /selected/, `Alt-${key} leaves focus in the composer`);
+		assert.doesNotMatch(text(), /selected/, `M-x ${key} leaves focus in the composer`);
 	}
-	transcriptKey(t, "k");
+	transcriptKey(t, "p");
 	await frame(() => text().includes("#1 selected"), "latest");
-	for (const key of ["p", "n"]) {
-		t.mockInput.pressKey(key, { meta: true });
-		await frame(() => text().includes("M-x j/k select"), `Alt-${key} returns to the composer`);
-		transcriptKey(t, "k");
-		await frame(() => text().includes("#1 selected"), "latest again");
-	}
-	transcriptKey(t, "k");
+	transcriptKey(t, "p");
 	await frame(() => text().includes("#2 selected"), "previous");
 	t.mockInput.pressKey("ARROW_DOWN");
 	await frame(() => text().includes("#1 selected"), "arrows move too");
@@ -1029,11 +1023,11 @@ test("mouse folding, numbered reuse and keyboard attachment selection", async ()
 	t.mockInput.pressKey("a");
 	await frame(() => text().includes("[▣ #2") && ui.pending[0] === b, "folded and attached");
 	t.mockInput.pressEscape();
-	await frame(() => text().includes("M-x j/k select"), "normal mode");
-	transcriptKey(t, "j");
-	await frame(() => text().includes("#1 selected"), "M-x j starts at the oldest");
+	await frame(() => text().includes("Alt-n/p select"), "normal mode");
+	transcriptKey(t, "n");
+	await frame(() => text().includes("#1 selected"), "Alt-n starts at the oldest");
 	t.mockInput.pressKey("x");
-	await frame(() => text().includes("[▣ b.png]x") && text().includes("M-x j/k select"), "typed in input");
+	await frame(() => text().includes("[▣ b.png]x") && text().includes("Alt-n/p select"), "typed in input");
 });
 
 /** The text of a child result, as the parent pane receives it. */
@@ -1151,14 +1145,14 @@ test("j/k moves between child results; reaching a picture opens its reply; legac
 		"rows",
 	);
 	assert.doesNotMatch(text(), /BODY|from c-1|from c-2/);
-	const select = async (key: "j" | "k", shows: string): Promise<void> => {
+	const select = async (key: "n" | "p", shows: string): Promise<void> => {
 		transcriptKey(t, key);
 		await frame(() => text().includes(shows), shows);
 	};
-	await select("j", "c-9 result selected · j/k move · z open/close");
-	await select("j", "c-1 result selected");
-	await select("j", "c-2 result selected");
-	transcriptKey(t, "j");
+	await select("n", "c-9 result selected · j/k move · z open/close");
+	await select("n", "c-1 result selected");
+	await select("n", "c-2 result selected");
+	transcriptKey(t, "n");
 	await t.renderOnce();
 	assert.match(text(), /c-2 result selected/, "pictures in closed results are skipped, and the last item stays");
 	assert.doesNotMatch(text(), /more pictures|from c-2/);
@@ -1167,20 +1161,20 @@ test("j/k moves between child results; reaching a picture opens its reply; legac
 		() => text().includes("▾ ✓ finished · check UI · 1 line · ▣ 1") && text().includes("more pictures"),
 		"z opens it",
 	);
-	await select("j", "#2 selected");
+	await select("n", "#2 selected");
 	assert.match(text(), /from c-2/);
 	t.mockInput.pressEscape();
 	await frame(() => !text().includes("selected"), "back at the composer");
 	await type("/unfold 1");
 	await frame(() => text().includes("with pictures") && text().includes("from c-1"), "/unfold opens the reply");
 	assert.doesNotMatch(text(), /BODY/);
-	await select("k", "#2 selected");
-	await select("k", "c-2 result selected");
-	await select("k", "#1 selected");
-	await select("k", "c-1 result selected");
+	await select("p", "#2 selected");
+	await select("p", "c-2 result selected");
+	await select("p", "#1 selected");
+	await select("p", "c-1 result selected");
 	t.mockInput.pressKey(" ");
 	await frame(() => !text().includes("with pictures"), "Space closes it");
-	await select("k", "c-9 result selected");
+	await select("p", "c-9 result selected");
 	t.mockInput.pressKey(" ");
 	await frame(() => text().includes("BODY"), "the legacy reply opens");
 });
@@ -2352,7 +2346,7 @@ function highlighted(frame: CapturedFrame, snippet: string): boolean {
 	return frame.lines.some(line => line.spans.some(s => s.text.includes(snippet) && s.bg.toInts().join(",") === blue));
 }
 
-test("M-x j/k selects a single tool call, toggles its details, and preserves highlight across updates", async () => {
+test("Alt-n/p selects a single tool call, toggles its details, and preserves highlight across updates", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "select-single-tool-"));
 	const { t, conversation, frame, text } = await open(dir, { width: 100 });
 	conversation.record({ kind: "tool", id: "t1", name: "Read", text: "src/app.ts" });
@@ -2365,7 +2359,7 @@ test("M-x j/k selects a single tool call, toggles its details, and preserves hig
 		"Ctrl-K deletes to line end with selectable work",
 	);
 	t.mockInput.pressKey("c", { ctrl: true });
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await frame(() => text().includes("work selected"), "work selected");
 	t.mockInput.pressKey(" ");
 	await frame(() => text().includes("▸ ⚙ Read"), "running single tool");
@@ -2398,11 +2392,11 @@ test("M-x j/k selects a single tool call, toggles its details, and preserves hig
 
 	// Esc clears selection and removes the highlight.
 	t.mockInput.pressEscape();
-	screen = await frame(() => text().includes("M-x j/k select"), "back to composer");
+	screen = await frame(() => text().includes("Alt-n/p select"), "back to composer");
 	assert.ok(!highlighted(screen, "▸ ✓ Read"), "highlight removed on Esc");
 });
 
-test("M-x j/k selects a multi-call tool group, steps into its calls and media when opened, and skips them when folded", async () => {
+test("Alt-n/p selects a multi-call tool group, steps into its calls and media when opened, and skips them when folded", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "select-tool-group-"));
 	const { t, conversation, ui, frame, text } = await open(dir, { width: 100, height: 50 });
 	const img = conversation.attachBytes(redOverBlue(8, 4), "plot.png", "tool");
@@ -2411,16 +2405,16 @@ test("M-x j/k selects a multi-call tool group, steps into its calls and media wh
 	conversation.record({ kind: "tool-done", id: "a", ok: true, text: "read ok" });
 	conversation.record({ kind: "tool", id: "b", name: "Bash", text: "bun test" });
 	conversation.record({ kind: "tool-done", id: "b", ok: true, text: "passed" });
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await frame(() => text().includes("work selected"), "work selected");
 	t.mockInput.pressKey("z");
 	await frame(() => text().includes("▸ ✓ 2 tool calls"), "folded 2-tool group");
 
-	// While folded, M-x j selects the group and skips inner calls and hidden media.
-	transcriptKey(t, "j");
+	// While folded, Alt-n selects the group and skips inner calls and hidden media.
+	transcriptKey(t, "n");
 	let screen = await frame(() => text().includes("2 tool calls selected · j/k move · z open/close"), "group selected");
 	assert.ok(highlighted(screen, "▸ ✓ 2 tool calls"), "folded group highlighted");
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await t.renderOnce();
 	assert.match(text(), /2 tool calls selected/, "inner calls are skipped while folded");
 
@@ -2445,18 +2439,18 @@ test("M-x j/k selects a multi-call tool group, steps into its calls and media wh
 	assert.match(text(), /3 tool calls selected/);
 
 	// Step into Read; its hidden media is skipped while Read is collapsed.
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	screen = await frame(() => text().includes("Read selected"), "Read selected");
 	assert.ok(highlighted(screen, "▸ ✓ Read ▣"));
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await frame(() => text().includes("Bash selected"), "hidden tool media skipped while Read is collapsed");
 
 	// Go back to Read, expand it to expose its media, then step into the media and fold/attach it.
-	transcriptKey(t, "k");
+	transcriptKey(t, "p");
 	await frame(() => text().includes("Read selected"), "back on Read");
 	t.mockInput.pressKey("z");
 	await frame(() => text().includes("first.ts") && text().includes("[▣ #1 plot.png"), "Read expanded with media chip");
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await frame(() => text().includes("#1 selected · j/k move · z fold · a attach"), "media selected");
 	t.mockInput.pressKey("z");
 	await frame(f => picture(f) !== undefined, "media unfolded");
@@ -2479,12 +2473,12 @@ test("M-x j/k selects a multi-call tool group, steps into its calls and media wh
 	t.mockInput.pressKey(" ");
 	screen = await frame(() => text().includes("▸ ✓ 3 tool calls") && !text().includes("Bash"), "folded back with Space");
 	assert.ok(highlighted(screen, "▸ ✓ 3 tool calls"), "group stays selected and highlighted after folding");
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await t.renderOnce();
 	assert.match(text(), /3 tool calls selected/, "inner calls skipped again after folding");
 });
 
-test("M-x j/k selects a handoff disclosure and toggles it with z and Space", async () => {
+test("Alt-n/p selects a handoff disclosure and toggles it with z and Space", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "select-handoff-"));
 	const { t, conversation, frame, text } = await open(dir, { width: 100 });
 	conversation.record({
@@ -2498,7 +2492,7 @@ test("M-x j/k selects a handoff disclosure and toggles it with z and Space", asy
 	await frame(() => text().includes("▸ ⇄ handed off from codex"), "collapsed handoff");
 	assert.doesNotMatch(text(), /HANDOFF-DETAIL-TEXT/);
 
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	let screen = await frame(() => text().includes("handoff selected · j/k move · z open/close"), "handoff selected");
 	assert.ok(highlighted(screen, "▸ ⇄ handed off from codex"), "handoff row highlighted");
 
@@ -2517,7 +2511,7 @@ test("M-x j/k selects a handoff disclosure and toggles it with z and Space", asy
 	assert.ok(highlighted(screen, "▸ ⇄ handed off from codex"), "highlight survives collapse");
 
 	t.mockInput.pressEscape();
-	screen = await frame(() => text().includes("M-x j/k select"), "back at composer");
+	screen = await frame(() => text().includes("Alt-n/p select"), "back at composer");
 	assert.ok(!highlighted(screen, "▸ ⇄ handed off from codex"));
 });
 
@@ -2527,10 +2521,10 @@ test("selection reconciles cleanly when the selected item becomes hidden", async
 
 	// 1. A 2nd tool arrives while the 1st single call is selected: selection shifts to the visible ToolGroup.
 	conversation.record({ kind: "tool", id: "t1", name: "Read", text: "a.ts" });
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	t.mockInput.pressKey("z");
 	await frame(() => text().includes("▸ ⚙ Read"), "first tool");
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await frame(() => text().includes("Read selected"), "single Read selected");
 	conversation.record({ kind: "tool", id: "t2", name: "Bash", text: "ls" });
 	let screen = await frame(
@@ -2546,7 +2540,7 @@ test("selection reconciles cleanly when the selected item becomes hidden", async
 	assert.ok(highlighted(screen, "▾ 2"), "group remains highlighted");
 
 	// 2. Mouse click collapses the ToolGroup while an inner ToolCall is selected.
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await frame(() => text().includes("Read selected"), "Read selected inside open group");
 	const groupArrow = arrowOf(screen, "▾ 2");
 	await t.mockMouse.click(groupArrow.x, groupArrow.y);
@@ -2565,14 +2559,14 @@ test("selection reconciles cleanly when the selected item becomes hidden", async
 	const a = conversation.attachBytes(redOverBlue(8, 4), "pic.png", "agent");
 	conversation.send(await delivery("c-1", "done"), "pirex", [a], { from: "c-1", agent: "codex" });
 	await frame(() => text().includes("▸ ✓ finished · check UI"), "child reply added");
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await frame(() => text().includes("c-1 result selected"), "child reply selected");
 	t.mockInput.pressKey("z");
 	screen = await frame(
 		() => text().includes("▾ ✓ finished · check UI") && text().includes("pic.png"),
 		"child reply opened",
 	);
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await frame(() => text().includes("#1 selected"), "child attachment selected");
 	const replyArrow = arrowOf(screen, "▾ ✓ finished");
 	await t.mockMouse.click(replyArrow.x, replyArrow.y);
@@ -2583,7 +2577,7 @@ test("selection reconciles cleanly when the selected item becomes hidden", async
 	assert.ok(highlighted(screen, "▸ ✓ finished"));
 });
 
-test("M-x j/k selects mixed transcript items, scrolls nested items into view, and exits on typing", async () => {
+test("Alt-n/p selects mixed transcript items, scrolls nested items into view, and exits on typing", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "select-mixed-"));
 	const { t, conversation, frame, text } = await open(dir, { width: 100, height: 14 });
 	const a1 = conversation.attachBytes(redOverBlue(8, 4), "top.png", "agent");
@@ -2616,40 +2610,40 @@ test("M-x j/k selects mixed transcript items, scrolls nested items into view, an
 	conversation.send(await delivery("c-1", "child answer"), "pirex", [a3], { from: "c-1", agent: "codex" });
 	await frame(() => text().includes("▸ ✓ finished · check UI"), "bottom rendered");
 
-	const stepTo = async (key: "j" | "k", label: string): Promise<CapturedFrame> => {
+	const stepTo = async (key: "n" | "p", label: string): Promise<CapturedFrame> => {
 		transcriptKey(t, key);
 		return frame(() => text().includes(`${label} selected`), `${label} selected`);
 	};
 
-	// M-x j starts at the very top (scrolling #1 into view) and walks all top-level visible items in order.
-	let screen = await stepTo("j", "#1");
+	// Alt-n starts at the very top (scrolling #1 into view) and walks all top-level visible items in order.
+	let screen = await stepTo("n", "#1");
 	assert.match(text(), /top\.png/, "scrolled top attachment into view");
-	await stepTo("j", "work");
+	await stepTo("n", "work");
 	t.mockInput.pressKey("z");
-	screen = await stepTo("j", "SingleTool");
+	screen = await stepTo("n", "SingleTool");
 	assert.ok(highlighted(screen, "▸ ✓ SingleTool"), "scrolled single tool into view");
-	screen = await stepTo("j", "handoff");
+	screen = await stepTo("n", "handoff");
 	assert.ok(highlighted(screen, "▸ ⇄ handed off from claude"), "scrolled handoff into view");
-	await stepTo("j", "work");
+	await stepTo("n", "work");
 	t.mockInput.pressKey("z");
-	screen = await stepTo("j", "2 tool calls");
+	screen = await stepTo("n", "2 tool calls");
 	assert.ok(highlighted(screen, "▸ ✓ 2 tool calls"), "scrolled tool group into view");
-	screen = await stepTo("j", "c-1 result");
+	screen = await stepTo("n", "c-1 result");
 	assert.ok(highlighted(screen, "▸ ✓ finished"), "scrolled child result into view");
 
-	// Open the child reply and the multi-call group + FirstTool, then verify full bottom-to-top order with M-x k.
+	// Open the child reply and the multi-call group + FirstTool, then verify full bottom-to-top order with Alt-p.
 	t.mockInput.pressKey("z");
 	await frame(() => text().includes("child answer"), "child reply opened");
-	await stepTo("k", "2 tool calls");
+	await stepTo("p", "2 tool calls");
 	t.mockInput.pressKey("z");
 	await frame(() => text().includes("▸ ✓ FirstTool ▣"), "group opened");
-	await stepTo("j", "FirstTool");
+	await stepTo("n", "FirstTool");
 	t.mockInput.pressKey("z");
 	await frame(() => text().includes("tool.png"), "FirstTool opened");
 
-	// Exit to composer, then walk from the bottom (M-x k) all the way to the top to verify exact visual order.
+	// Exit to composer, then walk from the bottom (Alt-p) all the way to the top to verify exact visual order.
 	t.mockInput.pressEscape();
-	await frame(() => text().includes("M-x j/k select"), "back to composer");
+	await frame(() => text().includes("Alt-n/p select"), "back to composer");
 	const expectedFromBottom = [
 		"#3",
 		"c-1 result",
@@ -2663,11 +2657,11 @@ test("M-x j/k selects mixed transcript items, scrolls nested items into view, an
 		"work",
 		"#1",
 	];
-	for (const expected of expectedFromBottom) await stepTo("k", expected);
+	for (const expected of expectedFromBottom) await stepTo("p", expected);
 
 	// Typing a regular character exits selection and types into the composer.
 	t.mockInput.pressKey("h");
-	await frame(() => /│ h/.test(text()) && text().includes("M-x j/k select"), "typing returns to composer");
+	await frame(() => /│ h/.test(text()) && text().includes("Alt-n/p select"), "typing returns to composer");
 });
 
 test("parent and pirex messages render Markdown while user prompts stay literal", async () => {
@@ -2700,7 +2694,7 @@ test("parent and pirex messages render Markdown while user prompts stay literal"
 	assert.notEqual(find("status").attributes, find("Check ").attributes);
 });
 
-test("wide Markdown tables ignore line wrap, show a thin draggable scrollbar, and pan via M-x k + arrows or Ctrl+B/F", async () => {
+test("wide Markdown tables ignore line wrap, show a thin draggable scrollbar, and pan via Alt-p + arrows or Ctrl+B/F", async () => {
 	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "wide-table-")), {
 		width: 72,
 		height: 24,
@@ -2720,9 +2714,9 @@ test("wide Markdown tables ignore line wrap, show a thin draggable scrollbar, an
 	conversation.record({ kind: "message", text: narrowTable, phase: "final_answer" });
 	await frame(() => text().includes("A │ B"), "narrow table rendered");
 	assert.ok(!text().includes("━"), "fitting table shows no horizontal scrollbar");
-	// Fitting table is not selectable with M-x k.
-	transcriptKey(t, "k");
-	await frame(() => !text().includes("table selected"), "fitting table is skipped by M-x k");
+	// Fitting table is not selectable with Alt-p.
+	transcriptKey(t, "p");
+	await frame(() => !text().includes("table selected"), "fitting table is skipped by Alt-p");
 
 	conversation.record({ kind: "message", text: wideTable, phase: "final_answer" });
 	let screen = await frame(
@@ -2740,8 +2734,8 @@ test("wide Markdown tables ignore line wrap, show a thin draggable scrollbar, an
 	const initialThumb = thumbStart();
 	assert.ok(thumbLine().includes("─"), "thin track drawn alongside thumb");
 
-	// Select the overflowing table with M-x k and verify header inverse highlight and status hint.
-	transcriptKey(t, "k");
+	// Select the overflowing table with Alt-p and verify header inverse highlight and status hint.
+	transcriptKey(t, "p");
 	screen = await frame(() => text().includes("table selected · j/k move · ←/→ pan"), "table selected");
 	const blue = COLORS.blue.toInts();
 	const headerHighlighted = (f: CapturedFrame, needle: string) =>
@@ -2811,10 +2805,10 @@ test("wide Markdown tables ignore line wrap, show a thin draggable scrollbar, an
 		() => text().includes("━") && !text().includes("Monitor15m"),
 		"narrowed terminal restores thin scrollbar",
 	);
-	transcriptKey(t, "k");
+	transcriptKey(t, "p");
 	await frame(() => text().includes("table selected"), "re-selected after narrowing");
 	t.mockInput.pressEscape();
-	await frame(() => !text().includes("table selected") && text().includes("M-x j/k select"), "Esc returns to composer");
+	await frame(() => !text().includes("table selected") && text().includes("Alt-n/p select"), "Esc returns to composer");
 });
 
 test("horizontal wheel pans only the table while vertical wheel bubbles to the transcript; child reply tables follow fold state", async () => {
@@ -2857,23 +2851,23 @@ test("horizontal wheel pans only the table while vertical wheel bubbles to the t
 		"vertical wheel bubbled to transcript",
 	);
 
-	// M-x j starts on c-1 result (skipping its closed inner table) and next steps straight to the top-level wide table.
-	transcriptKey(t, "j");
+	// Alt-n starts on c-1 result (skipping its closed inner table) and next steps straight to the top-level wide table.
+	transcriptKey(t, "n");
 	await frame(() => text().includes("c-1 result selected"), "selected closed child reply");
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await frame(() => text().includes("table selected"), "skipped closed reply table");
 	// Open c-1 result and step down into its inner wide table.
-	transcriptKey(t, "k");
+	transcriptKey(t, "p");
 	await frame(() => text().includes("c-1 result selected"), "back on child reply");
 	t.mockInput.pressKey("z");
 	await frame(() => text().includes("Alpha") && text().includes("a-val"), "child reply opened");
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await frame(() => text().includes("table selected"), "stepped into child reply's wide table");
 	t.mockInput.pressKey("\x1b[F");
 	await frame(() => text().includes("z-end"), "panned child reply's wide table to end");
 });
 
-test("M-x j/k focuses individual display and assistant links, showing only the selected destination", async () => {
+test("Alt-n/p focuses individual display and assistant links, showing only the selected destination", async () => {
 	const { t, conversation, frame, text, session } = await open(fs.mkdtempSync(path.join(tmp, "links-")));
 	conversation.record({
 		kind: "media",
@@ -2899,16 +2893,16 @@ test("M-x j/k focuses individual display and assistant links, showing only the s
 			.filter(s => s.bg.toInts().join() === COLORS.blue.toInts().join())
 			.map(s => s.text)
 			.join("");
-	assert.match(focused(await move("j", "https://example.org/1")), /One part/);
-	assert.match(focused(await move("j", "https://example.org/1")), /Two/);
-	transcriptKey(t, "j");
+	assert.match(focused(await move("n", "https://example.org/1")), /One part/);
+	assert.match(focused(await move("n", "https://example.org/1")), /Two/);
+	transcriptKey(t, "n");
 	await frame(f => !!picture(f) && text().includes("#1 selected"), "inline image after caption links");
 	assert.doesNotMatch(text(), /https:|inline\.png/);
-	await move("j", "https://example.org/docs/page?q=hidden");
+	await move("n", "https://example.org/docs/page?q=hidden");
 	assert.doesNotMatch(text(), /example.org\/1/);
-	await move("j", "/tmp/a.png");
+	await move("n", "/tmp/a.png");
 	assert.doesNotMatch(text(), /https:/);
-	await move("k", "https://example.org/docs/page?q=hidden");
+	await move("p", "https://example.org/docs/page?q=hidden");
 	t.mockInput.pressEscape();
 	await frame(() => !text().includes("hidden"), "Esc hides destination");
 	assert.equal(session.sent.length, 0);
@@ -2935,21 +2929,21 @@ test("link focus follows work and child visibility and pans to table links in tr
 		else transcriptKey(t, key);
 		await frame(() => text().includes(label), label);
 	};
-	await step("j", "work selected");
-	await step("j", "c-1 result selected");
-	await step("j", "table selected");
-	await step("j", "https://example.org/head");
+	await step("n", "work selected");
+	await step("n", "c-1 result selected");
+	await step("n", "table selected");
+	await step("n", "https://example.org/head");
 	assert.match(text(), /Header/);
-	await step("j", "https://example.org/cell");
-	await step("k", "https://example.org/head");
-	await step("k", "table selected");
-	await step("k", "c-1 result selected");
+	await step("n", "https://example.org/cell");
+	await step("p", "https://example.org/head");
+	await step("p", "table selected");
+	await step("p", "c-1 result selected");
 	await step("z", "Answer");
-	await step("j", "https://example.org/answer");
-	await step("k", "c-1 result selected");
-	await step("k", "work selected");
+	await step("n", "https://example.org/answer");
+	await step("p", "c-1 result selected");
+	await step("p", "work selected");
 	await step("z", "▾ ✓ Work");
-	await step("j", "https://example.org/work");
+	await step("n", "https://example.org/work");
 });
 
 test("Enter opens the focused link without sending the draft", async () => {
@@ -2977,7 +2971,7 @@ test("Enter opens the focused link without sending the draft", async () => {
 	});
 	await setup.mockInput.typeText("draft");
 	await setup.renderOnce();
-	transcriptKey(setup, "k");
+	transcriptKey(setup, "p");
 	await setup.renderOnce();
 	assert.match(setup.captureCharFrame(), /Middle/);
 	setup.mockInput.pressEnter();
@@ -2991,7 +2985,7 @@ test("a selected provisional link moves into work when a tool confirms progress"
 	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "inferred-link-")));
 	conversation.record({ kind: "message", text: "[Earlier](https://example.org/early)" });
 	await frame(() => text().includes("Earlier"), "provisional message");
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await frame(() => text().includes("https://example.org/early"), "provisional link");
 	conversation.record({ kind: "message", phase: "commentary", text: "[Later](https://example.org/late)" });
 	conversation.record({ kind: "tool", name: "Check", id: "c" });
@@ -2999,7 +2993,7 @@ test("a selected provisional link moves into work when a tool confirms progress"
 	t.mockInput.pressKey("z");
 	await frame(() => text().includes("Earlier"), "expanded work");
 	for (const label of ["https://example.org/early", "https://example.org/late", "Check selected"]) {
-		transcriptKey(t, "j");
+		transcriptKey(t, "n");
 		await frame(() => text().includes(label), label);
 	}
 });
@@ -3040,7 +3034,7 @@ test("agent replies render local Markdown images inline in order without persist
 	assert.doesNotMatch(text(), /#1|\[a\]ttach|from agent/);
 
 	// Select and fold with keyboard; `a` does not attach an ephemeral Markdown image.
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await frame(() => text().includes("image selected") && text().includes("z fold"), "selected inline image");
 	t.mockInput.pressKey("a");
 	await t.renderOnce();
@@ -3082,10 +3076,10 @@ test("child reports render local Markdown images inside the foldable body withou
 	assert.doesNotMatch(text(), /▣/, "ephemeral Markdown images are not counted as carried attachments");
 	assert.equal(ui.views.length, 0);
 
-	// Collapsed child report's image is skipped by M-x j until expanded.
-	transcriptKey(t, "j");
+	// Collapsed child report's image is skipped by Alt-n until expanded.
+	transcriptKey(t, "n");
 	await frame(() => text().includes("c-1 result selected"), "selected child report");
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await t.renderOnce();
 	assert.match(text(), /c-1 result selected/, "hidden child image is skipped while collapsed");
 
@@ -3101,11 +3095,11 @@ test("child reports render local Markdown images inside the foldable body withou
 		assert.ok(pic, "child report image renders between Report top and Report bottom");
 		assertRedOverBlue(pic);
 
-		transcriptKey(t, "j");
+		transcriptKey(t, "n");
 		await frame(() => text().includes("image selected"), "selected image inside expanded child report");
 		t.mockInput.pressKey("z");
 		await frame(f => !picture(f) && text().includes("[▣ child shot · 16×8 ▸]"), "folded child report image");
-		transcriptKey(t, "k");
+		transcriptKey(t, "p");
 		await frame(() => text().includes("c-1 result selected"), "back on child report");
 		t.mockInput.pressKey("z");
 		await frame(() => !text().includes("Report top"), "re-collapsed child report");
@@ -3159,10 +3153,10 @@ test("rejected, missing, remote, invalid, display-caption, code and user-prompt 
 	assert.match(text(), /\[image: esc\] \(escape\.png\)/);
 	assert.match(text(), /\[image: bad\] \(corrupt\.png\)/);
 
-	// Remote and missing absolute image fallbacks remain selectable links with M-x j.
-	transcriptKey(t, "j");
+	// Remote and missing absolute image fallbacks remain selectable links with Alt-n.
+	transcriptKey(t, "n");
 	await frame(() => text().includes("https://example.org/pic.png") && text().includes("link selected"), "remote link");
-	transcriptKey(t, "j");
+	transcriptKey(t, "n");
 	await frame(
 		() => text().includes("/tmp/pirex-missing-image.png") && text().includes("link selected"),
 		"missing link",
@@ -3210,7 +3204,7 @@ test("inline Markdown images bound attempts and previews per message and clean u
 	// Provisional message with an inline Markdown image reconciles cleanly when a later tool promotes it to work.
 	conversation.record({ kind: "message", text: "Checking ![prov](img-0.png)" });
 	await frame(() => countImages(t.renderer.root) === MAX_MARKDOWN_IMAGES + 1, "provisional image rendered");
-	transcriptKey(t, "k");
+	transcriptKey(t, "p");
 	await frame(() => text().includes("image selected"), "selected provisional image");
 	conversation.record({ kind: "tool", name: "Inspect", id: "t1" });
 	await frame(() => text().includes("work selected"), "selection falls back to work on promotion");
@@ -3653,7 +3647,7 @@ test("math upgrades after resolution, refits, and folds independently of inline 
 				(red, i) => i % 4 === 0 && red === 255 && pixels[i + 1] === 0 && pixels[i + 2] === 0 && pixels[i + 3]! > 128,
 			),
 		);
-		transcriptKey(t, "k");
+		transcriptKey(t, "p");
 		await t.renderOnce();
 		t.mockInput.pressKey("z");
 		await frame(() => text().includes("frac"), "folded display source");
@@ -3681,7 +3675,7 @@ test("peer messages, display captions and opened child replies draw inline math"
 		conversation.send(await delivery("c-1", "Answer $c^2$"), "pirex", [], { from: "c-1", agent: "codex" });
 		await frame(() => text().includes("▸ ✓ finished"), "child report");
 		assert.ok(!text().includes("Answer"));
-		transcriptKey(t, "k");
+		transcriptKey(t, "p");
 		await frame(() => text().includes("c-1 result selected"), "child selected");
 		draw.mockClear();
 		t.mockInput.pressKey("z");
@@ -3711,7 +3705,7 @@ test("clicking inline Markdown images and Mermaid diagrams opens them like Markd
 	assert.deepEqual(opened, [pathToFileURL(fs.realpathSync(localImg)).href]);
 	assert.ok(picture(t.captureSpans()), "Markdown image stays expanded on click");
 
-	transcriptKey(t, "k");
+	transcriptKey(t, "p");
 	await frame(() => text().includes("image selected"), "Markdown image selected");
 	t.mockInput.pressKey("z");
 	const foldedMd = await frame(f => !picture(f) && text().includes("[▣ Local"), "Markdown image folded");
@@ -3756,7 +3750,7 @@ test("clicking inline Markdown images and Mermaid diagrams opens them like Markd
 		assert.ok(!text().includes("[◇ flowchart"), "Mermaid diagram stays expanded on click");
 
 		// Keyboard fold still folds the Mermaid diagram to its chip + source.
-		transcriptKey(t, "k");
+		transcriptKey(t, "p");
 		await frame(() => text().includes("mermaid selected"), "Mermaid selected");
 		t.mockInput.pressKey("z");
 		await frame(() => text().includes("[◇ flowchart") && text().includes("Start Process"), "Mermaid folded");

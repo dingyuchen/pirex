@@ -127,7 +127,7 @@ const KEYS = [
 		"delete an image pill or detach a file · Backspace with empty input and tray edits the last queued steer",
 	],
 	[
-		"M-x j/k",
+		"Alt-n/p",
 		"select transcript items: work, tools, results, links, tables, handoffs, attachments (Enter opens links, j/k or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)",
 	],
 	["Ctrl-c", "clear the line · Alt-X shows command shortcuts"],

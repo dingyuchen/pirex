@@ -176,7 +176,7 @@ export class ChildReply extends BoxRenderable implements Selectable {
 		this.expand(!this.expanded);
 	}
 
-	/** Highlight the row while M-x j/k has it selected. */
+	/** Highlight the row while Alt-n/p has it selected. */
 	setSelected(value: boolean): void {
 		this.#selected = value;
 		this.#draw(this.expanded);

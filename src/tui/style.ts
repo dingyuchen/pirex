@@ -63,7 +63,7 @@ export function styled(
 	return new StyledText(chunks);
 }
 
-/** Inverse highlight for a transcript item selected with M-x j/k. */
+/** Inverse highlight for a transcript item selected with Alt-n/p. */
 export function highlight(content: string | readonly Span[]): StyledText {
 	const text = typeof content === "string" ? content : content.map(part => part.text).join("");
 	return new StyledText([bg(COLORS.blue)(fg(COLORS.bg)(text))]);
@@ -77,16 +77,16 @@ export function isVisible(node: Renderable): boolean {
 	return true;
 }
 
-/** Any interactable transcript item M-x j/k can select. */
+/** Any interactable transcript item Alt-n/p can select. */
 export interface Selectable extends Renderable {
 	/** Short label shown in the status line while selected. */
 	readonly name: string;
-	/** Whether this item is currently visible and reachable with M-x j/k. */
+	/** Whether this item is currently visible and reachable with Alt-n/p. */
 	canSelect(): boolean;
 	/** The renderable to scroll into view when selected (defaults to the item itself). */
 	readonly scrollTarget?: Renderable;
 	/** Toggle the item's open or folded state (z or Space). */
 	toggle(): void;
-	/** Highlight the item while M-x j/k has it selected. */
+	/** Highlight the item while Alt-n/p has it selected. */
 	setSelected(value: boolean): void;
 }

@@ -4,7 +4,7 @@
 // Enter sends or queues; Ctrl+Enter flushes queued steers; Shift+Enter inserts a new line. Ctrl-C clears, Ctrl-D leaves, y/n answers an approval. Up/Down recall sent messages.
 // Typing / opens fuzzy command suggestions above the composer (see tui/commands.ts for the table).
 // /attach, path drops and Ctrl-V add previews to the tray and inline pills for images. Delete a pill or click × on a file to remove one.
-// From the composer, M-x k selects the newest transcript item and M-x j selects the oldest. k / j
+// From the composer, Alt-p selects the newest transcript item and Alt-n selects the oldest. k / j
 // and ↑↓ move through the selection. z or Space folds or opens, a reattaches an attachment, Esc returns.
 // Pictures and captions also accept clicks. Replaying a transcript restores numbers and default folds. Child results fold to one
 // clickable status row each (tui/replies.ts); hidden items inside closed groups, calls or results are skipped until opened.
@@ -860,7 +860,7 @@ export class ChatUI {
 
 	#runAction(action: Action, name: string): boolean {
 		const item = this.#transcript.selected;
-		const step = name === "up" || name === "k" ? -1 : 1;
+		const step = name === "up" || name === "k" || name === "p" ? -1 : 1;
 		switch (action) {
 			case "model":
 			case "lineage":
@@ -1508,10 +1508,10 @@ export class ChatUI {
 		const hint = compact
 			? selected
 				? `${picked} selected · ${compactAction} · Esc`
-				: "M-x k select · /help"
+				: "Alt-p select · /help"
 			: selected
 				? `${picked} selected · j/k move · ${itemAction} · Esc back`
-				: action + (wide ? " · Shift+Enter newline" : "") + " · M-x j/k select · /help";
+				: action + (wide ? " · Shift+Enter newline" : "") + " · Alt-n/p select · /help";
 		const state = wait
 			? span(`◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`, "yellow")
 			: conversation.retrying
