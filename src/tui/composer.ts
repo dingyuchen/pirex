@@ -44,9 +44,7 @@ const COMPOSER_KEY_BINDINGS: KeyBinding[] = [
 	{ name: "return", meta: true, action: "newline" },
 	{ name: "kpenter", meta: true, action: "newline" },
 	{ name: "linefeed", action: "newline" },
-	{ name: "j", ctrl: true, action: "newline" },
-	{ name: "p", ctrl: true, action: "move-up" },
-	{ name: "n", ctrl: true, action: "move-down" },
+	{ name: "k", ctrl: true, action: "move-up" },
 ];
 
 export type ComposerPill = {

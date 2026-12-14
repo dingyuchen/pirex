@@ -127,8 +127,8 @@ const KEYS = [
 		"delete an image pill or detach a file · Backspace with empty input and tray edits the last queued steer",
 	],
 	[
-		"Ctrl-n/p",
-		"select transcript items: work, tools, results, links, tables, handoffs, attachments (Enter opens links, Ctrl-p/n or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)",
+		"Ctrl-j/p",
+		"select transcript items: work, tools, results, links, tables, handoffs, attachments (Enter opens links, Ctrl-k/n or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)",
 	],
 	["Ctrl-c", "clear the line"],
 	["scroll", "mouse wheel, or PageUp/PageDown"],

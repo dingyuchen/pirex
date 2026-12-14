@@ -4,7 +4,7 @@
 // Enter sends or queues; Ctrl+Enter flushes queued steers; Shift+Enter inserts a new line. Ctrl-C clears, Ctrl-D leaves, y/n answers an approval. Up/Down recall sent messages.
 // Typing / opens fuzzy command suggestions above the composer (see tui/commands.ts for the table).
 // /attach, path drops and Ctrl-V add previews to the tray and inline pills for images. Delete a pill or click × on a file to remove one.
-// From the composer, Ctrl-p selects the newest transcript item and Ctrl-n selects the oldest. Ctrl-p / Ctrl-n
+// From the composer, Ctrl-k selects the newest transcript item and Ctrl-j selects the oldest. Ctrl-k / Ctrl-j
 // and ↑↓ move through the selection. z or Space folds or opens, a reattaches an attachment, Esc returns.
 // Pictures and captions also accept clicks. Replaying a transcript restores numbers and default folds. Child results fold to one
 // clickable status row each (tui/replies.ts); hidden items inside closed groups, calls or results are skipped until opened.
@@ -655,7 +655,7 @@ export class ChatUI {
 		if (this.#transcript.selected) return this.#selectionKey(binding);
 		if (this.#suggestionKey(binding) || this.#questionKey(binding)) return true;
 		if (
-			key.ctrl &&
+			(key.ctrl || key.name === "linefeed") &&
 			!binding.ctrl &&
 			(binding.name === "up" || binding.name === "down") &&
 			this.#transcript.hasSelectable
@@ -1213,10 +1213,10 @@ export class ChatUI {
 		const hint = compact
 			? selected
 				? `${picked} selected · ${compactAction} · Esc`
-				: "Ctrl-p select · /help"
+				: "Ctrl-k select · /help"
 			: selected
-				? `${picked} selected · Ctrl-n/p move · ${itemAction} · Esc back`
-				: action + (wide ? " · Shift+Enter newline" : "") + " · Ctrl-p/n select · /help";
+				? `${picked} selected · Ctrl-j/k move · ${itemAction} · Esc back`
+				: action + (wide ? " · Shift+Enter newline" : "") + " · Ctrl-j/k select · /help";
 		const state = wait
 			? span(`◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`, "yellow")
 			: conversation.retrying
