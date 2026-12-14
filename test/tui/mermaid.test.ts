@@ -289,6 +289,35 @@ describe("MarkdownMermaid renderable & Markdown integration", () => {
 		}
 	});
 
+	test("failed PNG export keeps the diagram usable and retries on theme change", async () => {
+		const setup = await makeRenderer(80, 40, { width: 800, height: 800 });
+		const cache = makeCache();
+		const write = spyOn(fs, "writeFileSync").mockImplementation(() => {
+			throw new Error("read-only temp directory");
+		});
+		try {
+			const view = new MarkdownMermaid(setup.renderer.root.ctx, {
+				source: "flowchart LR\n  A[Export failure] --> B[Retry]",
+				cache,
+				width: 60,
+			});
+			setup.renderer.root.add(view);
+			view.refit(50);
+			await setup.renderOnce();
+			assert.equal(view.foldable, true);
+			assert.doesNotMatch(frameText(setup), /Open full resolution/);
+			assert.equal(write.mock.calls.length, 1, "resize does not retry failed exports");
+			write.mockRestore();
+
+			cache.setTheme({ bg: "#fffafa", mode: "light" });
+			view.refit(50);
+			await setup.renderOnce();
+			assert.match(frameText(setup), /↗ Open full resolution/);
+		} finally {
+			write.mockRestore();
+		}
+	});
+
 	test("renderMarkdown hooks closed mermaid fences (including lists/quotes) and falls back for incomplete streaming", async () => {
 		const setup = await makeRenderer(80, 40, { width: 800, height: 800 });
 		const cache = makeCache();

@@ -6,6 +6,7 @@ import {
 	BoxRenderable,
 	ImageRenderable,
 	type ImageRenderableOptions,
+	MAX_LINK_URL_BYTES,
 	NativeImage,
 	type OptimizedBuffer,
 	type RenderContext,
@@ -31,6 +32,18 @@ function thumbnailOf(attachment: Attachment, thumbnails: Thumbnails): NativeImag
 	if (attachment.kind !== "image") return undefined;
 	const thumbnail = thumbnails.get(attachment);
 	return thumbnail instanceof NativeImage ? thumbnail : thumbnail.message;
+}
+
+/** Leave activation to the terminal so Rex can open the original on the viewing device. */
+export function fullResolutionLink(ctx: RenderContext, href: string, right = false): TextRenderable | undefined {
+	if (Buffer.byteLength(href) > MAX_LINK_URL_BYTES) return undefined;
+	return new TextRenderable(ctx, {
+		content: styled([{ text: "↗ Open full resolution", color: "blue", href }]),
+		maxWidth: "100%",
+		textAlign: right ? "right" : "left",
+		wrapMode: "none",
+		flexShrink: 0,
+	});
 }
 
 /** Reserve whole cells for layout while painting graphics at their exact pixel dimensions. */
@@ -212,7 +225,8 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 			return;
 		}
 
-		if (options.openLink) this.openImage = () => options.openLink?.(fileHref(attachment.path));
+		const href = fileHref(attachment.path);
+		if (options.openLink) this.openImage = () => options.openLink?.(href);
 		this.#folded = folded;
 		this.#source = { width: attachment.width ?? thumbnail.width, height: attachment.height ?? thumbnail.height };
 		const edge = right ? "flex-end" : "flex-start";
@@ -272,6 +286,8 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 		this.#caption.add(meta);
 		this.#caption.add(actions);
 		this.#expanded.add(this.#image);
+		const link = fullResolutionLink(ctx, href, right);
+		if (link) this.#expanded.add(link);
 		this.#caption.visible = !options.inline;
 		this.#expanded.add(this.#caption);
 
@@ -367,6 +383,7 @@ export class MarkdownImage extends BoxRenderable implements Selectable {
 	readonly #indent: number;
 	readonly #source: { readonly width: number; readonly height: number };
 	readonly #image: InlineImage;
+	readonly #link: TextRenderable | undefined;
 	readonly #foldedLine: TextRenderable;
 	readonly #foldedContent: StyledText;
 	readonly #foldedText: string;
@@ -385,7 +402,11 @@ export class MarkdownImage extends BoxRenderable implements Selectable {
 		});
 		this.#indent = indent;
 		const { path, openLink } = options;
-		if (path && openLink) this.openImage = () => openLink(fileHref(path));
+		if (path) {
+			const href = fileHref(path);
+			this.#link = fullResolutionLink(ctx, href);
+			if (openLink) this.openImage = () => openLink(href);
+		}
 		this.#source = options.source;
 		this.#image = new InlineImage(
 			ctx,
@@ -416,6 +437,7 @@ export class MarkdownImage extends BoxRenderable implements Selectable {
 			onMouseDown: () => this.setFolded(false),
 		});
 		this.add(this.#image);
+		if (this.#link) this.add(this.#link);
 		this.add(this.#foldedLine);
 		this.refit(options.width);
 		this.#show();
@@ -451,6 +473,7 @@ export class MarkdownImage extends BoxRenderable implements Selectable {
 
 	#show(): void {
 		this.#image.visible = !this.#folded;
+		if (this.#link) this.#link.visible = !this.#folded;
 		this.#foldedLine.visible = this.#folded;
 		this.#paintSelection();
 	}

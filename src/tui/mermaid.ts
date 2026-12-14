@@ -13,7 +13,7 @@ import type { DiagramType } from "pele";
 import { displaySafe } from "../attachments.js";
 import { errorMessage } from "../fsutil.js";
 import { cellPixels, type TerminalGeometry } from "../images.js";
-import { InlineImage } from "./attachments.js";
+import { fullResolutionLink, InlineImage } from "./attachments.js";
 import type { CellPixels } from "./latex.js";
 import { fileHref } from "./links.js";
 import {
@@ -803,7 +803,16 @@ let mermaidExportDir: string | undefined;
 
 function getMermaidExportDir(): string {
 	if (mermaidExportDir && fs.existsSync(mermaidExportDir)) return mermaidExportDir;
-	mermaidExportDir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-mermaid-"));
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-mermaid-"));
+	// Links can outlive a renderable or cache entry, so retain their targets until exit.
+	process.once("exit", () => {
+		try {
+			fs.rmSync(dir, { recursive: true, force: true });
+		} catch {
+			// Best-effort cleanup.
+		}
+	});
+	mermaidExportDir = dir;
 	return mermaidExportDir;
 }
 
@@ -1033,6 +1042,8 @@ export class MarkdownMermaid extends BoxRenderable implements Selectable {
 	#foldedText = "";
 	#foldedContent: StyledText;
 	#image: InlineImage | undefined;
+	#link: TextRenderable | undefined;
+	#exportTheme: MermaidTheme | undefined;
 	#sourceImage: NativeImage | undefined;
 	#sourceDims: { readonly width: number; readonly height: number } | undefined;
 	#width: number;
@@ -1241,6 +1252,14 @@ export class MarkdownMermaid extends BoxRenderable implements Selectable {
 				this.#image.source = rendered.image;
 			}
 			this.#image.refit(this.#sourceDims, maxCols);
+			// The export is independent of terminal size. Cache even a failed attempt across refits.
+			if (this.#cache && this.#exportTheme !== this.#cache.theme) {
+				this.#exportTheme = this.#cache.theme;
+				this.#link?.destroy();
+				const exported = exportMermaidPng(this.source, { theme: this.#exportTheme });
+				this.#link = exported ? fullResolutionLink(this._ctx, fileHref(exported)) : undefined;
+				if (this.#link) this.insertBefore(this.#link, this.#foldedLine);
+			}
 		} else {
 			this.#hasGraphic = false;
 		}
@@ -1256,7 +1275,9 @@ export class MarkdownMermaid extends BoxRenderable implements Selectable {
 	}
 
 	#show(): void {
-		if (this.#image) this.#image.visible = this.#hasGraphic && !this.#folded;
+		const expanded = this.#hasGraphic && !this.#folded;
+		if (this.#image) this.#image.visible = expanded;
+		if (this.#link) this.#link.visible = expanded;
 		this.#foldedLine.visible = this.#hasGraphic && this.#folded;
 		this.#fallbackHeader.visible = !this.#hasGraphic;
 		// Keep the selectable/copyable Mermaid source visible both in fallback mode and when folded.

@@ -164,10 +164,13 @@ Press Enter to send with or without a message. **Pictures appear inline** beside
 | Action | Mouse | Keyboard or command |
 | --- | --- | --- |
 | Select a link, picture, file or child result | | Alt-p selects the newest item and Alt-n the oldest. j / k (or ↓ / ↑) then step through them; Esc returns to the composer. Pictures in a folded child result are skipped until you open it |
-| Fold or expand | Click the picture or its folded line | **z** or Space, `/fold 2`, `/unfold 2` |
+| Open a picture or Mermaid diagram | Click the image or **↗ Open full resolution** below it | **Enter** on the selected image |
+| Fold or expand | Click **[z] fold** or the folded line | **z** or Space, `/fold 2`, `/unfold 2` |
 | Reuse an attachment | Click **[a]ttach** | **a** or `/attach #2` |
 | Fold or expand everything | | `/fold all` or `/unfold all` |
 | Return to typing | | Esc, Enter or start typing |
+
+On Rex mobile, tap **↗ Open full resolution** to open the image on your device. The terminal link points to the local image file or a temporary full-resolution PNG for a Mermaid diagram.
 
 Numbers stay stable within a pane. Reattaching uses the saved copy even after the original file changes. Reopening restores the pictures and resets folds to their defaults. The numbers are local controls and never become part of the agent prompt.
 
