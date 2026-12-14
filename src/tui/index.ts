@@ -3,7 +3,7 @@
 // The header and child counts sit above a sticky transcript. Your groups align right, agents and children left.
 // Enter sends or steers; Shift+Enter inserts a new line. Ctrl-C clears, Ctrl-D leaves, y/n answers an approval. Up/Down recall sent messages.
 // Typing / opens fuzzy command suggestions above the composer (see tui/commands.ts for the table).
-// /attach, path drops and Ctrl-V add previews to the tray. Click × or use Backspace to remove one.
+// /attach, path drops and Ctrl-V add previews to the tray and inline pills for images. Delete a pill or click × on a file to remove one.
 // From the composer, Ctrl-p selects the newest transcript item and Ctrl-n selects the oldest. Ctrl-p / Ctrl-n
 // and ↑↓ move through the selection. z or Space folds or opens, a reattaches an attachment, Esc returns.
 // Pictures and captions also accept clicks. Replaying a transcript restores numbers and default folds. Child results fold to one
@@ -48,7 +48,13 @@ import { MarkdownImage, trayItem, TranscriptAttachment } from "./attachments.js"
 import { ScrollableTable, TABLE_PAN_STEP } from "./tables.js";
 import { TranscriptLink, openLink } from "./links.js";
 import { TranscriptView } from "./groups.js";
-import { COMPOSER_MAX_LENGTH, ComposerInput, composerInnerWidth, composerMaxLines } from "./composer.js";
+import {
+	COMPOSER_MAX_LENGTH,
+	type ComposerDraft,
+	ComposerInput,
+	composerInnerWidth,
+	composerMaxLines,
+} from "./composer.js";
 import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./commands.js";
 import { findMention, MentionModelCache, suggestMentions } from "./mentions.js";
 import { COLORS, type ColorName, span, type Span, styled } from "./style.js";
@@ -134,6 +140,10 @@ export class ChatUI {
 	#pending: Attachment[] = [];
 	#chips: BoxRenderable[] = [];
 	#trayNumbers: number[] = [];
+	#nextPillId = 0;
+	#pillAttachments = new Map<string, Attachment>();
+	#attachmentPills = new Map<Attachment, string>();
+	#suppressPillSync = 0;
 	#transcript: TranscriptView;
 	#picker?: ModelPicker;
 	#threads?: HistoryPicker;
@@ -149,7 +159,7 @@ export class ChatUI {
 	#suggestions: SuggestionList;
 	#mentions: MentionModelCache;
 	#questions: QuestionList;
-	#approvalDraft: string | undefined;
+	#approvalDraft: ComposerDraft | undefined;
 	/** The line the suggestion list was closed for (Esc, history recall): it stays closed until the line changes. */
 	#dismissed: string | undefined;
 	#left: TextRenderable;
@@ -387,6 +397,7 @@ export class ChatUI {
 			}
 		});
 		this.#input.onInput = () => {
+			this.#syncPillsFromComposer();
 			this.#syncComposerHeight();
 			this.#suggest();
 			if (this.#questions.pending) {
@@ -395,7 +406,7 @@ export class ChatUI {
 			}
 		};
 		this.#input.onCursorChange = () => {
-			if (!this.#renderer.isDestroyed) this.#suggest();
+			if (this.#suggestions.open) this.#suggest();
 		};
 		this.#input.onSubmit = () => this.#submitComposer(false);
 		this.#renderer.keyInput.on("keypress", (key: KeyEvent) => {
@@ -523,7 +534,7 @@ export class ChatUI {
 	get hasPendingInteraction(): boolean {
 		return (
 			this.#input.value.length > 0 ||
-			(this.#approvalDraft !== undefined && this.#approvalDraft.length > 0) ||
+			(this.#approvalDraft !== undefined && this.#approvalDraft.text.length > 0) ||
 			this.#pending.length > 0 ||
 			this.#approvals.length > 0 ||
 			this.#overlay ||
@@ -619,11 +630,13 @@ export class ChatUI {
 			return false;
 		if (name === "up" && !this.#input.onFirstVisualLine) return false;
 		if (name === "down" && (!this.#input.onLastVisualLine || this.#historyIndex === this.#history.length)) return false;
-		if (this.#historyIndex === this.#history.length) this.#draft = this.#input.value;
+		if (this.#historyIndex === this.#history.length) this.#draft = this.#input.strippedText();
 		this.#historyIndex = Math.max(0, Math.min(this.#history.length, this.#historyIndex + (name === "up" ? -1 : 1)));
+		const recalled = this.#history[this.#historyIndex] ?? this.#draft;
+		this.#input.setNonPillText(recalled);
 		// A recalled line is not being typed: it opens no suggestions.
-		this.#dismissed = this.#history[this.#historyIndex] ?? this.#draft;
-		this.#input.value = this.#dismissed;
+		this.#dismissed = this.#input.value;
+		this.#suggest();
 		this.#input.gotoBufferEnd();
 		return true;
 	}
@@ -641,24 +654,31 @@ export class ChatUI {
 			this.#renderer.isDestroyed;
 		const was = this.#suggestions.open;
 		const cwd = this.#options.cwd ?? process.cwd();
-		let found = closed
-			? undefined
-			: suggest(value, {
+		const cmd = closed ? undefined : this.#input.slashCommand();
+		let found = cmd
+			? suggest(cmd.text, {
 					cwd,
 					transcript: () => this.views.map(v => ({ number: v.number, name: v.attachment.name })),
 					tray: () => this.#pending.map((a, i) => ({ number: this.#trayNumbers[i] ?? i + 1, name: a.name })),
-				});
-		if (!closed && !found && !(value.startsWith("/") && !value.includes("\n"))) {
+				})
+			: undefined;
+		if (!closed && !found && !cmd) {
 			const cursor = this.#input.cursorIndex;
-			if (findMention(value, cursor)) {
+			const pillRanges = this.#input.pillRanges();
+			if (findMention(value, cursor, pillRanges)) {
 				this.#mentions.ensureLoaded(() => {
 					if (!this.#renderer.isDestroyed) this.#suggest();
 				});
-				found = suggestMentions(value, cursor, {
-					cwd,
-					delegates: this.#mentions.delegates(),
-					loading: this.#mentions.loading(),
-				});
+				found = suggestMentions(
+					value,
+					cursor,
+					{
+						cwd,
+						delegates: this.#mentions.delegates(),
+						loading: this.#mentions.loading(),
+					},
+					pillRanges,
+				);
 			}
 		}
 		this.#suggestions.show(found);
@@ -696,18 +716,18 @@ export class ChatUI {
 			this.#input.focus();
 			return true;
 		}
-		const line = this.#input.value;
+		const cmd = this.#input.slashCommand();
+		if (!cmd) return false;
 		if (how === "enter" && found.kind === "argument" && !found.word && !this.#suggestions.moved) return false;
-		const next = complete(line, found, item);
+		const next = complete(cmd.text, found, item);
 		const openModels = found.kind === "command" && item.command?.name === "model" && !!this.#picker;
 		const run = openModels || (how === "enter" && (found.kind === "command" ? !item.command?.required : !item.partial));
 		if (run) {
-			this.#input.value = "";
+			this.#input.replaceRange(cmd.removeStart, cmd.removeEnd, "");
 			this.#historyIndex = this.#history.length;
 			void this.#submit(next.trim());
 		} else {
-			this.#input.value = next;
-			this.#input.gotoBufferEnd();
+			this.#input.replaceRange(cmd.start, cmd.end, next);
 			this.#input.focus();
 		}
 		return true;
@@ -738,8 +758,71 @@ export class ChatUI {
 		return this.#chips;
 	}
 
-	/** Put an attachment in the composer's tray. */
+	#withoutPillSync<T>(fn: () => T): T {
+		this.#suppressPillSync++;
+		try {
+			return fn();
+		} finally {
+			this.#suppressPillSync--;
+		}
+	}
+
+	#clearPendingPills(): void {
+		this.#withoutPillSync(() => {
+			this.#input.removeAllPills();
+		});
+	}
+
+	/** Keep `#pending` image attachments strictly synced with the live pill extmarks in the composer (deletes & undo). */
+	#syncPillsFromComposer(): void {
+		if (this.#suppressPillSync > 0 || this.#renderer.isDestroyed) return;
+		const livePills = this.#input.pills();
+		const liveIds = new Set(livePills.map(pill => pill.id));
+		let changed = false;
+
+		const kept: Attachment[] = [];
+		for (const attachment of this.#pending) {
+			if (attachment.kind !== "image") {
+				kept.push(attachment);
+				continue;
+			}
+			const pillId = this.#attachmentPills.get(attachment);
+			if (pillId && liveIds.has(pillId)) kept.push(attachment);
+			else changed = true;
+		}
+		if (changed) this.#pending = kept;
+
+		const staleIds: string[] = [];
+		for (const pill of livePills) {
+			const attachment = this.#pillAttachments.get(pill.id);
+			if (!attachment) {
+				staleIds.push(pill.id);
+				continue;
+			}
+			if (this.#pending.includes(attachment)) continue;
+			const duplicate = this.#pending.some(
+				pending => pending.sha256 === attachment.sha256 && pending.name === attachment.name,
+			);
+			if (duplicate || this.#pending.length >= LIMITS.maxPerMessage) {
+				staleIds.push(pill.id);
+				continue;
+			}
+			this.#pending.push(attachment);
+			changed = true;
+		}
+
+		if (staleIds.length) {
+			this.#withoutPillSync(() => {
+				for (const id of staleIds) this.#input.removePill(id);
+			});
+		}
+
+		if (changed) this.#renderTray();
+	}
+
+	/** Put an attachment in the composer's tray (and insert an inline pill for images). */
 	#addPending(attachment: Attachment): void {
+		if (this.#renderer.isDestroyed) return;
 		if (this.#pending.some(pending => pending.sha256 === attachment.sha256 && pending.name === attachment.name)) {
 			this.note(`${displaySafe(attachment.name)} is already attached`, "yellow");
 			return;
@@ -747,6 +830,17 @@ export class ChatUI {
 		if (this.#pending.length >= LIMITS.maxPerMessage) {
 			this.note(`at most ${LIMITS.maxPerMessage} attachments per message`, "yellow");
 			return;
+		}
+		if (attachment.kind === "image") {
+			const pillId = String(++this.#nextPillId);
+			const label = `[▣ ${displaySafe(attachment.name, 22)}]`;
+			const inserted = this.#withoutPillSync(() => this.#input.insertPill(pillId, label));
+			if (!inserted) {
+				this.note("composer is full", "yellow");
+				return;
+			}
+			this.#pillAttachments.set(pillId, attachment);
+			this.#attachmentPills.set(attachment, pillId);
 		}
 		this.#pending.push(attachment);
 		this.#renderTray();
@@ -830,6 +924,12 @@ export class ChatUI {
 	detach(index: number): void {
 		const [removed] = this.#pending.splice(index, 1);
 		if (!removed) return;
+		const pillId = this.#attachmentPills.get(removed);
+		if (pillId) {
+			this.#withoutPillSync(() => {
+				this.#input.removePill(pillId);
+			});
+		}
 		this.#renderTray();
 	}
 
@@ -851,9 +951,17 @@ export class ChatUI {
 				this.#chips.push(item);
 			});
 			this.#tray.add(new BoxRenderable(r, { flexGrow: 1 }));
+			const hasImages = this.#pending.some(a => a.kind === "image");
+			const hasFiles = this.#pending.some(a => a.kind !== "image");
+			const removeHint =
+				hasImages && hasFiles
+					? "⌫/Del pill or click × removes"
+					: hasImages
+						? "⌫/Del pill removes"
+						: "⌫ or click × removes";
 			this.#tray.add(
 				new TextRenderable(r, {
-					content: "Ctrl-V paste · /attach #N\n⌫ or click × removes",
+					content: `Ctrl-V paste · /attach #N\n${removeHint}`,
 					textAlign: "right",
 					fg: COLORS.dim,
 				}),
@@ -889,8 +997,10 @@ export class ChatUI {
 		const first = !this.#approvals.length;
 		this.#approvals.push(request);
 		if (first && this.#questions.pending && this.#input.value) {
-			this.#approvalDraft = this.#input.value;
-			this.#input.value = "";
+			this.#approvalDraft = this.#input.captureDraft();
+			this.#withoutPillSync(() => {
+				this.#input.value = "";
+			});
 		}
 		this.#suggest();
 		this.#transcript.approval([
@@ -919,9 +1029,12 @@ export class ChatUI {
 	#reportApprovals(): void {
 		const first = this.#approvals[0];
 		if (!first && this.#approvalDraft !== undefined) {
-			this.#input.value = this.#approvalDraft;
-			this.#input.gotoBufferEnd();
+			const draft = this.#approvalDraft;
 			this.#approvalDraft = undefined;
+			this.#withoutPillSync(() => {
+				this.#input.restoreDraft(draft);
+				this.#input.gotoBufferEnd();
+			});
 		}
 		if (!first && !this.#blockedReported) return;
 		try {
@@ -1062,16 +1175,49 @@ export class ChatUI {
 
 	#submitComposer(immediate = false): void {
 		if (this.#startingSession || this.#opening) return;
-		const value = this.#input.value;
-		const answering = this.#answering && (!value.trimStart().startsWith("/") || value.includes("\n"));
-		const text = answering ? this.#questions.answer(value) : value.trim();
-		this.#input.value = "";
+		const cmd = !this.#approvals.length ? this.#input.slashCommand() : undefined;
+		if (cmd) {
+			this.#input.replaceRange(cmd.removeStart, cmd.removeEnd, "");
+			this.#historyIndex = this.#history.length;
+			void this.#submit(cmd.text.trim(), false, immediate);
+			return;
+		}
+		const rawText = this.#input.strippedText();
+		const trimmed = rawText.trim();
+		if (this.#approvals.length) {
+			const answer = trimmed.toLowerCase();
+			const isApprovalReply = answer === "y" || answer === "n" || answer === "yes" || answer === "no";
+			if (!immediate || isApprovalReply) {
+				this.#withoutPillSync(() => this.#input.clearNonPillText());
+				this.#historyIndex = this.#history.length;
+				void this.#submit(trimmed, false, immediate);
+				return;
+			}
+		}
+		const answering = this.#answering && (!trimmed.startsWith("/") || rawText.includes("\n"));
+		const text = answering ? this.#questions.answer(rawText) : trimmed;
+		if (text === undefined) {
+			this.#withoutPillSync(() => this.#input.clearNonPillText());
+			this.#historyIndex = this.#history.length;
+			this.refresh();
+			return;
+		}
+		if (!text && !this.#pending.length) {
+			this.#withoutPillSync(() => {
+				this.#input.value = "";
+			});
+			this.#historyIndex = this.#history.length;
+			return;
+		}
+		const draft = this.#input.captureDraft();
+		this.#withoutPillSync(() => {
+			this.#input.value = "";
+		});
 		this.#historyIndex = this.#history.length;
-		if (text !== undefined) void this.#submit(text, answering, immediate);
-		else this.refresh();
+		void this.#submit(text, answering, immediate, draft);
 	}
 
-	async #submit(text: string, answering = false, immediate = false): Promise<void> {
+	async #submit(text: string, answering = false, immediate = false, draft?: ComposerDraft): Promise<void> {
 		if (!text && !this.#pending.length) return;
 		const approval = this.#approvals[0];
 		if (approval) {
@@ -1100,8 +1246,15 @@ export class ChatUI {
 			if (answering) this.#questions.dismiss(!!this.#input.value);
 			// Sent: the tray empties (it keeps the attachments when sending failed).
 			this.#pending = [];
+			this.#pillAttachments.clear();
+			this.#attachmentPills.clear();
 			this.#renderTray();
 		} catch (error) {
+			if (draft && !this.#input.value && !this.#renderer.isDestroyed && draft.pills.length) {
+				this.#withoutPillSync(() => {
+					this.#input.restoreDraft(draft);
+				});
+			}
 			this.note(`could not send: ${errorMessage(error)}`, "red");
 		}
 		this.refresh();
@@ -1130,6 +1283,9 @@ export class ChatUI {
 				try {
 					await o.models.newSession();
 					if (this.#renderer.isDestroyed) return;
+					this.#clearPendingPills();
+					this.#pillAttachments.clear();
+					this.#attachmentPills.clear();
 					this.#pending = [];
 					this.#renderTray();
 					while (this.#questions.pending) this.#questions.dismiss(false);
@@ -1185,6 +1341,7 @@ export class ChatUI {
 				break;
 			case "detach": {
 				if (!rest || rest === "all") {
+					this.#clearPendingPills();
 					this.#pending = [];
 					this.#renderTray();
 					break;
@@ -1519,8 +1676,8 @@ export class ChatUI {
 
 	/** Give the terminal back. Idempotent. */
 	close(): void {
-		this.#mentions.close();
 		clearTimeout(this.#copyTimer);
+		this.#mentions.close();
 		this.#closeReviews();
 		clearInterval(this.#timer);
 		this.#picker?.close();

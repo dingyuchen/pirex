@@ -12,7 +12,7 @@ import { SessionBase } from "../../src/agents/types.js";
 import { Conversation } from "../../src/conversation.js";
 import type { Attachment } from "../../src/domain.js";
 import { ChatUI, span } from "../../src/tui/index.js";
-import { composerMaxLines } from "../../src/tui/composer.js";
+import { ComposerInput, composerMaxLines } from "../../src/tui/composer.js";
 import { redOverBlue } from "../fixtures/png.js";
 
 class FakeSession extends SessionBase {
@@ -389,4 +389,50 @@ test("preserves paste (multiline text + file paths), attachments, suggestions, q
 	await frame(() => ui.pending.length === 0, "detached before exit");
 	t.mockInput.pressKey("d", { ctrl: true });
 	await frame(() => ui.exitReason === "exit", "Ctrl-D exits on empty composer");
+});
+
+test("ComposerInput: Left, Right, Up, and Down never place the cursor inside a pill", async () => {
+	setup = await createTestRenderer({ width: 60, height: 10 });
+	const input = new ComposerInput(setup.renderer.root.ctx, {});
+	setup.renderer.root.add(input);
+	input.focus();
+
+	input.insertText("AB");
+	assert.equal(input.insertPill("p1", "[▣ a.png]"), true);
+	assert.equal(input.insertPill("p2", "[▣ 截图.png]"), true);
+	input.insertText("CD");
+	const [p1, p2] = input.pills();
+	assert.ok(p1 && p2);
+	assert.equal(p1.start, 2);
+	assert.equal(p2.start, p1.end);
+
+	// Sweep Left from end to 0: stops are end-1, p2.end, p1.end (= p2.start), p1.start, 1, 0 — never strictly inside either pill.
+	const leftStops: number[] = [];
+	for (let i = 0; i < 6; i++) {
+		input.moveCursorLeft();
+		leftStops.push(input.cursorOffset);
+		assert.ok(!(input.cursorOffset > p1.start && input.cursorOffset < p1.end), "never inside pill 1");
+		assert.ok(!(input.cursorOffset > p2.start && input.cursorOffset < p2.end), "never inside pill 2");
+	}
+	assert.deepEqual(leftStops, [p2.end + 1, p2.end, p1.end, p1.start, 1, 0]);
+
+	// Sweep Right from 0 to end: exact mirror stops.
+	const rightStops: number[] = [];
+	for (let i = 0; i < 6; i++) {
+		input.moveCursorRight();
+		rightStops.push(input.cursorOffset);
+		assert.ok(!(input.cursorOffset > p1.start && input.cursorOffset < p1.end), "never inside pill 1");
+		assert.ok(!(input.cursorOffset > p2.start && input.cursorOffset < p2.end), "never inside pill 2");
+	}
+	assert.deepEqual(rightStops, [1, p1.start, p1.end, p2.end, p2.end + 1, p2.end + 2]);
+
+	// Multiline Up/Down targeting a column inside pill 1 snaps outside the pill.
+	input.gotoBufferEnd();
+	input.newLine();
+	input.insertText("012345"); // col 6, strictly inside p1 [2, 11) on row 0
+	input.moveCursorUp();
+	assert.ok(!(input.cursorOffset > p1.start && input.cursorOffset < p1.end), "Up never lands inside pill 1");
+	assert.ok(!(input.cursorOffset > p2.start && input.cursorOffset < p2.end), "Up never lands inside pill 2");
+	input.moveCursorDown();
+	assert.equal(input.logicalCursor.row, 1);
 });

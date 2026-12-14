@@ -122,7 +122,7 @@ const KEYS = [
 	["/", "suggest commands (↑↓ move, Tab complete, Enter run, Esc close)"],
 	["@", "mention project files or delegate models (↑↓ move, Tab/Enter insert, Esc close)"],
 	["↑↓", "recall sent messages, including after reopening"],
-	["Backspace", "remove the last attachment on an empty line, or click ×"],
+	["Backspace/Del", "delete an image pill to remove it, or Backspace on an empty line / click × for files"],
 	[
 		"Ctrl-n/p",
 		"select transcript items: work, tools, results, links, tables, handoffs, attachments (Enter opens links, Ctrl-p/n or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)",

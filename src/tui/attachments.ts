@@ -1,5 +1,5 @@
 // Attachment views of the chat UI: the inline transcript view (expanded picture with a caption, or a one-line folded
-// chip; files are always one line) and the item of the pending tray above the input (thumbnail with a `×`).
+// chip; files are always one line) and the item of the pending tray above the input (thumbnail for images, chip with `×` for files).
 // Folding toggles `visible` on prebuilt renderables, so nothing is rebuilt.
 import path from "node:path";
 import {
@@ -14,7 +14,7 @@ import {
 } from "@opentui/core";
 import { displaySafe, formatBytes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
-import { cellAspect, cellPixels, effectiveProtocol, fitCells, imageProtocol, type Thumbnails } from "../images.js";
+import { cellAspect, cellPixels, fitCells, imageProtocol, type Thumbnails } from "../images.js";
 import { loadLocalImage } from "./local-images.js";
 import { COLORS, highlight, isVisible, type Selectable, span, styled } from "./style.js";
 
@@ -511,7 +511,7 @@ function trayOrigin(attachment: Attachment): string {
 	return displaySafe(path.basename(source), 22);
 }
 
-/** One pending attachment in the tray: a thumbnail with a clickable `×`, and a two-line caption (or one line). */
+/** One pending attachment in the tray: a thumbnail + two-line caption for images, or a compact chip with `×` for files. */
 export function trayItem(
 	ctx: RenderContext,
 	attachment: Attachment,
@@ -521,37 +521,35 @@ export function trayItem(
 ): BoxRenderable {
 	const item = new BoxRenderable(ctx, { flexDirection: "row", flexShrink: 0, alignItems: "flex-start" });
 	const name = displaySafe(attachment.name, 22);
-	const cross = (absolute: boolean): TextRenderable =>
-		new TextRenderable(ctx, {
-			content: styled([span("×", "red")]),
-			bg: COLORS.bg,
-			wrapMode: "none",
-			flexShrink: 0,
-			...(absolute ? { position: "absolute" as const, top: 0, right: 0, zIndex: 1 } : {}),
-			onMouseDown: () => remove(),
-		});
 	const thumbnail = thumbnailOf(attachment, thumbnails);
 	if (!(thumbnail instanceof NativeImage)) {
+		const isImage = attachment.kind === "image";
 		item.add(
 			new TextRenderable(ctx, {
-				content: styled([span(`▤ #${n} `, "blue"), span(`${name} `, "text")]),
+				content: styled([
+					span(isImage ? `▣ #${n} ` : `▤ #${n} `, isImage ? "cyan" : "blue"),
+					span(isImage ? name : `${name} `, "text"),
+				]),
 				wrapMode: "none",
 				flexShrink: 0,
 			}),
 		);
-		item.add(cross(false));
+		if (!isImage) {
+			item.add(
+				new TextRenderable(ctx, {
+					content: styled([span("×", "red")]),
+					bg: COLORS.bg,
+					wrapMode: "none",
+					flexShrink: 0,
+					onMouseDown: () => remove(),
+				}),
+			);
+		}
 		return item;
 	}
 	const source = { width: attachment.width ?? thumbnail.width, height: attachment.height ?? thumbnail.height };
 	const { cols, rows } = fitCells(source.width, source.height, CHIP_IMAGE.cols, CHIP_IMAGE.rows, cellAspect(ctx));
-	const blocks = effectiveProtocol(ctx) === "blocks";
-	const wrapper = new BoxRenderable(ctx, {
-		position: "relative",
-		width: blocks ? cols : cols + 1,
-		height: rows,
-		flexShrink: 0,
-	});
-	wrapper.add(
+	item.add(
 		new ImageRenderable(ctx, {
 			source: thumbnail,
 			width: cols,
@@ -561,8 +559,6 @@ export function trayItem(
 			flexShrink: 0,
 		}),
 	);
-	wrapper.add(cross(true));
-	item.add(wrapper);
 	const caption = new BoxRenderable(ctx, { flexDirection: "column", flexShrink: 0, marginLeft: 2 });
 	caption.add(
 		new TextRenderable(ctx, { content: styled([span(`#${n} `, "cyan"), span(name, "text")]), wrapMode: "none" }),

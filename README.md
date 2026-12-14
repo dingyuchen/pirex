@@ -154,7 +154,7 @@ The header shows child progress and the percentage used in each account window w
 
 The agent can put the screenshot and a Markdown caption directly in the conversation with the **`display` tool**. The image appears directly below the caption without a filename or attachment controls, stays visible when you collapse tool calls and comes back when you reopen the pane. Parent and child agents both have this tool. [See how display works](docs/reference.md#inline-display).
 
-Paste a screenshot with **Ctrl-V** or `/paste`, drag in files, or type `/attach "design draft.png" notes.md`. The tray shows thumbnails and names before you send. Click **×**, press Backspace on empty input, use `/detach 2` for the second tray item, or `/detach #2` for the displayed number. `/detach all` clears the tray.
+Paste a screenshot with **Ctrl-V** or `/paste`, drag in files, or type `/attach "design draft.png" notes.md`. The tray shows thumbnails and names before you send. Attached images appear as atomic pills in the composer (Left/Right skip over a pill; Backspace/Delete removes the pill and detaches the image). For file chips, click **×** or press Backspace on empty input; `/detach 2`, `/detach #2`, and `/detach all` work for any attachment.
 
 Press Enter to send with or without a message. **Pictures appear inline** beside their dimensions, size and origin. Tool images start folded. Images you send and pictures delivered by agents start expanded.
 

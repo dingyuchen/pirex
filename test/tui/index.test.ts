@@ -163,7 +163,7 @@ async function open(
 		taskLabel?: string;
 	} = {},
 ) {
-	setup = await createTestRenderer({ width, height });
+	setup = await createTestRenderer({ width, height, exitOnCtrlC: false });
 	const session = new FakeSession();
 	const transcript = path.join(dir, "transcript.jsonl");
 	const conversation = new Conversation(session, transcript);
@@ -230,9 +230,9 @@ test("composer: /attach shows a chip with a real preview; Enter sends it; the tr
 	assert.match(text(), /64×32/);
 	assert.match(text(), /▤ #2 notes\.md ×/);
 	assert.match(text(), / message /);
-	const x = cells(screen).find(c => c.x === chip.x + chip.cols - 1 && c.y === chip.y);
-	assert.equal(x?.ch, "×");
-	assert.ok(x && x.fg[0]! > x.fg[1]!);
+	assert.match(text(), /\[▣ shot\.png\]/);
+	const corner = cells(screen).find(c => c.x === chip.x + chip.cols - 1 && c.y === chip.y);
+	assert.notEqual(corner?.ch, "×", "attached image thumbnails have no × in the corner");
 	assert.ok(chip.y > 25, "the chip is in the composer, under the transcript");
 
 	await type("what is wrong here?");
@@ -270,35 +270,50 @@ test("composer: /attach shows a chip with a real preview; Enter sends it; the tr
 	);
 });
 
-test("composer: removing chips with /detach, Backspace on an empty line, and a click", async () => {
+test("composer: removing image pills with /detach and Backspace, and removing file chips with a click on ×", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "remove-"));
 	for (const name of ["a.png", "b.png", "c.png"])
 		fs.writeFileSync(
 			path.join(dir, name),
 			encodePng(8, 4, () => [name.charCodeAt(0), 0, 0, 255]),
 		);
+	fs.writeFileSync(path.join(dir, "notes.md"), "# notes\n");
 	const { t, ui, frame, type, text } = await open(dir);
 	await type("/attach a.png b.png c.png");
-	await frame(() => ui.chips.length === 3, "three chips");
+	await frame(
+		() => ui.chips.length === 3 && text().includes("[▣ a.png][▣ b.png][▣ c.png]"),
+		"three image chips and pills",
+	);
 	await type("/detach 2");
-	await frame(() => ui.pending.length === 2, "two chips");
+	await frame(() => ui.pending.length === 2 && !text().includes("[▣ b.png]"), "two chips after /detach 2");
 	assert.deepEqual(
 		ui.pending.map(a => a.name),
 		["a.png", "c.png"],
 	);
+	assert.ok(text().includes("[▣ a.png][▣ c.png]"), "remaining pills stay intact");
 	t.mockInput.pressBackspace();
-	await frame(() => ui.pending.length === 1, "one chip");
+	await frame(() => ui.pending.length === 1, "one chip after single Backspace");
 	assert.deepEqual(
 		ui.pending.map(a => a.name),
 		["a.png"],
 	);
-	await frame(() => !/c\.png/.test(text()), "the chip gone");
+	await frame(() => !/c\.png/.test(text()), "the chip and pill gone");
+	// Clicking an image thumbnail does not remove it; Backspace removes its pill in one keypress.
 	const [chip] = ui.chips;
 	assert.ok(chip);
 	await t.mockMouse.click(chip.x + 1, chip.y + 1);
 	assert.equal(ui.pending.length, 1);
-	await t.mockMouse.click(chip.x + 7, chip.y);
-	await frame(() => ui.pending.length === 0, "no chips");
+	t.mockInput.pressBackspace();
+	await frame(() => ui.pending.length === 0 && !text().includes("[▣ a.png]"), "no image chips left");
+
+	// Non-image file chips keep their clickable × in the tray.
+	await type("/attach notes.md");
+	const screen = await frame(() => ui.chips.length === 1 && text().includes("▤ #1 notes.md ×"), "file chip with ×");
+	const fileCross = cells(screen).find(c => c.ch === "×" && c.y === ui.chips[0]!.y);
+	assert.ok(fileCross, "file chip renders a clickable ×");
+	await t.mockMouse.click(fileCross.x, fileCross.y);
+	await frame(() => ui.pending.length === 0, "file chip removed on × click");
+
 	await type("/detach 3");
 	await frame(() => /no attachment 3/.test(text()), "the refusal");
 	await type("/attach missing.png");
@@ -983,7 +998,7 @@ test("mouse folding, numbered reuse and keyboard attachment selection", async ()
 	t.mockInput.pressKey("n", { ctrl: true });
 	await frame(() => text().includes("#1 selected"), "Ctrl-n starts at the oldest");
 	t.mockInput.pressKey("x");
-	await frame(() => /│ x/.test(text()) && text().includes("Ctrl-p/n select"), "typed in input");
+	await frame(() => text().includes("[▣ b.png]x") && text().includes("Ctrl-p/n select"), "typed in input");
 });
 
 /** The text of a child result, as the parent pane receives it. */
@@ -1549,7 +1564,7 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 	assert.equal(session.sent.length, 1);
 });
 
-test("Rex uses Kitty for the tray and the transcript, keeping the remove button outside the image", async () => {
+test("Rex uses Kitty for the tray and the transcript without an × overlay on image thumbnails", async () => {
 	const old = { ...process.env };
 	try {
 		delete process.env["PIREX_IMAGE_PROTOCOL"];
@@ -1563,10 +1578,19 @@ test("Rex uses Kitty for the tray and the transcript, keeping the remove button 
 			return node instanceof ImageRenderable ? [node] : node.getChildren().flatMap(images);
 		}
 		await type("/attach shot.png");
-		const screen = await frame(() => text().includes("#1 shot.png"), "kitty tray");
+		const screen = await frame(() => text().includes("#1 shot.png") && text().includes("[▣ shot.png]"), "kitty tray");
 		const thumb = images(ui.chips[0]!)[0]!;
 		assert.equal(thumb.effectiveProtocol, "kitty");
-		assert.equal(cells(screen).find(c => c.y === thumb.y && c.x === thumb.x + thumb.width)?.ch, "×");
+		assert.notEqual(
+			cells(screen).find(c => c.y === thumb.y && c.x === thumb.x + thumb.width)?.ch,
+			"×",
+			"no × button beside the Kitty thumbnail",
+		);
+		assert.notEqual(
+			cells(screen).find(c => c.y === thumb.y && c.x === thumb.x + thumb.width - 1)?.ch,
+			"×",
+			"no × button in the Kitty thumbnail corner",
+		);
 		await type("send");
 		await frame(() => ui.views.length === 1, "kitty picture");
 		const transcriptImg = images(ui.views[0]!)[0]!;
@@ -2849,4 +2873,182 @@ test("Ctrl+Enter sends an immediate steering message while busy, withdraws pendi
 	await t.mockInput.typeText("/help");
 	t.mockInput.pressEnter();
 	await frame(() => text().includes("Ctrl+Enter"), "/help lists Ctrl+Enter");
+});
+
+test("image pills act as 1 atomic character across arrows, Backspace, Delete, Ctrl-W/U/C, and Undo", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "pills-atomic-"));
+	for (const name of ["a.png", "b.png", "c.png"]) {
+		fs.writeFileSync(
+			path.join(dir, name),
+			encodePng(8, 4, () => [name.charCodeAt(0), 60, 120, 255]),
+		);
+	}
+	const { t, ui, frame, type, text } = await open(dir, { width: 90, height: 30 });
+
+	// 1. Attaching an image inserts a bold cyan-background pill with no trailing space.
+	await type("/attach a.png");
+	const pillFrame = await frame(() => ui.pending.length === 1 && text().includes("[▣ a.png]"), "pill rendered");
+	assert.equal(ui.hasPendingInteraction, true);
+	const pillSpan = pillFrame.lines.flatMap(l => l.spans).find(s => s.text.includes("[▣ a.png]"));
+	assert.ok(pillSpan, "pill span rendered");
+	assert.deepEqual(pillSpan.fg.toInts(), COLORS.bg.toInts());
+	assert.deepEqual(pillSpan.bg.toInts(), COLORS.cyan.toInts());
+	assert.equal(pillSpan.attributes & TextAttributes.BOLD, TextAttributes.BOLD);
+	assert.match(text(), /⌫\/Del pill removes/);
+
+	// 2. Left jumps straight across the entire pill; typing inserts before it (never inside).
+	t.mockInput.pressArrow("left");
+	await t.mockInput.typeText("X");
+	await frame(() => text().includes("X[▣ a.png]"), "Left jumped over entire pill");
+
+	// 3. Right jumps straight across the entire pill; typing inserts after it (never inside).
+	t.mockInput.pressArrow("right");
+	await t.mockInput.typeText("Y");
+	await frame(() => text().includes("X[▣ a.png]Y"), "Right jumped over entire pill");
+
+	// 4. Delete at the left edge deletes the entire pill in 1 keypress and removes it from ui.pending.
+	t.mockInput.pressArrow("left"); // before Y (at right edge of pill)
+	t.mockInput.pressArrow("left"); // jumps to left edge of pill (between X and pill)
+	t.mockInput.pressKey("DELETE");
+	await frame(
+		() => ui.pending.length === 0 && text().includes("XY") && !text().includes("[▣ a.png]"),
+		"Delete removed pill",
+	);
+	assert.equal(ui.chips.length, 0);
+
+	// 5. Undo (Cmd+Z via Kitty keyboard) restores both the pill extmark and the pending image attachment.
+	createMockKeys(t.renderer, { kittyKeyboard: true }).pressKey("z", { super: true });
+	await frame(() => ui.pending.length === 1 && text().includes("X[▣ a.png]Y"), "Undo restored pill and pending image");
+	assert.equal(ui.pending[0]?.name, "a.png");
+
+	// 6. Ctrl-C clears the composer and removes all image attachments.
+	t.mockInput.pressKey("c", { ctrl: true });
+	await frame(() => ui.pending.length === 0 && text().includes("type a message"), "Ctrl-C cleared pill and tray");
+	assert.equal(ui.hasPendingInteraction, false);
+
+	// 7. Backspace immediately after attaching removes the pill in 1 keypress (no stray space).
+	await type("/attach a.png b.png c.png");
+	await frame(() => ui.pending.length === 3 && text().includes("[▣ a.png][▣ b.png][▣ c.png]"), "three pills");
+
+	// Deleting the middle pill removes only b.png, keeping a.png and c.png intact.
+	t.mockInput.pressArrow("left"); // jumps before c.png (right edge of b.png)
+	t.mockInput.pressBackspace();
+	await frame(() => ui.pending.length === 2 && !text().includes("[▣ b.png]"), "Backspace deleted middle pill");
+	assert.deepEqual(
+		ui.pending.map(a => a.name),
+		["a.png", "c.png"],
+	);
+	assert.ok(text().includes("[▣ a.png][▣ c.png]"));
+
+	// Ctrl-D at the left edge of c.png deletes c.png (and does NOT exit while pills exist).
+	t.mockInput.pressKey("d", { ctrl: true });
+	await frame(() => ui.pending.length === 1 && !text().includes("[▣ c.png]"), "Ctrl-D deleted c.png forward");
+	assert.equal(ui.exitReason, undefined);
+	assert.deepEqual(
+		ui.pending.map(a => a.name),
+		["a.png"],
+	);
+
+	// Ctrl-W deletes the entire pill cleanly without leaving partial pill text.
+	t.mockInput.pressArrow("right"); // at right edge of a.png
+	t.mockInput.pressKey("w", { ctrl: true });
+	await frame(() => ui.pending.length === 0 && text().includes("type a message"), "Ctrl-W deleted whole pill");
+
+	// Ctrl-U removes pills before the cursor on the line.
+	await type("/attach a.png b.png");
+	await frame(() => ui.pending.length === 2, "two pills before Ctrl-U");
+	t.mockInput.pressKey("u", { ctrl: true });
+	await frame(() => ui.pending.length === 0 && text().includes("type a message"), "Ctrl-U removed all pills on line");
+});
+
+test("image pills strip cleanly on send and interoperate with slash commands and @ mentions", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "pills-send-"));
+	for (const name of ["shot.png", "a.png", "b.png", "d.png", "foo @2x.png"]) {
+		fs.writeFileSync(
+			path.join(dir, name),
+			encodePng(8, 4, () => [name.charCodeAt(0), 100, 180, 255]),
+		);
+	}
+	fs.writeFileSync(path.join(dir, "readme.txt"), "hello\n");
+	const { t, session, ui, frame, type, text } = await open(dir, { width: 90, height: 30 });
+
+	// 1. Sending only an image pill sends text: "" with the attachment.
+	await type("/attach shot.png");
+	await frame(() => ui.pending.length === 1 && text().includes("[▣ shot.png]"), "shot pill attached");
+	t.mockInput.pressEnter();
+	await frame(() => session.sent.length === 1 && ui.pending.length === 0, "sent image-only message");
+	assert.equal(session.sent[0]?.text, "");
+	assert.deepEqual(
+		session.sent[0]?.attachments.map(a => a.name),
+		["shot.png"],
+	);
+	session.end();
+
+	// 2. Typing "look at <pill> please" collapses redundant double space cleanly.
+	await t.mockInput.typeText("look at ");
+	ui.attachFile("shot.png");
+	await t.mockInput.typeText(" please");
+	await frame(() => text().includes("look at [▣ shot.png] please"), "inline pill between words");
+	t.mockInput.pressEnter();
+	await frame(() => session.sent.length === 2 && ui.pending.length === 0, "sent inline pill prompt");
+	assert.equal(session.sent[1]?.text, "look at please");
+	assert.deepEqual(
+		session.sent[1]?.attachments.map(a => a.name),
+		["shot.png"],
+	);
+	session.end();
+
+	// 3. Slash commands (/attach, /detach, /help, Tab completion) work alongside existing image pills without wiping them.
+	await type("/attach a.png b.png");
+	await frame(() => ui.pending.length === 2 && text().includes("[▣ a.png][▣ b.png]"), "two pills ready");
+	await t.mockInput.typeText("/att");
+	await frame(
+		() => text().includes("/attach") && text().includes("Tab complete"),
+		"slash suggestion opens after pills",
+	);
+	t.mockInput.pressTab();
+	await frame(() => text().includes("[▣ a.png][▣ b.png]/attach "), "Tab completed command without wiping pills");
+	await t.mockInput.typeText("d.png");
+	t.mockInput.pressEnter();
+	await frame(
+		() => ui.pending.length === 3 && text().includes("[▣ a.png][▣ b.png][▣ d.png]"),
+		"added third pill via /attach",
+	);
+	await type("/detach 2");
+	await frame(() => ui.pending.length === 2 && !text().includes("[▣ b.png]"), "detached middle pill via /detach");
+	assert.deepEqual(
+		ui.pending.map(a => a.name),
+		["a.png", "d.png"],
+	);
+	await type("/help");
+	await frame(
+		() => text().includes("delete an image pill"),
+		"/help works with pills present and documents pill deletion",
+	);
+	assert.deepEqual(
+		ui.pending.map(a => a.name),
+		["a.png", "d.png"],
+	);
+	await type("/detach all");
+	await frame(() => ui.pending.length === 0 && !text().includes("[▣"), "/detach all cleared pills and tray");
+
+	// 4. @ mention detection never falsely triggers on "@" inside an image pill filename,
+	//    but typing "@read" after a pill DOES trigger and inserts cleanly without disturbing the pill.
+	ui.attachFile("foo @2x.png");
+	await frame(() => ui.pending.length === 1 && text().includes("[▣ foo @2x.png]"), "pill with @ in filename");
+	assert.doesNotMatch(text(), /Tab\/Enter insert/, "@ inside image pill must not trigger mention picker");
+	await t.mockInput.typeText("check");
+	await frame(() => text().includes("[▣ foo @2x.png]check"), "text after pill with @");
+	assert.doesNotMatch(text(), /Tab\/Enter insert/, "typing after pill with @ must not trigger mention picker");
+	await t.mockInput.typeText(" @read");
+	await frame(() => text().includes("@readme.txt") && text().includes("Tab/Enter insert"), "mention picker opens");
+	t.mockInput.pressTab();
+	await frame(() => text().includes("[▣ foo @2x.png]check @readme.txt "), "mention inserted while preserving pill");
+	t.mockInput.pressEnter();
+	await frame(() => session.sent.length === 3 && ui.pending.length === 0, "sent mention + pill");
+	assert.equal(session.sent[2]?.text, "check @readme.txt");
+	assert.deepEqual(
+		session.sent[2]?.attachments.map(a => a.name),
+		["foo @2x.png"],
+	);
 });
