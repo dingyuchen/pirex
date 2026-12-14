@@ -24,8 +24,14 @@ import type { Limit } from "./limits.js";
 export const ACCESS_MODES = ["full", "supervised"] as const;
 export type Access = (typeof ACCESS_MODES)[number];
 
+export type CodeModeSpec = {
+	readonly description: string;
+	readonly execute: (code: string) => Promise<{ text: string; isError: boolean }>;
+};
+
 /** A stdio MCP server that Pirex hands to an agent (the parent's `delegate` tool lives in one). */
 export type McpServerSpec = {
+	readonly codeMode?: CodeModeSpec;
 	readonly name: string;
 	readonly command: string;
 	readonly args: readonly string[];

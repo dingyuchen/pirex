@@ -10,6 +10,8 @@
 import { classifyFailure } from "./failures.js";
 import { accountLimits } from "./limits.js";
 import {
+	createSdkMcpServer,
+	tool,
 	type CanUseTool,
 	type EffortLevel,
 	type McpServerConfig,
@@ -20,11 +22,32 @@ import {
 	type SDKMessage,
 	type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
 import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
 import { errorMessage, findExecutable } from "../fsutil.js";
 import { COMPILED } from "../pane.js";
-import { type Failure, oneLine, type SendOptions, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
+import {
+	type CodeModeSpec,
+	type Failure,
+	oneLine,
+	type SendOptions,
+	SessionBase,
+	type ModelChoice,
+	type StartOptions,
+} from "./types.js";
+
+export function claudeCodeServer(name: string, mode: CodeModeSpec) {
+	return createSdkMcpServer({
+		name,
+		tools: [
+			tool("pirex_execute", mode.description, { code: z.string() }, async ({ code }) => {
+				const { text, isError } = await mode.execute(code);
+				return { content: [{ type: "text", text }], isError };
+			}),
+		],
+	});
+}
 
 /** A user message's content, as the SDK takes it. */
 export type ClaudeContent = SDKUserMessage["message"]["content"];
@@ -173,6 +196,10 @@ export class ClaudeSession extends SessionBase {
 		this.#effort = options.effort;
 		const mcpServers: Record<string, McpServerConfig> = {};
 		for (const server of options.mcpServers ?? []) {
+			if (server.codeMode) {
+				mcpServers[server.name] = claudeCodeServer(server.name, server.codeMode);
+				continue;
+			}
 			mcpServers[server.name] = {
 				type: "stdio",
 				command: server.command,

@@ -5,6 +5,7 @@
 // Attachments: an image goes as a `localImage` input item (Codex reads Pirex's stored copy and sends it to the model),
 // a small text file as a text item holding its content, anything else by the path in the attachment note. Images the
 // agent looks at (`imageView` items) or generates (`imageGeneration`) come back as media.
+import { errorMessage } from "../fsutil.js";
 import { type Obj, obj, str } from "./json.js";
 import { classifyFailure, type FailureSignals } from "./failures.js";
 import { codexLimits, exhaustedReset } from "./limits.js";
@@ -12,6 +13,7 @@ import { decodeBase64, inlineText, textWithNotes } from "../attachments.js";
 import { asyncQuestions, type Attachment } from "../domain.js";
 import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.js";
 import {
+	type CodeModeSpec,
 	type Failure,
 	type McpServerSpec,
 	oneLine,
@@ -138,6 +140,7 @@ export class CodexSession extends SessionBase {
 	#lastFailureSignals: FailureSignals | undefined;
 	#lastNotice: string | undefined;
 	#options: StartOptions;
+	#native: CodeModeSpec | undefined;
 
 	private constructor(agent: string, options: StartOptions) {
 		super();
@@ -219,7 +222,13 @@ export class CodexSession extends SessionBase {
 
 	async #init(): Promise<void> {
 		const o = this.#options;
-		await this.#rpc.request("initialize", { clientInfo: CLIENT, capabilities: null });
+		const servers = o.mcpServers ?? [];
+		const native = servers.find(server => server.codeMode)?.codeMode;
+		this.#native = native;
+		await this.#rpc.request("initialize", {
+			clientInfo: CLIENT,
+			capabilities: native ? { experimentalApi: true, requestAttestation: false } : null,
+		});
 		this.#rpc.notify("initialized");
 		const policy =
 			o.access === "full"
@@ -228,14 +237,30 @@ export class CodexSession extends SessionBase {
 		const common = {
 			cwd: o.cwd,
 			...policy,
-			config: mcpConfig(o.mcpServers ?? []),
+			config: mcpConfig(servers.filter(server => !server.codeMode)),
 			...(o.model ? { model: o.model } : {}),
 			...(o.instructions ? { developerInstructions: o.instructions } : {}),
 		};
+		// Codex persists dynamic tools with the thread. Resume only needs the call handler.
+		const dynamicTools = native
+			? [
+					{
+						type: "function",
+						name: "pirex_execute",
+						description: native.description,
+						inputSchema: {
+							type: "object",
+							properties: { code: { type: "string" } },
+							required: ["code"],
+							additionalProperties: false,
+						},
+					},
+				]
+			: undefined;
 		const response = obj(
 			o.resume
 				? await this.#rpc.request("thread/resume", { threadId: o.resume, excludeTurns: true, ...common })
-				: await this.#rpc.request("thread/start", common),
+				: await this.#rpc.request("thread/start", { ...common, dynamicTools }),
 		);
 		const thread = obj(response["thread"]);
 		this.#threadId = str(thread["id"]) ?? o.resume ?? "";
@@ -488,6 +513,23 @@ export class CodexSession extends SessionBase {
 
 	async #request(method: string, params: Obj): Promise<unknown> {
 		switch (method) {
+			case "item/tool/call": {
+				if (
+					!this.#native ||
+					params["tool"] !== "pirex_execute" ||
+					params["namespace"] != null ||
+					params["threadId"] !== this.#threadId
+				)
+					throw new Error("Unexpected Codex tool call");
+				const code = str(obj(params["arguments"])["code"]);
+				try {
+					if (code === undefined) throw new Error("Expected a string code argument");
+					const { text, isError } = await this.#native.execute(code);
+					return { contentItems: [{ type: "inputText", text }], success: !isError };
+				} catch (error) {
+					return { contentItems: [{ type: "inputText", text: errorMessage(error) }], success: false };
+				}
+			}
 			case "item/commandExecution/requestApproval": {
 				const command = oneLine(params["command"] ?? params["reason"] ?? "a command");
 				const allow = await this.#approve(`run ${command}`, str(params["reason"]), "command");
