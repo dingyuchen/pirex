@@ -8,6 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, jest, spyOn, test } from "bun:test";
 import {
+	imageInfo,
 	ImageRenderable,
 	NativeImage,
 	OptimizedBuffer,
@@ -24,6 +25,7 @@ import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "../../src/images
 import type { ModelSource } from "../../src/models.js";
 import { MAX_MARKDOWN_IMAGES, markdownImageResolver } from "../../src/tui/attachments.js";
 import { type ChatOptions, ChatUI, COLORS, span } from "../../src/tui/index.js";
+import { initMermaidEngine } from "../../src/tui/mermaid.js";
 import { encodePng, redOverBlue } from "../fixtures/png.js";
 
 /** An agent that records what it is sent and does nothing until told. */
@@ -158,11 +160,14 @@ async function open(
 		replay = false,
 		clipboard,
 		copied,
+		opened,
+		openLink,
 		models,
 		taskLabel,
 		...pickers
-	}: Pick<ChatOptions, "history" | "lineage"> & {
+	}: Pick<ChatOptions, "history" | "lineage" | "openLink"> & {
 		copied?: string[];
+		opened?: string[];
 		models?: ModelSource;
 		width?: number;
 		height?: number;
@@ -187,6 +192,7 @@ async function open(
 			...(replay ? { replay: readTranscript(transcript) } : {}),
 			...(clipboard ? { clipboard: () => Promise.resolve({ bytes: clipboard, mime: "image/png" }) } : {}),
 			...(copied ? { copy: (text: string) => Promise.resolve(void copied.push(text)) } : {}),
+			openLink: openLink ?? (href => Promise.resolve(void opened?.push(href))),
 		},
 		setup.renderer,
 	);
@@ -540,7 +546,8 @@ test("display without Markdown stays inline on replay and supports folding, reus
 	chat.record({ kind: "message", text: "After" });
 	chat.record({ kind: "idle", status: "completed" });
 
-	const { t, conversation, ui, frame, text } = await open(dir, { replay: true, width: 100 });
+	const opened: string[] = [];
+	const { t, conversation, ui, frame, text } = await open(dir, { replay: true, width: 100, opened });
 	const screen = await frame(f => !!picture(f) && text().includes("After"), "inline display");
 	const pic = picture(screen)!;
 	const lines = text().split("\n");
@@ -549,7 +556,9 @@ test("display without Markdown stays inline on replay and supports folding, reus
 	assert.doesNotMatch(text(), /plot\.png|#1|8×4|from agent|\[a\]ttach|\[z\] fold/);
 
 	await t.mockMouse.click(pic.x, pic.y);
-	await frame(f => !picture(f) && text().includes("[▣ #1"), "explicitly folded display");
+	await t.renderOnce();
+	assert.deepEqual(opened, [pathToFileURL(path.resolve(image.path)).href]);
+	assert.ok(picture(t.captureSpans()), "clicking inline display opens it without folding");
 	t.mockInput.pressKey("k", { ctrl: true });
 	await frame(() => text().includes("#1 selected"), "selected display");
 	t.mockInput.pressKey("z");
@@ -558,6 +567,8 @@ test("display without Markdown stays inline on replay and supports folding, reus
 	await frame(() => ui.pending[0]?.path === image.path, "reused display");
 
 	const missing = conversation.attachBytes(redOverBlue(16, 8), "missing.png", "agent");
+	await frame(f => !picture(f) && text().includes("[▣ #1"), "explicitly folded display");
+	t.mockInput.pressKey("z");
 	fs.unlinkSync(missing.path);
 	conversation.record({ kind: "media", display: true, attachments: [missing] });
 	await frame(() => /missing\.png.*no preview/.test(text()), "missing display fallback");
@@ -954,7 +965,8 @@ test("multiline user prompts preserve indentation, blank lines and word wrapping
 
 test("mouse folding, numbered reuse and keyboard attachment selection", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "selection-"));
-	const { t, conversation, ui, text, frame, type } = await open(dir, { width: 100, height: 60 });
+	const opened: string[] = [];
+	const { t, conversation, ui, text, frame, type } = await open(dir, { width: 100, height: 60, opened });
 	const a = conversation.attachBytes(redOverBlue(16, 8), "a.png", "agent");
 	const b = conversation.attachBytes(redOverBlue(8, 4), "b.png", "tool");
 	conversation.record({ kind: "media", attachments: [a] });
@@ -962,7 +974,7 @@ test("mouse folding, numbered reuse and keyboard attachment selection", async ()
 	const folded = await frame(() => text().includes("[▣ #2"), "tool chip");
 	const cell = cells(folded).find(c => c.ch === "▸")!;
 	await t.mockMouse.click(cell.x, cell.y);
-	const expanded = await frame(() => !text().includes("[▣ #2"), "expanded");
+	const expanded = await frame(() => !text().includes("[▣ #2") && text().includes("[z] fold"), "expanded");
 	const pic = picture(expanded, cell.y)!;
 	await t.mockMouse.click(pic.x, pic.y);
 	await frame(() => text().includes("[▣ #2"), "folded");
@@ -970,6 +982,15 @@ test("mouse folding, numbered reuse and keyboard attachment selection", async ()
 	await frame(f => !picture(f), "all folded");
 	await type("/unfold 2");
 	await frame(f => picture(f)?.cols === 8, "one image");
+	await t.renderOnce();
+	assert.deepEqual(opened, [pathToFileURL(path.resolve(b.path)).href]);
+	assert.ok(!text().includes("[▣ #2"), "clicking attachment picture opens it without folding");
+	const foldRow = text()
+		.split("\n")
+		.findIndex((line, row) => row >= cell.y && line.includes("[z] fold"));
+	assert.ok(foldRow >= 0, "expected [z] fold action row");
+	const foldCol = text().split("\n")[foldRow]!.indexOf("[z] fold");
+	await t.mockMouse.click(foldCol + 1, foldRow);
 	await type("/fold 9");
 	await frame(() => text().includes("no attachment #9"), "missing number");
 	const files = () => fs.readdirSync(path.join(dir, "attachments"));
@@ -3637,4 +3658,96 @@ test("peer messages, display captions and opened child replies draw inline math"
 	} finally {
 		draw.mockRestore();
 	}
+});
+
+test("clicking inline Markdown images and Mermaid diagrams opens them like Markdown links", async () => {
+	await initMermaidEngine();
+	const dir = fs.mkdtempSync(path.join(tmp, "click-open-images-"));
+	const localImg = path.join(dir, "diagram.png");
+	fs.writeFileSync(localImg, redOverBlue(16, 8));
+	const childImg = path.join(dir, "child.png");
+	fs.writeFileSync(childImg, redOverBlue(16, 8));
+
+	const opened: string[] = [];
+	const { t, conversation, frame, text } = await open(dir, { width: 80, height: 40, opened });
+
+	// 1. Local Markdown image in an agent reply opens on click without folding, while z / chip fold & unfold.
+	conversation.record({ kind: "message", phase: "final_answer", text: "See ![Local](diagram.png)" });
+	const mdScreen = await frame(f => !!picture(f) && text().includes("See"), "local Markdown image");
+	const mdPic = picture(mdScreen)!;
+	await t.mockMouse.click(mdPic.x, mdPic.y);
+	await t.renderOnce();
+	assert.deepEqual(opened, [pathToFileURL(fs.realpathSync(localImg)).href]);
+	assert.ok(picture(t.captureSpans()), "Markdown image stays expanded on click");
+
+	t.mockInput.pressKey("k", { ctrl: true });
+	await frame(() => text().includes("image selected"), "Markdown image selected");
+	t.mockInput.pressKey("z");
+	const foldedMd = await frame(f => !picture(f) && text().includes("[▣ Local"), "Markdown image folded");
+	const mdChip = cells(foldedMd).find(c => c.ch === "▸")!;
+	await t.mockMouse.click(mdChip.x, mdChip.y);
+	await frame(f => !!picture(f) && !text().includes("[▣ Local"), "Markdown image unfolded by clicking chip");
+
+	// 2. Local Markdown image inside an opened child report also opens on click.
+	conversation.send(await delivery("c-1", "Child ![Shot](child.png)"), "pirex", [], { from: "c-1", agent: "codex" });
+	const replyRow = await frame(() => text().includes("▸ ✓ finished"), "child report");
+	const replyArrow = cells(replyRow).find(c => c.ch === "▸")!;
+	await t.mockMouse.click(replyArrow.x, replyArrow.y);
+	const childScreen = await frame(f => !!picture(f, replyArrow.y) && text().includes("Child"), "child Markdown image");
+	const childPic = picture(childScreen, replyArrow.y)!;
+	await t.mockMouse.click(childPic.x, childPic.y);
+	await t.renderOnce();
+	assert.equal(opened.length, 2);
+	assert.equal(opened[1], pathToFileURL(fs.realpathSync(childImg)).href);
+
+	t.mockInput.pressKey("ESCAPE");
+	await t.renderOnce();
+	// 3. Rendered Mermaid diagram opens a full-resolution PNG via openLink without folding.
+	const draw = spyOn(OptimizedBuffer.prototype, "drawImage");
+	try {
+		Object.defineProperty(t.renderer, "resolution", { configurable: true, value: { width: 640, height: 640 } });
+		const wideMermaid =
+			"```mermaid\nflowchart LR\n  A[Start Process] --> B[Validate Input] --> C[Transform Data] --> D[Done]\n```";
+		conversation.record({ kind: "message", phase: "final_answer", text: wideMermaid });
+		await frame(() => draw.mock.calls.some(call => call[11] === "kitty"), "Mermaid Kitty graphic rendered");
+		const mermaidCall = draw.mock.calls.findLast(call => call[11] === "kitty")!;
+		const clickX = mermaidCall[1] as number;
+		const clickY = mermaidCall[2] as number;
+		await t.mockMouse.click(clickX + 1, clickY + 1);
+		await t.renderOnce();
+		assert.equal(opened.length, 3);
+		assert.match(opened[2]!, /^file:\/\/\/.*\.png$/);
+		const exportedPath = Bun.fileURLToPath(opened[2]!);
+		assert.ok(fs.existsSync(exportedPath));
+		const info = imageInfo(fs.readFileSync(exportedPath));
+		assert.equal(info.format, "png");
+		assert.ok(info.width > 640, `expected full-resolution Mermaid PNG (${info.width}px) wider than terminal (640px)`);
+		assert.ok(!text().includes("[◇ flowchart"), "Mermaid diagram stays expanded on click");
+
+		// Keyboard fold still folds the Mermaid diagram to its chip + source.
+		t.mockInput.pressKey("k", { ctrl: true });
+		await frame(() => text().includes("mermaid selected"), "Mermaid selected");
+		t.mockInput.pressKey("z");
+		await frame(() => text().includes("[◇ flowchart") && text().includes("Start Process"), "Mermaid folded");
+	} finally {
+		draw.mockRestore();
+	}
+});
+
+test("failing openLink on inline image click reports the same notice as Markdown links", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "click-open-fail-"));
+	const { t, conversation, frame, text } = await open(dir, {
+		width: 80,
+		height: 30,
+		openLink: async () => {
+			throw new Error("Could not open link");
+		},
+	});
+	const image = conversation.attachBytes(redOverBlue(16, 8), "fail.png", "agent");
+	conversation.record({ kind: "media", display: true, attachments: [image] });
+	const screen = await frame(f => !!picture(f), "display image");
+	const pic = picture(screen)!;
+	await t.mockMouse.click(pic.x, pic.y);
+	await frame(() => text().includes("Could not open link"), "open failure notice");
+	assert.ok(picture(t.captureSpans()), "image remains expanded when open fails");
 });

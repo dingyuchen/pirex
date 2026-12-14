@@ -6,11 +6,13 @@
 // fast when a session has no math; callers receive `{ status: "pending" }` until WASM is ready and can subscribe via
 // `onMathEngineReady` / `MathCache.onReady` to upgrade from styled raw fallback to inline graphics.
 import mathraWasmPath from "@mathlabs/mathra/mathra.wasm" with { type: "file" };
-import resvgWasmPath from "@resvg/resvg-wasm/index_bg.wasm" with { type: "file" };
 import { NativeImage, RGBA } from "@opentui/core";
 import { errorMessage } from "../fsutil.js";
 import { cellPixels, type TerminalGeometry } from "../images.js";
+import { initResvg, type ResvgConstructor, unpremultiplyRgbaInPlace } from "./resvg.js";
 import { COLORS } from "./style.js";
+
+export { unpremultiplyRgbaInPlace };
 
 /** Rendering mode for a LaTeX fragment. */
 export type MathMode = "inline" | "display";
@@ -79,11 +81,10 @@ const MAX_MATH_HEIGHT_PX = 2048;
 const MAX_MATH_PIXELS = 4_000_000;
 
 type MathraModule = typeof import("@mathlabs/mathra");
-type ResvgModule = typeof import("@resvg/resvg-wasm");
 
 type MathEngine = {
 	readonly mathra: MathraModule;
-	readonly Resvg: ResvgModule["Resvg"];
+	readonly Resvg: ResvgConstructor;
 };
 
 let engine: MathEngine | undefined;
@@ -117,14 +118,13 @@ export function initMathEngine(): Promise<void> {
 	if (initPromise) return initPromise;
 	initPromise = (async () => {
 		try {
-			const [mathra, resvg, mathraBytes, resvgBytes] = await Promise.all([
+			const [mathra, mathraBytes, Resvg] = await Promise.all([
 				import("@mathlabs/mathra"),
-				import("@resvg/resvg-wasm"),
 				Bun.file(mathraWasmPath).bytes(),
-				Bun.file(resvgWasmPath).bytes(),
+				initResvg(),
 			]);
-			await Promise.all([mathra.init(mathraBytes), resvg.initWasm(resvgBytes)]);
-			engine = { mathra, Resvg: resvg.Resvg };
+			await mathra.init(mathraBytes);
+			engine = { mathra, Resvg };
 			initFailure = undefined;
 			const listeners = [...readyListeners];
 			readyListeners.clear();
@@ -168,30 +168,6 @@ function defaultMathEmPx(cell: CellPixels, mode: MathMode): number {
 	const factor = mode === "inline" ? 0.78 : 0.95;
 	const min = mode === "inline" ? 8 : 10;
 	return Math.max(min, Math.round(cell.height * factor));
-}
-
-/**
- * Convert premultiplied RGBA pixels (as returned by `@resvg/resvg-wasm`) to straight-alpha RGBA in place,
- * as required by OpenTUI's `NativeImage.fromRgba`.
- */
-export function unpremultiplyRgbaInPlace(pixels: Uint8Array): void {
-	const len = pixels.length;
-	for (let i = 0; i + 3 < len; i += 4) {
-		const a = pixels[i + 3]!;
-		if (a === 0) {
-			pixels[i] = 0;
-			pixels[i + 1] = 0;
-			pixels[i + 2] = 0;
-		} else if (a < 255) {
-			const half = a >> 1;
-			const r = Math.trunc((pixels[i]! * 255 + half) / a);
-			const g = Math.trunc((pixels[i + 1]! * 255 + half) / a);
-			const b = Math.trunc((pixels[i + 2]! * 255 + half) / a);
-			pixels[i] = r > 255 ? 255 : r;
-			pixels[i + 1] = g > 255 ? 255 : g;
-			pixels[i + 2] = b > 255 ? 255 : b;
-		}
-	}
 }
 
 /**
@@ -383,8 +359,8 @@ function rasterizeWithSizing(tex: string, mode: MathMode, sizing: ResolvedSizing
 		}
 	}
 
-	let resvg: InstanceType<ResvgModule["Resvg"]> | undefined;
-	let rendered: ReturnType<InstanceType<ResvgModule["Resvg"]>["render"]> | undefined;
+	let resvg: InstanceType<ResvgConstructor> | undefined;
+	let rendered: ReturnType<InstanceType<ResvgConstructor>["render"]> | undefined;
 	try {
 		resvg = new engine.Resvg(svg, {
 			fitTo: { mode: fitMode, value: fitValue },

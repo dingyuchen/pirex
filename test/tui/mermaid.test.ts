@@ -1,0 +1,374 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { afterEach, beforeAll, describe, spyOn, test } from "bun:test";
+import { imageInfo, OptimizedBuffer } from "@opentui/core";
+import { createTestRenderer } from "@opentui/core/testing";
+import { renderMarkdown } from "../../src/tui/markdown.js";
+import {
+	exportMermaidPng,
+	initMermaidEngine,
+	isMermaidEngineReady,
+	MarkdownMermaid,
+	MAX_MERMAID_SOURCE_LENGTH,
+	MermaidCache,
+	renderMermaid,
+	renderMermaidPng,
+	resolveMermaidTheme,
+	themeMermaidSvg,
+} from "../../src/tui/mermaid.js";
+import { COLORS } from "../../src/tui/style.js";
+
+type TestSetup = Awaited<ReturnType<typeof createTestRenderer>>;
+
+const setups: TestSetup[] = [];
+const caches: MermaidCache[] = [];
+
+beforeAll(async () => {
+	await initMermaidEngine();
+});
+
+afterEach(() => {
+	while (setups.length) {
+		setups.pop()!.renderer.destroy();
+	}
+	while (caches.length) {
+		caches.pop()!.dispose();
+	}
+});
+
+async function makeRenderer(
+	width = 80,
+	height = 30,
+	resolution?: { readonly width: number; readonly height: number },
+): Promise<TestSetup> {
+	const setup = await createTestRenderer({ width, height });
+	if (resolution) {
+		Object.defineProperty(setup.renderer, "resolution", { configurable: true, value: resolution });
+	}
+	setups.push(setup);
+	return setup;
+}
+
+function makeCache(max?: number): MermaidCache {
+	const cache = new MermaidCache(max);
+	caches.push(cache);
+	return cache;
+}
+
+function setResolution(setup: TestSetup, width: number, height: number): void {
+	Object.defineProperty(setup.renderer, "resolution", { configurable: true, value: { width, height } });
+}
+
+function frameText(setup: TestSetup): string {
+	return setup
+		.captureCharFrame()
+		.split("\n")
+		.map(line => line.trimEnd())
+		.join("\n")
+		.replace(/\n+$/, "");
+}
+
+describe("Mermaid Pele engine & SVG theming", () => {
+	test("themeMermaidSvg resolves CSS variables, color-mix, currentColor, and style rx", () => {
+		const theme = resolveMermaidTheme({ fg: "#c0caf5", bg: "#1a1b26", mode: "dark" });
+		const raw =
+			'<svg style="--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#111);--_a:var(--pele-surface-alt,#eee);--_r:var(--pele-radius,4px)" fill="var(--_fg)">' +
+			'<rect x="0" y="0" width="40" height="20" fill="var(--_bg)" stroke="currentColor" style="rx:var(--_r)"/>' +
+			'<path stroke="color-mix(in srgb,var(--_a) 50%,var(--_bg))"/>' +
+			"</svg>";
+		const out = themeMermaidSvg(raw, theme, { sansSerif: "Arial", monospace: "SF Mono" });
+		assert.doesNotMatch(out, /var\(--/);
+		assert.doesNotMatch(out, /color-mix\(/);
+		assert.doesNotMatch(out, /\bcurrentColor\b/);
+		assert.match(out, /fill="#c0caf5"/);
+		assert.match(out, /fill="#1a1b26"/);
+		assert.match(out, /rx="4"/);
+		assert.doesNotMatch(out, /style="rx:/);
+	});
+
+	test("renderMermaid rasterizes flowchart, sequence, and subgraph diagrams within bounds", () => {
+		assert.equal(isMermaidEngineReady(), true);
+		const samples = [
+			{
+				src: "flowchart LR\n  A[Start] --> B{Check}\n  B -->|Yes| C[Done]\n  B -->|No| A",
+				type: "flowchart",
+			},
+			{
+				src: "sequenceDiagram\n  Alice->>Bob: Request\n  Bob-->>Alice: Response",
+				type: "sequence",
+			},
+			{
+				src: "flowchart TD\n  subgraph Core\n    A[Parser] --> B[Layout]\n  end\n  B --> C[SVG]",
+				type: "flowchart",
+			},
+		];
+		for (const sample of samples) {
+			const res = renderMermaid(sample.src, {
+				cell: { width: 10, height: 20 },
+				maxCols: 60,
+				maxHeightPx: 400,
+			});
+			assert.equal(res.status, "ok", `expected ${sample.type} to render`);
+			try {
+				assert.equal(res.diagram.diagramType, sample.type);
+				assert.ok(res.diagram.width > 0 && res.diagram.width <= 600);
+				assert.ok(res.diagram.height > 0 && res.diagram.height <= 400);
+			} finally {
+				res.diagram.image.dispose();
+			}
+		}
+	});
+
+	test("renderMermaid rejects empty, invalid, and oversized input safely", () => {
+		assert.equal(renderMermaid("   ").status, "error");
+		assert.equal(renderMermaid("not-a-valid-mermaid-diagram\n???").status, "error");
+		const huge = "flowchart LR\n" + "A --> B\n".repeat(Math.ceil(MAX_MERMAID_SOURCE_LENGTH / 7) + 10);
+		const res = renderMermaid(huge);
+		assert.equal(res.status, "error");
+		assert.match(res.error.message, /length limit/i);
+	});
+
+	test("MermaidCache caches by source/theme/bounds and evicts LRU with disposal", () => {
+		const cache = makeCache(2);
+		const opts = { cell: { width: 10, height: 20 }, maxCols: 60 };
+
+		const a1 = cache.get("flowchart LR\n  A --> B", opts);
+		const a2 = cache.get("flowchart LR\n  A --> B", opts);
+		assert.equal(a1.status, "ok");
+		assert.equal(a2.status, "ok");
+		assert.equal(a1.diagram.image, a2.diagram.image, "cache hit returns same NativeImage");
+		assert.equal(cache.size, 1);
+
+		const b = cache.get("sequenceDiagram\n  A->>B: hi", opts);
+		assert.equal(b.status, "ok");
+		assert.equal(cache.size, 2);
+
+		// Touch A so B becomes least recently used, then insert C -> B is evicted.
+		cache.get("flowchart LR\n  A --> B", opts);
+		const c = cache.get("stateDiagram-v2\n  [*] --> Active", opts);
+		assert.equal(c.status, "ok");
+		assert.equal(cache.size, 2);
+
+		// Changing theme produces a distinct cached bitmap.
+		assert.equal(cache.setTheme({ fg: "#1a1b26", bg: "#ffffff", mode: "light" }), true);
+		assert.equal(cache.setTheme({ fg: "#1a1b26", bg: "#ffffff", mode: "light" }), false);
+		const lightA = cache.get("flowchart LR\n  A --> B", opts);
+		assert.equal(lightA.status, "ok");
+		assert.notEqual(lightA.diagram.image, a1.diagram.image);
+	});
+
+	test("renderMermaidPng and exportMermaidPng produce full-resolution PNGs larger than terminal previews", () => {
+		const wideDiagram =
+			"flowchart LR\n  A[Start Process] --> B[Validate Input] --> C[Transform Data] --> D[Write Output] --> E[Done]";
+		const terminal = renderMermaid(wideDiagram, { cell: { width: 8, height: 16 }, maxCols: 60 });
+		assert.equal(terminal.status, "ok");
+		const terminalWidth = terminal.diagram.width;
+		terminal.diagram.image.dispose();
+
+		const exported = renderMermaidPng(wideDiagram);
+		assert.equal(exported.status, "ok");
+		assert.equal(exported.diagram.diagramType, "flowchart");
+		// Valid PNG signature: 89 50 4E 47 0D 0A 1A 0A.
+		assert.deepEqual(Array.from(exported.diagram.png.subarray(0, 8)), [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+		const info = imageInfo(exported.diagram.png);
+		assert.equal(info.format, "png");
+		assert.equal(info.width, exported.diagram.width);
+		assert.equal(info.height, exported.diagram.height);
+		// Full-resolution 2x unconstrained layout must be substantially wider than the narrow terminal render.
+		assert.ok(
+			exported.diagram.width > terminalWidth * 2,
+			`expected full-res width ${exported.diagram.width} > 2x terminal width ${terminalWidth}`,
+		);
+		assert.ok(exported.diagram.width >= Math.round(exported.diagram.svgWidth * 1.9));
+
+		// Content-addressed file export reuses identical renders and separates theme changes.
+		const file1 = exportMermaidPng(wideDiagram, { theme: { mode: "dark" } });
+		const file2 = exportMermaidPng(wideDiagram, { theme: { mode: "dark" } });
+		const fileLight = exportMermaidPng(wideDiagram, { theme: { mode: "light" } });
+		assert.ok(file1 && fs.existsSync(file1));
+		assert.equal(file1, file2, "repeated exports reuse the same temp PNG");
+		assert.ok(fileLight && fs.existsSync(fileLight));
+		assert.notEqual(file1, fileLight, "theme change exports a distinct PNG");
+		assert.equal(imageInfo(fs.readFileSync(file1)).width, exported.diagram.width);
+	});
+});
+
+describe("MarkdownMermaid renderable & Markdown integration", () => {
+	test("MarkdownMermaid falls back to selectable raw code block without resolution or on syntax errors", async () => {
+		const setup = await makeRenderer(80, 24);
+		const cache = makeCache();
+
+		// Unsupported/headless terminal (no pixel resolution) -> raw fallback.
+		const noRes = new MarkdownMermaid(setup.renderer.root.ctx, {
+			source: "flowchart LR\n  A[Start] --> B[End]",
+			cache,
+			width: 60,
+		});
+		setup.renderer.root.add(noRes);
+		await setup.renderOnce();
+		assert.equal(noRes.foldable, false);
+		assert.equal(noRes.canSelect(), false);
+		assert.match(frameText(setup), /╭ mermaid/);
+		assert.match(frameText(setup), /A\[Start\] --> B\[End\]/);
+
+		// Even with pixel resolution, invalid Mermaid syntax falls back cleanly to raw source.
+		setResolution(setup, 800, 480);
+		const broken = new MarkdownMermaid(setup.renderer.root.ctx, {
+			source: "completely invalid diagram syntax !!!",
+			cache,
+			width: 60,
+		});
+		setup.renderer.root.add(broken);
+		await setup.renderOnce();
+		assert.equal(broken.foldable, false);
+		assert.equal(broken.canSelect(), false);
+		assert.match(frameText(setup), /completely invalid diagram syntax/);
+	});
+
+	test("MarkdownMermaid upgrades on resolution, paints Kitty graphics, and folds to chip + copyable source", async () => {
+		const draw = spyOn(OptimizedBuffer.prototype, "drawImage");
+		try {
+			const setup = await makeRenderer(80, 40);
+			const cache = makeCache();
+			let changes = 0;
+			const view = new MarkdownMermaid(setup.renderer.root.ctx, {
+				source: "flowchart LR\n  A[Start] --> B[Done]",
+				cache,
+				width: 60,
+				onChange: () => {
+					changes++;
+				},
+			});
+			setup.renderer.root.add(view);
+			await setup.renderOnce();
+			assert.equal(view.foldable, false);
+			assert.match(frameText(setup), /A\[Start\] --> B\[Done\]/);
+
+			// Terminal resolution arrives -> upgrades to Kitty graphic.
+			setResolution(setup, 800, 800);
+			view.refit(60);
+			await Promise.resolve();
+			await setup.renderOnce();
+			await setup.renderOnce();
+
+			assert.equal(view.foldable, true);
+			assert.equal(view.canSelect(), true);
+			assert.equal(view.diagramType, "flowchart");
+			assert.ok(changes >= 1, "onChange fired on graphic upgrade");
+			assert.doesNotMatch(frameText(setup), /A\[Start\]/);
+			const kittyCalls = () => draw.mock.calls.filter(call => call[11] === "kitty");
+			assert.ok(kittyCalls().length >= 1, "renders Mermaid diagram via Kitty graphics");
+
+			// Fold via toggle() -> shows clickable chip AND selectable/copyable raw Mermaid source.
+			view.toggle();
+			await setup.renderOnce();
+			assert.equal(view.folded, true);
+			const foldedFrame = frameText(setup);
+			assert.match(foldedFrame, /\[◇ flowchart · flowchart LR ▸\]/);
+			assert.match(foldedFrame, /A\[Start\] --> B\[Done\]/);
+
+			// Selecting while folded highlights the chip.
+			view.setSelected(true);
+			await setup.renderOnce();
+			const chipSpan = setup
+				.captureSpans()
+				.lines.flatMap(l => l.spans)
+				.find(s => s.text.includes("flowchart LR ▸"));
+			assert.ok(chipSpan, "expected folded chip span");
+			assert.deepEqual(chipSpan.bg.buffer, COLORS.blue.buffer);
+
+			// Unfold -> hides chip/source and paints Kitty graphic again.
+			draw.mockClear();
+			view.toggle();
+			await setup.renderOnce();
+			assert.equal(view.folded, false);
+			assert.doesNotMatch(frameText(setup), /A\[Start\]/);
+			assert.ok(kittyCalls().length >= 1);
+		} finally {
+			draw.mockRestore();
+		}
+	});
+
+	test("renderMarkdown hooks closed mermaid fences (including lists/quotes) and falls back for incomplete streaming", async () => {
+		const setup = await makeRenderer(80, 40, { width: 800, height: 800 });
+		const cache = makeCache();
+
+		// Closed fenced mermaid block -> MarkdownMermaid with preserved plainText.
+		const closed = renderMarkdown(
+			setup.renderer.root.ctx,
+			"Before\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\nAfter",
+			{ width: 60, mermaid: cache },
+		);
+		assert.equal(closed.mermaid.length, 1);
+		assert.ok(closed.items.some(item => item instanceof MarkdownMermaid));
+		assert.match(closed.plainText, /flowchart LR/);
+		assert.match(closed.plainText, /A --> B/);
+		closed.root.destroyRecursively();
+
+		// Incomplete streaming (unclosed fence) -> falls back to regular code block, not MarkdownMermaid.
+		const streaming = renderMarkdown(setup.renderer.root.ctx, "```mermaid\nflowchart LR\n  A --> B", {
+			width: 60,
+			mermaid: cache,
+		});
+		assert.equal(streaming.mermaid.length, 0);
+		assert.equal(streaming.codeBlocks.length, 1);
+		assert.match(streaming.plainText, /A --> B/);
+		streaming.root.destroyRecursively();
+
+		// Nested inside list and blockquote -> intercepted and rendered as MarkdownMermaid with indent.
+		const nested = renderMarkdown(
+			setup.renderer.root.ctx,
+			"- Item\n\n  ```Mermaid\n  flowchart LR\n    X --> Y\n  ```\n\n> ```mermaid\n> sequenceDiagram\n>   A->>B: hi\n> ```",
+			{ width: 60, mermaid: cache },
+		);
+		assert.equal(nested.mermaid.length, 2);
+		assert.ok(nested.mermaid.every(ref => ref.indent > 0));
+		nested.root.destroyRecursively();
+	});
+
+	test("clicking a rendered MarkdownMermaid opens a full-resolution PNG while preserving fold interactions", async () => {
+		const setup = await makeRenderer(80, 40, { width: 640, height: 640 });
+		const cache = makeCache();
+		const opened: string[] = [];
+		const src = "flowchart LR\n  A[Start Process] --> B[Validate Input] --> C[Transform Data] --> D[Done]";
+		const view = new MarkdownMermaid(setup.renderer.root.ctx, {
+			source: src,
+			cache,
+			width: 50,
+			openLink: href => {
+				opened.push(href);
+			},
+		});
+		setup.renderer.root.add(view);
+		await setup.renderOnce();
+		await setup.renderOnce();
+		assert.equal(view.foldable, true);
+		assert.equal(view.folded, false);
+
+		// Right-click and Ctrl-click do not open or fold.
+		await setup.mockMouse.click(view.x + 1, view.y + 1, 2);
+		await setup.mockMouse.click(view.x + 1, view.y + 1, 0, { modifiers: { ctrl: true } });
+		assert.equal(opened.length, 0);
+		assert.equal(view.folded, false);
+
+		// Left-click opens the full-resolution PNG via openLink without folding the diagram.
+		await setup.mockMouse.click(view.x + 1, view.y + 1);
+		assert.equal(opened.length, 1);
+		assert.equal(view.folded, false);
+		assert.match(opened[0]!, /^file:\/\/\/.*\.png$/);
+		const filePath = Bun.fileURLToPath(opened[0]!);
+		assert.ok(fs.existsSync(filePath));
+		const info = imageInfo(fs.readFileSync(filePath));
+		assert.equal(info.format, "png");
+		assert.ok(info.width > 50 * 8, `expected opened PNG width ${info.width} > terminal width ${50 * 8}`);
+
+		// Folding via toggle() and unfolding by clicking the folded chip still work.
+		view.toggle();
+		await setup.renderOnce();
+		assert.equal(view.folded, true);
+		assert.match(frameText(setup), /\[◇ flowchart/);
+		await setup.mockMouse.click(view.x + 1, view.y);
+		await setup.renderOnce();
+		assert.equal(view.folded, false);
+	});
+});

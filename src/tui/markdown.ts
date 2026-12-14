@@ -1,5 +1,6 @@
 import type { MathCache } from "./latex.js";
 import { MarkdownMath, type MathTextChunk, MathTextRenderable } from "./math.js";
+import { MarkdownMermaid, type MermaidCache } from "./mermaid.js";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -31,7 +32,18 @@ export const clean = (text: string): string =>
 		.replace(/\r\n?/g, "\n")
 		.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
 
-const MAY_CONTAIN_MATH = /\$|\\[([]|(?:`{3,}|~{3,})\s*math/;
+const MAY_CONTAIN_SPECIAL_BLOCK = /\$|\\[([]|(?:`{3,}|~{3,})\s*(?:math|mermaid)\b/i;
+
+/** Whether a fenced code block has a matching closing fence (false while still streaming). */
+function isClosedCodeFence(raw: string): boolean {
+	const lines = raw.replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n");
+	if (lines.length < 2) return false;
+	const open = /^[ ]{0,3}(`{3,}|~{3,})/.exec(lines[0]!);
+	if (!open) return false;
+	const fence = open[1]!;
+	const ch = fence[0]!;
+	return new RegExp(`^[ ]{0,3}${ch}{${fence.length},}[ \\t]*$`).test(lines[lines.length - 1]!);
+}
 
 export type MarkdownTableBlock = {
 	readonly kind: "table";
@@ -49,16 +61,19 @@ export type MarkdownImageRef = {
 
 export type RenderMarkdownOptions = {
 	readonly math?: MathCache;
+	readonly mermaid?: MermaidCache;
 	readonly width: number;
 	readonly dim?: boolean;
 	readonly resolveImage?: (image: { readonly alt: string; readonly href: string }) => ResolvedMarkdownImage | undefined;
+	readonly openLink?: (href: string) => void;
 	readonly onChange?: () => void;
 };
 
 export type RenderedMarkdown = {
 	readonly math: { view: MarkdownMath | MathTextRenderable; indent: number }[];
+	readonly mermaid: { view: MarkdownMermaid; indent: number }[];
 	readonly root: MarkdownRenderable;
-	readonly items: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath)[];
+	readonly items: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath | MarkdownMermaid)[];
 	readonly tables: ScrollableTable[];
 	readonly images: MarkdownImageRef[];
 	readonly codeBlocks: CodeRenderable[];
@@ -1070,7 +1085,7 @@ type BlockMeta =
 	| { readonly kind: "table"; readonly table: ScrollableTable; readonly plainText: string }
 	| {
 			readonly kind: "composite";
-			readonly items: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath)[];
+			readonly items: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath | MarkdownMermaid)[];
 			readonly tables: ScrollableTable[];
 			readonly images: MarkdownImageRef[];
 			readonly codeBlocks: CodeRenderable[];
@@ -1079,6 +1094,7 @@ type BlockMeta =
 
 type InternalRenderOptions = RenderMarkdownOptions & {
 	readonly mathRefs?: RenderedMarkdown["math"];
+	readonly mermaidRefs?: RenderedMarkdown["mermaid"];
 	readonly indent?: number;
 	readonly quote?: boolean;
 	readonly linkDefs?: string;
@@ -1092,8 +1108,15 @@ function renderMarkdownInternal(ctx: RenderContext, source: string, options: Int
 	const availableWidth = Math.max(1, options.width);
 	const linkDefs = options.linkDefs ?? extractLinkDefinitions(source);
 	const math = options.mathRefs ?? [];
+	const mermaid = options.mermaidRefs ?? [];
 	const content = normalizeEmptyImages(source);
-	const nested = { mathRefs: math, ...(options.math ? { math: options.math } : {}) };
+	const nested = {
+		mathRefs: math,
+		mermaidRefs: mermaid,
+		...(options.math ? { math: options.math } : {}),
+		...(options.mermaid ? { mermaid: options.mermaid } : {}),
+		...(options.openLink ? { openLink: options.openLink } : {}),
+	};
 
 	const proseQueue: ProcessedInline[] = [];
 	const blockMeta = new Map<Renderable, BlockMeta>();
@@ -1140,6 +1163,26 @@ function renderMarkdownInternal(ctx: RenderContext, source: string, options: Int
 					});
 					return view;
 				}
+				if (block.lang?.trim().toLowerCase() === "mermaid" && options.mermaid && isClosedCodeFence(block.raw)) {
+					const view = new MarkdownMermaid(ctx, {
+						source: block.text,
+						cache: options.mermaid,
+						width: availableWidth,
+						dim,
+						...(options.openLink ? { openLink: options.openLink } : {}),
+						...(options.onChange ? { onChange: options.onChange } : {}),
+					});
+					mermaid.push({ view, indent });
+					blockMeta.set(view, {
+						kind: "composite",
+						items: [view],
+						tables: [],
+						images: [],
+						codeBlocks: [],
+						plainText: block.text,
+					});
+					return view;
+				}
 				const def = context.defaultRender();
 				if (!(def instanceof CodeRenderable)) return def;
 				const wrapper = wrapCodeBlock(ctx, def, block.lang ?? "", dim);
@@ -1159,7 +1202,7 @@ function renderMarkdownInternal(ctx: RenderContext, source: string, options: Int
 
 			if (
 				(options.resolveImage && block.raw.includes("![")) ||
-				((block.kind === "list" || block.kind === "quote") && MAY_CONTAIN_MATH.test(block.raw))
+				((block.kind === "list" || block.kind === "quote") && MAY_CONTAIN_SPECIAL_BLOCK.test(block.raw))
 			) {
 				if (options.resolveImage && (block.kind === "paragraph" || block.kind === "heading")) {
 					const prefix = block.kind === "heading" ? `${"#".repeat(block.level ?? 1)} ` : "";
@@ -1171,7 +1214,7 @@ function renderMarkdownInternal(ctx: RenderContext, source: string, options: Int
 							flexShrink: 0,
 							width: "100%",
 						});
-						const subItems: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath)[] = [];
+						const subItems: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath | MarkdownMermaid)[] = [];
 						const subTables: ScrollableTable[] = [];
 						const subImages: MarkdownImageRef[] = [];
 						const subCodes: CodeRenderable[] = [];
@@ -1200,6 +1243,8 @@ function renderMarkdownInternal(ctx: RenderContext, source: string, options: Int
 									thumbnail: seg.resolved.thumbnail,
 									source: seg.resolved.source,
 									label: seg.resolved.label,
+									path: seg.resolved.path,
+									...(options.openLink ? { openLink: options.openLink } : {}),
 									width: availableWidth,
 								});
 								container.add(image);
@@ -1265,7 +1310,7 @@ function renderMarkdownInternal(ctx: RenderContext, source: string, options: Int
 						width: "100%",
 						rowGap: loose ? 1 : 0,
 					});
-					const subItems: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath)[] = [];
+					const subItems: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath | MarkdownMermaid)[] = [];
 					const subTables: ScrollableTable[] = [];
 					const subImages: MarkdownImageRef[] = [];
 					const subCodes: CodeRenderable[] = [];
@@ -1332,7 +1377,7 @@ function renderMarkdownInternal(ctx: RenderContext, source: string, options: Int
 	});
 
 	// Collect selectable items, tables, images, code blocks, and plain text in exact document order.
-	const items: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath)[] = [];
+	const items: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath | MarkdownMermaid)[] = [];
 	const tables: ScrollableTable[] = [];
 	const images: MarkdownImageRef[] = [];
 	const codeBlocks: CodeRenderable[] = [];
@@ -1392,6 +1437,7 @@ function renderMarkdownInternal(ctx: RenderContext, source: string, options: Int
 	return {
 		root: md,
 		math,
+		mermaid,
 		items,
 		tables,
 		images,

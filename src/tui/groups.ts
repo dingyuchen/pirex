@@ -15,6 +15,7 @@ import {
 import stringWidth from "string-width";
 import type { Attachment, TranscriptEntry } from "../domain.js";
 import type { MathCache } from "./latex.js";
+import type { MermaidCache } from "./mermaid.js";
 import type { Thumbnails } from "../images.js";
 import { type MarkdownImageRef, type RenderedMarkdown, renderMarkdown } from "./markdown.js";
 import { ScrollableTable } from "./tables.js";
@@ -171,7 +172,9 @@ export type TranscriptOptions = {
 	cwd: string;
 	thumbnails: Thumbnails;
 	math?: MathCache;
+	mermaid?: MermaidCache;
 	attach: (attachment: Attachment) => void;
+	openLink?: (href: string) => void;
 	onSelectionChange?: () => void;
 };
 
@@ -181,7 +184,7 @@ export class TranscriptView {
 	readonly handoffs: Disclosure[] = [];
 	/** Child results, in order; each collapsed until the person opens it. */
 	readonly replies: ChildReply[] = [];
-	/** Ctrl-j/p walk these items in transcript order, including links within each block. */
+	/** M-x j/k walk these items in transcript order, including links within each block. */
 	readonly items: Item[] = [];
 	readonly numbers = new Map<string, number>();
 	readonly #ctx: RenderContext;
@@ -192,6 +195,7 @@ export class TranscriptView {
 	readonly #tools: ToolGroup[] = [];
 	readonly #tables: ScrollableTable[] = [];
 	readonly #math = new Set<RenderedMarkdown["math"][number]>();
+	readonly #mermaid = new Set<RenderedMarkdown["mermaid"][number]>();
 	readonly #images: MarkdownImageRef[] = [];
 	#batch: ToolGroup | undefined;
 	// Only infer progress from later tools when the message has no recognized phase.
@@ -287,7 +291,9 @@ export class TranscriptView {
 		const rendered = renderMarkdown(this.#ctx, text, {
 			width: this.#inner,
 			...(this.#opts.math ? { math: this.#opts.math } : {}),
+			...(this.#opts.mermaid ? { mermaid: this.#opts.mermaid } : {}),
 			...(inlineImages ? { resolveImage: markdownImageResolver(this.#opts.cwd, this.#opts.thumbnails) } : {}),
+			...(this.#opts.openLink ? { openLink: this.#opts.openLink } : {}),
 			onChange: () => this.#reconcileSelection(),
 		});
 		group.add(rendered.root);
@@ -296,6 +302,10 @@ export class TranscriptView {
 		for (const ref of rendered.math) {
 			this.#math.add(ref);
 			ref.view.once("destroyed", () => this.#math.delete(ref));
+		}
+		for (const ref of rendered.mermaid) {
+			this.#mermaid.add(ref);
+			ref.view.once("destroyed", () => this.#mermaid.delete(ref));
 		}
 		this.items.push(...rendered.items);
 		return { nodes: [rendered.root], items: rendered.items };
@@ -474,7 +484,9 @@ export class TranscriptView {
 				const reply = new ChildReply(this.#ctx, from, parsed, text, this.#inner, () => this.#reconcileSelection(), {
 					cwd: this.#opts.cwd,
 					...(this.#opts.math ? { math: this.#opts.math } : {}),
+					...(this.#opts.mermaid ? { mermaid: this.#opts.mermaid } : {}),
 					thumbnails: this.#opts.thumbnails,
+					...(this.#opts.openLink ? { openLink: this.#opts.openLink } : {}),
 				});
 				group.add(reply);
 				this.replies.push(reply);
@@ -551,6 +563,7 @@ export class TranscriptView {
 			width: this.#widthFor(group),
 			thumbnails: this.#opts.thumbnails,
 			attach: () => this.#opts.attach(attachment),
+			...(this.#opts.openLink ? { openLink: this.#opts.openLink } : {}),
 		});
 		if (group instanceof ToolCall || group instanceof ChildReply) group.addMedia(view);
 		else group.add(view);
@@ -673,6 +686,7 @@ export class TranscriptView {
 		for (const table of this.#tables) table.refit(this.#inner);
 		for (const img of this.#images) img.view.refit(Math.max(1, this.#inner - img.indent));
 		for (const { view, indent } of this.#math) view.refit(Math.max(1, this.#inner - indent));
+		for (const { view, indent } of this.#mermaid) view.refit(Math.max(1, this.#inner - indent));
 		for (const reply of this.replies) reply.refit(this.#inner);
 		for (const view of this.views) view.refit(this.#widthFor(view.parent));
 	}

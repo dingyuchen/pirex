@@ -213,7 +213,7 @@ test("renderMarkdown splits resolved inline images in order and keeps unresolved
 				height: 50,
 				resolveImage: ({ alt, href }) => {
 					seen.push(href);
-					return allowed.has(href) ? { thumbnail: thumb, source: { width: 1, height: 1 }, label: alt } : undefined;
+					return allowed.has(href) ? { thumbnail: thumb, source: { width: 1, height: 1 }, label: alt, path: href } : undefined;
 				},
 			},
 		);

@@ -1,6 +1,13 @@
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { type ScrollBoxRenderable, StyledText, type TextChunk, type TextRenderable } from "@opentui/core";
 import stringWidth from "string-width";
 import { COLORS, isVisible, styled, type ColorName, type Span } from "./style.js";
+
+/** Convert a local filesystem path into a `file://` URL suitable for `openLink`. */
+export function fileHref(filePath: string): string {
+	return pathToFileURL(path.resolve(filePath)).href;
+}
 
 export async function openLink(href: string): Promise<void> {
 	const command =

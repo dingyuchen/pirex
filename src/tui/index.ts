@@ -52,6 +52,7 @@ import { ScrollableTable, TABLE_PAN_STEP } from "./tables.js";
 import { TranscriptLink, openLink } from "./links.js";
 import { MathCache, initMathEngine } from "./latex.js";
 import { MarkdownMath } from "./math.js";
+import { MarkdownMermaid, MermaidCache } from "./mermaid.js";
 import { destroyMarkdownResources } from "./markdown.js";
 import { TranscriptView } from "./groups.js";
 import {
@@ -158,6 +159,7 @@ export class ChatUI {
 	#steers: QueuedSteer[] = [];
 	#thumbnails = new Thumbnails();
 	readonly #math = new MathCache();
+	readonly #mermaid = new MermaidCache();
 	/** Attachments waiting in the composer, sent with the next line. */
 	#pending: Attachment[] = [];
 	#chips: BoxRenderable[] = [];
@@ -259,7 +261,9 @@ export class ChatUI {
 			cwd: options.cwd ?? process.cwd(),
 			thumbnails: this.#thumbnails,
 			math: this.#math,
+			mermaid: this.#mermaid,
 			attach: a => this.#addPending(a),
+			openLink: href => this.#openHref(href),
 			onSelectionChange: () => {
 				if (!this.#renderer.isDestroyed) this.refresh();
 			},
@@ -413,19 +417,24 @@ export class ChatUI {
 		const refitMath = () => {
 			if (!renderer.isDestroyed) this.#transcript.relayout(renderer.width - 2);
 		};
-		const foreground = (color?: string | null) => {
-			const next = color ?? (renderer.themeMode === "light" ? "#1a1b26" : "#c0caf5");
-			if (this.#math.color === next) return;
-			this.#math.color = next;
-			refitMath();
+		const applyPalette = (palette?: { defaultForeground?: string | null; defaultBackground?: string | null }) => {
+			const mode = renderer.themeMode === "light" ? "light" : "dark";
+			const nextFg = palette?.defaultForeground ?? (mode === "light" ? "#1a1b26" : "#c0caf5");
+			const nextBg = palette?.defaultBackground ?? (mode === "light" ? "#ffffff" : "#1a1b26");
+			const mathChanged = this.#math.color !== nextFg;
+			if (mathChanged) this.#math.color = nextFg;
+			const mermaidChanged = this.#mermaid.setTheme({ fg: nextFg, bg: nextBg, mode });
+			if (mathChanged || mermaidChanged) refitMath();
 		};
 		// OpenTUI invalidates and refreshes its palette on theme changes.
-		renderer.on("theme_mode", () => foreground());
-		renderer.on("palette", (palette: { defaultForeground: string | null }) => foreground(palette.defaultForeground));
-		foreground();
+		renderer.on("theme_mode", () => applyPalette());
+		renderer.on("palette", (palette: { defaultForeground: string | null; defaultBackground?: string | null }) =>
+			applyPalette(palette),
+		);
+		applyPalette();
 		void renderer
 			.getPalette()
-			.then(palette => foreground(palette.defaultForeground))
+			.then(palette => applyPalette(palette))
 			.catch(() => {});
 		void initMathEngine()
 			.then(refitMath)
@@ -439,6 +448,7 @@ export class ChatUI {
 			this.#mentions.close();
 			this.#closeReviews();
 			this.#math.dispose();
+			this.#mermaid.dispose();
 			void destroyMarkdownResources(this.#ctx);
 		});
 		this.#closed = new Promise<void>(resolve => renderer.once("destroy", () => resolve()));
@@ -881,10 +891,7 @@ export class ChatUI {
 				this.refresh();
 				break;
 			case "link.open":
-				if (item instanceof TranscriptLink)
-					void (this.#options.openLink ?? openLink)(item.href).catch(() => {
-						if (!this.#renderer.isDestroyed) this.note("Could not open link", "yellow");
-					});
+				if (item instanceof TranscriptLink) this.#openHref(item.href);
 				break;
 			case "item.toggle":
 				if (item && !(item instanceof TranscriptLink)) item.toggle();
@@ -1110,6 +1117,12 @@ export class ChatUI {
 		if (this.#pending.some(pending => pending.sha256 === attachment.sha256 && pending.name === attachment.name)) {
 			this.note(`${displaySafe(attachment.name)} is already attached`, "yellow");
 			return;
+	#openHref(href: string): void {
+		void (this.#options.openLink ?? openLink)(href).catch(() => {
+			if (!this.#renderer.isDestroyed) this.note("Could not open link", "yellow");
+		});
+	}
+
 		}
 		if (this.#pending.length >= LIMITS.maxPerMessage) {
 			this.note(`at most ${LIMITS.maxPerMessage} attachments per message`, "yellow");
@@ -1463,7 +1476,7 @@ export class ChatUI {
 				? "Enter open"
 				: selected instanceof TranscriptAttachment
 					? "z fold · a attach"
-					: selected instanceof MarkdownImage || selected instanceof MarkdownMath
+					: selected instanceof MarkdownImage || selected instanceof MarkdownMath || selected instanceof MarkdownMermaid
 						? "z fold"
 						: selected instanceof ScrollableTable
 							? this.#renderer.width >= 84
@@ -1475,7 +1488,7 @@ export class ChatUI {
 				? "Enter open"
 				: selected instanceof TranscriptAttachment
 					? "z/a"
-					: selected instanceof MarkdownImage || selected instanceof MarkdownMath
+					: selected instanceof MarkdownImage || selected instanceof MarkdownMath || selected instanceof MarkdownMermaid
 						? "z"
 						: selected instanceof ScrollableTable
 							? "←/→"

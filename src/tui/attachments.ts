@@ -15,6 +15,7 @@ import {
 import { displaySafe, formatBytes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
 import { cellAspect, cellPixels, fitCells, imageProtocol, type Thumbnails } from "../images.js";
+import { fileHref } from "./links.js";
 import { loadLocalImage } from "./local-images.js";
 import { COLORS, highlight, isVisible, type Selectable, span, styled } from "./style.js";
 
@@ -149,6 +150,8 @@ export type TranscriptAttachmentOptions = {
 	thumbnails: Thumbnails;
 	/** Put this attachment in the tray. */
 	attach: () => void;
+	/** Open the image in the default viewer (like Markdown links) when clicked. */
+	openLink?: (href: string) => void;
 };
 
 /** One attachment in the transcript: expanded or folded for a decodable image, one line for anything else. */
@@ -221,7 +224,12 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 				protocol: imageProtocol(),
 				fit: "fill",
 				flexShrink: 0,
-				onMouseDown: () => this.setFolded(true),
+				onMouseDown: event => {
+					if (event.button !== 0 || event.modifiers.ctrl) return;
+					event.preventDefault();
+					event.stopPropagation();
+					options.openLink?.(fileHref(attachment.path));
+				},
 			},
 			right,
 		);
@@ -338,6 +346,10 @@ export type MarkdownImageOptions = {
 	source: { readonly width: number; readonly height: number };
 	/** Display-safe label for the folded chip (alt text or file name). */
 	label: string;
+	/** Verified local file path to open when the image is clicked. */
+	path?: string;
+	/** Open the image in the default viewer (like Markdown links) when clicked. */
+	openLink?: (href: string) => void;
 	/** Indentation in cells (e.g. inside lists or blockquotes). */
 	indent?: number;
 	/** Blank rows before the image. */
@@ -379,7 +391,12 @@ export class MarkdownImage extends BoxRenderable implements Selectable {
 				protocol: imageProtocol(),
 				fit: "fill",
 				flexShrink: 0,
-				onMouseDown: () => this.setFolded(true),
+				onMouseDown: event => {
+					if (event.button !== 0 || event.modifiers.ctrl) return;
+					event.preventDefault();
+					event.stopPropagation();
+					if (options.path) options.openLink?.(fileHref(options.path));
+				},
 			},
 			false,
 		);
@@ -445,6 +462,7 @@ export type ResolvedMarkdownImage = {
 	readonly thumbnail: NativeImage;
 	readonly source: { readonly width: number; readonly height: number };
 	readonly label: string;
+	readonly path: string;
 };
 
 /**
@@ -463,6 +481,7 @@ export function markdownImageResolver(
 			readonly thumbnail: NativeImage;
 			readonly source: { readonly width: number; readonly height: number };
 			readonly name: string;
+			readonly path: string;
 		} | null
 	>();
 	let attempts = 0;
@@ -475,7 +494,7 @@ export function markdownImageResolver(
 		if (cached !== undefined) {
 			if (!cached) return undefined;
 			previews++;
-			return { thumbnail: cached.thumbnail, source: cached.source, label: alt || cached.name };
+			return { thumbnail: cached.thumbnail, source: cached.source, label: alt || cached.name, path: cached.path };
 		}
 		if (attempts >= MAX_MARKDOWN_IMAGES) return undefined;
 		attempts++;
@@ -488,6 +507,7 @@ export function markdownImageResolver(
 		const width = attachment.width;
 		const height = attachment.height;
 		const name = attachment.name;
+		const filePath = attachment.path;
 		if (!(thumbnail instanceof NativeImage)) {
 			cache.set(key, null);
 			return undefined;
@@ -496,10 +516,11 @@ export function markdownImageResolver(
 			thumbnail,
 			source: { width: width ?? thumbnail.width, height: height ?? thumbnail.height },
 			name,
+			path: filePath,
 		};
 		cache.set(key, resolved);
 		previews++;
-		return { thumbnail: resolved.thumbnail, source: resolved.source, label: alt || resolved.name };
+		return { thumbnail: resolved.thumbnail, source: resolved.source, label: alt || resolved.name, path: resolved.path };
 	};
 }
 

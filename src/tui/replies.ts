@@ -5,6 +5,7 @@
 import { linksIn } from "./links.js";
 import { BoxRenderable, type RenderContext, TextRenderable } from "@opentui/core";
 import type { MathCache } from "./latex.js";
+import type { MermaidCache } from "./mermaid.js";
 import type { Thumbnails } from "../images.js";
 import { type MarkdownImage, markdownImageResolver } from "./attachments.js";
 import type { parseDelivery } from "./layout.js";
@@ -39,9 +40,12 @@ export class ChildReply extends BoxRenderable implements Selectable {
 	readonly images: MarkdownImage[] = [];
 	readonly #math: MathCache | undefined;
 	readonly #mathRefs: RenderedMarkdown["math"] = [];
+	readonly #mermaid: MermaidCache | undefined;
+	readonly #mermaidRefs: RenderedMarkdown["mermaid"] = [];
 	readonly #imageRefs: MarkdownImageRef[] = [];
 	readonly #cwd: string | undefined;
 	readonly #thumbnails: Thumbnails | undefined;
+	readonly #openLink: ((href: string) => void) | undefined;
 	readonly #onChange: (() => void) | undefined;
 	#choice: boolean | undefined;
 	#selected = false;
@@ -53,13 +57,21 @@ export class ChildReply extends BoxRenderable implements Selectable {
 		text: string,
 		width = 80,
 		onChange?: () => void,
-		options?: { readonly cwd?: string; readonly math?: MathCache; readonly thumbnails?: Thumbnails },
+		options?: {
+			readonly cwd?: string;
+			readonly math?: MathCache;
+			readonly mermaid?: MermaidCache;
+			readonly thumbnails?: Thumbnails;
+			readonly openLink?: (href: string) => void;
+		},
 	) {
 		super(ctx, { flexDirection: "column", flexShrink: 0 });
 		this.name = `${from} result`;
 		this.#math = options?.math;
+		this.#mermaid = options?.mermaid;
 		this.#cwd = options?.cwd;
 		this.#thumbnails = options?.thumbnails;
+		this.#openLink = options?.openLink;
 		this.#onChange = onChange;
 		this.#summary = new TextRenderable(ctx, {
 			height: 1,
@@ -115,12 +127,15 @@ export class ChildReply extends BoxRenderable implements Selectable {
 		const rendered = renderMarkdown(this.ctx, source, {
 			width: bodyWidth,
 			...(this.#math ? { math: this.#math } : {}),
+			...(this.#mermaid ? { mermaid: this.#mermaid } : {}),
 			...(resolveImage ? { resolveImage } : {}),
+			...(this.#openLink ? { openLink: this.#openLink } : {}),
 			...(this.#onChange ? { onChange: this.#onChange } : {}),
 		});
 		this.#body.add(rendered.root);
 		this.tables.push(...rendered.tables);
 		this.#mathRefs.push(...rendered.math);
+		this.#mermaidRefs.push(...rendered.mermaid);
 		this.#imageRefs.push(...rendered.images);
 		for (const img of rendered.images) this.images.push(img.view);
 		this.items.push(...rendered.items);
@@ -131,6 +146,7 @@ export class ChildReply extends BoxRenderable implements Selectable {
 		const bodyWidth = Math.max(1, width - 2);
 		for (const table of this.tables) table.refit(bodyWidth);
 		for (const { view, indent } of this.#mathRefs) view.refit(Math.max(1, bodyWidth - indent));
+		for (const { view, indent } of this.#mermaidRefs) view.refit(Math.max(1, bodyWidth - indent));
 		for (const img of this.#imageRefs) img.view.refit(Math.max(1, bodyWidth - img.indent));
 	}
 
@@ -160,7 +176,7 @@ export class ChildReply extends BoxRenderable implements Selectable {
 		this.expand(!this.expanded);
 	}
 
-	/** Highlight the row while Ctrl-j/p has it selected. */
+	/** Highlight the row while M-x j/k has it selected. */
 	setSelected(value: boolean): void {
 		this.#selected = value;
 		this.#draw(this.expanded);
