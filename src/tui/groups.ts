@@ -6,6 +6,8 @@ import { linksIn, TranscriptLink } from "./links.js";
 import {
 	BoxRenderable,
 	type BorderCharacters,
+	type OptimizedBuffer,
+	TextAttributes,
 	type RenderContext,
 	type Renderable,
 	type ScrollBoxRenderable,
@@ -65,11 +67,13 @@ const clip = (text: string, max: number): string => (text.length > max ? `${text
 /** One run of consecutive entries from the same speaker: a bar box with a header line. */
 export class MessageGroup extends BoxRenderable {
 	readonly rightAligned: boolean;
+	readonly #selection: () => Item | undefined;
 	readonly key: string;
 	readonly #ctx: RenderContext;
 
 	constructor(
 		ctx: RenderContext,
+		selection: () => Item | undefined,
 		opts: { key: string; right: boolean; color: Color; header: readonly Span[]; gutter: number; first: boolean },
 	) {
 		super(ctx, {
@@ -84,9 +88,28 @@ export class MessageGroup extends BoxRenderable {
 			marginTop: opts.first ? 0 : 1,
 		});
 		this.#ctx = ctx;
+		this.#selection = selection;
 		this.rightAligned = opts.right;
 		this.key = opts.key;
 		this.text(opts.header);
+	}
+
+	/** Replace just the border cells intersecting the current selection after layout and scrolling. */
+	protected override renderSelf(buffer: OptimizedBuffer): void {
+		super.renderSelf(buffer);
+		const item = this.#selection();
+		if (!item) return;
+		const node = item instanceof TranscriptLink ? item.parent : item;
+		let group = node.parent;
+		while (group && group !== this) group = group.parent;
+		if (!group || !item.canSelect()) return;
+
+		const [start, end] = item instanceof TranscriptLink ? item.rows() : [node.y, node.y + node.height];
+		const x = this.rightAligned ? this.x + this.width - 1 : this.x;
+		const bottom = Math.min(buffer.height, this.y + this.height, end);
+		for (let y = Math.max(0, this.y, start); y < bottom; y++) {
+			buffer.drawText(this.rightAligned ? "▐" : "▌", x, y, this.borderColor, undefined, TextAttributes.BOLD);
+		}
 	}
 
 	/** Add word-wrapped text. */
@@ -244,7 +267,7 @@ export class TranscriptView {
 	#group(key: string, right: boolean, color: Color, header: readonly Span[]): MessageGroup {
 		if (this.#current?.key === key) return this.#current;
 		this.#endWork();
-		const group = new MessageGroup(this.#ctx, {
+		const group = new MessageGroup(this.#ctx, () => this.#selected, {
 			key,
 			right,
 			color,

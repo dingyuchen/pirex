@@ -35,12 +35,15 @@ export async function openLink(href: string): Promise<void> {
 /** A focusable range in an existing text renderable. Keep native wrapping, selection and OSC 8 intact. */
 export class TranscriptLink {
 	readonly name = "link";
+	#range: { chunks: readonly TextChunk[]; start: number; end: number; x: number; width: number } | undefined;
+
 	constructor(
 		readonly parent: TextRenderable,
 		readonly href: string,
 		readonly raw: string,
-		private readonly column: number,
+		private readonly indices: readonly number[],
 		private readonly draw: (active: boolean) => void,
+		private readonly pan?: (x: number, width: number) => void,
 	) {}
 
 	canSelect(): boolean {
@@ -49,11 +52,50 @@ export class TranscriptLink {
 
 	setSelected(active: boolean): void {
 		this.draw(active);
+		if (!active) this.#range = undefined;
+		if (active && this.pan) {
+			const { x, width } = this.#measure();
+			this.pan(x, width);
+		}
+	}
+
+	/** Inline math can replace chunks on refit. Reuse offsets while only the wrapping or scroll changes. */
+	#measure() {
+		const chunks = this.parent.chunks;
+		if (this.#range?.chunks === chunks) return this.#range;
+		const first = this.indices[0]!;
+		const last = this.indices.at(-1)!;
+		const prefix = chunks
+			.slice(0, first)
+			.map(chunk => chunk.text)
+			.join("");
+		const label = chunks
+			.slice(first, last + 1)
+			.map(chunk => chunk.text)
+			.join("");
+		// OpenTUI counts each explicit newline as one column in its line offsets.
+		const start = stringWidth(prefix.replaceAll("\n", " "));
+		const end = start + stringWidth(label.replaceAll("\n", " "));
+		const x = stringWidth(prefix.slice(prefix.lastIndexOf("\n") + 1));
+		const width = stringWidth(chunks[first]!.text.split("\n", 1)[0]!);
+		return (this.#range = { chunks, start, end, x, width });
+	}
+
+	/** Half-open screen row range of this occurrence within a potentially much longer text block. */
+	rows(): [number, number] {
+		const { start, end } = this.#measure();
+		const { lineStartCols } = this.parent.lineInfo;
+		const row = (column: number) =>
+			this.parent.y +
+			Math.max(
+				0,
+				lineStartCols.findLastIndex(col => col <= column),
+			);
+		return [row(start), row(Math.max(start, end - 1)) + 1];
 	}
 
 	reveal(log: ScrollBoxRenderable): void {
-		const row = this.parent.lineInfo.lineStartCols.findLastIndex(start => start <= this.column);
-		const y = this.parent.y + Math.max(0, row) - log.viewport.y;
+		const y = this.rows()[0] - log.viewport.y;
 		if (y < 0) log.scrollBy(y);
 		else if (y >= log.viewport.height) log.scrollBy(y - log.viewport.height + 1);
 	}
@@ -66,29 +108,21 @@ export function linksIn(
 	pan?: (x: number, width: number) => void,
 ): TranscriptLink[] {
 	if (!spans.some(s => s.destination)) return [];
+	const occurrences = new Map<Span["destination"], number[]>();
 	const links: TranscriptLink[] = [];
-	const seen = new Set<Span["destination"]>();
-	let column = 0;
-	let x = 0;
-	for (const { text, destination, href } of spans) {
-		const lines = text.split("\n");
-		const width = stringWidth(lines[0]!);
-		if (destination && href && !seen.has(destination)) {
-			seen.add(destination);
-			const start = x;
-			links.push(
-				new TranscriptLink(node, href, destination.raw, column, active => {
-					node.content = styled(spans, color, active ? destination : undefined);
-					if (active) pan?.(start, width);
-				}),
-			);
+	for (const [i, { destination, href }] of spans.entries()) {
+		if (!destination || !href) continue;
+		const seen = occurrences.get(destination);
+		if (seen) {
+			seen.push(i);
+			continue;
 		}
-		column += width;
-		x += width;
-		for (let i = 1; i < lines.length; i++) {
-			x = stringWidth(lines[i]!);
-			column += x + 1;
-		}
+		const indices = [i];
+		occurrences.set(destination, indices);
+		const draw = (active: boolean) => {
+			node.content = styled(spans, color, active ? destination : undefined);
+		};
+		links.push(new TranscriptLink(node, href, destination.raw, indices, draw, pan));
 	}
 	return links;
 }
@@ -107,35 +141,16 @@ export function linksInChunks(
 	pan?: (x: number, width: number) => void,
 ): TranscriptLink[] {
 	if (!entries.length) return [];
-	const positions = new Map<number, { column: number; x: number; width: number }>();
-	let column = 0;
-	let x = 0;
-	for (let idx = 0; idx < chunks.length; idx++) {
-		const lines = chunks[idx]!.text.split("\n");
-		const width = stringWidth(lines[0]!);
-		positions.set(idx, { column, x, width });
-		column += width;
-		x += width;
-		for (let i = 1; i < lines.length; i++) {
-			x = stringWidth(lines[i]!);
-			column += x + 1;
-		}
-	}
+	const normal = new StyledText([...chunks]);
 	return entries.flatMap(({ href, raw, indices }) => {
-		const first = indices[0];
-		if (first === undefined) return [];
-		const pos = positions.get(first);
-		if (!pos) return [];
+		if (!indices.length) return [];
 		const activeSet = new Set(indices);
-		const normal = new StyledText([...chunks]);
 		const focused = new StyledText(
 			chunks.map((chunk, i) => (activeSet.has(i) ? { ...chunk, bg: COLORS.blue, fg: COLORS.bg } : chunk)),
 		);
-		return [
-			new TranscriptLink(node, href, raw, pos.column, active => {
-				node.content = active ? focused : normal;
-				if (active) pan?.(pos.x, pos.width);
-			}),
-		];
+		const draw = (active: boolean) => {
+			node.content = active ? focused : normal;
+		};
+		return [new TranscriptLink(node, href, raw, indices, draw, pan)];
 	});
 }

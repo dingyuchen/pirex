@@ -834,12 +834,7 @@ test("work previews clip to cells, then give way to a bright final reply and a c
 	);
 	assert.ok(highlighted(screen, "▸ ⚙ Working · 1 call · 1 running"));
 	assert.match(text(), /Checking source\.ts 界+…/);
-	assert.equal(
-		text()
-			.split("\n")
-			.filter(l => l.includes("▏")).length,
-		3,
-	);
+	assert.deepEqual(text().match(/[▏▌]/g), ["▏", "▌", "▌"]);
 	assert.doesNotMatch(text(), /Later thought| end|argument/);
 	t.resize(50, 40);
 	await frame(() => text().includes("1 update") && !text().includes("2 thoughts"), "thought count dropped first");
