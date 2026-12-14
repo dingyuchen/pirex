@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import { afterEach, test } from "bun:test";
+import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
+import stringWidth from "string-width";
+import { ApprovalPicker, PickerList, WhichKey } from "../../src/tui/picker-list.js";
+
+let setup: TestRendererSetup | undefined;
+afterEach(async () => {
+	await setup?.dispose();
+	setup = undefined;
+});
+
+async function open(width: number, height: number) {
+	const t = (setup = await createTestRenderer({ width, height }));
+	const picked: string[] = [];
+	const view = new WhichKey(t.renderer.root.ctx, key => picked.push(key));
+	t.renderer.root.add(view.panel);
+	const frame = async () => {
+		await t.renderOnce();
+		return t
+			.captureCharFrame()
+			.split("\n")
+			.map(line => line.trimEnd());
+	};
+	return { t, view, frame, picked };
+}
+
+test("which-key aligns columns by cell across the full list and clicks the visible candidate", async () => {
+	const { t, view, frame, picked } = await open(74, 13);
+	const rows = [
+		{ key: "C-x", label: "Long command", annotation: "one" },
+		{ key: "漢", label: "操作", annotation: "two" },
+		{ key: "x", label: "Show", annotation: "three" },
+		{ key: "y", label: "Run", annotation: "four" },
+	];
+	view.show("C-x", rows, 0);
+	const before = await frame();
+	assert.match(before[1]!, /C-x +1\/4$/);
+	assert.match(before[2]!, /> C-x +Long command +one$/);
+	assert.match(before[5]!, /↑\/↓ Navigate +enter Select +esc Close/);
+	view.show("C-x", rows, 3);
+	const after = await frame();
+	assert.match(after[1]!, /C-x +4\/4$/);
+	assert.match(after[4]!, /> y +Run +four$/);
+	assert.ok(!after.join("").includes("Long command"));
+	for (const [line, row] of [
+		[before[2]!, rows[0]!],
+		[after[2]!, rows[1]!],
+		[after[3]!, rows[2]!],
+	] as const) {
+		assert.equal(stringWidth(line.slice(0, line.indexOf(row.label))), 8);
+		assert.equal(stringWidth(line.slice(0, line.indexOf(row.annotation))), 22);
+	}
+	await t.mockMouse.click(8, 3);
+	assert.deepEqual(picked, ["x"]);
+	view.close();
+	view.draw();
+	assert.equal((await frame()).join(""), "");
+});
+
+test("which-key hides annotations before shortening labels on resize", async () => {
+	const { t, view, frame } = await open(60, 17);
+	view.show("C-x t  Threads", [{ key: "r", label: "Resume thread", annotation: "Open a saved conversation" }], 0);
+	assert.match((await frame())[2]!, /Resume thread +Open a saved conversation/);
+	t.resize(21, 17);
+	view.draw();
+	const narrow = await frame();
+	assert.match(narrow[1]!, /C-x t  Threads +1\/1$/);
+	assert.match(narrow[2]!, /> r +Resume thread$/);
+	assert.match(narrow[3]!, /↑\/↓ enter esc/);
+	t.resize(12, 17);
+	view.draw();
+	const tiny = await frame();
+	assert.match(tiny[1]!, /C-x t +… +1\/1$/);
+	assert.match(tiny[2]!, /> r Resume…$/);
+	view.show("C-x", [], 0);
+	assert.equal((await frame()).join(""), "");
+});
+
+test("group headers repeat after scrolling without taking a selection index", async () => {
+	const t = (setup = await createTestRenderer({ width: 80, height: 20 }));
+	const list = new PickerList(t.renderer.root.ctx);
+	t.renderer.root.add(list.panel);
+	list.panel.visible = true;
+	const a = {},
+		b = {};
+	const rows = [a, a, a, b].map((group, i) => ({
+		group,
+		heading: group === a ? "First" : "Second",
+		label: "Model " + i,
+	}));
+	const picked: number[] = [];
+	list.title("Switch Model", 2, rows.length);
+	list.rows(rows, 2, 5, index => picked.push(index));
+	list.footer({ effort: true });
+	await t.renderOnce();
+	const screen = t.captureCharFrame();
+	assert.match(
+		screen,
+		/Switch Model +3\/4\s+First\s+Model 1\s+> Model 2\s+Second\s+Model 3\s+Keyboard: ↑\/↓ Navigate +←\/→ Effort/,
+	);
+	await t.mockMouse.click(4, 6);
+	assert.deepEqual(picked, [3]);
+});
+
+test("approval has no default and clicking either answer leaves it open for confirmation", async () => {
+	const { t, view, frame, picked } = await open(50, 20);
+	view.show("M-x", [{ key: "t", label: "Threads" }], 0);
+	const approval = new ApprovalPicker(t.renderer.root.ctx, answer => picked.push(answer));
+	t.renderer.root.add(approval.panel);
+	const before = await frame();
+	approval.show("run tests", "bun test");
+	const lines = await frame();
+	assert.deepEqual(
+		lines.slice(5, 10).map(line => line.trim()),
+		["Approve?  run tests", "bun test", "y  Allow", "n  Deny", "Enter to confirm"],
+	);
+	assert.deepEqual(picked, []);
+	await t.mockMouse.click(4, 7);
+	await t.mockMouse.click(1, 8);
+	assert.deepEqual(picked, ["y", "n"]);
+	assert.deepEqual(await frame(), lines);
+	approval.close();
+	approval.draw();
+	assert.deepEqual(await frame(), before);
+});
+
+test("approval clips by cell on resize and replaces optional detail", async () => {
+	const { t, frame } = await open(60, 14);
+	const approval = new ApprovalPicker(t.renderer.root.ctx, () => {});
+	t.renderer.root.add(approval.panel);
+	approval.show("run\ntests today", "操作操作操作操作");
+	t.resize(10, 14);
+	approval.draw();
+	assert.deepEqual(
+		(await frame()).slice(1, 6).map(line => line.trim()),
+		["run test…", "操作操作…", "y  Allow", "n  Deny", "Enter"],
+	);
+	approval.show("write");
+	assert.deepEqual(
+		(await frame()).slice(1, 5).map(line => line.trim()),
+		["write", "y  Allow", "n  Deny", "Enter"],
+	);
+});
+
+test("approval consumes arrows without choosing an answer and leaves Enter to the composer", async () => {
+	const { t, picked } = await open(40, 14);
+	const approval = new ApprovalPicker(t.renderer.root.ctx, answer => picked.push(answer));
+	t.renderer.root.add(approval.panel);
+	const key = (name: string) => approval.key({ name, ctrl: false, meta: false, shift: false, sequence: "" });
+	approval.show("run tests");
+	for (const arrow of ["down", "up"]) {
+		assert.equal(key(arrow), true);
+		assert.equal(key("return"), false);
+		assert.deepEqual(picked, []);
+	}
+	assert.equal(key("y"), false);
+	assert.equal(key("n"), false);
+	approval.close();
+	assert.equal(key("up"), false);
+});

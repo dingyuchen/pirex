@@ -1,4 +1,4 @@
-import { BoxRenderable, type RenderContext, TextRenderable } from "@opentui/core";
+import type { BoxRenderable, RenderContext } from "@opentui/core";
 import stringWidth from "string-width";
 import type { Shortcut } from "./keys.js";
 import type { ModelChoice } from "../agents/types.js";
@@ -6,7 +6,8 @@ import { displaySafe } from "../attachments.js";
 import { errorMessage } from "../fsutil.js";
 import { directModel, modelEffort } from "../model-choice.js";
 import type { Catalog, ModelSource } from "../models.js";
-import { COLORS, span, styled, type Span } from "./style.js";
+import { PickerList } from "./picker-list.js";
+import { span, type Span } from "./style.js";
 
 /** Center each stop over its label, tightening the spacing before falling back to one value. */
 function effortBar(levels: readonly string[], value: string | undefined, width: number): Span[][] {
@@ -52,6 +53,7 @@ type Lookup = { provider: string; label: string; controller: AbortController; ca
 /** A searchable list of live catalogs. Each preview is cancelled independently. */
 export class ModelPicker {
 	readonly panel: BoxRenderable;
+	#list: PickerList;
 	#source: ModelSource;
 	#done: (error?: string) => void;
 	#lookups: Lookup[] = [];
@@ -67,15 +69,8 @@ export class ModelPicker {
 	constructor(ctx: RenderContext, source: ModelSource, done: (error?: string) => void) {
 		this.#source = source;
 		this.#done = done;
-		this.panel = new BoxRenderable(ctx, {
-			visible: false,
-			flexDirection: "column",
-			flexShrink: 0,
-			border: ["top"],
-			borderColor: COLORS.blue,
-			paddingLeft: 1,
-			onMouseDown: event => event.preventDefault(),
-		});
+		this.#list = new PickerList(ctx);
+		this.panel = this.#list.panel;
 	}
 
 	get active(): boolean {
@@ -224,19 +219,10 @@ export class ModelPicker {
 
 	draw(): void {
 		if (!this.active) return;
-		const panel = this.panel;
-		for (const child of panel.getChildren()) child.destroyRecursively();
-		const line = (parts: Span[], click?: () => void) =>
-			panel.add(
-				new TextRenderable(panel.ctx, {
-					content: styled(parts),
-					height: 1,
-					wrapMode: "none",
-					...(click ? { onMouseDown: click } : {}),
-				}),
-			);
+		const list = this.#list;
+		list.clear();
 		if (this.#loading) {
-			line([span(displaySafe(this.#loading), "yellow"), span(this.#applying ? "" : "  Esc cancel", "dim")]);
+			list.line([span(displaySafe(this.#loading), "yellow"), span(this.#applying ? "" : "  Esc cancel", "dim")]);
 			return;
 		}
 		const rows = this.#matches();
@@ -244,28 +230,14 @@ export class ModelPicker {
 		const pending = this.#lookups.filter(l => !l.catalog && !l.error);
 		const failed = this.#lookups.filter(l => l.error);
 		const combined = this.#lookups.length > 1;
-		const width = (panel.ctx.terminalWidth ?? 80) - 1;
-		const height = panel.ctx.terminalHeight ?? 24;
+		const width = list.width;
+		const height = this.panel.ctx.terminalHeight ?? 24;
 		const roomy = height >= 28;
-		// Headers use screen space but never take a selection index. Repeat the
-		// header when scrolling into the middle of a provider's models.
 		const budget = Math.max(3, height - 14 - (roomy ? 3 : 0) - Number(!!pending.length) - Number(!!failed.length));
-		let first = this.#index;
-		let end = first + 1;
-		let used = combined ? 2 : 1;
-		while (used < budget && end - first < 10 && (first > 0 || end < rows.length)) {
-			const above = first > 0 && (end === rows.length || this.#index - first < end - this.#index);
-			const boundary = above ? first : end;
-			const cost = combined && rows[boundary - 1]?.catalog !== rows[boundary]?.catalog ? 2 : 1;
-			if (used + cost > budget) break;
-			used += cost;
-			if (above) first--;
-			else end++;
-		}
 		const title = combined ? "Switch Model" : "Switch Model · " + this.#lookups[0]?.provider;
-		line([span(title, "text", { bold: true }), span(`  ${rows.length ? this.#index + 1 : 0}/${rows.length}`, "dim")]);
-		line([span("  Search: "), span(this.#filter), span("▏", "blue")]);
-		if (roomy) line([span("          ────────────────────", "dim")]);
+		list.title(title, this.#index, rows.length);
+		list.line([span("  Search: "), span(this.#filter), span("▏", "blue")]);
+		if (roomy) list.line([span("          ────────────────────", "dim")]);
 		if (catalog && catalog.context !== "active") {
 			const how = catalog.context === "new" ? "New session" : "Resumes this provider’s own session";
 			const handoff = !catalog.handoff
@@ -273,43 +245,34 @@ export class ModelPicker {
 				: catalog.handoff === "full_thread_summary"
 					? "the conversation is handed off with your next message"
 					: "what it missed is handed off with your next message";
-			line([span(`${how} · ${handoff}`, "yellow")]);
+			list.line([span(`${how} · ${handoff}`, "yellow")]);
 		}
-		if (pending.length) line([span("Loading " + pending.map(l => l.provider).join(", ") + "…", "dim")]);
-		if (failed.length) line([span("Unavailable: " + failed.map(l => l.provider).join(", "), "yellow")]);
-		if (!rows.length && !pending.length) line([span("No matches · Backspace to edit", "dim")]);
-		for (const [offset, { catalog, label, choice: row }] of rows.slice(first, end).entries()) {
-			if (combined && (!offset || rows[first + offset - 1]?.catalog !== catalog)) {
-				line([span(displaySafe(label), "cyan", { bold: true })]);
-			}
-			const selected = first + offset === this.#index;
-			line(
-				[
-					span(selected ? "> " : "  ", "blue"),
-					span(displaySafe(row.label), selected ? "blue" : "text", { bold: selected }),
-					span(row.current && catalog.context === "active" ? "    (current)" : "", "dim"),
-				],
-				() => {
-					void this.#pick(catalog, row);
-				},
-			);
-		}
+		if (pending.length) list.line([span("Loading " + pending.map(l => l.provider).join(", ") + "…", "dim")]);
+		if (failed.length) list.line([span("Unavailable: " + failed.map(l => l.provider).join(", "), "yellow")]);
+		if (!rows.length && !pending.length) list.line([span("No matches · Backspace to edit", "dim")]);
+		list.rows(
+			rows.map(({ catalog, label, choice }) => ({
+				label: displaySafe(choice.label),
+				suffix: choice.current && catalog.context === "active" ? "    (current)" : "",
+				...(combined ? { group: catalog, heading: displaySafe(label) } : {}),
+			})),
+			this.#index,
+			budget,
+			i => {
+				const entry = rows[i]!;
+				void this.#pick(entry.catalog, entry.choice);
+			},
+		);
 		const row = rows[this.#index]?.choice;
 		if (catalog && row) {
 			if (row.efforts?.length) {
-				if (roomy) line([span(" ")]);
-				for (const parts of effortBar(row.efforts, this.#effort(row), width)) line(parts);
+				if (roomy) list.line([span(" ")]);
+				for (const parts of effortBar(row.efforts, this.#effort(row), width)) list.line(parts);
 			} else {
-				line([span("Effort  ", "dim"), span("Unavailable for this model", "dim")]);
+				list.line([span("Effort  ", "dim"), span("Unavailable for this model", "dim")]);
 			}
 		}
-		if (roomy) line([span(" ")]);
-		const hints = width >= 78 ? [span("Keyboard: ", "text", { bold: true })] : [];
-		const key = (name: string, action: string) => hints.push(span(name, "blue"), span(" " + action + "  ", "dim"));
-		key("↑/↓", width >= 65 ? "Navigate" : "Move");
-		if (catalog && row?.efforts?.length) key("←/→", "Effort");
-		key("enter", "Select");
-		key("esc", "Close");
-		line(hints);
+		if (roomy) list.line([span(" ")]);
+		list.footer({ effort: !!row?.efforts?.length });
 	}
 }
