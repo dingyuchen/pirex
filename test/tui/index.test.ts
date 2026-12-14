@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, afterEach, beforeAll, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, jest, spyOn, test } from "bun:test";
 import {
 	ImageRenderable,
 	NativeImage,
@@ -23,7 +23,7 @@ import type { Attachment } from "../../src/domain.js";
 import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "../../src/images.js";
 import type { ModelSource } from "../../src/models.js";
 import { MAX_MARKDOWN_IMAGES, markdownImageResolver } from "../../src/tui/attachments.js";
-import { ChatUI, COLORS, span } from "../../src/tui/index.js";
+import { type ChatOptions, ChatUI, COLORS, span } from "../../src/tui/index.js";
 import { encodePng, redOverBlue } from "../fixtures/png.js";
 
 /** An agent that records what it is sent and does nothing until told. */
@@ -160,7 +160,8 @@ async function open(
 		copied,
 		models,
 		taskLabel,
-	}: {
+		...pickers
+	}: Pick<ChatOptions, "history" | "lineage"> & {
 		copied?: string[];
 		models?: ModelSource;
 		width?: number;
@@ -180,6 +181,7 @@ async function open(
 			details: [[span("test details")]],
 			conversation,
 			cwd: dir,
+			...pickers,
 			...(taskLabel ? { taskLabel } : {}),
 			...(models ? { models } : {}),
 			...(replay ? { replay: readTranscript(transcript) } : {}),
@@ -1286,6 +1288,335 @@ test("scrollback remains accessible without a scrollbar", async () => {
 	await frame(() => !text().includes("row 29"), "page up");
 	t.mockInput.pressKey("\x1b[6~");
 	await frame(() => text().includes("row 29"), "page down");
+});
+
+async function openKeymaps(draft = "my draft") {
+	const chat = await open(fs.mkdtempSync(path.join(tmp, "keymaps-")), {
+		models: {
+			providers: () => [{ id: "fake", label: "Fake", current: true }],
+			open: async provider => ({
+				provider,
+				context: "new",
+				handoff: undefined,
+				models: [{ id: "large", label: "Large" }],
+				select: async () => "applied",
+			}),
+			newSession: async () => {},
+		},
+		history: {
+			threads: () => [],
+			open: async () => {
+				throw new Error("unexpected thread switch");
+			},
+		},
+		lineage: {
+			runId: "test-run",
+			current: "parent",
+			snapshot: () => [],
+			refresh: async () => [],
+			activate: async () => ({ action: "current" }),
+		},
+	});
+	const keys = chat.t.mockInput;
+	await keys.typeText(draft);
+	return { ...chat, keys, prefix: () => keys.pressKey("x", { meta: true }) };
+}
+
+test("M-x commands work before hints appear and each picker owns subsequent keys", async () => {
+	const { keys, prefix, frame, text, ui, session } = await openKeymaps();
+	prefix();
+	keys.pressKey("m");
+	await frame(() => text().includes("Switch Model"), "model picker");
+	prefix();
+	keys.pressKey("l");
+	await frame(() => text().includes("Search: l"), "model search");
+	assert.match(text(), /Switch Model/);
+	keys.pressEscape();
+	await frame(() => !text().includes("Switch Model"), "model picker closed");
+
+	prefix();
+	keys.pressKey("l");
+	await frame(() => text().includes("run test-run"), "lineage picker");
+	prefix();
+	keys.pressKey("m");
+	await frame(() => text().includes("run test-run"), "lineage still active");
+	assert.doesNotMatch(text(), /Switch Model/);
+	keys.pressEscape();
+	await frame(() => !text().includes("run test-run"), "lineage picker closed");
+
+	prefix();
+	keys.pressKey("t");
+	keys.pressKey("r");
+	await frame(() => text().includes("Resume a thread"), "thread picker");
+	prefix();
+	keys.pressKey("m");
+	await frame(() => text().includes("Search: m"), "thread search");
+	assert.match(text(), /Resume a thread/);
+	keys.pressEscape();
+	await frame(() => !text().includes("Resume a thread"), "thread picker closed");
+	assert.equal(ui.draftText, "my draft");
+
+	prefix();
+	keys.pressKey("t");
+	keys.pressKey("n");
+	await frame(() => text().includes("new session · fresh context"), "new thread");
+	assert.equal(ui.draftText, "my draft");
+	keys.pressEnter();
+	assert.deepEqual(session.sent, [{ text: "my draft", attachments: [] }]);
+});
+
+test("which-key waits 350 ms per prefix and arrows and Enter select a nested command", async () => {
+	const { t, keys, prefix, text, ui, session } = await openKeymaps();
+	jest.useFakeTimers();
+	try {
+		keys.pressKey("x", { ctrl: true });
+		jest.advanceTimersByTime(350);
+		await t.renderOnce();
+		assert.doesNotMatch(text(), /Choose model/);
+		prefix();
+		jest.advanceTimersByTime(349);
+		await t.renderOnce();
+		assert.doesNotMatch(text(), /Choose model/);
+		jest.advanceTimersByTime(1);
+		await t.renderOnce();
+		assert.match(text(), /> +m +Choose model/);
+		assert.match(text(), /M-x +1\/3/);
+		assert.match(text(), /l +Show lineage/);
+		assert.match(text(), /t +Threads/);
+		assert.match(text(), /my draft/);
+
+		keys.pressKey("ARROW_DOWN");
+		await t.renderOnce();
+		assert.match(text(), /> +l +Show lineage/);
+		keys.pressKey("ARROW_UP");
+		await t.renderOnce();
+		assert.match(text(), /> +m +Choose model/);
+		keys.pressKey("ARROW_DOWN");
+		keys.pressKey("ARROW_DOWN");
+		keys.pressEnter();
+		jest.advanceTimersByTime(349);
+		await t.renderOnce();
+		assert.doesNotMatch(text(), /Choose model|New thread/);
+		jest.advanceTimersByTime(1);
+		await t.renderOnce();
+		assert.match(text(), /M-x t/);
+		assert.match(text(), /> +n +New thread/);
+		assert.match(text(), /r +Resume thread/);
+		assert.match(text(), /Open a saved conversation/);
+		assert.doesNotMatch(text(), /Choose model|Show lineage/);
+		t.resize(32, 40);
+		await t.renderOnce();
+		assert.match(text(), /r +Resume thread/);
+		assert.doesNotMatch(text(), /Open a saved/);
+		keys.pressKey("ARROW_DOWN");
+		keys.pressEnter();
+		await t.renderOnce();
+		assert.match(text(), /Resume a thread.*M-x t.*> +r +Resume thread/s);
+		keys.pressKey("n");
+		await t.renderOnce();
+		assert.match(text(), /Search: n/);
+		assert.doesNotMatch(text(), /new session/);
+		keys.pressEscape();
+		jest.advanceTimersByTime(50);
+		await t.renderOnce();
+		assert.doesNotMatch(text(), /Resume a thread/);
+		assert.match(text(), /M-x t.*> +r +Resume thread/s);
+		assert.equal(ui.draftText, "my draft");
+		assert.deepEqual(session.sent, []);
+	} finally {
+		jest.useRealTimers();
+	}
+});
+
+test("Escape from the model picker restores the highlighted which-key command and draft", async () => {
+	const { t, keys, prefix, frame, text, ui, session } = await openKeymaps();
+	prefix();
+	await frame(() => text().includes("Choose model"), "which-key");
+	keys.pressKey("ARROW_DOWN");
+	await t.renderOnce();
+	assert.match(text(), /> +l +Show lineage/);
+	keys.pressKey("m");
+	keys.pressKey("t");
+	await t.renderOnce();
+	assert.match(text(), /Switch Model.*Search: t.*> +l +Show lineage/s);
+	const lines = text().split("\n");
+	const row = lines.findIndex(line => line.includes("Show lineage"));
+	await t.mockMouse.click(lines[row]!.indexOf("Show lineage"), row, undefined, { delayMs: 0 });
+	await t.renderOnce();
+	assert.match(text(), /Switch Model.*Search: t.*> +l +Show lineage/s);
+	assert.doesNotMatch(text(), /run test-run/);
+	keys.pressEscape();
+	await frame(() => !text().includes("Switch Model"), "model closed");
+	await t.renderOnce();
+	assert.doesNotMatch(text(), /Switch Model|Search: t/);
+	assert.match(text(), /M-x +2\/3.*> +l +Show lineage/s);
+	keys.pressEnter();
+	await t.renderOnce();
+	assert.match(text(), /run test-run/);
+	assert.equal(ui.draftText, "my draft");
+	assert.deepEqual(session.sent, []);
+});
+
+test("which-key resets on blur and yields to an approval without losing the draft", async () => {
+	const { t, keys, prefix, text, ui, session } = await openKeymaps();
+	jest.useFakeTimers();
+	try {
+		prefix();
+		t.renderer.emit("blur");
+		jest.advanceTimersByTime(350);
+		await t.renderOnce();
+		assert.doesNotMatch(text(), /Choose model/);
+		t.renderer.emit("focus");
+		keys.pressKey("m");
+		assert.equal(ui.draftText, "my draftm");
+
+		prefix();
+		jest.advanceTimersByTime(350);
+		await t.renderOnce();
+		assert.match(text(), /Choose model/);
+		session.ask("run tests");
+		await t.renderOnce();
+		assert.match(text(), /Approve\? +run tests.*y +Allow.*n +Deny.*Choose model/s);
+		prefix();
+		keys.pressKey("m");
+		await t.renderOnce();
+		assert.doesNotMatch(text(), /Switch Model/);
+		keys.pressBackspace();
+		keys.pressKey("n");
+		assert.deepEqual(session.answers, []);
+		keys.pressEnter();
+		await t.renderOnce();
+		assert.deepEqual(session.answers, [false]);
+		assert.doesNotMatch(text(), /Approve\?/);
+		assert.match(text(), /> +m +Choose model/);
+		assert.equal(ui.draftText, "my draftm");
+	} finally {
+		jest.useRealTimers();
+	}
+});
+
+test("queued approvals own Enter and navigation above a nested which-key selection", async () => {
+	const { t, keys, prefix, text, ui, session } = await openKeymaps("y");
+	jest.useFakeTimers();
+	try {
+		prefix();
+		keys.pressKey("t");
+		jest.advanceTimersByTime(350);
+		keys.pressKey("ARROW_DOWN");
+		await t.renderOnce();
+		assert.match(text(), /M-x t.*> +r +Resume thread/s);
+
+		session.ask("run tests");
+		session.ask("write file");
+		await t.renderOnce();
+		assert.match(text(), /Approve\? +run tests.*M-x t.*> +r +Resume thread/s);
+		keys.pressEnter();
+		keys.pressKey("r");
+		await t.renderOnce();
+		assert.deepEqual(session.answers, [], "Enter meant for which-key must not submit the existing y draft");
+		assert.doesNotMatch(text(), /Resume a thread/);
+
+		keys.pressBackspace();
+		keys.pressKey("ARROW_DOWN");
+		keys.pressEnter();
+		await t.renderOnce();
+		assert.deepEqual(session.answers, [], "Down and Enter meant for which-key must not approve");
+		assert.match(text(), /> +r +Resume thread/);
+		keys.pressKey("y");
+		assert.deepEqual(session.answers, [], "y requires confirmation");
+		keys.pressEnter();
+		await t.renderOnce();
+		assert.deepEqual(session.answers, [true]);
+		assert.match(text(), /Approve\? +write file.*> +r +Resume thread/s);
+		keys.pressEnter();
+		assert.deepEqual(session.answers, [true], "the next approval must not inherit the previous answer");
+		keys.pressKey("n");
+		keys.pressEnter();
+		await t.renderOnce();
+		assert.deepEqual(session.answers, [true, false]);
+		assert.doesNotMatch(text(), /Approve\?/);
+		assert.match(text(), /M-x t.*> +r +Resume thread/s);
+		assert.equal(ui.draftText, "y");
+		keys.pressEnter();
+		await t.renderOnce();
+		assert.match(text(), /Resume a thread/);
+		assert.deepEqual(session.sent, []);
+	} finally {
+		jest.useRealTimers();
+	}
+});
+
+test("a question above which-key owns arrows and Escape, then restores the selection and draft", async () => {
+	const { t, keys, prefix, text, ui, session, conversation } = await openKeymaps();
+	jest.useFakeTimers();
+	try {
+		prefix();
+		jest.advanceTimersByTime(350);
+		keys.pressKey("ARROW_DOWN");
+		await t.renderOnce();
+		assert.match(text(), /> +l +Show lineage/);
+		conversation.record({
+			kind: "message",
+			text: "Pick one",
+			questions: [{ title: "Which?", options: ["Red", "Blue"] }],
+		});
+		await t.renderOnce();
+		assert.match(text(), /› Red.*> +l +Show lineage/s);
+		keys.pressKey("ARROW_DOWN");
+		await t.renderOnce();
+		assert.match(text(), /› Blue.*> +l +Show lineage/s);
+		keys.pressEscape();
+		jest.advanceTimersByTime(50);
+		await t.renderOnce();
+		assert.doesNotMatch(text(), /Esc dismiss/);
+		assert.match(text(), /M-x +2\/3.*> +l +Show lineage/s);
+		assert.equal(ui.draftText, "my draft");
+		assert.deepEqual(session.sent, []);
+	} finally {
+		jest.useRealTimers();
+	}
+});
+
+test("which-key cancels stale hints, consumes invalid strokes and returns typing to the draft", async () => {
+	const { t, keys, prefix, text, ui } = await openKeymaps();
+	jest.useFakeTimers();
+	try {
+		prefix();
+		jest.advanceTimersByTime(200);
+		keys.pressKey("t");
+		jest.advanceTimersByTime(150);
+		await t.renderOnce();
+		assert.doesNotMatch(text(), /Choose model|New thread/);
+		keys.pressEscape();
+		jest.advanceTimersByTime(350);
+		await t.renderOnce();
+		assert.doesNotMatch(text(), /Choose model|New thread|undefined/);
+		keys.pressKey("n");
+		assert.equal(ui.draftText, "my draftn");
+
+		prefix();
+		jest.advanceTimersByTime(350);
+		await t.renderOnce();
+		assert.match(text(), /Choose model/);
+		keys.pressKey("g", { ctrl: true });
+		await t.renderOnce();
+		assert.doesNotMatch(text(), /Choose model|undefined/);
+		keys.pressKey("m");
+		assert.equal(ui.draftText, "my draftnm");
+
+		prefix();
+		keys.pressKey("t");
+		keys.pressKey("q");
+		await t.renderOnce();
+		assert.match(text(), /M-x t q is undefined/);
+		keys.pressKey("r");
+		assert.equal(ui.draftText, "my draftnmr");
+		jest.advanceTimersByTime(5000);
+		await t.renderOnce();
+		assert.doesNotMatch(text(), /undefined|Choose model|New thread/);
+	} finally {
+		jest.useRealTimers();
+	}
 });
 
 test("/new blocks sends during startup and clears scrollback and the tray on success", async () => {

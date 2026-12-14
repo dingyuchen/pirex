@@ -130,7 +130,7 @@ const KEYS = [
 		"Ctrl-j/p",
 		"select transcript items: work, tools, results, links, tables, handoffs, attachments (Enter opens links, Ctrl-k/n or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)",
 	],
-	["Ctrl-c", "clear the line"],
+	["Ctrl-c", "clear the line · Alt-X shows command shortcuts"],
 	["scroll", "mouse wheel, or PageUp/PageDown"],
 ] as const;
 

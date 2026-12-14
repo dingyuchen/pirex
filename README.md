@@ -144,6 +144,7 @@ The header shows child progress and the percentage used in each account window w
 | `/status` | Run, workspace, session and child details: children started and working against the run’s limits, and approvals children wait on |
 | `/cancel` | Clear queued steers and interrupt work in this pane, or stop waiting for a usage reset |
 | `/continue` | Carry on now instead of waiting for a usage reset or a retry. After `/model` to another provider, carry on there with the handoff |
+| Alt-X | Show available shortcuts after 350 ms. Type **m** for models, **l** for lineage, **t n** for a new thread or **t r** to resume. Use ↑ / ↓ and Enter to select, or Esc / Ctrl-G to cancel. |
 | Ctrl-C | Clear the input |
 | `/exit` (or `/quit`), or Ctrl-D on empty input | Leave the conversation and stop this instance's subagents (closing their Pirex worker panes while preserving unrelated shells). In a child pane, finish or cancel a pending delegated task first |
 | `/help` | See the commands and shortcuts |

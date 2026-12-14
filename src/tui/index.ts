@@ -35,7 +35,10 @@ import { reportResume, type ResumeTarget } from "../resume.js";
 import { shortWorkspace, terminalTitle } from "../title.js";
 import type { ModelSource } from "../models.js";
 import { configureSelection, copyText, includeCrossedRows } from "./selection.js";
-import { shortcut, type Shortcut } from "./keys.js";
+import { shortcut } from "./keys.js";
+import { stroke, type PrefixState, type Stroke } from "./keymap.js";
+import { bindings, hints, modeOwner, opensPicker, type KeyContext, type Action } from "./bindings.js";
+import { ApprovalPicker, WhichKey } from "./picker-list.js";
 import { usageLines } from "./usage.js";
 import { QuestionList } from "./questions.js";
 import { ModelPicker } from "./models.js";
@@ -145,8 +148,8 @@ export class ChatUI {
 	#log: ScrollBoxRenderable;
 	#status: TextRenderable;
 	#destination: TextRenderable;
-	#copyNotice: TextRenderable;
-	#copyTimer?: ReturnType<typeof setTimeout>;
+	#notice: TextRenderable;
+	#noticeTimer?: ReturnType<typeof setTimeout>;
 	#inputBox: BoxRenderable;
 	#composerHeight = 3;
 	#input: ComposerInput;
@@ -164,6 +167,18 @@ export class ChatUI {
 	#attachmentPills = new Map<Attachment, string>();
 	#suppressPillSync = 0;
 	#transcript: TranscriptView;
+	#whichKey: WhichKey;
+	#approvalPicker: ApprovalPicker;
+	#stackedApproval: ApprovalRequest | undefined;
+	#stackedQuestions: QuestionList;
+	#approvalInput: ComposerInput;
+	#questionInput: ComposerInput;
+	#sendingAnswer = false;
+	#shield: BoxRenderable;
+	#cancellingPicker = false;
+	#prefix: PrefixState | undefined;
+	#hintTimer: ReturnType<typeof setTimeout> | undefined;
+	#hintIndex = 0;
 	#picker?: ModelPicker;
 	#threads?: HistoryPicker;
 	#lineage?: LineagePicker;
@@ -252,8 +267,8 @@ export class ChatUI {
 		const status = new BoxRenderable(r, { flexDirection: "row", height: 1, flexShrink: 0 });
 		this.#status = new TextRenderable(r, { flexGrow: 1, flexShrink: 1, minWidth: 0, wrapMode: "none", paddingLeft: 1 });
 		status.add(this.#status);
-		this.#copyNotice = new TextRenderable(r, { flexShrink: 0, wrapMode: "none", selectable: false });
-		status.add(this.#copyNotice);
+		this.#notice = new TextRenderable(r, { flexShrink: 0, wrapMode: "none", selectable: false });
+		status.add(this.#notice);
 		renderer.on("capabilities", () => {
 			this.#transcript.relayout(this.#renderer.width - 2);
 			this.#syncComposerHeight();
@@ -292,6 +307,18 @@ export class ChatUI {
 			maxLength: COMPOSER_MAX_LENGTH,
 		});
 		this.#inputBox.add(this.#input);
+		// Keep the chat draft (including cursor, undo history and attachment pills) untouched.
+		this.#approvalInput = new ComposerInput(r, { visible: false, placeholder: "y / n" });
+		this.#questionInput = new ComposerInput(r, { visible: false, placeholder: "type your own answer" });
+		this.#approvalInput.onInput = () => this.#syncComposerHeight();
+		this.#questionInput.onInput = () => {
+			this.#syncComposerHeight();
+			this.refresh();
+		};
+		this.#questionInput.onSubmit = () => void this.#answerQuestion();
+		this.#approvalInput.onSubmit = () => this.#answerStackedApproval();
+		this.#inputBox.add(this.#approvalInput);
+		this.#inputBox.add(this.#questionInput);
 		root.add(header);
 		root.add(this.#rule);
 		root.add(this.#log);
@@ -319,13 +346,20 @@ export class ChatUI {
 		this.#suggestions = new SuggestionList(r, index => this.#acceptSuggestion(index, "click"));
 		this.#mentions = new MentionModelCache(options.models);
 		root.add(this.#suggestions.panel);
+		this.#approvalPicker = new ApprovalPicker(r, answer => {
+			if (this.#stackedApproval) this.#approvalInput.value = answer;
+		});
+		root.add(this.#approvalPicker.panel);
+		this.#stackedQuestions = new QuestionList(r);
+		root.add(this.#stackedQuestions.panel);
 		if (options.models) {
 			this.#picker = new ModelPicker(r, options.models, error => {
 				if (renderer.isDestroyed) return;
 				if (error) this.note(displaySafe(error, 300), "yellow");
-				this.#sessionChanged();
+				if (!this.#cancellingPicker) this.#sessionChanged();
+				this.#suggest();
 				this.#scheduleDrain();
-				this.#input.focus();
+				this.refresh();
 			});
 			root.add(this.#picker.panel);
 		}
@@ -338,8 +372,8 @@ export class ChatUI {
 				cancelled => {
 					if (renderer.isDestroyed) return;
 					if (cancelled) this.#openingThread?.abort();
+					else this.#cancelPrefix();
 					this.#scheduleDrain();
-					this.#input.focus();
 					this.#suggest();
 					this.refresh();
 				},
@@ -349,16 +383,32 @@ export class ChatUI {
 		if (options.lineage) {
 			this.#lineage = new LineagePicker(r, options.lineage, result => {
 				if (renderer.isDestroyed) return;
+				if (result) this.#cancelPrefix();
 				if (result?.action === "focused") this.note(`focused ${result.address}`);
 				else if (result?.action === "reopened") this.note(`reopened ${result.address} in a new Rex pane`);
-				this.#input.focus();
 				this.#scheduleDrain();
 				this.#suggest();
 				this.refresh();
 			});
 			root.add(this.#lineage.panel);
 		}
+		this.#whichKey = new WhichKey(r, key => {
+			if (this.#prefix && !this.#covered) this.#dispatch({ original: key }, key);
+		});
+		root.add(this.#whichKey.panel);
 		root.add(this.#inputBox);
+		// Transparent hit target between the top popup and every suspended panel.
+		this.#shield = new BoxRenderable(r, {
+			position: "absolute",
+			top: 0,
+			left: 0,
+			width: "100%",
+			height: "100%",
+			zIndex: 1,
+			visible: false,
+			onMouseDown: event => event.preventDefault(),
+		});
+		root.add(this.#shield);
 		renderer.root.add(root);
 		const refitMath = () => {
 			if (!renderer.isDestroyed) this.#transcript.relayout(renderer.width - 2);
@@ -380,7 +430,10 @@ export class ChatUI {
 		void initMathEngine()
 			.then(refitMath)
 			.catch(() => {});
+		renderer.on("blur", () => this.#cancelPrefix());
 		renderer.once("destroy", () => {
+			this.#cancelPrefix();
+			clearTimeout(this.#noticeTimer);
 			this.#openingThread?.abort();
 			this.#usage?.abort();
 			this.#mentions.close();
@@ -481,68 +534,58 @@ export class ChatUI {
 		};
 		this.#input.onSubmit = () => this.#submitComposer(false);
 		this.#renderer.keyInput.on("keypress", (key: KeyEvent) => {
-			const binding = shortcut(key);
-			if (this.#picker?.active) {
+			const input = shortcut(key);
+			if (this.#stackedApproval) {
+				if (this.#approvalPicker.key(input)) key.preventDefault();
+				else if (input.ctrl && input.name === "return") {
+					key.preventDefault();
+					this.#answerStackedApproval(true);
+				}
+				return;
+			}
+			if (this.#stackedQuestions.pending) {
+				if (this.#sendingAnswer) key.preventDefault();
+				else if (input.name === "escape") {
+					key.preventDefault();
+					this.#dismissQuestion();
+				} else if (!this.#questionInput.value && (input.name === "up" || input.name === "down")) {
+					key.preventDefault();
+					if (this.#stackedQuestions.move(input.name === "up" ? -1 : 1)) this.refresh();
+				}
+				return;
+			}
+			const picker = this.#activePicker;
+			if (picker) {
 				key.preventDefault();
-				this.#picker.key(binding);
-			} else if (this.#threads?.active) {
+				this.#cancellingPicker = input.name === "escape" || (input.ctrl && input.name === "c");
+				try {
+					picker.key(input);
+				} finally {
+					this.#cancellingPicker = false;
+				}
+				return;
+			}
+			if (this.#dispatch(stroke(key), input.name)) {
 				key.preventDefault();
-				this.#threads.key(binding);
-			} else if (this.#lineage?.active) {
-				key.preventDefault();
-				this.#lineage.key(binding);
-			} else if (this.#navigation(key, binding)) {
-				key.preventDefault();
-			} else if (
-				key.ctrl &&
-				!key.meta &&
-				!key.shift &&
-				(key.name === "return" || key.name === "enter" || key.name === "kpenter")
-			) {
-				key.preventDefault();
-				this.#submitComposer(true);
-			} else if (key.ctrl && key.name === "c") {
-				this.#historyIndex = this.#history.length;
-				key.preventDefault();
-				if (this.#input.value) this.#input.value = "";
-				else this.line([span("(Ctrl-C clears the line; /cancel stops the work, /exit leaves)", "faint")]);
-			} else if (key.ctrl && key.name === "d" && !this.#input.value) {
-				key.preventDefault();
-				this.#exit();
-			} else if (key.ctrl && key.name === "v") {
-				key.preventDefault();
-				void this.pasteClipboard();
-			} else if (key.name === "backspace" && !this.#input.value && this.#pending.length) {
-				key.preventDefault();
-				this.detach(this.#pending.length - 1);
-			} else if (
-				key.name === "backspace" &&
-				!key.ctrl &&
-				!key.meta &&
-				!this.#input.value &&
-				this.#steers.length &&
-				!this.#approvals.length &&
-				!this.#answering
-			) {
-				key.preventDefault();
-				this.#editLastSteer();
-			} else if (key.name === "pageup" || key.name === "pagedown") {
-				// Scroll the transcript (pictures take room) without leaving the input.
-				key.preventDefault();
-				const page = Math.max(1, Number(this.#log.height) - 2);
-				this.#log.scrollBy(key.name === "pageup" ? -page : page);
+				return;
 			}
 		});
 		// Mouse reporting hands drags to OpenTUI, which highlights the text but copies nothing: copy when the drag ends.
 		this.#renderer.on("selection", () => void this.#copySelection());
 		this.#renderer.keyInput.on("paste", (event: PasteEvent) =>
-			this.#overlay ? event.preventDefault() : this.#paste(event),
+			this.#stackedApproval || this.#sendingAnswer || this.#overlay || this.#prefix
+				? event.preventDefault()
+				: this.#stackedQuestions.pending
+					? undefined
+					: this.#paste(event),
 		);
 		this.#renderer.on("resize", () => {
 			this.#transcript.relayout(this.#renderer.width - 2);
 			this.#picker?.draw();
 			this.#threads?.draw();
 			this.#lineage?.draw();
+			this.#whichKey.draw();
+			this.#approvalPicker.draw();
 			this.#suggestions.draw();
 			this.#syncComposerHeight();
 			this.refresh();
@@ -559,6 +602,7 @@ export class ChatUI {
 
 	/** Show the active session's agent and model (after /model, also a switch queued until the work ended). */
 	#sessionChanged(): void {
+		this.#cancelPrefix();
 		if (this.#renderer.isDestroyed) return;
 		const session = this.#options.conversation.session;
 		this.#transcript.setAgent(session.agent);
@@ -568,7 +612,7 @@ export class ChatUI {
 
 	#syncComposerHeight(): void {
 		if (this.#renderer.isDestroyed) return;
-		const lines = this.#input.visualLines(composerInnerWidth(this.#renderer.width));
+		const lines = this.#activeInput.visualLines(composerInnerWidth(this.#renderer.width));
 		const trayHeight = this.#pending.length ? this.#tray.height : 0;
 		const height = Math.min(lines, composerMaxLines(this.#renderer.height - trayHeight)) + 2;
 		if (this.#composerHeight !== height) {
@@ -603,8 +647,15 @@ export class ChatUI {
 	}
 
 	/** Whether a picker (models, threads, lineage) owns the keyboard. */
+	get #activePicker() {
+		if (this.#picker?.active) return this.#picker;
+		if (this.#threads?.active) return this.#threads;
+		if (this.#lineage?.active) return this.#lineage;
+		return undefined;
+	}
+
 	get #overlay(): boolean {
-		return !!this.#picker?.active || !!this.#threads?.active || !!this.#lineage?.active;
+		return !!this.#activePicker;
 	}
 
 	/** Why `run()` finished: explicit `/exit`/`Ctrl-D`, `/resume` switch, or external close/signal. */
@@ -625,6 +676,8 @@ export class ChatUI {
 			this.#pending.length > 0 ||
 			this.#approvals.length > 0 ||
 			this.#overlay ||
+			this.#stackedQuestions.pending ||
+			!!this.#prefix ||
 			this.#startingSession ||
 			this.#switching ||
 			this.#steers.length > 0 ||
@@ -639,98 +692,256 @@ export class ChatUI {
 		return this.#questions.pending && !this.#questions.deferred && !this.#approvals.length && !this.#overlay;
 	}
 
-	#questionKey(key: Shortcut): boolean {
-		if (!this.#questions.pending || this.#approvals.length || key.ctrl || key.meta || key.shift) return false;
-		if (key.name === "escape") this.#questions.dismiss(!!this.#input.value || !!this.#pending.length);
-		else if (this.#answering && (key.name === "up" || key.name === "down")) {
-			if (this.#input.value) return key.name === "up" ? this.#input.onFirstVisualLine : this.#input.onLastVisualLine;
-			if (!this.#questions.move(key.name === "up" ? -1 : 1)) return true;
-		} else return false;
-		this.refresh();
+	#keyContext(): KeyContext {
+		const transcript = this.#transcript;
+		const item = transcript.selected;
+		const input = this.#input;
+		return {
+			overlay: this.#overlay,
+			selected:
+				item instanceof ScrollableTable ? "table" : item instanceof TranscriptLink ? "link" : item ? "item" : undefined,
+			suggestions: this.#suggestions.open,
+			question: this.#questions.pending,
+			answering: this.#answering,
+			approval: !!this.#approvals.length,
+			starting: this.#startingSession || this.#opening,
+			get empty() {
+				return !input.value;
+			},
+			attachments: !!this.#pending.length,
+			queued: !!this.#steers.length,
+			get selectable() {
+				return transcript.hasSelectable;
+			},
+			get firstLine() {
+				return input.onFirstVisualLine;
+			},
+			get lastLine() {
+				return input.onLastVisualLine;
+			},
+			history: !!this.#history.length,
+			recalling: this.#historyIndex < this.#history.length,
+		};
+	}
+
+	get #activeInput(): ComposerInput {
+		return this.#stackedApproval
+			? this.#approvalInput
+			: this.#stackedQuestions.pending
+				? this.#questionInput
+				: this.#input;
+	}
+
+	get #covered(): boolean {
+		return !!this.#stackedApproval || this.#stackedQuestions.pending || this.#overlay;
+	}
+
+	#syncPopups(): void {
+		const approval = !!this.#stackedApproval;
+		const question = this.#stackedQuestions.pending;
+		const active = this.#activeInput;
+		const top = approval
+			? this.#approvalPicker.panel
+			: question
+				? this.#stackedQuestions.panel
+				: this.#activePicker?.panel;
+		this.#shield.visible = !!top || !!this.#prefix;
+		for (const panel of [
+			this.#approvalPicker.panel,
+			this.#stackedQuestions.panel,
+			this.#picker?.panel,
+			this.#lineage?.panel,
+			this.#threads?.panel,
+			this.#whichKey.panel,
+		]) {
+			if (panel) panel.zIndex = panel === (top ?? this.#whichKey.panel) ? 2 : 0;
+		}
+		this.#inputBox.zIndex = active !== this.#input ? 2 : 0;
+		for (const input of [this.#approvalInput, this.#questionInput, this.#input]) {
+			input.visible = input === active;
+		}
+		if (!active.focused) {
+			active.focus();
+			this.#syncComposerHeight();
+		}
+		this.#stackedQuestions.draw(false, !!this.#questionInput.value);
+		if (!this.#prefix) return;
+		if (top) {
+			clearTimeout(this.#hintTimer);
+			this.#hintTimer = undefined;
+		} else if (this.#prefix.owner !== modeOwner(this.#keyContext())) this.#cancelPrefix();
+		else if (!this.#whichKey.panel.visible && !this.#hintTimer)
+			this.#hintTimer = setTimeout(() => this.#showHints(), 350);
+	}
+
+	#cancelPrefix(): void {
+		if (!this.#prefix) return;
+		clearTimeout(this.#hintTimer);
+		this.#hintTimer = undefined;
+		this.#prefix = undefined;
+		this.#hintIndex = 0;
+		if (!this.#renderer.isDestroyed) {
+			this.#whichKey.close();
+			this.#shield.visible = this.#covered;
+		}
+	}
+
+	#showHints(): void {
+		const state = this.#prefix;
+		if (!state || this.#renderer.isDestroyed) return;
+		const context = this.#keyContext();
+		if (state.owner !== modeOwner(context)) return this.#cancelPrefix();
+		const { title, rows } = hints(context, state.path);
+		this.#whichKey.show(title, rows, this.#hintIndex);
+		this.#syncPopups();
+	}
+
+	#dispatch(key: Stroke, name: string): boolean {
+		const context = this.#keyContext();
+		const mode = modeOwner(context);
+		if (this.#prefix && this.#prefix.owner !== mode) this.#cancelPrefix();
+		let result = bindings.step(context, this.#prefix, mode, key);
+		if (result.kind === "unbound" && !context.overlay && context.selected) {
+			// Release selection once and skip the composer's minor maps for this event.
+			this.#transcript.select(undefined);
+			this.refresh();
+			context.released = true;
+			result = bindings.step(context, undefined, modeOwner(this.#keyContext()), key);
+		}
+		if (result.kind === "unbound") return false;
+		if (result.kind === "invalid" && this.#prefix) {
+			// A real continuation always takes precedence over list navigation.
+			const movement = key.alias ?? key.original;
+			const rows = bindings.continuations(context, this.#prefix.path);
+			if (rows.length && (movement === "up" || movement === "down")) {
+				this.#hintIndex = (this.#hintIndex + (movement === "up" ? -1 : 1) + rows.length) % rows.length;
+				if (this.#whichKey.panel.visible) this.#showHints();
+				return true;
+			}
+			const pick = rows[this.#hintIndex];
+			if (pick && ["return", "enter", "kpenter"].includes(key.original))
+				return this.#dispatch({ original: pick.key }, pick.key);
+			this.#showNotice(span(" " + displaySafe(result.path.join(" "), 80) + " is undefined", "yellow"));
+		}
+		if (result.kind === "command" && this.#whichKey.panel.visible && opensPicker(result.command)) {
+			this.#runAction(result.command, name);
+			if (!this.#overlay) this.#cancelPrefix();
+			return true;
+		}
+		this.#cancelPrefix();
+		if (result.kind === "prefix") {
+			this.#prefix = result.state;
+			this.#syncPopups();
+		} else if (result.kind === "command") return this.#runAction(result.command, name);
 		return true;
 	}
 
-	#navigation(key: Shortcut, binding: Shortcut): boolean {
-		// A selected item owns navigation until a key returns focus to the composer.
-		if (this.#transcript.selected) return this.#selectionKey(binding);
-		if (this.#suggestionKey(binding) || this.#questionKey(binding)) return true;
-		if (
-			(key.ctrl || key.name === "linefeed") &&
-			!binding.ctrl &&
-			(binding.name === "up" || binding.name === "down") &&
-			this.#transcript.hasSelectable
-		) {
-			return this.#selectionKey(binding);
-		}
-		return this.#historyKey(binding);
-	}
-
-	#selectionKey(key: Shortcut): boolean {
+	#runAction(action: Action, name: string): boolean {
 		const item = this.#transcript.selected;
-		const { name } = key;
-		const step = key.ctrl || key.meta ? undefined : name === "up" ? -1 : name === "down" ? 1 : undefined;
-		let next = item;
-		let handled = true;
-		if (step) next = this.#transcript.step(item, step);
-		else if (!item) return false;
-		else if (item instanceof ScrollableTable && !key.ctrl && !key.meta && name === "left") {
-			item.pan(-TABLE_PAN_STEP);
-		} else if (item instanceof ScrollableTable && !key.ctrl && !key.meta && name === "right") {
-			item.pan(TABLE_PAN_STEP);
-		} else if (item instanceof ScrollableTable && !key.ctrl && !key.meta && name === "home") {
-			item.scrollTo(0);
-		} else if (item instanceof ScrollableTable && !key.ctrl && !key.meta && name === "end") {
-			item.scrollTo(Infinity);
-		} else if (
-			item instanceof TranscriptLink &&
-			!key.ctrl &&
-			!key.meta &&
-			["return", "enter", "z", "space"].includes(name)
-		) {
-			void (this.#options.openLink ?? openLink)(item.href).catch(() => {
-				if (!this.#renderer.isDestroyed) this.note("Could not open link", "yellow");
-			});
-			return true;
-		} else if (!(item instanceof TranscriptLink) && !key.ctrl && !key.meta && (name === "z" || name === "space")) {
-			item.toggle();
-			next = this.#transcript.selected;
-		} else if (!key.ctrl && !key.meta && name === "a") {
-			if (item instanceof TranscriptAttachment) this.#addPending(item.attachment);
-		} else {
-			next = undefined;
-			handled = ["escape", "return", "enter"].includes(name);
+		const step = name === "up" ? -1 : 1;
+		switch (action) {
+			case "model":
+			case "lineage":
+			case "new":
+			case "resume":
+				void this.#command("/" + action);
+				break;
+			case "suggest.move":
+				this.#suggestions.move(step);
+				break;
+			case "suggest.complete":
+				this.#acceptSuggestion(this.#suggestions.index, "tab");
+				break;
+			case "suggest.accept":
+				return this.#acceptSuggestion(this.#suggestions.index, "enter");
+			case "suggest.dismiss":
+				this.#dismissed = this.#input.value;
+				this.#suggest();
+				break;
+			case "question.dismiss":
+				this.#questions.dismiss(!!this.#input.value || !!this.#pending.length);
+				this.refresh();
+				break;
+			case "question.move":
+				if (!this.#input.value && this.#questions.move(step)) this.refresh();
+				break;
+			case "transcript.move":
+				this.#transcript.select(this.#transcript.step(item, step));
+				this.refresh();
+				break;
+			case "transcript.release":
+				this.#transcript.select(undefined);
+				this.refresh();
+				break;
+			case "table.pan":
+				if (item instanceof ScrollableTable) {
+					if (name === "home" || name === "end") item.scrollTo(name === "home" ? 0 : Infinity);
+					else item.pan(name === "left" ? -TABLE_PAN_STEP : TABLE_PAN_STEP);
+				}
+				this.refresh();
+				break;
+			case "link.open":
+				if (item instanceof TranscriptLink)
+					void (this.#options.openLink ?? openLink)(item.href).catch(() => {
+						if (!this.#renderer.isDestroyed) this.note("Could not open link", "yellow");
+					});
+				break;
+			case "item.toggle":
+				if (item && !(item instanceof TranscriptLink)) item.toggle();
+				this.#transcript.select(this.#transcript.selected);
+				this.refresh();
+				break;
+			case "item.attach":
+				if (item instanceof TranscriptAttachment) this.#addPending(item.attachment);
+				break;
+			case "history.move":
+				this.#recall(step);
+				break;
+			case "send":
+				this.#submitComposer(true);
+				break;
+			case "clear":
+				this.#historyIndex = this.#history.length;
+				if (this.#input.value) this.#input.value = "";
+				else this.line([span("(Ctrl-C clears the line; /cancel stops the work, /exit leaves)", "faint")]);
+				break;
+			case "exit":
+				this.#exit();
+				break;
+			case "paste":
+				void this.pasteClipboard();
+				break;
+			case "detach":
+				this.detach(this.#pending.length - 1);
+				break;
+			case "edit":
+				this.#editLastSteer();
+				break;
+			case "page": {
+				const page = Math.max(1, Number(this.#log.height) - 2);
+				this.#log.scrollBy(name === "pageup" ? -page : page);
+				break;
+			}
+			default:
+				action satisfies never;
 		}
-		this.#transcript.select(next);
-		this.refresh();
-		return handled;
+		return true;
 	}
 
-	#historyKey(key: Shortcut): boolean {
-		const { name } = key;
-		if (
-			key.ctrl ||
-			key.meta ||
-			key.shift ||
-			this.#approvals.length ||
-			!this.#history.length ||
-			(name !== "up" && name !== "down")
-		)
-			return false;
-		if (name === "up" && !this.#input.onFirstVisualLine) return false;
-		if (name === "down" && (!this.#input.onLastVisualLine || this.#historyIndex === this.#history.length)) return false;
+	#recall(step: number): void {
 		if (this.#historyIndex === this.#history.length) this.#draft = this.#input.strippedText();
-		this.#historyIndex = Math.max(0, Math.min(this.#history.length, this.#historyIndex + (name === "up" ? -1 : 1)));
+		this.#historyIndex = Math.max(0, Math.min(this.#history.length, this.#historyIndex + step));
 		const recalled = this.#history[this.#historyIndex] ?? this.#draft;
 		this.#input.setNonPillText(recalled);
 		// A recalled line is not being typed: it opens no suggestions.
 		this.#dismissed = this.#input.value;
 		this.#suggest();
 		this.#input.gotoBufferEnd();
-		return true;
 	}
 
 	/** Open, update or close the suggestion list for what the composer holds. */
 	#suggest(): void {
+		if (this.#prefix && this.#covered) return;
 		const value = this.#input.value;
 		if (this.#dismissed !== undefined && value !== this.#dismissed) this.#dismissed = undefined;
 		const closed =
@@ -771,21 +982,6 @@ export class ChatUI {
 		}
 		this.#suggestions.show(found);
 		if (was !== this.#suggestions.open) this.refresh();
-	}
-
-	/** Keys for the open suggestion list. Returns whether `key` was one. */
-	#suggestionKey(key: Shortcut): boolean {
-		if (!this.#suggestions.open || key.meta || key.shift) return false;
-		const { name } = key;
-		if ((name === "up" || name === "down") && !key.ctrl) this.#suggestions.move(name === "up" ? -1 : 1);
-		else if (name === "tab" && !key.ctrl) this.#acceptSuggestion(this.#suggestions.index, "tab");
-		else if ((name === "return" || name === "enter" || name === "kpenter") && !key.ctrl)
-			return this.#acceptSuggestion(this.#suggestions.index, "enter");
-		else if (name === "escape") {
-			this.#dismissed = this.#input.value;
-			this.#suggest();
-		} else return false;
-		return true;
 	}
 
 	/**
@@ -965,10 +1161,14 @@ export class ChatUI {
 			notice = span(" Could not copy to clipboard", "yellow");
 		}
 		if (this.#renderer.isDestroyed) return;
-		this.#copyNotice.content = styled([notice]);
-		clearTimeout(this.#copyTimer);
-		this.#copyTimer = setTimeout(() => {
-			if (!this.#renderer.isDestroyed) this.#copyNotice.content = "";
+		this.#showNotice(notice);
+	}
+
+	#showNotice(notice: Span): void {
+		this.#notice.content = styled([notice]);
+		clearTimeout(this.#noticeTimer);
+		this.#noticeTimer = setTimeout(() => {
+			if (!this.#renderer.isDestroyed) this.#notice.content = "";
 		}, 1800);
 	}
 
@@ -1061,7 +1261,13 @@ export class ChatUI {
 
 	#show(entry: TranscriptEntry, replay = false): void {
 		if (!replay && entry.kind === "message" && entry.questions?.length) {
-			this.#questions.add(entry.questions, !!this.#pending.length || (!!this.#input.value && !this.#approvals.length));
+			if (this.#prefix || this.#stackedQuestions.pending || this.#stackedApproval)
+				this.#stackedQuestions.add(entry.questions, false);
+			else
+				this.#questions.add(
+					entry.questions,
+					!!this.#pending.length || (!!this.#input.value && !this.#approvals.length),
+				);
 			this.refresh();
 		}
 		if (
@@ -1077,14 +1283,75 @@ export class ChatUI {
 		if (entry.kind === "busy" || entry.kind === "idle") this.refresh();
 	}
 
+	#dismissQuestion(): void {
+		this.#stackedQuestions.dismiss(false);
+		this.#questionInput.value = "";
+		this.refresh();
+	}
+
+	async #answerQuestion(): Promise<void> {
+		const text = this.#stackedQuestions.answer(this.#questionInput.value);
+		if (!text) {
+			this.#questionInput.value = "";
+			this.refresh();
+			return;
+		}
+		this.#sendingAnswer = true;
+		try {
+			const intercepted = this.#options.intercept?.(text, []);
+			const handled = intercepted instanceof Promise ? await intercepted : intercepted;
+			if (this.#renderer.isDestroyed) return;
+			if (!handled) this.#options.conversation.send(text, "user", []);
+			this.#dismissQuestion();
+		} catch (error) {
+			if (!this.#renderer.isDestroyed) this.note(`could not send: ${errorMessage(error)}`, "red");
+		} finally {
+			this.#sendingAnswer = false;
+		}
+	}
+
+	#showApproval(request: ApprovalRequest | undefined): void {
+		this.#stackedApproval = request;
+		this.#approvalInput.value = "";
+		if (request) this.#approvalPicker.show(request.title, request.detail);
+		else this.#approvalPicker.close();
+	}
+
+	#answerStackedApproval(immediate = false): void {
+		const text = this.#approvalInput.value.trim();
+		if (!this.#stackedApproval || !text) return;
+		this.#approvalInput.value = "";
+		if (/^(y(es)?|no?)$/i.test(text)) this.#respond(/^y/i.test(text));
+		else if (immediate) {
+			try {
+				this.#options.conversation.send(text, "user", [], undefined, { immediate: true });
+			} catch (error) {
+				this.note(`could not send: ${errorMessage(error)}`, "red");
+			}
+		} else this.note("answer y or n");
+	}
+
+	#respond(allow: boolean): void {
+		const approval = this.#approvals.shift();
+		if (!approval) return;
+		approval.respond(allow);
+		this.#reportApprovals();
+		this.note(allow ? "allowed" : "declined", allow ? "green" : "yellow");
+		this.refresh();
+	}
+
 	#ask(request: ApprovalRequest): void {
-		this.#picker?.close();
-		// The keys answer the question now; a switch still opening is given up (new work would refuse it anyway).
-		this.#threads?.close(true);
-		this.#lineage?.close();
+		const stacked = !!this.#prefix || this.#stackedQuestions.pending || !!this.#stackedApproval;
+		if (!stacked) {
+			this.#picker?.close();
+			// The keys answer the question now; a switch still opening is given up (new work would refuse it anyway).
+			this.#threads?.close(true);
+			this.#lineage?.close();
+		} else if (this.#opening) this.#threads?.close(true);
 		const first = !this.#approvals.length;
 		this.#approvals.push(request);
-		if (first && this.#questions.pending && this.#input.value) {
+		if (first && stacked) this.#showApproval(request);
+		else if (first && this.#questions.pending && this.#input.value) {
 			this.#approvalDraft = this.#input.captureDraft();
 			this.#withoutPillSync(() => {
 				this.#input.value = "";
@@ -1116,6 +1383,7 @@ export class ChatUI {
 	 */
 	#reportApprovals(): void {
 		const first = this.#approvals[0];
+		if (this.#stackedApproval && first !== this.#stackedApproval) this.#showApproval(first);
 		if (!first && this.#approvalDraft !== undefined) {
 			const draft = this.#approvalDraft;
 			this.#approvalDraft = undefined;
@@ -1143,6 +1411,8 @@ export class ChatUI {
 
 	/** Redraw the status line and the input box's title for the conversation's state. */
 	refresh(): void {
+		if (this.#renderer.isDestroyed) return;
+		this.#syncPopups();
 		const conversation = this.#options.conversation;
 		const busy = conversation.busy;
 		const wait = conversation.usageWait;
@@ -1164,7 +1434,7 @@ export class ChatUI {
 		if (this.#approvals.length) {
 			this.#inputBox.title = " approve? y / n ";
 			this.#inputBox.borderColor = COLORS.yellow;
-		} else if (this.#answering && !this.#suggestions.open) {
+		} else if (this.#stackedQuestions.pending || (this.#answering && !this.#suggestions.open)) {
 			this.#inputBox.title = " answer ";
 			this.#inputBox.borderColor = COLORS.cyan;
 		} else if (wait || conversation.retrying) {
@@ -1277,12 +1547,7 @@ export class ChatUI {
 					this.note("answer y or n");
 					return;
 				}
-				this.#approvals.shift();
-				const allow = answer.startsWith("y");
-				approval.respond(allow);
-				this.#reportApprovals();
-				this.note(allow ? "allowed" : "declined", allow ? "green" : "yellow");
-				this.refresh();
+				this.#respond(answer.startsWith("y"));
 				return;
 			}
 		}
@@ -1393,8 +1658,11 @@ export class ChatUI {
 			case "model":
 				// While the pane works, a choice is queued and applies when the work ends.
 				this.#lineage?.close();
-				if (this.#picker) this.#picker.show(rest);
-				else this.note("Model selection is unavailable in this pane", "yellow");
+				if (this.#picker) {
+					this.#picker.show(rest);
+					this.#suggest();
+					this.refresh();
+				} else this.note("Model selection is unavailable in this pane", "yellow");
 				break;
 			case "new": {
 				if (rest) return this.note(usage(name), "yellow");
@@ -1891,7 +2159,7 @@ export class ChatUI {
 
 	/** Give the terminal back. Idempotent. */
 	close(): void {
-		clearTimeout(this.#copyTimer);
+		clearTimeout(this.#noticeTimer);
 		this.#mentions.close();
 		this.#closeReviews();
 		clearInterval(this.#timer);
