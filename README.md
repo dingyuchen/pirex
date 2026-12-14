@@ -26,7 +26,7 @@ pirex  claude · claude-opus-5-5  ~/app                   ✓ 1 done  5h 16%  7d
  ▏   All six browser tests passed. Here’s the focus state on the submit button.
  ▏   [▣ #2 focus.png · 1280×800 ▸]
 
- ◇ idle  Enter send · Ctrl-j/k select · /help                          img: kitty
+ ◇ idle  Enter send · M-x j/k select · /help                          img: kitty
 ╭─ message ─────────────────────────────────────────────────────────────────────╮
 │ /attach #2                                                                    │
 ╰───────────────────────────────────────────────────────────────────────────────╯
@@ -120,15 +120,15 @@ Pirex uses your **terminal theme**, including the default foreground, background
 
 **Seven tool calls take one line.** Click `▸ ✓ 7 tool calls` to see all seven rows. Click any call to inspect its arguments, live output and result. Click the count on the left to fold the group again. Running and failed calls are counted in the summary. A message or inline display starts a fresh section.
 
-**Child results arrive folded too.** Each takes one row under the child's header, such as `▸ ✓ finished · fix the signup test · 12 lines · ▣ 1`, with a warning mark (`⚠`) when the worker was interrupted and a count of the images it sent back. Click a row, or select it from the composer with Ctrl-k / Ctrl-j and press **z** or Space, to read the task, full status, warning, final message and pictures; do it again to fold it. Each result keeps the state you chose while new messages, tool calls, `/tools` and resizes come and go. `/unfold N` on one of its pictures opens it too. Folding only changes the view: the parent model and the saved transcript get the whole result, and `/find` searches it.
+**Child results arrive folded too.** Each takes one row under the child's header, such as `▸ ✓ finished · fix the signup test · 12 lines · ▣ 1`, with a warning mark (`⚠`) when the worker was interrupted and a count of the images it sent back. Click a row, or select it from the composer with M-x k / M-x j and press **z** or Space, to read the task, full status, warning, final message and pictures; do it again to fold it. Each result keeps the state you chose while new messages, tool calls, `/tools` and resizes come and go. `/unfold N` on one of its pictures opens it too. Folding only changes the view: the parent model and the saved transcript get the whole result, and `/find` searches it.
 
-Replies and child reports render **Markdown** in your terminal colours. Headings, lists, quotes, tables, links and code blocks keep their structure. Local Markdown images (`![alt](path)` or `file://`) inside the workspace render inline as ephemeral previews (up to 8 per message, click or **z** to fold; remote, missing or rejected references fall back to `[image: alt]`), without persisting copies or adding attachments. Use **Ctrl-j** and **Ctrl-k** to focus links and inline images in transcript order. The full destination appears only while a link has focus. Press **Enter** to open it or **Esc** to return to the composer. Your prompts and command output stay literal.
+Replies and child reports render **Markdown** in your terminal colours. Headings, lists, quotes, tables, links and code blocks keep their structure. Local Markdown images (`![alt](path)` or `file://`) inside the workspace render inline as ephemeral previews (up to 8 per message, click to open or **z** to fold; remote, missing or rejected references fall back to `[image: alt]`), without persisting copies or adding attachments. Use **M-x j** and **M-x k** to focus links and inline images in transcript order. The full destination appears only while a link has focus. Press **Enter** to open it or **Esc** to return to the composer. Your prompts and command output stay literal.
 
 The header shows child progress and the percentage used in each account window when the harness reports it. Run `/usage` for a fresh check of remaining quota and reset times across Codex, Claude Code and Antigravity. These are the latest provider reports, so they can include work outside Pirex. When an account hits its usage limit, the agent waits for the reset (`◷ waiting for usage reset · resumes 14:05`) and then carries on by itself, even across restarts; temporary provider errors are retried. To carry on sooner, `/continue`, or pick another provider with `/model` and then `/continue` to hand the work off to it. See [failures and usage limits](docs/reference.md#failures-and-usage-limits).
 
 | In any pane | What you get |
 | --- | --- |
-| `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-k / Ctrl-j move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, attachment numbers and `/attach` file paths |
+| `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-p / Ctrl-n move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, attachment numbers and `/attach` file paths |
 | `@` | Picker above the composer for project files and available delegate providers/models (including `/effort` thinking levels when a model supports them), fuzzy-matched as you type anywhere in a prompt. ↑ / ↓ move, Tab or Enter inserts `@path`, `@provider:model` or `@provider:model/effort`, Esc closes |
 | `/model` | Search models across providers. Add `--fresh` to switch provider without a handoff |
 | `/new` or `/clear` | Start a fresh session and clear scrollback |
@@ -163,7 +163,7 @@ Press Enter to send with or without a message. **Pictures appear inline** beside
 
 | Action | Mouse | Keyboard or command |
 | --- | --- | --- |
-| Select a link, picture, file or child result | | Ctrl-k selects the newest item and Ctrl-j the oldest. Ctrl-k / Ctrl-j (or ↑ / ↓) then step through them; Esc returns to the composer. Pictures in a folded child result are skipped until you open it |
+| Select a link, picture, file or child result | | The leader is Alt+X (M-x). M-x k selects the newest item and M-x j the oldest. j / k (or ↓ / ↑) then step through them; Esc returns to the composer. Pictures in a folded child result are skipped until you open it |
 | Fold or expand | Click the picture or its folded line | **z** or Space, `/fold 2`, `/unfold 2` |
 | Reuse an attachment | Click **[a]ttach** | **a** or `/attach #2` |
 | Fold or expand everything | | `/fold all` or `/unfold all` |

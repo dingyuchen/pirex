@@ -4,7 +4,7 @@
 // Enter sends or queues; Ctrl+Enter flushes queued steers; Shift+Enter inserts a new line. Ctrl-C clears, Ctrl-D leaves, y/n answers an approval. Up/Down recall sent messages.
 // Typing / opens fuzzy command suggestions above the composer (see tui/commands.ts for the table).
 // /attach, path drops and Ctrl-V add previews to the tray and inline pills for images. Delete a pill or click × on a file to remove one.
-// From the composer, Ctrl-k selects the newest transcript item and Ctrl-j selects the oldest. Ctrl-k / Ctrl-j
+// From the composer, M-x k selects the newest transcript item and M-x j selects the oldest. k / j
 // and ↑↓ move through the selection. z or Space folds or opens, a reattaches an attachment, Esc returns.
 // Pictures and captions also accept clicks. Replaying a transcript restores numbers and default folds. Child results fold to one
 // clickable status row each (tui/replies.ts); hidden items inside closed groups, calls or results are skipped until opened.
@@ -569,7 +569,12 @@ export class ChatUI {
 				key.preventDefault();
 				this.#cancellingPicker = input.name === "escape" || (input.ctrl && input.name === "c");
 				try {
-					picker.key(input);
+					if (
+						input.name === "linefeed" ||
+						(input.ctrl && !input.meta && !input.shift && (input.name === "j" || input.name === "k"))
+					) {
+						picker.key({ ...input, ctrl: false, name: input.name === "k" ? "up" : "down", sequence: "" });
+					} else picker.key(input);
 				} finally {
 					this.#cancellingPicker = false;
 				}
@@ -848,7 +853,7 @@ export class ChatUI {
 
 	#runAction(action: Action, name: string): boolean {
 		const item = this.#transcript.selected;
-		const step = name === "up" ? -1 : 1;
+		const step = name === "up" || name === "k" ? -1 : 1;
 		switch (action) {
 			case "model":
 			case "lineage":
@@ -1112,17 +1117,17 @@ export class ChatUI {
 	}
 
 	/** Put an attachment in the composer's tray (and insert an inline pill for images). */
-	#addPending(attachment: Attachment): void {
-		if (this.#renderer.isDestroyed) return;
-		if (this.#pending.some(pending => pending.sha256 === attachment.sha256 && pending.name === attachment.name)) {
-			this.note(`${displaySafe(attachment.name)} is already attached`, "yellow");
-			return;
 	#openHref(href: string): void {
 		void (this.#options.openLink ?? openLink)(href).catch(() => {
 			if (!this.#renderer.isDestroyed) this.note("Could not open link", "yellow");
 		});
 	}
 
+	#addPending(attachment: Attachment): void {
+		if (this.#renderer.isDestroyed) return;
+		if (this.#pending.some(pending => pending.sha256 === attachment.sha256 && pending.name === attachment.name)) {
+			this.note(`${displaySafe(attachment.name)} is already attached`, "yellow");
+			return;
 		}
 		if (this.#pending.length >= LIMITS.maxPerMessage) {
 			this.note(`at most ${LIMITS.maxPerMessage} attachments per message`, "yellow");
@@ -1496,10 +1501,10 @@ export class ChatUI {
 		const hint = compact
 			? selected
 				? `${picked} selected · ${compactAction} · Esc`
-				: "Ctrl-k select · /help"
+				: "M-x k select · /help"
 			: selected
-				? `${picked} selected · Ctrl-j/k move · ${itemAction} · Esc back`
-				: action + (wide ? " · Shift+Enter newline" : "") + " · Ctrl-j/k select · /help";
+				? `${picked} selected · j/k move · ${itemAction} · Esc back`
+				: action + (wide ? " · Shift+Enter newline" : "") + " · M-x j/k select · /help";
 		const state = wait
 			? span(`◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`, "yellow")
 			: conversation.retrying

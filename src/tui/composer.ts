@@ -37,6 +37,8 @@ function fit(text: string, max: number): string {
 }
 
 const COMPOSER_KEY_BINDINGS: KeyBinding[] = [
+	{ name: "n", ctrl: true, action: "move-down" },
+	{ name: "p", ctrl: true, action: "move-up" },
 	{ name: "return", action: "submit" },
 	{ name: "kpenter", action: "submit" },
 	{ name: "return", shift: true, action: "newline" },
@@ -44,7 +46,6 @@ const COMPOSER_KEY_BINDINGS: KeyBinding[] = [
 	{ name: "return", meta: true, action: "newline" },
 	{ name: "kpenter", meta: true, action: "newline" },
 	{ name: "linefeed", action: "newline" },
-	{ name: "k", ctrl: true, action: "move-up" },
 ];
 
 export type ComposerPill = {

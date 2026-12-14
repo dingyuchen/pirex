@@ -75,10 +75,6 @@ const question: Layer = [
 	...movement(["down"], "question.move", "Next answer", c => c.answering && (c.empty || c.lastLine)),
 ];
 
-// Only the physical control strokes enter the transcript. Plain arrows recall history.
-const entry: Layer = [
-	...bind(["C-k", "C-j", "linefeed"], "transcript.move", "Select transcript item", c => c.selectable),
-];
 const history: Layer = [
 	...movement(["up"], "history.move", "Previous message", c => c.history && c.firstLine),
 	...movement(["down"], "history.move", "Next message", c => c.recalling && c.lastLine),
@@ -87,6 +83,7 @@ const history: Layer = [
 const table: Layer = movement(shifted(["left", "right", "home", "end"]), "table.pan", "Pan table");
 const link: Layer = bind(shifted(["return", "enter", "z", "space"]), "link.open", "Open link");
 const transcript: Layer = [
+	...bind(["j", "k"], "transcript.move", "Move selection"),
 	...movement(shifted(arrows), "transcript.move", "Move selection"),
 	...bind(shifted(["z", "space"]), "item.toggle", "Toggle item"),
 	...bind(shifted(["a"]), "item.attach", "Attach item"),
@@ -101,10 +98,14 @@ const commands: Layer = [
 	{ key: "m", command: "model", label: "Choose model" },
 	{ key: "l", command: "lineage", label: "Show lineage" },
 	{ key: "t", prefix: threads, label: "Threads" },
+	{ key: "j", command: "transcript.move", label: "Next transcript item", when: c => c.selectable },
+	{ key: "k", command: "transcript.move", label: "Previous transcript item", when: c => c.selectable },
 ];
 
+const leader: Layer = [{ key: "M-x", prefix: commands, label: "Commands", when: c => !c.approval && !c.starting }];
+
 const shared: Layer = [
-	{ key: "M-x", prefix: commands, label: "Commands", when: c => !c.approval && !c.starting },
+	...leader,
 	...bind(
 		enter.map(key => "C-" + key),
 		"send",
@@ -137,14 +138,13 @@ export function activeMaps(c: KeyContext): readonly Layer[] {
 	if (c.overlay) return [];
 	if (c.released) return [shared];
 	if (c.selected) {
-		if (c.selected === "table") return [table, transcript];
-		if (c.selected === "link") return [link, transcript];
-		return [transcript];
+		if (c.selected === "table") return [table, transcript, leader];
+		if (c.selected === "link") return [link, transcript, leader];
+		return [transcript, leader];
 	}
 	const maps: Layer[] = [];
 	if (c.suggestions) maps.push(suggestions);
 	if (c.question && !c.approval) maps.push(question);
-	maps.push(entry);
 	if (!c.approval) maps.push(history);
 	maps.push(shared);
 	return maps;

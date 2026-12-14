@@ -191,7 +191,6 @@ test("keeps cursor and full draft accessible when taller than the available scre
 	assert.ok(bottomScreen.includes("◇ idle"), "status bar remains visible");
 	assert.ok(screenLines.at(-1)?.startsWith("╰"), "bottom border stays on screen");
 
-	// ArrowUp navigates all the way back to row-01, scrolling the composer viewport.
 	for (let i = 0; i < 19; i++) t.mockInput.pressArrow("up");
 	await frame(() => composerRows(text())[0] === "row-01", "scrolled to top row");
 	t.mockInput.pressKey("a", { ctrl: true });
@@ -259,6 +258,17 @@ test("Up/Down move inside multiline and wrapped drafts before recalling history,
 	t.mockInput.pressEnter();
 	await frame(() => session.sent.length === 2, "multiline sent");
 	session.end();
+
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => composerRows(text()).includes("multi 2"), "Ctrl-P recalls history");
+	t.mockInput.pressKey("p", { ctrl: true });
+	await t.mockInput.typeText("!");
+	await frame(() => composerRows(text()).includes("multi 1!"), "Ctrl-P moves up inside the draft");
+	t.mockInput.pressBackspace();
+	t.mockInput.pressKey("n", { ctrl: true });
+	await t.mockInput.typeText("!");
+	await frame(() => composerRows(text()).includes("multi 2!"), "Ctrl-N moves down inside the draft");
+	t.mockInput.pressKey("c", { ctrl: true });
 
 	// Draft with soft-wrap: ArrowUp moves to wrapped row 1 first, then recalls history on the next ArrowUp.
 	const wrappedDraft = "one two three four five six seven eight";

@@ -93,27 +93,30 @@ test("overlapping guards in one layer require explicit priority", () => {
 });
 
 test("movement aliases are opt-in and preserve the original stroke for physical bindings", () => {
-	const key = Object.freeze({ name: "k", ctrl: true, meta: false, shift: false, sequence: "\x0b" });
-	assert.deepEqual(stroke(key), { original: "C-k", alias: "up" });
-	assert.deepEqual(stroke({ ...key, name: "linefeed", ctrl: false }), { original: "linefeed", alias: "down" });
-	assert.equal(keyName({ ...key, shift: true, meta: true }), "C-M-S-k");
+	const key = Object.freeze({ name: "p", ctrl: true, meta: false, shift: false, sequence: "\x10" });
+	assert.deepEqual(stroke(key), { original: "C-p", alias: "up" });
+	for (const [name, alias] of Object.entries({ n: "down", p: "up", f: "right", b: "left" })) {
+		assert.deepEqual(stroke({ ...key, name }), { original: "C-" + name, alias });
+	}
+	assert.deepEqual(stroke({ ...key, name: "linefeed", ctrl: false }), { original: "linefeed" });
+	assert.equal(keyName({ ...key, shift: true, meta: true }), "C-M-S-p");
 	const maps = createKeymap<Context>(c => [
 		[{ key: "up", label: "Previous", command: "previous", alias: !!c.selected }],
-		[{ key: "C-k", label: "Select", command: "select" }],
+		[{ key: "C-p", label: "Select", command: "select" }],
 	]);
 	assert.equal(maps.resolve({}, [], stroke(key))?.label, "Select");
 	assert.equal(maps.resolve({}, [], "up")?.label, "Previous");
 	assert.equal(maps.resolve({ selected: true }, [], stroke(key))?.label, "Previous");
-	assert.deepEqual(maps.resolve({ selected: true }, [], "C-k"), maps.resolve({ selected: true }, [], stroke(key)));
+	assert.deepEqual(maps.resolve({ selected: true }, [], "C-p"), maps.resolve({ selected: true }, [], stroke(key)));
 	assert.equal(maps.resolve({ selected: true }, [], stroke({ ...key, shift: true })), undefined);
 });
 
 test("prefix replay keeps alias and physical layers available for hints and dispatch", () => {
 	const maps = createKeymap<Context>(() => [
 		[{ key: "up", alias: true, label: "Move", prefix: [{ key: "a", label: "Above", command: "above" }] }],
-		[{ key: "C-k", label: "Edit", prefix: [{ key: "b", label: "Below", command: "below" }] }],
+		[{ key: "C-p", label: "Edit", prefix: [{ key: "b", label: "Below", command: "below" }] }],
 	]);
-	const start = maps.step({}, undefined, "input", { original: "C-k", alias: "up" });
+	const start = maps.step({}, undefined, "input", { original: "C-p", alias: "up" });
 	assert.ok(start.kind === "prefix");
 	assert.deepEqual(
 		maps.continuations({}, start.state.path).map(m => m.key),
