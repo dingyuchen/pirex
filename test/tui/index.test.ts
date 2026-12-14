@@ -1371,6 +1371,40 @@ test("Ctrl-B and Ctrl-F move within the draft without invoking commands", async 
 	assert.equal(ui.draftText, "my draf!t?");
 });
 
+test("Ctrl-P and Ctrl-N edit a multiline draft even when Alt-N can select work", async () => {
+	const { t, keys, ui, conversation } = await openKeymaps("abc");
+	conversation.record({ kind: "tool", id: "edit", name: "Read", text: "src/app.ts" });
+	createMockKeys(t.renderer, { kittyKeyboard: true }).pressEnter({ shift: true });
+	await keys.typeText("xyz");
+	keys.pressKey("p", { ctrl: true });
+	keys.pressKey("!");
+	keys.pressKey("n", { ctrl: true });
+	keys.pressKey("?");
+	assert.equal(ui.draftText, "abc!\nxyz?");
+});
+
+test("which-key wraps upward and accepts a nested shortcut immediately after a stacked question", async () => {
+	const { t, keys, prefix, text, ui, conversation } = await openKeymaps();
+	prefix();
+	keys.pressKey("ARROW_UP");
+	keys.pressEnter();
+	conversation.record({
+		kind: "message",
+		text: "Choose",
+		questions: [{ title: "Which?", options: ["One", "Two"] }],
+	});
+	await t.renderOnce();
+	assert.match(text(), /› One/);
+	keys.pressKey("r");
+	await t.renderOnce();
+	assert.match(text(), /│ r/);
+	createMockKeys(t.renderer, { kittyKeyboard: true }).pressEscape();
+	keys.pressKey("r");
+	await t.renderOnce();
+	assert.match(text(), /Resume a thread/);
+	assert.equal(ui.draftText, "my draft");
+});
+
 test("M-x commands work before hints appear and each picker owns subsequent keys", async () => {
 	const { keys, prefix, frame, text, ui, session } = await openKeymaps();
 	prefix();

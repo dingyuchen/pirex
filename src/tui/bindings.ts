@@ -149,16 +149,22 @@ const annotations: Partial<Record<Action, string>> = {
 	resume: "Open a saved conversation",
 };
 
-export type PrefixState = { owner: string; path: string[] };
+export type PrefixState = {
+	owner: string;
+	path: string[];
+	title: string;
+	rows: { key: string; label: string; annotation: string }[];
+	index: number;
+};
 export function createBindings(
 	renderer: CliRenderer,
 	ui: {
 		read: () => KeyContext;
-		before: (event: KeyEvent) => boolean;
+		before: (event: KeyEvent) => "consume" | "textarea" | undefined;
 		run: (action: Action, event: KeyEvent) => void;
-		pending: (path: string[]) => void;
+		pending: (prefix: PrefixState) => void;
 		miss: (event: KeyEvent) => void;
-		path: () => readonly string[];
+		path: () => readonly string[] | undefined;
 		release: () => void;
 	},
 ) {
@@ -205,35 +211,38 @@ export function createBindings(
 		renderer.keyInput.emit("keypress", Object.assign(createCommandEvent(), { name, meta }));
 	}
 	let restoring = false;
-	function resume(path: readonly string[]) {
-		if (!path.length || map.hasPendingSequence() || restoring) return;
-		// OpenTUI clears a chord on a focus change. Restore a suspended menu without redrawing it.
-		restoring = true;
-		try {
-			send("x", true);
-			for (const key of path.slice(1)) send(key);
-		} finally {
-			restoring = false;
-		}
-	}
 	map.intercept(
 		"key",
 		({ event, consume }) => {
-			if (!restoring && ui.before(event)) {
+			if (restoring) return;
+			const overlay = ui.before(event);
+			if (overlay) {
+				// Stopping propagation would also block the focused overlay's textarea.
 				context = undefined;
-				if (event.defaultPrevented) consume();
+				if (overlay === "consume") consume();
 				return;
 			}
 			context = ui.read();
-			if (!restoring) resume(ui.path());
+			const path = ui.path();
+			if (!path || map.hasPendingSequence()) return;
+			// OpenTUI clears a chord on focus change. Restore it before the next command key.
+			restoring = true;
+			try {
+				send("x", true);
+				for (const key of path.slice(1)) send(key);
+			} finally {
+				restoring = false;
+			}
 		},
 		{ priority: 100 },
 	);
 	map.intercept("key:after", ({ event, reason, pendingSequence }) => {
 		if (restoring || !context) return;
-		if (reason === "sequence-pending")
-			ui.pending(pendingSequence.map(part => (part.tokenName === "leader" ? "M-x" : part.stroke.name)));
-		else if (
+		if (reason === "sequence-pending") {
+			const path = pendingSequence.map(part => (part.tokenName === "leader" ? "M-x" : part.stroke.name));
+			// Snapshot the menu while the sequence is active. Drawing it must never dispatch keys.
+			ui.pending({ owner: modeOwner(context), path, index: 0, ...hints(path) });
+		} else if (
 			reason === "sequence-miss" ||
 			reason === "no-match" ||
 			(reason === "intercept-consumed" && event.name === "escape")
@@ -241,7 +250,6 @@ export function createBindings(
 			ui.miss(event);
 	});
 	function hints(path: readonly string[]) {
-		resume(path);
 		const rows = map.getActiveKeys({ includeMetadata: true }).map(k => ({
 			key: k.stroke.name,
 			label: k.continues ? "Threads" : String(k.bindingAttrs?.["desc"] ?? ""),
@@ -249,7 +257,7 @@ export function createBindings(
 		}));
 		return { title: path.join(" ") + (path.length > 1 ? "  Threads" : ""), rows };
 	}
-	return { send, hints, clear: () => map.clearPendingSequence() };
+	return { send, clear: () => map.clearPendingSequence() };
 }
 
 export function opensPicker(action: Action): boolean {

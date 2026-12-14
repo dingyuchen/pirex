@@ -181,7 +181,6 @@ export class ChatUI {
 	#bindings: ReturnType<typeof createBindings>;
 	#prefix: PrefixState | undefined;
 	#hintTimer: ReturnType<typeof setTimeout> | undefined;
-	#hintIndex = 0;
 	#picker?: ModelPicker;
 	#threads?: HistoryPicker;
 	#lineage?: LineagePicker;
@@ -224,11 +223,11 @@ export class ChatUI {
 		this.#bindings = createBindings(renderer, {
 			read: () => this.#keyContext(),
 			before: key => this.#beforeKey(key),
-			path: () => this.#prefix?.path ?? [],
+			path: () => this.#prefix?.path,
 			release: () => this.#releaseTranscript(),
-			pending: path => {
+			pending: prefix => {
 				this.#cancelPrefix(false);
-				this.#prefix = { owner: modeOwner(this.#keyContext()), path };
+				this.#prefix = prefix;
 				this.#syncPopups();
 			},
 			miss: key => {
@@ -792,7 +791,6 @@ export class ChatUI {
 		this.#hintTimer = undefined;
 		if (clearSequence) this.#bindings.clear();
 		this.#prefix = undefined;
-		this.#hintIndex = 0;
 		if (!this.#renderer.isDestroyed) {
 			this.#whichKey.close();
 			this.#shield.visible = this.#covered;
@@ -804,8 +802,7 @@ export class ChatUI {
 		if (!state || this.#renderer.isDestroyed) return;
 		const context = this.#keyContext();
 		if (state.owner !== modeOwner(context)) return this.#cancelPrefix();
-		const { title, rows } = this.#bindings.hints(state.path);
-		this.#whichKey.show(title, rows, this.#hintIndex);
+		this.#whichKey.show(state.title, state.rows, state.index);
 		this.#syncPopups();
 	}
 
@@ -815,30 +812,25 @@ export class ChatUI {
 			this.refresh();
 		}
 	}
-	#beforeKey(key: KeyEvent): boolean {
+
+	#beforeKey(key: KeyEvent): "consume" | "textarea" | undefined {
 		const input = shortcut(key);
 		if (this.#stackedApproval) {
-			if (this.#approvalPicker.key(input)) key.preventDefault();
-			else if (input.ctrl && input.name === "return") {
-				key.preventDefault();
-				this.#answerStackedApproval(true);
-			}
-			return true;
+			if (this.#approvalPicker.key(input)) return "consume";
+			if (!input.ctrl || input.name !== "return") return "textarea";
+			this.#answerStackedApproval(true);
+			return "consume";
 		}
 		if (this.#stackedQuestions.pending) {
-			if (this.#sendingAnswer) key.preventDefault();
-			else if (input.name === "escape") {
-				key.preventDefault();
-				this.#dismissQuestion();
-			} else if (!this.#questionInput.value && (input.name === "up" || input.name === "down")) {
-				key.preventDefault();
+			if (this.#sendingAnswer) return "consume";
+			if (input.name === "escape") this.#dismissQuestion();
+			else if (!this.#questionInput.value && (input.name === "up" || input.name === "down")) {
 				if (this.#stackedQuestions.move(input.name === "up" ? -1 : 1)) this.refresh();
-			}
-			return true;
+			} else return "textarea";
+			return "consume";
 		}
 		const picker = this.#activePicker;
 		if (picker) {
-			key.preventDefault();
 			this.#cancellingPicker = input.name === "escape" || (input.ctrl && input.name === "c");
 			try {
 				if (
@@ -850,39 +842,27 @@ export class ChatUI {
 			} finally {
 				this.#cancellingPicker = false;
 			}
-			return true;
+			return "consume";
 		}
-		const name = input.name;
-		const handled = this.#menuKey(key, name);
-		if (handled) key.preventDefault();
-		return handled;
-	}
-	#menuKey(key: KeyEvent, name: string): boolean {
-		const context = this.#keyContext();
-		const owner = modeOwner(context);
-		if (this.#prefix && this.#prefix.owner !== owner) this.#cancelPrefix();
-		const path = this.#prefix?.path ?? [];
-		if (this.#prefix) {
-			if (key.ctrl && key.name === "g") {
-				this.#cancelPrefix();
-				return true;
-			}
-			if (["up", "down", "return", "enter", "kpenter"].includes(name)) {
-				const rows = this.#bindings.hints(path).rows;
-				if (name === "up" || name === "down") {
-					this.#hintIndex = (this.#hintIndex + (name === "up" ? -1 : 1)) % rows.length;
-					if (this.#whichKey.panel.visible) this.#showHints();
-					return true;
-				}
-				const pick = rows[this.#hintIndex];
-				if (pick) {
-					this.#bindings.send(pick.key);
-					return true;
-				}
-			}
+		const prefix = this.#prefix;
+		if (!prefix) return undefined;
+		if (prefix.owner !== modeOwner(this.#keyContext())) {
+			this.#cancelPrefix();
+			return undefined;
 		}
-		return false;
+		const { name } = input;
+		if (input.ctrl && name === "g") this.#cancelPrefix();
+		else if (name === "up" || name === "down") {
+			const count = prefix.rows.length;
+			prefix.index = (prefix.index + count + (name === "up" ? -1 : 1)) % count;
+			if (this.#whichKey.panel.visible) this.#showHints();
+		} else if (name === "return" || name === "enter" || name === "kpenter") {
+			const pick = prefix.rows[prefix.index];
+			if (pick) this.#bindings.send(pick.key);
+		} else return undefined;
+		return "consume";
 	}
+
 	#runAction(action: Action, name: string): boolean {
 		const item = this.#transcript.selected;
 		const step = name === "up" || name === "k" || name === "p" ? -1 : 1;
