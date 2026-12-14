@@ -8,27 +8,13 @@
 // follow-up, pending work or inbox messages, an unsent composer draft or open UI interaction, a remote model switch
 // in flight, or an unrelated user shell. Because it only arms after both `result.json` and `delivered.json` exist on
 // disk, the parent's supervisor has already settled and will not relaunch the worker.
-import path from "node:path";
 import { hasPendingModelRequest } from "./child-model.js";
 import { hasOutstandingChildren } from "./children.js";
 import type { Conversation } from "./conversation.js";
 import { Records, type StoreOwner } from "./domain.js";
-import { readRecordLenient, writeJsonAtomic } from "./fsutil.js";
+import { readRecordLenient } from "./fsutil.js";
 import { childPaths } from "./layout.js";
 import { readInbox } from "./messages.js";
-
-/** Per-launch marker consumed by `pane.ts` so the wrapper exits cleanly (closing its Rex pane) instead of exec'ing `$SHELL`. */
-export const launchCloseMarkerPath = (childDir: string, launch: number): string =>
-	path.join(childDir, `launch-${launch}.close`);
-
-/** Signal `pane.ts` for `launch` to exit and close its owned Rex pane instead of dropping into a shell. */
-export function markLaunchClose(childDir: string, launch: number): void {
-	writeJsonAtomic(launchCloseMarkerPath(childDir, launch), {
-		at: new Date().toISOString(),
-		pid: process.pid,
-		reason: "autoclose",
-	});
-}
 
 /**
  * Only an interactive original supervisor-launched worker whose delegated task had not already finished before startup

@@ -97,8 +97,8 @@ export type Placement = { readonly windowId: string; readonly blockId?: string }
  * Run `argv` in a new tab of `sessionId`, without taking focus by default (`focus: true` focuses the new tab). The
  * pane is a real terminal: it runs through the user's login-shell environment (PATH, provider keys), starts in `cwd`,
  * and takes keyboard input. `keepOpen` passes Rex's `--keep-open`, which leaves a dead, input-less pane behind;
- * Pirex's worker panes don't use it, because their wrapper hands the pane to a live shell instead (see pane.ts). `env`
- * values are saved with the terminal, so never pass secrets.
+ * worker panes run `pirex worker` directly and close on exit. Rex saves `env` values with the terminal, so never
+ * pass secrets.
  */
 export async function runInSession(
 	sessionId: string,

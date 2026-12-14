@@ -5,8 +5,8 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { AgentRefError } from "./agents/registry.js";
 import { ACCESS_MODES, type Access } from "./agents/types.js";
-import type { ParentResult } from "./domain.js";
-import { errorCode, errorMessage } from "./fsutil.js";
+import { type ParentResult, Records } from "./domain.js";
+import { errorCode, errorMessage, readRecordLenient } from "./fsutil.js";
 import { StoreLockedError } from "./lock.js";
 import { childTerminalTitle, parentTerminalTitle, withTerminalTitle } from "./title.js";
 
@@ -36,7 +36,7 @@ Usage:
 Each delegated child opens in a Rex pane running its own interactive Pirex conversation: the task starts at once,
 and whatever you type there steers it (Enter sends). Once its result reaches the parent, an idle delegated child
 and its pane close automatically while keeping its saved conversation reopenable via /lineage or \`pirex attach\`.
-If you follow up in the pane or reopen it later, /exit leaves it for a shell in the workspace.
+If you follow up in the pane or reopen it later, use /exit to close the conversation.
 
 run options:
   --agent AGENT            parent agent: codex, claude, or a registered ACP agent, optionally :MODEL
@@ -53,7 +53,6 @@ run options:
   --attach FILE            attach a file or image to the task (repeatable; up to 10, each up to 20 MB). Interactive:
                            it waits in the composer until you send the first message
   --max-worker-launches N  launches per child before it is reported missing (default 2)
-  --close-worker-panes     close a child's pane when its worker exits, instead of leaving a shell in it
   --no-auto-resume         when an account hits its usage limit, fail the work instead of waiting for the reset and
                            carrying on (default: wait, when the reset time is known; /continue or /cancel in the pane)
   --json                   (run) print the result as JSON
@@ -96,6 +95,7 @@ const runOptions = {
 	"task-file": { type: "string" },
 	attach: { type: "string", multiple: true, default: noStrings },
 	"max-worker-launches": { type: "string" },
+	// Accepted for older callers. Worker panes now always close on exit.
 	"close-worker-panes": { type: "boolean", default: false },
 	"no-auto-resume": { type: "boolean", default: false },
 } as const;
@@ -105,16 +105,12 @@ const isAccess = (value: string): value is Access => (ACCESS_MODES as readonly s
 
 async function initialParentTitle(runDir: string): Promise<string | undefined> {
 	const { runPaths } = await import("./layout.js");
-	const { Records } = await import("./domain.js");
-	const { readRecordLenient } = await import("./fsutil.js");
 	const run = readRecordLenient(Records.run, runPaths(runDir).manifest);
 	return run ? parentTerminalTitle(run.workspace) : undefined;
 }
 
 async function initialChildTitle(runDir: string, childId: string): Promise<string> {
 	const { childPaths } = await import("./layout.js");
-	const { Records } = await import("./domain.js");
-	const { readRecordLenient } = await import("./fsutil.js");
 	const child = readRecordLenient(Records.child, childPaths(runDir, childId).manifest);
 	return childTerminalTitle(childId, child?.name);
 }

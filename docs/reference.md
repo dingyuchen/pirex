@@ -53,7 +53,7 @@ CI (`.github/workflows/ci.yml`) checks linting, formatting and types, runs the u
 | `--rex-session S` | Open child panes in this Rex session (ID, label, or a block ID in it) |
 | `--state-dir DIR` | Where runs live (default: `<workspace>/.pirex`) |
 | `--max-worker-launches N` | Launches per child before it is reported missing (default 2) |
-| `--close-worker-panes` | Close a child's pane when its worker exits, instead of leaving a shell |
+| `--close-worker-panes` | Accepted for compatibility; worker panes run `pirex worker` directly and close when the worker exits |
 | `--no-auto-resume` | When an account hits its usage limit, fail the work instead of waiting for the reset. See [Failures and usage limits](#failures-and-usage-limits) |
 | `--task-file FILE` | Read a task from a file. Batch runs accept `-` for standard input |
 | `--json` | Print machine-readable output with `run`, `list`, `inspect`, `resume` or `prune` |
@@ -353,7 +353,7 @@ pirex prune [--older-than 30d] [--dry-run] [--json]   # delete finished runs las
 In an interactive parent pane, `/resume [SEARCH]` does what `attach` does without leaving the pane:
 
 - **The list.** This workspace's saved threads, most recently active first (by the transcript's last change), with when, agent and status (`open`, `done`, `failed`, `waiting` for a usage reset). Runs never given a task are left out. Typing filters by task, run ID, agent or status; `/resume login` starts filtered. ↑ / ↓ move, Enter or a click opens, Esc closes.
-- **What it refuses.** The pane's own thread (`this pane`), a thread another Pirex process drives (`open elsewhere`; leave it there or wait for `pirex run` / `resume` to finish), and one written by a newer Pirex. The pane must be idle: no work in progress, usage wait or unanswered approval (`/cancel` first).
+- **What it refuses.** The pane's own thread (`this pane`) and a thread another Pirex process drives (`open elsewhere`; leave it there or wait for `pirex run` / `resume` to finish). The pane must be idle: no work in progress, usage wait or unanswered approval (`/cancel` first).
 - **The switch.** The chosen thread opens beside the current one: its lock is taken and its agent session reopened, as `attach` would. If that fails, the pane stays where it was and says why. If the current thread becomes busy meanwhile (a child's result arriving, say), the opened thread is released and the pane stays. Esc while it opens stays too. Otherwise the pane leaves its thread, as `/exit` would, and shows the chosen one with its transcript replayed and its usage wait, cut-off work and pending inbox messages and child results picked up.
 - **Children.** Children of the thread you leave keep working in their panes; their pending messages and results are delivered when that thread is opened again (`/resume`, `attach` or `resume`).
 
@@ -366,7 +366,6 @@ In both parent and child panes, `/lineage` opens a filetree picker scoped to the
 
 - `resume` on a finished run, with every child delivered and nothing pending for the parent, prints the recorded answer and starts nothing.
 - Otherwise `resume` reopens the parent's agent session and delivers pending inbox messages and child results. If the parent was cut off mid-turn, Pirex tells it so and asks it to carry on. `--continue` asks a run that ended `failed` to carry on.
-- `list` shows a run written by a newer Pirex with status `newer`; `inspect`, `resume` and `attach` refuse it (see [Record versions](#record-versions)).
 - `cancel` writes `cancel.json` for each unfinished child. Its worker stops the agent, records `cancelled`, and the parent receives that. A child cancelled before it starts records `cancelled_before_start` and runs nothing.
 - `prune` looks at every run under `<state-dir>/runs` (`--state-dir`, or `--workspace` for its default) and deletes each finished run whose last activity is older than `--older-than` (default `30d`; also `s`, `m`, `h`, `w`). Last activity is the newest modification time of the run's and its children's files, so a run you reattached to recently stays. A run is finished when the parent recorded a result, every child's result and all inbox messages were delivered, and the parent wasn't cut off mid-turn. A run opened but never given a task counts as finished. Any held parent or worker lock keeps the run. Pirex takes every lock of the run before it deletes it, so nothing can reopen the run during the deletion. The directory is moved to `<state-dir>/.pruning/` and then removed, so `list` never shows a half-deleted run. `--dry-run` lists what would go and changes nothing. Kept runs are reported with a reason (`recent`, `locked`, `unfinished`, `unreadable`, `failed`). Exits 1 if a deletion failed.
 
@@ -394,7 +393,7 @@ In both parent and child panes, `/lineage` opens a filetree picker scoped to the
                            2,000 characters of the tool's output; `handoff` is the context sent after a provider switch
   display/                 pending displays for this conversation, removed after recording
   attachments/             Pirex's copies of the parent conversation's attachments, named <sha256 prefix>-<name>
-  inbox/                   versioned <id>.json records for messages, replies and child results
+  inbox/                   <id>.json records for messages, replies and child results
                            <id>.delivered once sent, <id>.answered once the reply turn is no longer pending
   messages.lock            held while checking the run's message cap and recording a send
   parent.lock              held by the process driving the parent (+ parent.owner.json)
@@ -426,6 +425,11 @@ In both parent and child panes, `/lineage` opens a filetree picker scoped to the
 
 The default `<state-dir>` is `<workspace>/.pirex`. When a run is created in a git work tree and the state directory is inside it, Pirex adds the directory, anchored at the repository root (for example `/.pirex/`), to the repository's `info/exclude`, shared by linked worktrees. It skips this when git already ignores the directory or the line is already there, and it never edits `.gitignore`. Each agent runtime also keeps its own copy of the conversation: Codex under `~/.codex`, Claude Code under `~/.claude`, and an ACP agent wherever it keeps sessions.
 
+### Record validation
+
+Pirex validates run, session, child, result and inbox records against the schemas in `src/domain.ts`.
+Older records may include an integer `version` field. Reading a record leaves the file unchanged.
+
 ## Guarantees
 
 ### One driver per conversation
@@ -437,7 +441,7 @@ Each conversation has one driving process at a time, guarded by a lock file: `pa
 Each pane runs a supervisor for its direct children. It records every launch in `child.json` before asking Rex to place it, and changes the launch history only while holding the child's lock.
 
 - **Placement.** A launch is recorded as `pending`, with its label (`pirex <childId>` or `pirex <childId> #<n>`), before `rex run`. If the parent dies before saving the block ID, the next supervisor finds the block by its label and adopts it. If no such block exists, the launch is ended as `unconfirmed`.
-- **Liveness.** When a worker exits manually (`/exit`) or crashes without `--close-worker-panes`, its pane outlives it as a shell, so the supervisor doesn't judge a worker by its pane. Completed delegated workers that auto-close after delivery (and workers stopped by parent explicit exit) skip the fallback shell so Rex closes the owned pane cleanly. The supervisor uses `result.json`, the worker lock, and `launch-<n>.exit.json`, looking at the pane's own state only to notice a closed pane or one that never started its worker within 60 s.
+- **Liveness.** Rex launches `pirex worker` directly (no shell wrapper), so exiting a worker closes its Rex pane cleanly and Rex attributes the pane and its OSC 0 terminal title to Pirex rather than a shell. Each worker writes `launch-<n>.exit.json` on exit; the supervisor uses `result.json`, the worker lock, `launch-<n>.exit.json`, and Rex's pane process state (for forced kills such as SIGKILL or a pane that never starts within 60 s).
 - **Fencing.** Each worker is started with `--launch <n>`. Once it holds the lock, it checks `child.json` and exits with code 5 if its launch was ended or superseded.
 
 ### Interruption

@@ -1,8 +1,8 @@
 // Automatic closure of completed delegated subagents (autoclose.ts, worker.ts, pane.ts, tui.ts).
 //
 // Covers eligibility, pure safety predicates, real headless ChatUI composer draft/tray/picker guards, steering vs
-// post-result user follow-ups, inbox pending/unanswered messages, remote model-switch requests, real `pane.ts`
-// wrapper shell vs close behavior, `/lineage` & `attach` reopening without re-closing, and supervisor relaunch races.
+// post-result user follow-ups, inbox pending/unanswered messages, remote model-switch requests, worker exit records,
+// direct worker launches, `/lineage` & `attach` reopening without re-closing, and supervisor relaunch races.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -15,7 +15,6 @@ import {
 	type AutoCloseCheckInput,
 	evaluateAutoClose,
 	isEligibleForAutoClose,
-	launchCloseMarkerPath,
 	SubagentAutoCloser,
 } from "../src/autoclose.js";
 import { hasPendingModelRequest, serveChildModels } from "../src/child-model.js";
@@ -28,10 +27,12 @@ import { childPaths, inboxFiles, runPaths } from "../src/layout.js";
 import { activateLineageNode, buildLineageNodes, OWNED_PANE_ENV, REX_SESSION_ENV } from "../src/lineage.js";
 import { probeStoreLock } from "../src/lock.js";
 import { PARENT, postMessage, readInbox } from "../src/messages.js";
-import { workerPaneArgv } from "../src/pane.js";
+import { PIREX_COMMAND, workerPaneArgv } from "../src/pane.js";
 import { ChildSupervisor } from "../src/parent.js";
+import * as rex from "../src/rex.js";
+import { superviseChild } from "../src/supervise.js";
 import { ChatUI } from "../src/tui/index.js";
-import { runWorker } from "../src/worker.js";
+import { EXIT_SUPERSEDED, runWorker } from "../src/worker.js";
 
 const FAKE_ACP = path.join(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";
@@ -89,6 +90,12 @@ function addPlacedLaunch(runDir: string, child: ChildManifest, n = 1, blockId = 
 	};
 	writeJsonAtomic(childPaths(runDir, child.childId).manifest, updated);
 	return updated;
+}
+
+function assertExit(file: string, code = 0, pid = process.pid): void {
+	const record = readRecord(Records.launchExit, file);
+	assert.ok(record);
+	assert.deepEqual(record, { code, pid, at: new Date(record.at).toISOString() });
 }
 
 class FakeSession extends SessionBase {
@@ -395,12 +402,12 @@ test("original delegated worker auto-closes once delivered, preserves state, and
 	await sleep(400);
 	assert.equal(probeStoreLock(cp.lock).held, true, "worker still open while undelivered");
 
-	// Parent delivers the result -> worker auto-closes cleanly and writes launch-1.close.
+	// Parent delivers the result -> worker auto-closes cleanly and records its exit.
 	writeJsonAtomic(cp.delivered, { at: new Date().toISOString(), status: "done" });
 	const exitCode = await workerPromise;
 	assert.equal(exitCode, 0);
 	assert.equal(probeStoreLock(cp.lock).held, false, "worker lock released cleanly");
-	assert.equal(fs.existsSync(launchCloseMarkerPath(cp.dir, 1)), true, "pane close marker written for owned pane");
+	assertExit(cp.launchExit(1));
 	assert.equal(readRecord(Records.childResult, cp.result)?.status, "done");
 	assert.ok(readRecord(Records.session, cp.session)?.sessionId, "saved session preserved");
 	assert.ok(readTranscript(cp.transcript).length > 0, "saved transcript preserved");
@@ -424,16 +431,17 @@ test("original delegated worker auto-closes once delivered, preserves state, and
 	assert.ok(spawned[0]?.argv.includes(child.childId));
 
 	// Reopening via `attach` (`launch: undefined`, even with OWNED_PANE_ENV=1) must NEVER auto-close!
-	fs.rmSync(launchCloseMarkerPath(cp.dir, 1), { force: true });
+	const originalExit = fs.readFileSync(cp.launchExit(1), "utf8");
 	const reopenedPromise = runWorker({ runDir, childId: child.childId, interactive: true });
 	await until(() => opened.length === 2, "reopened worker UI opened");
 	await sleep(500);
 	assert.equal(probeStoreLock(cp.lock).held, true, "reopened conversation stays open");
-	assert.equal(fs.existsSync(launchCloseMarkerPath(cp.dir, 1)), false);
+	assert.equal(fs.readFileSync(cp.launchExit(1), "utf8"), originalExit);
 
 	// Close the reopened worker manually to finish the test cleanly.
 	opened[1]!.ui.close();
 	assert.equal(await reopenedPromise, 0);
+	assert.equal(fs.readFileSync(cp.launchExit(1), "utf8"), originalExit);
 });
 
 test("unsent composer draft, pending tray attachment, and open /lineage picker block autoclose; user follow-up disarms it", async () => {
@@ -465,10 +473,11 @@ test("unsent composer draft, pending tray attachment, and open /lineage picker b
 	await sleep(500);
 	assert.equal(probeStoreLock(cp.lock).held, true, "completed user follow-up keeps pane open");
 
-	// Leaving explicitly keeps launch-1.close absent (normal /exit semantics).
+	// Leaving explicitly records a normal exit.
+	assert.equal(fs.existsSync(cp.launchExit(1)), false);
 	ui.close();
 	assert.equal(await workerPromise, 0);
-	assert.equal(fs.existsSync(launchCloseMarkerPath(cp.dir, 1)), false);
+	assertExit(cp.launchExit(1));
 });
 
 test("pending and unanswered inbox messages block autoclose until the reply finishes", async () => {
@@ -585,96 +594,71 @@ test("pending and unanswered inbox messages block autoclose until the reply fini
 		item => item.message.kind === "reply" && item.message.inReplyTo === posted.id,
 	);
 	assert.equal(parentReplies.length, 1, "reply reached parent inbox before autoclose");
-	assert.equal(fs.existsSync(launchCloseMarkerPath(cp.dir, 1)), true);
+	assertExit(cp.launchExit(1));
 });
 
-test("unowned pane never writes pane-close marker even when worker auto-closes", async () => {
-	const { runDir, run } = makeRun("unowned-shell");
-	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "done quickly" }), 1, "block:unowned");
-	const cp = childPaths(runDir, child.childId);
-	useHeadlessChatUI();
-	withEnv({ [OWNED_PANE_ENV]: undefined, [REX_SESSION_ENV]: undefined, REX_BLOCK: "block:user-shell" });
-
-	const workerPromise = runWorker({ runDir, childId: child.childId, launch: 1, interactive: true });
-	await until(() => fs.existsSync(cp.result), "result written");
-	writeJsonAtomic(cp.delivered, { at: new Date().toISOString(), status: "done" });
-
-	assert.equal(await workerPromise, 0);
-	assert.equal(fs.existsSync(launchCloseMarkerPath(cp.dir, 1)), false, "unrelated shell pane is never marked to close");
+test("Rex launches pirex worker directly with literal arguments", () => {
+	const runDir = "/tmp/a run with $spaces";
+	const childId = "c-123";
+	const argv = workerPaneArgv({ runDir, childId, n: 2 });
+	assert.deepEqual(argv, [...PIREX_COMMAND, "worker", "--run-dir", runDir, "--child", childId, "--launch", "2"]);
+	assert.doesNotMatch(path.basename(argv[0]!), /^(sh|bash)$/);
 });
 
-test("pane.ts wrapper closes cleanly on launch-<n>.close, cleans up marker, and preserves shell on normal exit", () => {
-	const { workspace, runDir, run } = makeRun("pane-wrapper");
-	const child = createChild(runDir, run, { task: "wrapper test" });
+test("superseded workers record their refusal without touching the newer launch", async () => {
+	const { runDir, run } = makeRun("superseded");
+	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "superseded" }));
+	addPlacedLaunch(runDir, child, 2);
 	const cp = childPaths(runDir, child.childId);
+	assert.equal(await runWorker({ runDir, childId: child.childId, launch: 1 }), EXIT_SUPERSEDED);
+	assertExit(cp.launchExit(1), EXIT_SUPERSEDED);
+	assert.equal(fs.existsSync(cp.launchExit(2)), false);
+	assert.equal(fs.existsSync(cp.started), false);
+});
 
-	const shellRan = path.join(workspace, "shell-ran");
-	const fakeShell = path.join(workspace, "fake-shell.sh");
-	fs.writeFileSync(
-		fakeShell,
-		`#!/bin/sh\nprintf 'shell:%s:%s' "$PIREX_OWNED_PANE" "$PIREX_REX_SESSION" > "${shellRan}"\nexit 0\n`,
-		{
-			mode: 0o755,
-		},
-	);
+test("worker records a startup error before propagating it", async () => {
+	const { runDir, run } = makeRun("startup-error");
+	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "invalid manifest" }));
+	const cp = childPaths(runDir, child.childId);
+	fs.writeFileSync(cp.manifest, "invalid json");
+	await assert.rejects(runWorker({ runDir, childId: child.childId, launch: 1 }), SyntaxError);
+	assertExit(cp.launchExit(1), 1);
+});
 
-	const fakeWorker = path.join(workspace, "fake-worker.sh");
-	fs.writeFileSync(
-		fakeWorker,
-		`#!/bin/sh
-if [ "$FAKE_AUTOCLOSE" = "1" ]; then
-  printf '{"reason":"autoclose"}\\n' > "${launchCloseMarkerPath(cp.dir, 1)}"
-fi
-exit 0
-`,
-		{ mode: 0o755 },
-	);
-
-	// Helper to replace PIREX_COMMAND tail in workerPaneArgv with our fake worker script.
-	const runWrapper = (extraEnv: Record<string, string>, launchN: number) => {
-		const argv = workerPaneArgv({
-			runDir,
-			childId: child.childId,
-			n: launchN,
-			exitRecord: cp.launchExit(launchN),
-			workspace,
-			closeOnExit: false,
+for (const stop of ["parent", "SIGTERM"] as const) {
+	test(`headless worker records its exit when stopped by ${stop}`, async () => {
+		const { runDir, run } = makeRun("headless-stop");
+		const { childId } = addPlacedLaunch(runDir, createChild(runDir, run, { task: "working [slow:30000]" }));
+		const cp = childPaths(runDir, childId);
+		const proc = Bun.spawn(workerPaneArgv({ runDir, childId, n: 1 }), {
+			env: { ...process.env, PIREX_AGENTS_FILE: path.join(tmp, "agents.json") },
+			stdin: "ignore",
+			stdout: "ignore",
 		});
-		// Indices 0..9 are ["/bin/sh", "-c", SCRIPT, "pirex-pane", runDir, childId, n, exitRecord, mode, workspace].
-		const customArgv = [...argv.slice(0, 10), fakeWorker];
-		return Bun.spawnSync(customArgv, {
-			env: {
-				...process.env,
-				SHELL: fakeShell,
-				[OWNED_PANE_ENV]: "1",
-				[REX_SESSION_ENV]: "session:autoclose",
-				...extraEnv,
-			},
-			stderr: "pipe",
+		onTestFinished(() => {
+			if (proc.exitCode === null) proc.kill();
 		});
-	};
+		await until(() => fs.existsSync(cp.started) || proc.exitCode !== null, "headless worker started");
+		assert.equal(proc.exitCode, null);
+		assert.equal(fs.existsSync(cp.launchExit(1)), false);
+		if (stop === "parent")
+			writeJsonAtomic(cp.stop, { requestedAt: new Date().toISOString(), pid: proc.pid, closePane: true });
+		else proc.kill(stop);
+		const code = stop === "parent" ? 0 : 130;
+		assert.equal(await proc.exited, code);
+		assertExit(cp.launchExit(1), code, proc.pid);
+		assert.equal(probeStoreLock(cp.lock).held, false);
+	});
+}
 
-	// 1. Autoclose: launch-1.close exists -> wrapper records code 0, removes marker, skips $SHELL, exits 0.
-	const autoRes = runWrapper({ FAKE_AUTOCLOSE: "1" }, 1);
-	assert.equal(autoRes.exitCode, 0, autoRes.stderr.toString());
-	assert.equal(fs.existsSync(shellRan), false, "login shell must NOT start when autoclose marker is present");
-	assert.equal(fs.existsSync(launchCloseMarkerPath(cp.dir, 1)), false, "autoclose marker cleaned up by wrapper");
-	assert.equal(readRecord(Records.launchExit, cp.launchExit(1))?.code, 0);
-
-	// 2. Normal exit (e.g. operator /exit): no marker and no stop.json -> wrapper execs $SHELL with env unset.
-	const normalRes = runWrapper({ FAKE_AUTOCLOSE: "0" }, 2);
-	assert.equal(normalRes.exitCode, 0, normalRes.stderr.toString());
-	assert.equal(fs.existsSync(shellRan), true, "normal exit drops into login shell");
-	assert.equal(fs.readFileSync(shellRan, "utf8"), "shell::", "owned-pane env cleared before exec $SHELL");
-	assert.equal(readRecord(Records.launchExit, cp.launchExit(2))?.code, 0);
-
-	// 3. Parent explicit exit (`stop.json`): wrapper skips $SHELL and preserves stop.json for stopDescendants cleanup.
-	fs.rmSync(shellRan, { force: true });
-	writeJsonAtomic(cp.stop, { requestedAt: new Date().toISOString(), closePane: true });
-	const stopRes = runWrapper({ FAKE_AUTOCLOSE: "0" }, 3);
-	assert.equal(stopRes.exitCode, 0, stopRes.stderr.toString());
-	assert.equal(fs.existsSync(shellRan), false, "stop.json skips login shell");
-	assert.equal(fs.existsSync(cp.stop), true, "stop.json left intact for stopDescendants finally cleanup");
+test("supervisor uses the Rex exit code when a killed worker left no exit record", async () => {
+	const { runDir, run } = makeRun("killed");
+	const { childId } = addPlacedLaunch(runDir, createChild(runDir, run, { task: "interrupted" }));
+	const proc = spyOn(rex, "launchProcess").mockResolvedValue({ state: "exited", exitCode: 137, detail: {} });
+	onTestFinished(() => proc.mockRestore());
+	const result = await superviseChild({ runDir, run: { ...run, maxWorkerLaunches: 1 }, childId });
+	assert.equal(result.status, "worker_missing");
+	assert.match(result.reason, /worker exited \(code 137\) without a result/);
 });
 
 test("supervisor delivers result and never relaunches an auto-closed worker", async () => {
@@ -699,10 +683,8 @@ test("supervisor delivers result and never relaunches an auto-closed worker", as
 	const code = await workerPromise;
 	assert.equal(code, 0);
 	assert.equal(fs.existsSync(cp.delivered), true);
-	assert.equal(fs.existsSync(launchCloseMarkerPath(cp.dir, 1)), true);
+	assertExit(cp.launchExit(1));
 
-	// Simulate pane.ts recording launch-1.exit.json right after worker exit.
-	writeJsonAtomic(cp.launchExit(1), { code: 0, at: new Date().toISOString(), pid: process.pid });
 	// Let supervisor scan several more times: it must NEVER mark worker_missing or start launch 2!
 	await sleep(200);
 	supervisor.scan();
@@ -748,7 +730,7 @@ test("pending tray attachment and open /lineage picker block autoclose; relaunch
 	ui.close();
 	assert.equal(await workerPromise, 0);
 
-	// 2. Relaunched launch 2 after an earlier launch crashed mid-task still auto-closes with launch-2.close.
+	// 2. Relaunched launch 2 after an earlier launch crashed mid-task still auto-closes.
 	const child2 = createChild(runDir, run, { task: "recover on launch 2" });
 	const cp2 = childPaths(runDir, child2.childId);
 	writeJsonAtomic(cp2.manifest, {
@@ -777,11 +759,11 @@ test("pending tray attachment and open /lineage picker block autoclose; relaunch
 	await until(() => fs.existsSync(cp2.result), "launch 2 result written");
 	writeJsonAtomic(cp2.delivered, { at: new Date().toISOString(), status: "done" });
 	assert.equal(await relaunchWorker, 0);
-	assert.equal(fs.existsSync(launchCloseMarkerPath(cp2.dir, 2)), true, "launch 2 wrote launch-2.close");
-	assert.equal(fs.existsSync(launchCloseMarkerPath(cp2.dir, 1)), false, "launch 1 untouched");
+	assertExit(cp2.launchExit(2));
+	assert.equal(fs.existsSync(cp2.launchExit(1)), false, "launch 1 untouched");
 });
 
-test("cancelled_before_start closes owned delegated pane cleanly without leaving a stray shell", async () => {
+test("cancelled_before_start records a clean exit", async () => {
 	const { runDir, run } = makeRun("cancel-before-start");
 	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "never starts" }), 1, "block:cbs");
 	const cp = childPaths(runDir, child.childId);
@@ -791,5 +773,5 @@ test("cancelled_before_start closes owned delegated pane cleanly without leaving
 	const code = await runWorker({ runDir, childId: child.childId, launch: 1, interactive: true });
 	assert.equal(code, 0);
 	assert.equal(readRecord(Records.childResult, cp.result)?.reason, "cancelled_before_start");
-	assert.equal(fs.existsSync(launchCloseMarkerPath(cp.dir, 1)), true);
+	assertExit(cp.launchExit(1));
 });

@@ -16,7 +16,7 @@ import { startAgent } from "./agents/registry.js";
 import type { AgentSession, TurnOutcome } from "./agents/types.js";
 import { approvalSummary, trackApprovals } from "./approvals.js";
 import { LIMITS } from "./attachments.js";
-import { isEligibleForAutoClose, markLaunchClose, SubagentAutoCloser } from "./autoclose.js";
+import { isEligibleForAutoClose, SubagentAutoCloser } from "./autoclose.js";
 import { serveChildModels } from "./child-model.js";
 import { Conversation, RECOVERY, resumeLabel } from "./conversation.js";
 import { endsBusy, mediaSince, outcomeFromIdle, readTranscript } from "./transcript.js";
@@ -30,7 +30,7 @@ import {
 } from "./domain.js";
 import { appendEvent, appendLog, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { hunkDiffLauncher } from "./hunk/launch.js";
-import { childPaths, runPaths } from "./layout.js";
+import { type ChildPaths, childPaths, runPaths } from "./layout.js";
 import { currentPaneOwnerInfo, isStopRequested, runLineage, stopDescendants } from "./lineage.js";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { testHooks } from "./testhooks.js";
@@ -114,18 +114,34 @@ function recordedOutcome(entries: readonly TranscriptEntry[], sentAt: number): T
  * stdout are a terminal) attaches the operator to the child's conversation until they leave. An interactive worker
  * started for a child that already has a result (`pirex attach`) just reopens the conversation.
  */
-export async function runWorker({
-	runDir,
-	childId,
-	launch: launchArg,
-	interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY),
-}: {
+export async function runWorker(options: {
 	runDir: string;
 	childId: string;
 	launch?: number | undefined;
 	interactive?: boolean;
 }): Promise<number> {
+	const { runDir, childId, launch: launchArg } = options;
 	const paths = childPaths(runDir, childId);
+	const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+	let code = 1;
+	try {
+		code = await runWorkerSession(paths, runDir, childId, launchArg, interactive);
+		return code;
+	} finally {
+		// Attach reopens a conversation without taking ownership of the original launch.
+		if (launchArg !== undefined) {
+			writeJsonAtomic(paths.launchExit(launchArg), { code, at: new Date().toISOString(), pid: process.pid });
+		}
+	}
+}
+
+async function runWorkerSession(
+	paths: ChildPaths,
+	runDir: string,
+	childId: string,
+	launchArg: number | undefined,
+	interactive: boolean,
+): Promise<number> {
 	const events = runPaths(runDir).events;
 	const workerStartedAt = Date.now();
 	let ui: ChatUI | undefined;
@@ -177,7 +193,6 @@ export async function runWorker({
 
 	// Under the lock: is this launch still wanted? A child with a result is no longer supervised, so any interactive
 	// worker may reopen its conversation.
-	// Under the lock: older records are upgraded on disk too.
 	let recorded: ChildResult | undefined;
 	let earlier: SessionRecord | undefined;
 	let started: Started | undefined;
@@ -266,7 +281,6 @@ export async function runWorker({
 	if (!taskDone && !started && cancelRequested()) {
 		log("cancellation was requested before the child started; nothing was sent", { show: true });
 		writeResult({ status: "cancelled", answer: "", reason: "cancelled_before_start", interrupted: false }, null);
-		if (autoCloseEligible && paneOwner.ownedPane && launchArg !== undefined) markLaunchClose(paths.dir, launchArg);
 		lock.release();
 		return 0;
 	}
@@ -440,14 +454,8 @@ export async function runWorker({
 		}
 		return code;
 	};
-	if (!interactive) {
-		for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-			process.once(signal, () => {
-				log(`${signal}: stopping; a relaunched worker continues this task`);
-				void finish(130).then(code => process.exit(code));
-			});
-		}
-	}
+	// Headless shutdown must return through runWorker so it can publish the launch exit record.
+	let requestExit: ((code: number) => void) | undefined;
 
 	// The delegated task: send it (or continue it after a cut-off worker), and record its outcome when the work ends.
 	let initial: Promise<void> = Promise.resolve();
@@ -475,12 +483,22 @@ export async function runWorker({
 			await Promise.race([conversation.interrupt().catch(() => {}), sleep(1000)]);
 		}
 		if (ui) ui.close();
-		else if (!interactive) void finish(0).then(code => process.exit(code));
+		else requestExit?.(0);
 	};
 	stopTimer = setInterval(() => {
 		if (stopRequested()) void handleStop();
 	}, 150);
 	stopTimer.unref();
+	const requested = new Promise<number>(resolve => {
+		requestExit = resolve;
+	});
+	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+	const onSignal = (signal: NodeJS.Signals) => {
+		log(`${signal}: stopping; a relaunched worker continues this task`);
+		requestExit?.(130);
+	};
+	// Install handlers before started.json tells the parent that the task is running.
+	if (!interactive) for (const signal of signals) process.once(signal, onSignal);
 	try {
 		if (!taskDone) {
 			const sentAt = taskSentAt(replay);
@@ -516,8 +534,8 @@ export async function runWorker({
 					span(`delegated task ${status}; result sent to ${owner}. `, status === "done" ? "green" : "yellow"),
 					span(
 						autoCloseEligible
-							? `Pane closes once delivered to ${owner}; type to keep talking, or /exit for a shell.`
-							: "Keep talking to this agent, or /exit for a shell.",
+							? `Pane closes once delivered to ${owner}; type to keep talking, or /exit to close.`
+							: "Keep talking to this agent, or /exit to close.",
 						"dim",
 					),
 				];
@@ -582,14 +600,19 @@ export async function runWorker({
 			log("Remote model selection unavailable: " + errorMessage(error), { show: false });
 		}
 		if (!interactive) {
-			await initial;
-			while (!supervisor.stopped && (supervisor.scan() || conversation.busy)) await sleep(100);
-			return finish(0);
+			const completed = async () => {
+				await initial;
+				while (!supervisor.stopped && (supervisor.scan() || conversation.busy)) await sleep(100);
+				return 0;
+			};
+			return await finish(await Promise.race([completed(), requested]));
 		}
 	} catch (error) {
 		// Whatever went wrong, the agent, the approvals record and the lock are not left behind.
 		await finish(1);
 		throw error;
+	} finally {
+		if (!interactive) for (const signal of signals) process.off(signal, onSignal);
 	}
 
 	try {
@@ -629,9 +652,9 @@ export async function runWorker({
 			diff: hunkDiffLauncher({ rexSessionId: run.rex.sessionId, cwd: workspace, inbox: paths.inbox }),
 			taskLabel: "task (from parent)",
 			intro: recorded
-				? `The delegated task already has its result (${recorded.status}). Type to keep talking to this agent; /exit for a shell.`
+				? `The delegated task already has its result (${recorded.status}). Type to keep talking to this agent; /exit to close.`
 				: taskDone
-					? "The parent already stopped waiting for this task (worker missing). Type to keep talking to this agent; /exit for a shell."
+					? "The parent already stopped waiting for this task (worker missing). Type to keep talking to this agent; /exit to close."
 					: "Working on the delegated task. Type to steer it (Enter sends); /help for commands.",
 			canExit: () =>
 				pending
@@ -671,7 +694,6 @@ export async function runWorker({
 		return finish(0);
 	}
 	if (autoCloser.triggered && !autoCloser.disarmed && ui.exitReason !== "exit") {
-		if (paneOwner.ownedPane && launchArg !== undefined) markLaunchClose(paths.dir, launchArg);
 		log("auto-closed completed subagent after parent delivery", { show: false });
 		return finish(0);
 	}

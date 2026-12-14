@@ -78,7 +78,7 @@ pirex agents add gemini -- gemini --experimental-acp
 pirex --agent gemini
 ```
 
-The parent gets an MCP `delegate` tool (with optional `worktree: true` to isolate a child in its own Git worktree on a dedicated branch). Each child opens in an unfocused Rex tab, so you can keep typing in the parent. Jump into a child pane to correct an assumption or send another screenshot. Once the parent receives a result, the child's original pane closes when idle. Unsent drafts, open pickers and pending messages delay closure. Reopen a saved conversation with `/lineage` or `pirex attach`. Reopened panes and panes where you start a follow-up stay open for further conversation.
+The parent gets an MCP `delegate` tool (with optional `worktree: true` to isolate a child in its own Git worktree on a dedicated branch). Each child opens in an unfocused Rex tab running `pirex worker` directly, so you can keep typing in the parent. Jump into a child pane to correct an assumption or send another screenshot. Once the parent receives a result, the child's original pane closes when idle. Unsent drafts, open pickers and pending messages delay closure. Reopen a saved conversation with `/lineage` or `pirex attach`. Reopened panes and panes where you start a follow-up stay open for further conversation.
 
 ### Switch models from the conversation
 

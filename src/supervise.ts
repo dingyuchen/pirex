@@ -138,19 +138,19 @@ export async function superviseChild({
 
 	/** With the worker lock free, explain why a placed launch ended, or wait another poll. */
 	const missingReason = async (launch: Launch): Promise<string | undefined> => {
-		// The pane can stay open as a shell, so the wrapper's exit record takes precedence.
+		// The worker's exit record survives the removal of its pane.
 		const exited = readRecord(Records.launchExit, paths.launchExit(launch.n));
 		if (exited) return `worker exited (code ${exited.code}) without a result`;
 
 		const released = lockSeenForLaunch === launch.n;
 		if (released && waitedForExit !== launch.n) {
-			// The OS releases the lock before the wrapper can publish its exit record.
+			// Allow one poll for the worker to publish its exit record after releasing the lock.
 			waitedForExit = launch.n;
 			return undefined;
 		}
 
 		const proc = await rex.launchProcess(run.rex.sessionId, launch.blockId);
-		if (proc.state === "exited") return `worker pane exited (code ${proc.exitCode}) without a result`;
+		if (proc.state === "exited") return `worker exited (code ${proc.exitCode}) without a result`;
 		if (proc.state === "gone") return "worker pane is gone";
 		if (released) return "worker released its store without a result";
 		if (Date.now() - Date.parse(launch.at) < startupTimeoutMs) return undefined;
@@ -255,14 +255,7 @@ export async function superviseChild({
 
 		const { n, label } = next.launch;
 		const workspace = childWorkspace(run, manifest);
-		const argv = workerPaneArgv({
-			runDir,
-			childId,
-			n,
-			exitRecord: paths.launchExit(n),
-			workspace,
-			closeOnExit: run.keepWorkerPanes === false,
-		});
+		const argv = workerPaneArgv({ runDir, childId, n });
 		let placed: rex.Placement;
 		try {
 			placed = await rex.runInSession(run.rex.sessionId, argv, {

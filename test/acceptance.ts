@@ -1126,7 +1126,7 @@ async function main(): Promise<void> {
 				assert.equal(blockCountAfterFocus, blockCountBeforeFocus);
 			});
 
-			// Open /lineage in first child: firstId is selected; select closed secondId -> reopens via attach (not stale shell!).
+			// Open /lineage in first child: firstId is selected; select closed secondId -> reopens via attach.
 			await enter(firstBlock, "/lineage");
 			const childTree = await until("the child's /lineage tree", async () => {
 				const text = await rex.capture(session, firstBlock);
