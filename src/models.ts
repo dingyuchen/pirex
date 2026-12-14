@@ -12,7 +12,7 @@ import type { Conversation } from "./conversation.js";
 import { readTranscript } from "./transcript.js";
 import type { HandoffStrategy, PendingHandoff, SessionRecord } from "./domain.js";
 import { errorMessage, writeJsonAtomic } from "./fsutil.js";
-import { buildHandoff, type Handoff, transitionPolicy } from "./handoff.js";
+import { buildHandoff, transitionPolicy } from "./handoff.js";
 import { queryUsage, type UsageReport } from "./usage.js";
 import { currentVersion, VERSIONED } from "./migrate.js";
 
@@ -26,15 +26,11 @@ export type Catalog = {
 	select: (choice: ModelChoice, effort?: string) => Promise<"applied" | "queued">;
 };
 
-export type HandoffPreview = { readonly note: string; readonly handoff?: Handoff | undefined };
-
 export type ModelSource = {
 	newSession?: () => Promise<void>;
 	usage?: (signal: AbortSignal) => Promise<UsageReport[]>;
 	providers: () => ModelChoice[];
 	open: (provider: string, signal: AbortSignal, options?: { fresh?: boolean }) => Promise<Catalog>;
-	/** What the next message would carry, or (with `provider`) what switching to that provider would hand off. */
-	preview?: (provider?: string) => HandoffPreview;
 	/** Whether a switch to another provider is queued (chosen while the pane works): the next prompt goes there. */
 	hasQueuedProvider?: () => boolean;
 };
@@ -449,55 +445,12 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		}
 	}
 
-	function preview(provider?: string): HandoffPreview {
-		const target = provider === "claudecode" ? "claude" : provider;
-		if (!target) {
-			if (queued && queued.provider !== providerOf(conversation.session.agent)) {
-				return queued.fresh
-					? { note: `The queued switch to ${queued.label} skips the handoff` }
-					: preview(queued.provider);
-			}
-			const pending = record.handoff;
-			if (pending?.state !== "pending") {
-				return {
-					note: `No handoff is pending: ${conversation.session.agent} has seen this conversation. /handoff PROVIDER previews a switch.`,
-				};
-			}
-			const handoff = history(pending.strategy, pending.since, pending.from, conversation.session.agent);
-			return handoff
-				? {
-						note: `Pending for ${conversation.session.agent} (${pending.strategy}): sent before your next message`,
-						handoff,
-					}
-				: { note: "Nothing to hand off yet" };
-		}
-		if (target === providerOf(conversation.session.agent))
-			return { note: `${target} is the active provider: switching models keeps its session, with no handoff` };
-		if (!providers().some(p => p.id === target))
-			throw new Error(`Provider "${target}" is unavailable. See pirex agents`);
-		const saved = previousFor(target);
-		const strategy = transitionPolicy({ sameProvider: false, sameModel: false, resumable: saved !== undefined });
-		const handoff = history(
-			"handoff" in strategy && strategy.handoff ? strategy.handoff : "full_thread_summary",
-			saved?.seen ?? 0,
-			origin(),
-			target,
-		);
-		const how = saved
-			? `resumes its earlier session and hands off what it missed`
-			: `starts a new session and hands off the conversation`;
-		return handoff
-			? { note: `Switching to ${target} ${how} (/model ${target} --fresh skips it)`, handoff }
-			: { note: `Switching to ${target} would hand off nothing: it has seen everything` };
-	}
-
 	const hasQueuedProvider = (): boolean =>
 		queued !== undefined && queued.provider !== providerOf(conversation.session.agent);
 
 	return {
 		providers,
 		open,
-		preview,
 		hasQueuedProvider,
 		newSession: () => change(reset),
 		usage: signal => queryUsage(providers(), pane.options.cwd, signal),

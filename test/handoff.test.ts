@@ -328,8 +328,6 @@ test("a pane switching providers: the history once, a delta on switch-back, and 
 		assert.equal(p.conversation.session.agent.split(":")[0], "other");
 		assert.equal(p.saved()?.handoff?.state, "pending");
 		assert.equal(p.saved()?.previous?.[0]?.sessionId, fakeSession);
-		const preview = p.models.preview?.();
-		assert.match(preview?.handoff?.text ?? "", /ALPHA write the parser/);
 
 		assert.equal((await p.turn("BETA add tests")).text, "done: BETA add tests [model: fake-fast] [handoff]");
 		let prompts = readPromptLog(dir);
@@ -486,7 +484,6 @@ test("a child result starts the queued provider's next turn with the handoff", a
 		await p.turn("ORIGINAL context");
 		assert.equal((await p.switchTo("other")).result, "queued");
 		assert.equal(p.conversation.session.agent, "fake");
-		assert.match(p.models.preview?.().handoff?.text ?? "", /ORIGINAL context/);
 
 		const idle = p.conversation.nextIdle();
 		p.conversation.send("CHILD RESULT", "pirex");
@@ -541,14 +538,9 @@ test("/new keeps the selected model and effort, archives history and bounds full
 
 		// Even a stale previous entry cannot resurrect a session that saw earlier work.
 		p.record.previous = stale;
-		const preview = p.models.preview!("fake").handoff!.text;
-		assert.match(preview, /BRAVO/);
-		assert.doesNotMatch(preview, /ARCHIVED/);
 		assert.equal((await p.switchTo("fake")).catalog.context, "new");
 		assert.notEqual(p.record.sessionId, original);
 		assert.equal(p.saved()?.contextStart, before.length);
-		assert.match(p.models.preview!().handoff!.text, /BRAVO/);
-		assert.doesNotMatch(p.models.preview!().handoff!.text, /ARCHIVED/);
 		await p.turn("CHARLIE");
 		const full = promptText(readPromptLog(dir).at(-1)!);
 		assert.match(full, /BRAVO/);

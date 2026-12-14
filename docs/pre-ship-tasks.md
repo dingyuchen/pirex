@@ -212,7 +212,7 @@ example, when one account hits its usage limit) loses all the work so far.
   on a cross-provider switch, for the parent and for children alike. Delivery is inline with the next prompt for
   Codex, Claude and ACP, unless a harness offers a clean native injection.
 - Show it in the transcript: a system line such as `handed off from codex · 23 items · 2 omitted` that expands (like
-  a tool group) to the exact text sent. Add a `/handoff` command to preview what would be sent, and a way to switch
+  a tool group) to the exact text sent. Provide a way to switch
   without handoff (e.g. `/model claude --fresh`).
 - A switch while busy, or with delegated tasks outstanding, is queued for the next turn instead of refused. Update
   the README's `/model` section and the reference.

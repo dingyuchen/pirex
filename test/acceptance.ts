@@ -782,8 +782,6 @@ async function main(): Promise<void> {
 				assert.equal(saved()?.sessionId, first);
 				assert.equal(saved()?.agent, "fake:fake-smart");
 			});
-			await enter("/handoff other");
-			await see("[End of handoff history]");
 			await enter("/model other:fake-smart");
 			await see("other · fake-smart");
 			await enter("second");

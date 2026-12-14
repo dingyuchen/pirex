@@ -1,7 +1,7 @@
 // The composer's slash commands: one table drives /help, the parser in tui/index.ts and the suggestion list above the
 // composer, so they cannot drift. Typing `/` opens the list, filtered by a fuzzy subsequence match that favours
 // prefixes, word starts and contiguous runs (`/chg` → /changes, `/uf` → /unfold). Arguments complete where their set
-// is known: fixed words, providers from the registry, attachment numbers and file paths.
+// is known: fixed words, attachment numbers and file paths.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,7 +10,7 @@ import { displaySafe } from "../attachments.js";
 import { COLORS, span, styled, type Span } from "./style.js";
 
 /** Where a command's argument suggestions come from. */
-export type ArgumentSource = "paths" | "providers" | "transcript" | "tray";
+export type ArgumentSource = "paths" | "transcript" | "tray";
 
 export type CommandSpec = {
 	readonly name: string;
@@ -43,12 +43,6 @@ export const COMMANDS = [
 	{
 		name: "lineage",
 		description: "browse this run's parent and subagents, and focus or reopen one",
-	},
-	{
-		name: "handoff",
-		args: "[PROVIDER]",
-		source: "providers",
-		description: "preview the handoff the next message carries, or what switching to PROVIDER would send",
 	},
 	{
 		name: "work",
@@ -269,7 +263,6 @@ export type Suggestions = {
 
 export type SuggestionSources = {
 	cwd: string;
-	providers?: () => readonly { id: string; label: string; current?: boolean }[];
 	/** Numbered pictures and files in the transcript. */
 	transcript?: () => readonly { number: number; name: string }[];
 	/** The tray, in order, with displayed numbers. */
@@ -404,10 +397,6 @@ export function suggest(line: string, sources: SuggestionSources): Suggestions |
 		return items.length ? { kind: "argument", start: at, word, items } : undefined;
 	}
 	const choices: { value: string; description?: string }[] = (command.values ?? []).map(value => ({ value }));
-	if (command.source === "providers") {
-		for (const p of sources.providers?.() ?? [])
-			choices.push({ value: p.id, description: p.label + (p.current ? " (current)" : "") });
-	}
 	if (command.source === "transcript") {
 		for (const a of sources.transcript?.() ?? []) choices.push({ value: String(a.number), description: a.name });
 	}

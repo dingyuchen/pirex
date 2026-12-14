@@ -280,7 +280,6 @@ Use `/new` or `/clear` when the pane is idle and has no outstanding child tasks.
   - `session.json` records the owed handoff as `pending` and marks it `injected` after the harness acknowledges the prompt.
   - A restart before sending preserves the pending handoff, and a restart after recording the acknowledgement preserves the injected state. If Pirex dies during delivery before it records the acknowledgement, it retains the handoff for the next prompt. The harness may already have received it.
   - The transcript records the exact text as a `handoff` entry. It appears as one line that expands on click.
-- **Preview.** `/handoff` shows the pending handoff. `/handoff PROVIDER` shows what a switch would send. Previews are not recorded.
 
 How each runtime is driven:
 
@@ -502,7 +501,7 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
 - `test/prune.test.ts` covers run-state hygiene. `prune` deletes old finished runs. It keeps recent, unfinished and cut-off runs, and runs whose parent or worker lock another process holds. `--dry-run` changes nothing. The test also covers the command line, the `info/exclude` entry (added exactly once, in subdirectories, custom state dirs and linked worktrees, skipped when already ignored or outside the repository) and log rotation.
 - `test/lock.test.ts` checks the writer locks across processes: a held lock is seen and refused, survives a garbage collection in its holder, and is released by the kernel when the holder is killed with SIGKILL.
 - `test/acceptance.ts` uses the fake ACP agent as parent and children, real Rex panes, and keystrokes typed into them:
-  - model selection, switching providers with a `/handoff` preview and the handoff line, and returning to a saved session after reattaching, which receives only the delta
+  - model selection, switching providers with the handoff line, and returning to a saved session after reattaching, which receives only the delta
   - two children working in parallel
   - steering a working child from its pane
   - a worker killed mid-task, relaunched, and continuing on the same session

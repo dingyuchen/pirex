@@ -90,7 +90,7 @@ test("/clear completes as an alias for /new and appears in help", () => {
 	assert.equal(suggest("/", { cwd: "." })?.items.length, COMMANDS.length);
 });
 
-test("arguments complete from fixed words, providers, attachment numbers and paths", () => {
+test("arguments complete from fixed words, attachment numbers and paths", () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-commands-"));
 	try {
 		fs.writeFileSync(path.join(dir, "shot.png"), "");
@@ -100,10 +100,6 @@ test("arguments complete from fixed words, providers, attachment numbers and pat
 		fs.writeFileSync(path.join(dir, "design drafts", "v1.png"), "");
 		const sources = {
 			cwd: dir,
-			providers: () => [
-				{ id: "codex", label: "Codex", current: true },
-				{ id: "claude", label: "Claude Code" },
-			],
 			transcript: () => [
 				{ number: 1, name: "shot.png" },
 				{ number: 2, name: "notes.md" },
@@ -122,8 +118,8 @@ test("arguments complete from fixed words, providers, attachment numbers and pat
 		assert.deepEqual(labels("/detach "), ["all", "1", "#3"]);
 		assert.equal(labels("/model cl"), undefined);
 		assert.equal(labels("/model "), undefined);
-		assert.deepEqual(labels("/handoff cl"), ["claude"]);
-		assert.equal(suggest("/handoff ", sources)?.items[0]?.description, "Codex (current)");
+		assert.equal(findCommand("handoff"), undefined);
+		assert.equal(labels("/handoff "), undefined);
 		assert.equal(labels("/find foo"), undefined, "free text has no suggestions");
 		assert.equal(labels("/nope x"), undefined);
 		assert.equal(labels("hello /tools"), undefined, "only at the start of the composer");

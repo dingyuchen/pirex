@@ -600,7 +600,6 @@ export class ChatUI {
 				? undefined
 				: suggest(value, {
 						cwd: this.#options.cwd ?? process.cwd(),
-						...(this.#options.models ? { providers: this.#options.models.providers } : {}),
 						transcript: () => this.views.map(v => ({ number: v.number, name: v.attachment.name })),
 						tray: () => this.#pending.map((a, i) => ({ number: this.#trayNumbers[i] ?? i + 1, name: a.name })),
 					}),
@@ -1048,21 +1047,6 @@ export class ChatUI {
 						this.refresh();
 						this.#scheduleReviewDrain();
 					}
-				}
-				break;
-			}
-			case "handoff": {
-				const preview = o.models?.preview;
-				if (!preview) return this.note("Handoff preview is unavailable in this pane", "yellow");
-				try {
-					const { note, handoff } = preview(rest || undefined);
-					this.note(note);
-					if (handoff) {
-						const summary = `preview for ${handoff.to} · ${handoff.items} item${handoff.items === 1 ? "" : "s"}${handoff.omitted ? ` · ${handoff.omitted} omitted` : ""} · ~${handoff.tokens} tokens`;
-						this.#transcript.handoff([span("⇄ ", "blue"), span(summary, "dim")], handoff.text, true);
-					}
-				} catch (error) {
-					this.note(displaySafe(errorMessage(error), 300), "yellow");
 				}
 				break;
 			}

@@ -107,7 +107,6 @@ To start over in the same pane, type **`/new`** or **`/clear`** with no argument
 
 **Switching provider hands off the conversation**, so a mid-task switch, for example when one account hits its usage limit, keeps the work so far. Each provider keeps its own native session. A provider that has never seen the conversation gets its history with your next message. A provider you switch back to resumes its session and gets only what it missed. The history comes from Pirex's own transcript. It includes messages, tool calls with their results and output tail, file changes as paths, and errors. Reasoning is left out, attachments are listed rather than re-sent, and the handoff fits a 16,000-token budget. The transcript shows `⇄ handed off from codex · 23 items · 2 omitted`. Click it to see the exact text that was sent.
 
-- `/handoff` shows what the next message will carry. `/handoff claude` previews what switching to Claude Code would send.
 - `/model claude --fresh` switches without a handoff.
 - A switch never interrupts a turn. If you choose one while the pane is working, it applies when the turn ends. In an idle parent with outstanding delegated tasks, it applies before the next message, which may be a child result.
 
@@ -125,12 +124,11 @@ The header shows child progress and the percentage used in each account window w
 
 | In any pane | What you get |
 | --- | --- |
-| `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-p / Ctrl-n move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, `/handoff` providers, attachment numbers and `/attach` file paths |
+| `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-p / Ctrl-n move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, attachment numbers and `/attach` file paths |
 | `/model` | Search models across providers. Add `--fresh` to switch provider without a handoff |
 | `/new` or `/clear` | Start a fresh session and clear scrollback |
 | `/resume [SEARCH]` | Pick a saved thread of this workspace, most recent first, and continue it in this pane. Type to search, ↑ / ↓ to move, Enter to open, Esc to stay |
 | `/lineage` | Open a filetree picker of this run's parent and all current and previously opened subagents (current instance selected). ↑ / ↓ move, ← / → fold, Enter jumps focus to a live Rex pane or reopens a closed instance, Esc closes |
-| `/handoff [PROVIDER]` | Preview the conversation handoff the next message carries, or what switching to `PROVIDER` would send |
 | `/tools` | Toggle all details. Use `/tools collapse` for summaries, `/tools list` for individual calls or `/tools expand` for full details |
 | `/changes` | Current Git branch, changed paths and untracked files |
 | `/diff [--staged]` or `/hunk [--staged]` | Open [Hunk](https://github.com/modem-dev/hunk) in a focused Rex tab to review working-tree or staged edits (press **Ctrl+Enter** in Hunk to send saved review comments to this pane; falls back to colour-coded Git diff, up to 200 lines, when unavailable) |

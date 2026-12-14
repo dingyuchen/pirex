@@ -1784,34 +1784,9 @@ test("approvals: y answers the oldest question; a question withdrawn when the wo
 	assert.equal(session.sent.at(-1)?.text, "hello", "typed text is a message again, not an answer");
 });
 
-test("a handoff shows as one line that expands to the exact text sent; /handoff previews", async () => {
+test("a handoff shows as one line that expands to the exact text sent", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "handoff-"));
-	const previews: (string | undefined)[] = [];
-	const models: ModelSource = {
-		providers: () => [{ id: "fake", label: "Fake", current: true }],
-		open: async () => {
-			throw new Error("unused");
-		},
-		preview: provider => {
-			previews.push(provider);
-			return provider
-				? {
-						note: `Switching to ${provider} starts a new session`,
-						handoff: {
-							text: "PREVIEW-BODY of the history",
-							strategy: "full_thread_summary",
-							from: "fake",
-							to: provider,
-							items: 4,
-							omitted: 0,
-							bytes: 30,
-							tokens: 8,
-						},
-					}
-				: { note: "No handoff is pending" };
-		},
-	};
-	const { t, conversation, type, text, frame } = await open(dir, { models });
+	const { t, conversation, text, frame } = await open(dir);
 	conversation.record({
 		kind: "handoff",
 		from: "codex",
@@ -1827,19 +1802,6 @@ test("a handoff shows as one line that expands to the exact text sent; /handoff 
 	await frame(() => text().includes("SENT-BODY") && text().includes("▾ ⇄ handed off"), "expanded");
 	await t.mockMouse.click(arrow.x, arrow.y);
 	await frame(() => !text().includes("SENT-BODY"), "collapsed again");
-	await type("/handoff");
-	await frame(() => text().includes("No handoff is pending"), "nothing pending");
-	await type("/handoff claude");
-	await frame(
-		() => text().includes("preview for claude · 4 items · ~8 tokens") && text().includes("PREVIEW-BODY"),
-		"preview, expanded",
-	);
-	assert.deepEqual(previews, [undefined, "claude"]);
-	assert.equal(
-		readTranscript(path.join(dir, "transcript.jsonl")).filter(e => e.kind === "handoff").length,
-		1,
-		"previews are not recorded",
-	);
 });
 
 test("async questions stay by the composer after output and idle, then send one explicit reply", async () => {
