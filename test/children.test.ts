@@ -7,6 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {
 	cancelChildren,
+	childPaneLabel,
 	childUsage,
 	createChild,
 	currentChoice,
@@ -123,6 +124,7 @@ test("delegate accepts provider, model, and effort and rejects legacy agent", as
 
 	const delegateTool = (await client.listTools()).tools.find(tool => tool.name === "delegate");
 	const props = delegateTool?.inputSchema?.properties as Record<string, unknown> | undefined;
+	assert.ok(props?.["name"]);
 	assert.ok(props?.["provider"]);
 	assert.ok(props?.["model"]);
 	assert.ok(props?.["effort"]);
@@ -140,9 +142,20 @@ test("delegate accepts provider, model, and effort and rejects legacy agent", as
 	assert.equal((await call({ task: "x", effort: "" })).isError, true);
 
 	// Provider + model + effort.
-	const full = await call({ task: "one", provider: "codex", model: "gpt-6-luna", effort: "low" });
+	const full = await call({
+		task: "one",
+		name: " Login\n tests ",
+		provider: "codex",
+		model: "gpt-6-luna",
+		effort: "low",
+	});
 	assert.equal(full.isError, false, textOf(full));
 	assert.match(textOf(full), /codex:gpt-6-luna · low/);
+
+	const named = listChildren(runDir)[0]!.child;
+	assert.equal(named.name, "Login tests");
+	assert.equal(childPaneLabel(named.childId, named.name, 2), `Login tests ${named.childId} #2`);
+	assert.equal(childPaneLabel(named.childId), `pirex ${named.childId}`);
 
 	// Provider alone must not inherit the parent's model.
 	const providerOnly = await call({ task: "two", provider: "codex" });

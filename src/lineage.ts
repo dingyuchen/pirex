@@ -11,7 +11,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import { pendingApprovals } from "./approvals.js";
-import { type ChildState, listChildren } from "./children.js";
+import { childPaneLabel, type ChildState, listChildren } from "./children.js";
 import { endsBusy, readTranscript } from "./transcript.js";
 import {
 	type ChildManifest,
@@ -76,6 +76,7 @@ export type LineageNode = {
 	/** `null` for the run's root (`parent`); otherwise the address of the direct delegator. */
 	readonly parentId: string | null;
 	readonly label: string;
+	readonly name?: string;
 	/** One-line task summary. */
 	readonly title: string;
 	readonly agent: string;
@@ -289,7 +290,8 @@ function childNode(
 	return {
 		address: id,
 		parentId: child.parentId ?? PARENT,
-		label: id,
+		label: child.name ? `${child.name} · ${id}` : id,
+		...(child.name ? { name: child.name } : {}),
 		title: oneLine(child.task) || "(no task)",
 		agent: session?.agent ?? child.agent,
 		status,
@@ -486,7 +488,7 @@ export async function activateLineageNode(
 	const argv = isParent
 		? [...PIREX_COMMAND, "attach", runDir]
 		: [...PIREX_COMMAND, "attach", runDir, "--child", node.address];
-	const label = isParent ? `pirex ${run.runId}` : `pirex ${node.address}`;
+	const label = isParent ? `pirex ${run.runId}` : childPaneLabel(node.address, node.name);
 	const env: Record<string, string> = {
 		...forwardedEnv(),
 		[REX_SESSION_ENV]: run.rex.sessionId,

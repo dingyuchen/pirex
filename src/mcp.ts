@@ -126,7 +126,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 			{
 				name: "delegate",
 				description:
-					"Use task to start a child, or child_id with provider, model, and/or effort alone to switch an open " +
+					"Use name and task to start a child, or child_id with provider, model, and/or effort alone to switch an open " +
 					"child's model or effort even after result delivery. A switch reports applied or queued until work ends, " +
 					"without sending a prompt. " +
 					"A new child works on a self-contained task, in its own terminal pane in the shared workspace, where a person can " +
@@ -135,6 +135,10 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 				inputSchema: {
 					type: "object",
 					properties: {
+						name: {
+							type: "string",
+							description: "Give each new pane a distinct 2–4 word task name, e.g. Login tests (up to 32 characters).",
+						},
 						task: { type: "string", description: "Required for a new child. Complete, self-contained instruction" },
 						child_id: {
 							type: "string",
@@ -290,6 +294,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 				try {
 					const child = createChild(runDir, requireVersioned(VERSIONED.run, manifest), {
 						parentId: from,
+						name: typeof args["name"] === "string" ? args["name"] : undefined,
 						task,
 						provider,
 						model,
@@ -301,7 +306,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 						: "";
 					const chosen = `${child.agent}${child.effort ? ` · ${child.effort}` : ""}`;
 					return text(
-						`Delegated to ${child.childId} (${chosen})${files}. It opens in its own pane and works there; its result will ` +
+						`Delegated to ${child.childId}${child.name ? ` · ${child.name}` : ""} (${chosen})${files}. It opens in its own pane and works there; its result will ` +
 							"arrive as a message from Pirex when it finishes. Don't wait or poll for it: carry on, or end your turn.",
 					);
 				} catch (error) {

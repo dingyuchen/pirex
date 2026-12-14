@@ -46,7 +46,7 @@ export const WORKER_INSTRUCTIONS =
 	"You are a coding agent working on a task that Pirex, a coordinating agent, delegated to you. Do the task in the " +
 	"workspace. A person may watch this conversation and send you messages while you work; follow them. Finish with a " +
 	"short report: what you changed, how you checked it, and anything left undone or failed. " +
-	"Use `delegate` with a self-contained task and optional provider, model and effort for independent work. " +
+	"Use `delegate` with a distinct, short task-based pane `name`, a self-contained task and optional provider, model and effort for independent work. " +
 	"Your children's results arrive as [Pirex] messages. End your turn when waiting for them, then review the results. " +
 	"Use `children` and `cancel_child` for your direct children, " +
 	"and `delegate` with child_id and provider, model and/or effort to change a direct child's model or effort. " +
@@ -593,7 +593,7 @@ export async function runWorker({
 			models,
 			header: {
 				left: chatTitle(agentRef, session.model, child.workspace),
-				right: () => [span(`child ${childId} · launch ${launch}`, "dim")],
+				right: () => [span(`${child.name || "child"} ${childId} · launch ${launch}`, "dim")],
 			},
 			details: () => [
 				[

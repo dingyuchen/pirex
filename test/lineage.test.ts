@@ -281,7 +281,10 @@ test("flattenLineage renders filetree prefixes and collapses/expands subtrees", 
 test("lineage focuses live Rex panes, reopens closed instances via attach, ignores stale shells, and prevents duplicates", async () => {
 	const { runDir, run } = makeRun("focus-reopen", "session:run-1");
 	const openChild = createChild(runDir, run, { task: "live child task" });
-	const staleShellChild = createChild(runDir, run, { task: "finished child whose pane became a shell" });
+	const staleShellChild = createChild(runDir, run, {
+		name: "Login tests",
+		task: "finished child whose pane became a shell",
+	});
 	const headlessChild = createChild(runDir, run, { task: "running without a Rex pane" });
 	const bootingChild = createChild(runDir, run, { task: "booting worker launch" });
 
@@ -379,6 +382,7 @@ test("lineage focuses live Rex panes, reopens closed instances via attach, ignor
 	assert.equal(reopened.action, "reopened");
 	assert.equal(state.spawned.length, 1);
 	assert.equal(state.spawned[0]?.sessionId, "session:run-1");
+	assert.equal(state.spawned[0]?.label, `Login tests ${staleShellChild.childId}`);
 	assert.equal(state.spawned[0]?.focus, true);
 	assert.equal(state.spawned[0]?.env?.[OWNED_PANE_ENV], "1");
 	assert.equal(state.spawned[0]?.env?.[REX_SESSION_ENV], "session:run-1");

@@ -8,6 +8,7 @@
 //
 // While it waits, the supervisor watches the child's `approval.json`: a child that waits for a `y`/`n` in a pane nobody
 // looks at is reported to the parent (its log: a note in the parent's pane, or stderr) once per request.
+import { childPaneLabel } from "./children.js";
 import { readApprovalState } from "./approvals.js";
 import {
 	type ChildManifest,
@@ -55,7 +56,6 @@ async function underChildLock<T>(paths: ChildPaths, fn: () => T | Promise<T>): P
 	}
 }
 
-const launchLabel = (childId: string, n: number): string => `pirex ${childId}${n > 1 ? ` #${n}` : ""}`;
 /**
  * Launches that count toward `maxWorkerLaunches`: those Rex is known to have placed, and those it refused to place (so a
  * Rex that keeps failing ends in `worker_missing` instead of endless relaunches).
@@ -104,7 +104,7 @@ export async function superviseChild({
 	let waitedForExit: number | undefined;
 	const approvalsSeen = new Set<string>();
 	/** Report approval requests of a live worker that were not reported yet. */
-	const watchApprovals = (): void => {
+	const watchApprovals = (manifest: ChildManifest): void => {
 		let found;
 		try {
 			found = readApprovalState(runDir, childId);
@@ -116,7 +116,7 @@ export async function superviseChild({
 			if (approvalsSeen.has(request.id)) continue;
 			approvalsSeen.add(request.id);
 			log(
-				`child ${childId} needs approval: ${request.summary}. Answer y or n in its pane ("${launchLabel(childId, found.state.launch)}").`,
+				`child ${childId} needs approval: ${request.summary}. Answer y or n in its pane ("${childPaneLabel(childId, manifest.name, found.state.launch)}").`,
 			);
 		}
 	};
@@ -168,7 +168,7 @@ export async function superviseChild({
 		const last = manifest.launches.at(-1);
 		if (probe.held) {
 			if (probe.owner?.role === "worker") lockSeenForLaunch = probe.owner.launch ?? last?.n;
-			watchApprovals();
+			watchApprovals(manifest);
 			await sleep(pollMs, signal);
 			continue;
 		}
@@ -239,7 +239,7 @@ export async function superviseChild({
 					n,
 					at: new Date().toISOString(),
 					sessionId: run.rex.sessionId,
-					label: launchLabel(childId, n),
+					label: childPaneLabel(childId, current.name, n),
 					placement: "pending",
 				};
 				current.launches.push(launch);

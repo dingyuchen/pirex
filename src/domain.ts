@@ -180,6 +180,7 @@ export const ChildManifestSchema = obj(
 		version: opt(int()),
 		childId: str(),
 		parentId: opt(str()),
+		name: opt(str()),
 		runId: str(),
 		workspace: str(),
 		/** The child's agent reference. */

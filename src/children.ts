@@ -2,7 +2,7 @@
 // (mcp.ts) creates a child; the parent's supervisor (parent.ts) notices it, launches its worker, and delivers its
 // result. Nothing here needs the parent process, so the tool can run in the MCP server the agent starts.
 import fs from "node:fs";
-import { checkToolPath, importFile, LIMITS } from "./attachments.js";
+import { checkToolPath, displaySafe, importFile, LIMITS } from "./attachments.js";
 import { canonicalProvider, formatAgentRef, parseAgentRef, resolveAgentRef } from "./agents/registry.js";
 import { attachmentsDir } from "./conversation.js";
 import {
@@ -18,6 +18,11 @@ import { appendEvent, createJsonExclusive, readRecordLenient, writeJsonAtomic } 
 import { childPaths, isChildId, newChildId, runPaths } from "./layout.js";
 import { PARENT } from "./messages.js";
 import { currentVersion, readVersioned, readVersionedLenient, VERSIONED } from "./migrate.js";
+
+/** Keep the unique ID and attempt in the label so recovery can find the right Rex block. */
+export function childPaneLabel(childId: string, name?: string, launch = 1): string {
+	return `${name || "pirex"} ${childId}${launch > 1 ? ` #${launch}` : ""}`;
+}
 
 export type ChildUsage = {
 	/** Children started so far (every child counts, finished or not). */
@@ -49,6 +54,7 @@ export function createChild(
 	run: RunManifest,
 	{
 		task,
+		name,
 		parentId = PARENT,
 		agent,
 		provider,
@@ -57,6 +63,7 @@ export function createChild(
 		attachments = [],
 	}: {
 		task: string;
+		name?: string | undefined;
 		parentId?: string;
 		agent?: string | undefined;
 		provider?: string | undefined;
@@ -65,6 +72,7 @@ export function createChild(
 		attachments?: readonly string[];
 	},
 ): ChildManifest {
+	const paneName = name && displaySafe(name.replace(/\s+/g, " ").trim(), 32);
 	const rawProvider = provider?.trim();
 	const rawModel = model?.trim();
 	const rawEffort = effort?.trim();
@@ -94,6 +102,7 @@ export function createChild(
 			version: currentVersion(VERSIONED.child),
 			childId,
 			parentId,
+			...(paneName ? { name: paneName } : {}),
 			runId: run.runId,
 			workspace: run.workspace,
 			agent: ref,
@@ -206,7 +215,7 @@ export function describeChild(
 ): string {
 	const task = child.task.replace(/\s+/g, " ").trim();
 	const files = child.attachments?.length ? ` (+${child.attachments.length} attached)` : "";
-	const head = `${child.childId} [${now.agent}${now.effort ? ` · ${now.effort}` : ""}] ${task.length > 120 ? `${task.slice(0, 120)}…` : task}${files}`;
+	const head = `${child.name ? child.name + " " : ""}${child.childId} [${now.agent}${now.effort ? ` · ${now.effort}` : ""}] ${task.length > 120 ? `${task.slice(0, 120)}…` : task}${files}`;
 	if (result) {
 		const kind = result.status === "failed" && result.failure ? ` [${result.failure.kind}]` : "";
 		return `${head} — ${result.status}${kind}${delivered ? "" : " (result not yet delivered)"}`;
