@@ -97,6 +97,49 @@ export const thumbnailMax = (): number => (imageProtocol() === "blocks" ? 512 : 
 /** How many decoded thumbnails are kept. */
 export const CACHE_MAX = 32;
 
+type EphemeralEntry = { readonly ref: WeakRef<Attachment>; readonly bytes: number };
+const EPHEMERAL_MAX_ENTRIES = CACHE_MAX;
+const EPHEMERAL_MAX_BYTES = 64 * 1024 * 1024;
+const ephemeralAttachments = new WeakSet<Attachment>();
+const ephemeralBytes = new WeakMap<Attachment, Uint8Array>();
+const ephemeralQueue: EphemeralEntry[] = [];
+let ephemeralTotalBytes = 0;
+
+/**
+ * Bind verified in-memory bytes to an ephemeral Attachment so Thumbnails.get decodes them directly without re-opening
+ * the file on disk (avoiding path/content races). Retained raw bytes stay bounded even if a caller keeps the
+ * Attachment alive; ephemeral attachments never fall back to reading `attachment.path` from disk.
+ */
+export function bindEphemeralImage(attachment: Attachment, bytes: Uint8Array): void {
+	for (let i = ephemeralQueue.length - 1; i >= 0; i--) {
+		const entry = ephemeralQueue[i]!;
+		if (entry.ref.deref() === undefined) {
+			ephemeralTotalBytes -= entry.bytes;
+			ephemeralQueue.splice(i, 1);
+		}
+	}
+	if (ephemeralBytes.has(attachment)) {
+		const idx = ephemeralQueue.findIndex(entry => entry.ref.deref() === attachment);
+		if (idx !== -1) {
+			ephemeralTotalBytes -= ephemeralQueue[idx]!.bytes;
+			ephemeralQueue.splice(idx, 1);
+		}
+	}
+	ephemeralAttachments.add(attachment);
+	ephemeralBytes.set(attachment, bytes);
+	ephemeralQueue.push({ ref: new WeakRef(attachment), bytes: bytes.byteLength });
+	ephemeralTotalBytes += bytes.byteLength;
+	while (
+		ephemeralQueue.length > 1 &&
+		(ephemeralQueue.length > EPHEMERAL_MAX_ENTRIES || ephemeralTotalBytes > EPHEMERAL_MAX_BYTES)
+	) {
+		const oldest = ephemeralQueue.shift()!;
+		ephemeralTotalBytes -= oldest.bytes;
+		const target = oldest.ref.deref();
+		if (target) ephemeralBytes.delete(target);
+	}
+}
+
 /** Decoded, size-bounded thumbnails by content hash. Least recently used ones are released first. */
 export class Thumbnails {
 	#cache = new Map<string, NativeImage | Error>();
@@ -129,9 +172,16 @@ export class Thumbnails {
 		if (attachment.kind !== "image" || !(IMAGE_MIMES as readonly string[]).includes(attachment.mime))
 			return new Error("not an image Pirex can show");
 		try {
-			const bytes = readAttachment(attachment);
+			const bytes = ephemeralAttachments.has(attachment) ? ephemeralBytes.get(attachment) : readAttachment(attachment);
+			if (!bytes) return new Error("image is no longer in memory");
+			if (bytes.byteLength === 0 || bytes.byteLength > LIMITS.maxBytes) return new Error("image exceeds size limit");
 			const info = imageInfo(bytes);
-			if (info.width * info.height > LIMITS.maxImagePixels)
+			if (
+				info.width <= 0 ||
+				info.height <= 0 ||
+				info.width * info.height > LIMITS.maxImagePixels ||
+				info.sourceWidth * info.sourceHeight > LIMITS.maxImagePixels
+			)
 				return new Error(`${info.width}×${info.height} is too large to preview`);
 			const full = NativeImage.decode(bytes);
 			const longer = Math.max(full.width, full.height);
