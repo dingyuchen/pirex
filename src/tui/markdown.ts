@@ -1,6 +1,5 @@
-import { protectMath } from "./math-markdown.js";
 import type { MathCache } from "./latex.js";
-import { MarkdownMath, MathTextRenderable } from "./math.js";
+import { MarkdownMath, type MathTextChunk, MathTextRenderable } from "./math.js";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -16,7 +15,6 @@ import {
 	type StyleDefinitionInput,
 	SyntaxStyle,
 	TextAttributes,
-	type TextChunk,
 	TextRenderable,
 	TextTableRenderable,
 	TreeSitterClient,
@@ -32,6 +30,8 @@ export const clean = (text: string): string =>
 	text
 		.replace(/\r\n?/g, "\n")
 		.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+
+const MAY_CONTAIN_MATH = /\$|\\[([]|(?:`{3,}|~{3,})\s*math/;
 
 export type MarkdownTableBlock = {
 	readonly kind: "table";
@@ -574,9 +574,9 @@ function normalizeEmptyImages(src: string): string {
 
 type ProcessedInline = {
 	readonly spans: MarkdownInlineSpan[];
-	readonly chunks: TextChunk[];
+	readonly chunks: MathTextChunk[];
 	readonly links: ChunkLink[];
-	readonly plainText: string;
+	plainText: string;
 };
 
 type SpanGroup =
@@ -679,6 +679,7 @@ function applyLinkPolicy(
 			if (isImage) next.fg = dim ? COLORS.dim : COLORS.magenta;
 			else if (s.fg) next.fg = s.fg;
 			if (s.bg) next.bg = s.bg;
+			if (s.math !== undefined) next.math = s.math;
 			return next;
 		});
 		if (shown !== rawHref) {
@@ -716,18 +717,23 @@ function applyLinkPolicy(
 				code: s.code,
 			};
 			if (s.bg) next.bg = s.bg;
+			if (s.math !== undefined) next.math = s.math;
 			return next;
 		});
 	}
 	return { spans: out, link: { href: url.href, raw: rawHref } };
 }
 
-function toTextChunk(s: MarkdownInlineSpan): TextChunk {
-	const chunk: TextChunk = { __isChunk: true, text: s.text };
-	if (s.fg) chunk.fg = s.fg;
-	if (s.bg) chunk.bg = s.bg;
-	if (s.attributes !== undefined) chunk.attributes = s.attributes;
-	if (s.link) chunk.link = s.link;
+function toTextChunk(s: MarkdownInlineSpan): MathTextChunk {
+	const chunk: MathTextChunk = {
+		__isChunk: true,
+		text: s.text,
+		...(s.fg ? { fg: s.fg } : {}),
+		...(s.bg ? { bg: s.bg } : {}),
+		...(s.attributes !== undefined ? { attributes: s.attributes } : {}),
+		...(s.link ? { link: s.link } : {}),
+		...(s.math !== undefined ? { math: s.math } : {}),
+	};
 	return chunk;
 }
 
@@ -752,7 +758,7 @@ function processInlineSpans(inputSpans: readonly MarkdownInlineSpan[], source: s
 
 	for (const group of groups) {
 		if (group.kind === "plain") {
-			outSpans.push(group.span);
+			outSpans.push(group.span.math !== undefined ? { ...group.span, fg: dim ? COLORS.dim : COLORS.cyan } : group.span);
 			continue;
 		}
 
@@ -887,6 +893,7 @@ function buildTableBlockFromMarkdown(
 		syntaxStyle: dim ? resources.dimTableStyle : resources.tableStyle,
 		fg: dim ? COLORS.dim : COLORS.text,
 		conceal: true,
+		extensions: ["math"],
 		inlineHook: (spans, ic) => {
 			if (!ic.tableCell) return spans;
 			const processed = processInlineSpans(spans, ic.source, dim);
@@ -1072,7 +1079,6 @@ type BlockMeta =
 
 type InternalRenderOptions = RenderMarkdownOptions & {
 	readonly mathRefs?: RenderedMarkdown["math"];
-	readonly protectedMath?: ReturnType<typeof protectMath>;
 	readonly indent?: number;
 	readonly quote?: boolean;
 	readonly linkDefs?: string;
@@ -1086,9 +1092,7 @@ function renderMarkdownInternal(ctx: RenderContext, source: string, options: Int
 	const availableWidth = Math.max(1, options.width);
 	const linkDefs = options.linkDefs ?? extractLinkDefinitions(source);
 	const math = options.mathRefs ?? [];
-	const protectedMath = options.protectedMath ?? protectMath(source);
-	const { formulas, pattern } = protectedMath;
-	const content = normalizeEmptyImages(options.protectedMath ? source : protectedMath.content);
+	const content = normalizeEmptyImages(source);
 	const nested = { mathRefs: math, ...(options.math ? { math: options.math } : {}) };
 
 	const proseQueue: ProcessedInline[] = [];
@@ -1103,30 +1107,39 @@ function renderMarkdownInternal(ctx: RenderContext, source: string, options: Int
 		fg: baseFg,
 		conceal: true,
 		concealCode: false,
+		extensions: ["math"],
 		taskMarkers: { unchecked: "[ ]", checked: "[x]" },
 		treeSitterClient: resources.treeSitterClient,
 		flexShrink: 0,
 		width: "100%",
 		inlineHook: (spans: MarkdownInlineSpan[], ic: MarkdownInlineContext) => {
-			const pieces = spans.flatMap(s =>
-				s.text
-					.split(pattern)
-					.filter(Boolean)
-					.map(text => ({ ...s, text })),
-			);
-			const processed = processInlineSpans(formulas.size ? pieces : spans, ic.source, dim);
-			for (const [i, chunk] of processed.chunks.entries()) {
-				const formula = formulas.get(chunk.text);
-				if (!formula) continue;
-				Object.assign(chunk, { text: formula.latex, math: formula.latex, fg: COLORS.cyan });
-				Object.assign(processed.spans[i]!, { text: formula.latex, fg: COLORS.cyan });
-			}
-			if (formulas.size) Object.assign(processed, { plainText: processed.chunks.map(c => c.text).join("") });
+			const processed = processInlineSpans(spans, ic.source, dim);
 			if (!ic.tableCell) proseQueue.push(processed);
 			return processed.spans;
 		},
 		renderBlock: (block: NativeMarkdownBlock, context) => {
 			if (block.kind === "code") {
+				if (block.lang === "math") {
+					const latex = block.text.trim();
+					const view = options.math
+						? new MarkdownMath(ctx, {
+								latex,
+								cache: options.math,
+								width: availableWidth,
+								...(options.onChange ? { onChange: options.onChange } : {}),
+							})
+						: new TextRenderable(ctx, { content: styled([span(latex, dim ? "dim" : "cyan")]), flexShrink: 0 });
+					if (view instanceof MarkdownMath) math.push({ view, indent });
+					blockMeta.set(view, {
+						kind: "composite",
+						items: view instanceof MarkdownMath ? [view] : [],
+						tables: [],
+						images: [],
+						codeBlocks: [],
+						plainText: latex,
+					});
+					return view;
+				}
 				const def = context.defaultRender();
 				if (!(def instanceof CodeRenderable)) return def;
 				const wrapper = wrapCodeBlock(ctx, def, block.lang ?? "", dim);
@@ -1144,30 +1157,9 @@ function renderMarkdownInternal(ctx: RenderContext, source: string, options: Int
 				return table;
 			}
 
-			const formula = formulas.get(block.raw.trim());
-			if (formula?.display) {
-				const view = options.math
-					? new MarkdownMath(ctx, {
-							latex: formula.latex,
-							cache: options.math,
-							width: availableWidth,
-							...(options.onChange ? { onChange: options.onChange } : {}),
-						})
-					: new TextRenderable(ctx, { content: styled([span(formula.latex, "cyan")]), flexShrink: 0 });
-				if (view instanceof MarkdownMath) math.push({ view, indent });
-				blockMeta.set(view, {
-					kind: "composite",
-					items: view instanceof MarkdownMath ? [view] : [],
-					tables: [],
-					images: [],
-					codeBlocks: [],
-					plainText: formula.latex,
-				});
-				return view;
-			}
 			if (
 				(options.resolveImage && block.raw.includes("![")) ||
-				((block.kind === "list" || block.kind === "quote") && /\$|\\[([]|(?:`{3,}|~{3,})\s*math/.test(block.raw))
+				((block.kind === "list" || block.kind === "quote") && MAY_CONTAIN_MATH.test(block.raw))
 			) {
 				if (options.resolveImage && (block.kind === "paragraph" || block.kind === "heading")) {
 					const prefix = block.kind === "heading" ? `${"#".repeat(block.level ?? 1)} ` : "";
@@ -1190,7 +1182,6 @@ function renderMarkdownInternal(ctx: RenderContext, source: string, options: Int
 								const childSource = prefix + seg.source + (linkDefs ? `\n\n${linkDefs}` : "");
 								const rendered = renderMarkdownInternal(ctx, childSource, {
 									...nested,
-									protectedMath,
 									width: availableWidth,
 									indent,
 									dim,
@@ -1381,6 +1372,7 @@ function renderMarkdownInternal(ctx: RenderContext, source: string, options: Int
 						width: availableWidth,
 						chunks: processed.chunks,
 					});
+					// OpenTUI runs inlineHook after renderBlock. Only now are styled chunks and link ranges available.
 					const parent = renderable.parent!;
 					parent.add(view, parent.getChildren().indexOf(renderable));
 					renderable.destroyRecursively();

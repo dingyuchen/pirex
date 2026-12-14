@@ -329,30 +329,39 @@ test("dimmed Markdown renders prose dimmed while preserving focusable links", as
 	assert.deepEqual(checking.fg.buffer, COLORS.dim.buffer);
 });
 
-import { protectMath } from "../../src/tui/math-markdown.js";
 import { MathCache } from "../../src/tui/latex.js";
 
-test("math delimiters respect escapes, code, URLs and currency", () => {
-	const inline = (source: string) => [...protectMath(source).formulas.values()].map(f => f.latex);
-	for (const source of [
-		"$5–$10",
-		"$5 - $10",
-		"$HOME",
-		"\\$x$",
-		"$ x$",
-		"$x $",
-		"$x$2",
-		"`$x$`",
-		"[link](https://example.org/$x$)",
-		"https://example.org/$x$",
-		"    $x$",
-		"```tex\n$x$\n```",
-		"```latex\n$x$\n```",
-	]) {
-		assert.deepEqual(inline(source), [], source);
+test("math delimiters respect escapes, code, URLs and currency", async () => {
+	const math = new MathCache();
+	try {
+		for (const source of [
+			"$5–$10",
+			"$5 - $10",
+			"$HOME",
+			"\\$x$",
+			"$ x$",
+			"$x $",
+			"$x$2",
+			"`$x$`",
+			"[link](https://example.org/$x$)",
+			"https://example.org/$x$",
+			"    $x$",
+			"```tex\n$x$\n```",
+			"```latex\n$x$\n```",
+		]) {
+			const { rendered } = await renderOne(source, { math });
+			assert.equal(rendered.math.length, 0, source);
+		}
+		const inline = await renderOne("**$x_i$** and \\(a+b\\) with $a\\$b$", { math });
+		assert.equal(inline.rendered.math.length, 1);
+		assert.match(inline.text, /x_i and a\+b with a\\\$b/);
+
+		const display = await renderOne("$$a$$\n\\[b\\]\n```math\nc\n```", { math });
+		assert.equal(display.rendered.math.length, 3);
+		assert.equal(display.rendered.plainText, "a\nb\nc");
+	} finally {
+		math.dispose();
 	}
-	assert.deepEqual(inline("**$x_i$** and \\(a+b\\) with $a\\$b$"), ["x_i", "a+b", "a\\$b"]);
-	assert.deepEqual(inline("$$a$$\n\\[b\\]\n```math\nc\n```"), ["a", "b", "c"]);
 });
 
 test("math in nested quotes and lists retains indentation and raw fallback", async () => {
