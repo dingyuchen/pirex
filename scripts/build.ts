@@ -111,6 +111,21 @@ function opentuiPlugin(target: Target, dir: string): BunPlugin {
 	};
 }
 
+/**
+ * Resolve `@mathlabs/mathra` to its web entry so the compiled single-file binary never runs
+ * `fs.readFileSync(__dirname + "/../mathra.wasm")`. Instead, `src/tui/latex.ts` embeds `mathra.wasm` via
+ * `import ... with { type: "file" }` and passes the bytes to `mathra.init(bytes)`.
+ */
+function mathraPlugin(): BunPlugin {
+	const webEntry = path.join(ROOT, "node_modules", "@mathlabs", "mathra", "web", "index.js");
+	return {
+		name: "pirex-mathra-web",
+		setup(build) {
+			build.onResolve({ filter: /^@mathlabs\/mathra$/ }, () => ({ path: webEntry }));
+		},
+	};
+}
+
 const bunBuildTemps = (): string[] =>
 	fs.readdirSync(ROOT).filter(name => name.startsWith(".") && name.endsWith(".bun-build"));
 
@@ -130,7 +145,7 @@ async function compile(target: Target, outfile: string): Promise<void> {
 				autoloadPackageJson: false,
 			},
 			// Unminified, so stack traces from the binary stay readable without a separate source map.
-			plugins: [opentuiPlugin(target, dir)],
+			plugins: [opentuiPlugin(target, dir), mathraPlugin()],
 		});
 	} finally {
 		for (const name of bunBuildTemps()) {

@@ -1,23 +1,38 @@
-import { MAX_LINK_URL_BYTES } from "@opentui/core";
+import { protectMath } from "./math-markdown.js";
+import type { MathCache } from "./latex.js";
+import { MarkdownMath, MathTextRenderable } from "./math.js";
+import os from "node:os";
+import path from "node:path";
+import {
+	BoxRenderable,
+	CodeRenderable,
+	MAX_LINK_URL_BYTES,
+	MarkdownRenderable,
+	type MarkdownBlock as NativeMarkdownBlock,
+	type MarkdownInlineContext,
+	type MarkdownInlineSpan,
+	type RenderContext,
+	type Renderable,
+	type StyleDefinitionInput,
+	SyntaxStyle,
+	TextAttributes,
+	type TextChunk,
+	TextRenderable,
+	TextTableRenderable,
+	TreeSitterClient,
+} from "@opentui/core";
 import stringWidth from "string-width";
-import { lexer, type Token, type Tokens } from "marked";
-import { type ColorName, span, type Span } from "./style.js";
-
-type Line = Span[];
-type Style = Omit<Span, "text">;
+import { MarkdownImage, type ResolvedMarkdownImage } from "./attachments.js";
+import { type ChunkLink, linksInChunks, type TranscriptLink } from "./links.js";
+import { COLORS, type ColorName, span, type Span, styled } from "./style.js";
+import { ScrollableTable } from "./tables.js";
 
 // Control characters (except tab and newline) and the bidi controls that can make text display as something else.
-export const clean = (text: string) =>
+export const clean = (text: string): string =>
 	text
 		.replace(/\r\n?/g, "\n")
 		.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
-const trailingNewlines = (raw: string) => raw.length - raw.replace(/\n+$/, "").length;
-const width = (spans: readonly Span[]) => spans.reduce((n, s) => n + stringWidth(s.text), 0);
-const tint = (lines: Line[], color: ColorName): Line[] =>
-	lines.map(line => line.map(s => (s.color ? s : { ...s, color })));
-const indent = (lines: Line[], first: Span, rest: Span): Line[] => lines.map((line, i) => [i ? rest : first, ...line]);
 
-export type MarkdownProseBlock = { readonly kind: "prose"; readonly spans: Span[]; readonly gapBefore: number };
 export type MarkdownTableBlock = {
 	readonly kind: "table";
 	readonly header: Span[];
@@ -26,454 +41,1375 @@ export type MarkdownTableBlock = {
 	readonly rows: number;
 	readonly gapBefore: number;
 };
-export type MarkdownImageBlock<T = unknown> = {
-	readonly kind: "image";
-	readonly alt: string;
-	readonly href: string;
-	readonly image: T;
+
+export type MarkdownImageRef = {
+	readonly view: MarkdownImage;
 	readonly indent: number;
-	readonly gapBefore: number;
-};
-export type MarkdownBlock<T = never> = [T] extends [never]
-	? MarkdownProseBlock | MarkdownTableBlock
-	: MarkdownProseBlock | MarkdownTableBlock | MarkdownImageBlock<T>;
-export type MarkdownBlocksOptions<T> = {
-	/** Resolve a Markdown image token for inline rendering; returning undefined keeps the inline fallback link/text. */
-	readonly resolveImage?: (image: { readonly alt: string; readonly href: string }) => T | undefined;
 };
 
-type Part<T> =
-	| { readonly kind: "line"; readonly spans: Line }
-	| { readonly kind: "image"; readonly alt: string; readonly href: string; readonly image: T; readonly indent: number };
+export type RenderMarkdownOptions = {
+	readonly math?: MathCache;
+	readonly width: number;
+	readonly dim?: boolean;
+	readonly resolveImage?: (image: { readonly alt: string; readonly href: string }) => ResolvedMarkdownImage | undefined;
+	readonly onChange?: () => void;
+};
 
-const joinLines = (lines: readonly Line[]): Span[] => lines.flatMap((line, i) => (i ? [span("\n"), ...line] : line));
+export type RenderedMarkdown = {
+	readonly math: { view: MarkdownMath | MathTextRenderable; indent: number }[];
+	readonly root: MarkdownRenderable;
+	readonly items: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath)[];
+	readonly tables: ScrollableTable[];
+	readonly images: MarkdownImageRef[];
+	readonly codeBlocks: CodeRenderable[];
+	readonly plainText: string;
+};
 
-// Keep the destination available for keyboard focus and terminal hyperlinks without printing it inline.
-function linked(spans: Span[], href: string): Span[] {
-	const shown = spans.map(s => s.text).join("");
-	const plain = () => (shown === href ? spans : [...spans, span(` (${href})`, "faint")]);
-	if (href.startsWith("//") || /[\t\n\\]/.test(href)) return plain();
+/** Allow only safe http(s), mailto, and local file URLs within OpenTUI's hyperlink byte limit. */
+export function safeLinkUrl(href: string): URL | undefined {
+	if (href.startsWith("//") || /[\t\n\\]/.test(href)) return undefined;
 	const url = URL.parse(href, href.startsWith("/") ? "file:///" : undefined);
-	if (!url || !["https:", "http:", "mailto:", "file:"].includes(url.protocol)) return plain();
-	if ((url.protocol === "file:" && url.host) || Buffer.byteLength(url.href) > MAX_LINK_URL_BYTES) return plain();
-
-	const destination = { raw: href };
-	if (
-		!shown.trim() ||
-		shown === href ||
-		URL.parse(shown)?.href === url.href ||
-		`mailto:${shown}` === href ||
-		`http://${shown}` === href
-	) {
-		const leaf = url.pathname.split("/").filter(Boolean).at(-1);
-		const label =
-			url.protocol === "mailto:"
-				? `email · ${url.pathname.split("@").at(-1)}`
-				: url.host
-					? url.host.replace(/^www\./i, "") + (leaf ? "/" + leaf : "")
-					: leaf || "file";
-		const chars = [...label];
-		spans = [{ ...spans[0], color: "blue", text: chars.length > 44 ? chars.slice(0, 43).join("") + "…" : label }];
-	}
-	return spans.map(s => ({ ...s, href: url.href, destination }));
+	if (!url || !["https:", "http:", "mailto:", "file:"].includes(url.protocol)) return undefined;
+	if ((url.protocol === "file:" && url.host) || Buffer.byteLength(url.href) > MAX_LINK_URL_BYTES) return undefined;
+	return url;
 }
 
-/** Render GFM markdown as styled spans without loading remote content. */
-export function markdown(text: string): Span[] {
-	const source = clean(text);
-	try {
-		return joinLines(blocks(lexer(source)));
-	} catch {
-		// A deeply nested model response should still be readable on replay.
-		return [span(source)];
-	}
+/** Short display label for bare URLs, autolinks, and empty-label links. */
+export function compactLinkLabel(url: URL): string {
+	const leaf = url.pathname.split("/").filter(Boolean).at(-1);
+	const label =
+		url.protocol === "mailto:"
+			? `email · ${url.pathname.split("@").at(-1)}`
+			: url.host
+				? url.host.replace(/^www\./i, "") + (leaf ? "/" + leaf : "")
+				: leaf || "file";
+	const chars = [...label];
+	return chars.length > 44 ? chars.slice(0, 43).join("") + "…" : label;
 }
 
-/** Render GFM markdown split at top-level tables and resolved inline images so prose wraps around them. */
-export function markdownBlocks<T = never>(text: string, options?: MarkdownBlocksOptions<T>): MarkdownBlock<T>[] {
-	const source = clean(text);
-	let tokens: readonly Token[];
-	try {
-		tokens = lexer(source);
-	} catch {
-		return [{ kind: "prose", spans: [span(source)], gapBefore: 0 }];
-	}
-	const resolveImage = options?.resolveImage;
-	const result: (MarkdownProseBlock | MarkdownTableBlock | MarkdownImageBlock<T>)[] = [];
-	let prose: Line[] = [];
-	let proseGap = 0;
-	let gap = 0;
-	const flushProse = (): void => {
-		if (!prose.length) return;
-		result.push({ kind: "prose", spans: joinLines(prose), gapBefore: proseGap });
-		prose = [];
-		proseGap = 0;
+function markdownStyleDefinitions(options?: {
+	dim?: boolean;
+	quote?: boolean;
+	tableHeaderPlain?: boolean;
+}): Record<string, StyleDefinitionInput> {
+	const dim = options?.dim === true;
+	const baseFg = dim || options?.quote ? COLORS.dim : COLORS.text;
+	const headingPrimary = dim ? COLORS.dim : COLORS.blue;
+	const headingSecondary = dim ? COLORS.dim : COLORS.cyan;
+	const codeFg = dim ? COLORS.dim : COLORS.cyan;
+	const codeBlockFg = dim ? COLORS.dim : COLORS.green;
+	const linkFg = dim ? COLORS.dim : COLORS.blue;
+	const listFg = dim ? COLORS.dim : COLORS.cyan;
+	const faintFg = COLORS.faint;
+
+	return {
+		default: { fg: baseFg },
+		"markup.heading": options?.tableHeaderPlain ? { bold: true } : { fg: headingPrimary, bold: true },
+		"markup.heading.1": options?.tableHeaderPlain ? { bold: true } : { fg: headingPrimary, bold: true },
+		"markup.heading.2": options?.tableHeaderPlain ? { bold: true } : { fg: headingPrimary, bold: true },
+		"markup.heading.3": options?.tableHeaderPlain ? { bold: true } : { fg: headingSecondary, bold: true },
+		"markup.heading.4": options?.tableHeaderPlain ? { bold: true } : { fg: headingSecondary, bold: true },
+		"markup.heading.5": options?.tableHeaderPlain ? { bold: true } : { fg: headingSecondary, bold: true },
+		"markup.heading.6": options?.tableHeaderPlain ? { bold: true } : { fg: headingSecondary, bold: true },
+		"markup.strong": { bold: true },
+		"markup.italic": { italic: true },
+		"markup.strikethrough": { strikethrough: true },
+		"markup.underline": { underline: true },
+		"markup.raw": { fg: codeFg },
+		"markup.raw.block": { fg: codeBlockFg },
+		"markup.link": { fg: linkFg },
+		"markup.link.label": { fg: linkFg, underline: true },
+		"markup.link.url": { fg: faintFg },
+		"markup.list": { fg: listFg },
+		"markup.list.checked": { fg: dim ? COLORS.dim : COLORS.green },
+		"markup.list.unchecked": { fg: listFg },
+		"markup.quote": { fg: COLORS.dim },
+		conceal: { fg: faintFg },
+
+		// Tree-sitter syntax scopes (JS, TS, TSX, Zig, Markdown, etc.)
+		keyword: { fg: dim ? COLORS.dim : COLORS.magenta },
+		"keyword.return": { fg: dim ? COLORS.dim : COLORS.magenta },
+		"keyword.operator": { fg: dim ? COLORS.dim : COLORS.magenta },
+		"keyword.function": { fg: dim ? COLORS.dim : COLORS.magenta },
+		"keyword.conditional": { fg: dim ? COLORS.dim : COLORS.magenta },
+		"keyword.conditional.ternary": { fg: dim ? COLORS.dim : COLORS.magenta },
+		"keyword.coroutine": { fg: dim ? COLORS.dim : COLORS.magenta },
+		"keyword.directive": { fg: dim ? COLORS.dim : COLORS.magenta },
+		"keyword.exception": { fg: dim ? COLORS.dim : COLORS.magenta },
+		"keyword.import": { fg: dim ? COLORS.dim : COLORS.magenta },
+		"keyword.modifier": { fg: dim ? COLORS.dim : COLORS.magenta },
+		"keyword.repeat": { fg: dim ? COLORS.dim : COLORS.magenta },
+		"keyword.type": { fg: dim ? COLORS.dim : COLORS.magenta },
+		string: { fg: dim ? COLORS.dim : COLORS.green },
+		"string.escape": { fg: dim ? COLORS.dim : COLORS.cyan },
+		"string.regexp": { fg: dim ? COLORS.dim : COLORS.yellow },
+		"string.special": { fg: dim ? COLORS.dim : COLORS.cyan },
+		"string.special.url": { fg: linkFg, underline: true },
+		character: { fg: dim ? COLORS.dim : COLORS.green },
+		"character.special": { fg: dim ? COLORS.dim : COLORS.cyan },
+		comment: { fg: faintFg, italic: true },
+		"comment.documentation": { fg: COLORS.dim, italic: true },
+		function: { fg: dim ? COLORS.dim : COLORS.blue },
+		"function.call": { fg: dim ? COLORS.dim : COLORS.blue },
+		"function.method": { fg: dim ? COLORS.dim : COLORS.blue },
+		"function.method.call": { fg: dim ? COLORS.dim : COLORS.blue },
+		"function.builtin": { fg: dim ? COLORS.dim : COLORS.cyan },
+		constructor: { fg: dim ? COLORS.dim : COLORS.yellow },
+		type: { fg: dim ? COLORS.dim : COLORS.yellow },
+		"type.builtin": { fg: dim ? COLORS.dim : COLORS.cyan },
+		number: { fg: dim ? COLORS.dim : COLORS.yellow },
+		"number.float": { fg: dim ? COLORS.dim : COLORS.yellow },
+		boolean: { fg: dim ? COLORS.dim : COLORS.yellow },
+		constant: { fg: dim ? COLORS.dim : COLORS.yellow },
+		"constant.builtin": { fg: dim ? COLORS.dim : COLORS.yellow },
+		operator: { fg: dim ? COLORS.dim : COLORS.cyan },
+		variable: { fg: baseFg },
+		"variable.builtin": { fg: dim ? COLORS.dim : COLORS.red },
+		"variable.parameter": { fg: baseFg, italic: true },
+		"variable.member": { fg: dim ? COLORS.dim : COLORS.cyan },
+		property: { fg: dim ? COLORS.dim : COLORS.cyan },
+		module: { fg: dim ? COLORS.dim : COLORS.yellow },
+		"module.builtin": { fg: dim ? COLORS.dim : COLORS.cyan },
+		label: { fg: dim ? COLORS.dim : COLORS.blue },
+		tag: { fg: dim ? COLORS.dim : COLORS.red },
+		"tag.builtin": { fg: dim ? COLORS.dim : COLORS.red },
+		"tag.attribute": { fg: dim ? COLORS.dim : COLORS.yellow },
+		"tag.delimiter": { fg: faintFg },
+		attribute: { fg: dim ? COLORS.dim : COLORS.yellow },
+		punctuation: { fg: COLORS.dim },
+		"punctuation.bracket": { fg: COLORS.dim },
+		"punctuation.delimiter": { fg: COLORS.dim },
+		"punctuation.special": { fg: dim ? COLORS.dim : COLORS.cyan },
 	};
-	for (const token of tokens) {
-		if (token.type === "space") {
-			gap += trailingNewlines(token.raw);
+}
+
+/** Create a SyntaxStyle configured with Pirex's ANSI palette for Markdown and Tree-sitter scopes. */
+export function createMarkdownSyntaxStyle(ctx: RenderContext, options?: { dim?: boolean }): SyntaxStyle {
+	return SyntaxStyle.fromStyles(markdownStyleDefinitions(options), ctx.nativeScene);
+}
+
+export type MarkdownResources = {
+	readonly style: SyntaxStyle;
+	readonly dimStyle: SyntaxStyle;
+	readonly quoteStyle: SyntaxStyle;
+	readonly tableStyle: SyntaxStyle;
+	readonly dimTableStyle: SyntaxStyle;
+	readonly treeSitterClient: TreeSitterClient;
+	dispose(): Promise<void>;
+};
+
+const resourcesByContext = new WeakMap<RenderContext, MarkdownResources>();
+
+function treeSitterDataPath(): string {
+	// Tree-sitter's worker creates empty cache dirs under dataPath; bundled WASM grammars load from @opentui/core assets.
+	const uid = typeof process.getuid === "function" ? `-${process.getuid()}` : "";
+	return path.join(os.tmpdir(), `pirex-opentui${uid}`);
+}
+
+/** Shared per-renderer SyntaxStyles and lazily-started TreeSitterClient, torn down automatically on renderer destroy. */
+export function getMarkdownResources(ctx: RenderContext): MarkdownResources {
+	const existing = resourcesByContext.get(ctx);
+	if (existing) return existing;
+
+	const style = SyntaxStyle.fromStyles(markdownStyleDefinitions(), ctx.nativeScene);
+	const dimStyle = SyntaxStyle.fromStyles(markdownStyleDefinitions({ dim: true }), ctx.nativeScene);
+	const quoteStyle = SyntaxStyle.fromStyles(markdownStyleDefinitions({ quote: true }), ctx.nativeScene);
+	const tableStyle = SyntaxStyle.fromStyles(markdownStyleDefinitions({ tableHeaderPlain: true }), ctx.nativeScene);
+	const dimTableStyle = SyntaxStyle.fromStyles(
+		markdownStyleDefinitions({ dim: true, tableHeaderPlain: true }),
+		ctx.nativeScene,
+	);
+	// Lazy worker startup avoids spawning a worker thread for sessions or tests without highlighted code blocks.
+	const treeSitterClient = new TreeSitterClient({ dataPath: treeSitterDataPath() }, { autoStartWorker: false });
+
+	let disposed = false;
+	let disposePromise: Promise<void> | undefined;
+	const originalHighlightOnce = treeSitterClient.highlightOnce.bind(treeSitterClient);
+	treeSitterClient.highlightOnce = async (content, filetype) => {
+		if (disposed) return { highlights: [] };
+		try {
+			const result = await originalHighlightOnce(content, filetype);
+			if (disposed) return { highlights: [] };
+			return result;
+		} catch (error) {
+			if (disposed) return { highlights: [] };
+			throw error;
+		}
+	};
+
+	const dispose = (): Promise<void> => {
+		if (disposePromise) return disposePromise;
+		disposed = true;
+		resourcesByContext.delete(ctx);
+		for (const s of [style, dimStyle, quoteStyle, tableStyle, dimTableStyle]) {
+			try {
+				s.destroy();
+			} catch {}
+		}
+		disposePromise = treeSitterClient.destroy().catch(() => {});
+		return disposePromise;
+	};
+
+	ctx.once("destroy", () => {
+		void dispose();
+	});
+
+	const resources: MarkdownResources = {
+		style,
+		dimStyle,
+		quoteStyle,
+		tableStyle,
+		dimTableStyle,
+		treeSitterClient,
+		dispose,
+	};
+	resourcesByContext.set(ctx, resources);
+	return resources;
+}
+
+/** Explicitly dispose shared Markdown resources for `ctx` and wait for any Tree-sitter worker to terminate. */
+export async function destroyMarkdownResources(ctx: RenderContext): Promise<void> {
+	const existing = resourcesByContext.get(ctx);
+	if (existing) await existing.dispose();
+}
+
+// --- Lightweight CommonMark inline scanner for link boundaries, unresolved images, and inline local images ---
+
+const ASCII_PUNCT = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
+
+function skipCodeSpan(src: string, start: number): number {
+	let ticks = 0;
+	while (src[start + ticks] === "`") ticks++;
+	let i = start + ticks;
+	while (i < src.length) {
+		if (src[i] === "`") {
+			let run = 0;
+			while (src[i + run] === "`") run++;
+			if (run === ticks) return i + run;
+			i += run;
 			continue;
 		}
-		if (token.type === "checkbox" || token.type === "def") continue;
-		if (token.type === "table") {
-			flushProse();
-			const lines = table(token as Tokens.Table);
-			const [header = [], ...rest] = lines;
-			result.push({
-				kind: "table",
-				header,
-				body: joinLines(rest),
-				width: Math.max(1, ...lines.map(width)),
-				rows: lines.length,
-				gapBefore: result.length ? Math.max(0, gap - 1) : 0,
-			});
-			gap = trailingNewlines(token.raw);
+		i++;
+	}
+	return start + ticks;
+}
+
+function readBracketed(src: string, open: number): { inner: string; end: number } | undefined {
+	if (src[open] !== "[") return undefined;
+	let depth = 0;
+	let i = open;
+	while (i < src.length) {
+		const ch = src[i]!;
+		if (ch === "\\" && i + 1 < src.length && ASCII_PUNCT.test(src[i + 1]!)) {
+			i += 2;
 			continue;
 		}
-		if (!resolveImage) {
-			if (prose.length) {
-				for (let i = 1; i < gap; i++) prose.push([]);
-			} else {
-				proseGap = result.length ? Math.max(0, gap - 1) : 0;
+		if (ch === "`") {
+			i = skipCodeSpan(src, i);
+			continue;
+		}
+		if (ch === "[") depth++;
+		else if (ch === "]") {
+			depth--;
+			if (depth === 0) return { inner: src.slice(open + 1, i), end: i + 1 };
+		}
+		i++;
+	}
+	return undefined;
+}
+
+function unescapeMarkdown(text: string): string {
+	return text.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, "$1");
+}
+
+function readParenDest(src: string, open: number): { href: string; end: number } | undefined {
+	if (src[open] !== "(") return undefined;
+	let i = open + 1;
+	while (i < src.length && /[ \t\n]/.test(src[i]!)) i++;
+	if (i >= src.length) return undefined;
+	let href = "";
+	if (src[i] === "<") {
+		i++;
+		const start = i;
+		while (i < src.length && src[i] !== ">" && src[i] !== "\n") {
+			if (src[i] === "\\" && i + 1 < src.length) {
+				i += 2;
+				continue;
 			}
-			prose.push(...block(token));
-			gap = trailingNewlines(token.raw);
+			i++;
+		}
+		if (src[i] !== ">") return undefined;
+		href = unescapeMarkdown(src.slice(start, i));
+		i++;
+	} else {
+		const start = i;
+		let parens = 0;
+		while (i < src.length) {
+			const ch = src[i]!;
+			if (ch === "\\" && i + 1 < src.length && ASCII_PUNCT.test(src[i + 1]!)) {
+				i += 2;
+				continue;
+			}
+			if (/[ \t\n]/.test(ch)) break;
+			if (ch === "(") parens++;
+			else if (ch === ")") {
+				if (parens === 0) break;
+				parens--;
+			}
+			i++;
+		}
+		href = unescapeMarkdown(src.slice(start, i));
+	}
+	while (i < src.length && /[ \t\n]/.test(src[i]!)) i++;
+	// Optional link/image title: "...", '...', or (...)
+	if (i < src.length && (src[i] === '"' || src[i] === "'" || src[i] === "(")) {
+		const close = src[i] === "(" ? ")" : src[i]!;
+		i++;
+		while (i < src.length && src[i] !== close) {
+			if (src[i] === "\\" && i + 1 < src.length) {
+				i += 2;
+				continue;
+			}
+			i++;
+		}
+		if (src[i] !== close) return undefined;
+		i++;
+		while (i < src.length && /[ \t\n]/.test(src[i]!)) i++;
+	}
+	if (src[i] !== ")") return undefined;
+	return { href, end: i + 1 };
+}
+
+function stripInlineSyntax(raw: string): string {
+	let out = "";
+	let i = 0;
+	while (i < raw.length) {
+		const ch = raw[i]!;
+		if (ch === "\\" && i + 1 < raw.length && ASCII_PUNCT.test(raw[i + 1]!)) {
+			out += raw[i + 1]!;
+			i += 2;
 			continue;
 		}
-		const parts = blockParts(token, resolveImage);
-		let pendingGap = result.length || prose.length ? Math.max(0, gap - 1) : 0;
-		for (const part of parts) {
-			if (part.kind === "line") {
-				if (!prose.length && !part.spans.length) {
-					if (result.length) pendingGap++;
+		if (ch === "`") {
+			let ticks = 0;
+			while (raw[i + ticks] === "`") ticks++;
+			const end = skipCodeSpan(raw, i);
+			if (end > i + ticks) {
+				let inner = raw.slice(i + ticks, end - ticks);
+				if (inner.length >= 2 && inner.startsWith(" ") && inner.endsWith(" ") && inner.trim().length > 0) {
+					inner = inner.slice(1, -1);
+				}
+				out += inner;
+				i = end;
+				continue;
+			}
+			out += raw.slice(i, i + ticks);
+			i += ticks;
+			continue;
+		}
+		if (ch === "*" || ch === "_" || ch === "~") {
+			i++;
+			continue;
+		}
+		out += ch;
+		i++;
+	}
+	return out;
+}
+
+type InlineToken =
+	| {
+			readonly kind: "image";
+			readonly start: number;
+			readonly end: number;
+			readonly alt: string;
+			readonly href: string | undefined;
+	  }
+	| {
+			readonly kind: "linked-image";
+			readonly start: number;
+			readonly end: number;
+			readonly alt: string;
+			readonly imgHref: string;
+			readonly linkHref: string | undefined;
+	  }
+	| {
+			readonly kind: "link";
+			readonly start: number;
+			readonly end: number;
+			readonly plainLabel: string;
+			readonly href: string | undefined;
+	  };
+
+function parseSingleImage(raw: string): { alt: string; href: string } | undefined {
+	const trimmed = raw.trim();
+	if (!trimmed.startsWith("![")) return undefined;
+	const bracket = readBracketed(trimmed, 1);
+	if (!bracket || trimmed[bracket.end] !== "(") return undefined;
+	const dest = readParenDest(trimmed, bracket.end);
+	if (!dest || dest.end !== trimmed.length) return undefined;
+	return { alt: stripInlineSyntax(bracket.inner), href: dest.href };
+}
+
+function scanInlineTokens(src: string): InlineToken[] {
+	const tokens: InlineToken[] = [];
+	let i = 0;
+	while (i < src.length) {
+		const ch = src[i]!;
+		if (ch === "\\" && i + 1 < src.length && ASCII_PUNCT.test(src[i + 1]!)) {
+			i += 2;
+			continue;
+		}
+		if (ch === "`") {
+			i = skipCodeSpan(src, i);
+			continue;
+		}
+		if (ch === "<") {
+			const close = src.indexOf(">", i + 1);
+			if (close > i + 1 && !/[ \t\n<]/.test(src.slice(i + 1, close))) {
+				i = close + 1;
+				continue;
+			}
+		}
+		if (ch === "!" && src[i + 1] === "[") {
+			const bracket = readBracketed(src, i + 1);
+			if (bracket) {
+				if (src[bracket.end] === "(") {
+					const dest = readParenDest(src, bracket.end);
+					if (dest) {
+						tokens.push({
+							kind: "image",
+							start: i,
+							end: dest.end,
+							alt: stripInlineSyntax(bracket.inner),
+							href: dest.href,
+						});
+						i = dest.end;
+						continue;
+					}
+				} else if (src[bracket.end] === "[") {
+					const ref = readBracketed(src, bracket.end);
+					if (ref) {
+						tokens.push({
+							kind: "image",
+							start: i,
+							end: ref.end,
+							alt: stripInlineSyntax(bracket.inner),
+							href: undefined,
+						});
+						i = ref.end;
+						continue;
+					}
+				}
+			}
+		}
+		if (ch === "[") {
+			const bracket = readBracketed(src, i);
+			if (bracket) {
+				let end = -1;
+				let href: string | undefined;
+				if (src[bracket.end] === "(") {
+					const dest = readParenDest(src, bracket.end);
+					if (dest) {
+						end = dest.end;
+						href = dest.href;
+					}
+				} else if (src[bracket.end] === "[") {
+					const ref = readBracketed(src, bracket.end);
+					if (ref) {
+						end = ref.end;
+						href = undefined;
+					}
+				}
+				if (end >= 0) {
+					const innerImg = parseSingleImage(bracket.inner);
+					if (innerImg) {
+						tokens.push({
+							kind: "linked-image",
+							start: i,
+							end,
+							alt: innerImg.alt,
+							imgHref: innerImg.href,
+							linkHref: href,
+						});
+					} else {
+						tokens.push({
+							kind: "link",
+							start: i,
+							end,
+							plainLabel: stripInlineSyntax(bracket.inner),
+							href,
+						});
+					}
+					i = end;
 					continue;
 				}
-				if (prose.length) {
-					for (let i = 0; i < pendingGap; i++) prose.push([]);
-				} else {
-					proseGap = result.length ? pendingGap : 0;
-				}
-				prose.push(part.spans);
-				pendingGap = 0;
-			} else {
-				while (prose.length && !prose.at(-1)!.length) {
-					prose.pop();
-					pendingGap++;
-				}
-				flushProse();
-				result.push({
-					kind: "image",
-					alt: part.alt,
-					href: part.href,
-					image: part.image,
-					indent: part.indent,
-					gapBefore: result.length ? pendingGap : 0,
-				});
-				pendingGap = 0;
 			}
 		}
-		gap = trailingNewlines(token.raw);
+		i++;
 	}
-	flushProse();
-	return result as MarkdownBlock<T>[];
+	return tokens;
 }
 
-function split(spans: readonly Span[]): Line[] {
-	const lines: Line[] = [[]];
-	for (const s of spans)
-		s.text.split("\n").forEach((part, i) => {
-			if (i) lines.push([]);
-			if (part) lines.at(-1)!.push({ ...s, text: part });
+/** Replace empty-alt `![](href)` with `![untitled](href)` outside code spans so OpenTUI preserves the image span. */
+function normalizeEmptyImages(src: string): string {
+	if (!src.includes("![](") && !src.includes("![][")) return src;
+	const tokens = scanInlineTokens(src);
+	let out = "";
+	let cursor = 0;
+	for (const tok of tokens) {
+		if (tok.kind === "image" && tok.alt === "") {
+			out += src.slice(cursor, tok.start) + "![untitled]" + src.slice(tok.start + 3, tok.end);
+			cursor = tok.end;
+		} else if (tok.kind === "linked-image" && tok.alt === "") {
+			const replaced = src.slice(tok.start, tok.end).replace("![]", "![untitled]");
+			out += src.slice(cursor, tok.start) + replaced;
+			cursor = tok.end;
+		}
+	}
+	return cursor === 0 ? src : out + src.slice(cursor);
+}
+
+// --- InlineHook link safety, compact labels, image fallback labels, and occurrence tracking ---
+
+type ProcessedInline = {
+	readonly spans: MarkdownInlineSpan[];
+	readonly chunks: TextChunk[];
+	readonly links: ChunkLink[];
+	readonly plainText: string;
+};
+
+type SpanGroup =
+	| { readonly kind: "plain"; readonly span: MarkdownInlineSpan }
+	| {
+			readonly kind: "link";
+			readonly url: string;
+			readonly spans: MarkdownInlineSpan[];
+			readonly hasTrailer: boolean;
+	  };
+
+function isUrlTrailer(spans: readonly MarkdownInlineSpan[], index: number, expectedUrl?: string): string | undefined {
+	const space = spans[index];
+	const open = spans[index + 1];
+	const mid = spans[index + 2];
+	const close = spans[index + 3];
+	if (!space || !open || !mid || !close) return undefined;
+	const url = open.link?.url;
+	if (!url || (expectedUrl !== undefined && url !== expectedUrl)) return undefined;
+	if (
+		space.text === " " &&
+		!space.link &&
+		open.text === "(" &&
+		mid.text === url &&
+		mid.link?.url === url &&
+		close.text === ")" &&
+		close.link?.url === url
+	) {
+		return url;
+	}
+	return undefined;
+}
+
+function groupLinkedSpans(spans: readonly MarkdownInlineSpan[]): SpanGroup[] {
+	const groups: SpanGroup[] = [];
+	let i = 0;
+	while (i < spans.length) {
+		const cur = spans[i]!;
+		if (cur.link?.url) {
+			const url = cur.link.url;
+			const run: MarkdownInlineSpan[] = [];
+			while (i < spans.length && spans[i]!.link?.url === url) {
+				run.push(spans[i]!);
+				i++;
+			}
+			const hasTrailer = isUrlTrailer(spans, i, url) !== undefined;
+			if (hasTrailer) i += 4;
+			groups.push({ kind: "link", url, spans: run, hasTrailer });
+			continue;
+		}
+		const emptyTrailerUrl = isUrlTrailer(spans, i);
+		if (emptyTrailerUrl) {
+			groups.push({ kind: "link", url: emptyTrailerUrl, spans: [], hasTrailer: true });
+			i += 4;
+			continue;
+		}
+		groups.push({ kind: "plain", span: cur });
+		i++;
+	}
+	return groups;
+}
+
+function sliceSpansByChars(
+	spans: readonly MarkdownInlineSpan[],
+	count: number,
+): { head: MarkdownInlineSpan[]; tail: MarkdownInlineSpan[] } {
+	const head: MarkdownInlineSpan[] = [];
+	const tail: MarkdownInlineSpan[] = [];
+	let remaining = count;
+	for (const s of spans) {
+		if (remaining <= 0) {
+			tail.push(s);
+		} else if (s.text.length <= remaining) {
+			head.push(s);
+			remaining -= s.text.length;
+		} else {
+			head.push({ ...s, text: s.text.slice(0, remaining) });
+			tail.push({ ...s, text: s.text.slice(remaining) });
+			remaining = 0;
+		}
+	}
+	return { head, tail };
+}
+
+function applyLinkPolicy(
+	labelSpans: readonly MarkdownInlineSpan[],
+	rawHref: string,
+	dim: boolean,
+	isImage: boolean,
+): { readonly spans: MarkdownInlineSpan[]; readonly link?: { readonly href: string; readonly raw: string } } {
+	const url = safeLinkUrl(rawHref);
+	const shown = labelSpans.map(s => s.text).join("");
+	if (!url) {
+		const out: MarkdownInlineSpan[] = labelSpans.map(s => {
+			const next: MarkdownInlineSpan = {
+				text: s.text,
+				code: s.code,
+				attributes: (s.attributes ?? 0) & ~TextAttributes.UNDERLINE,
+			};
+			if (isImage) next.fg = dim ? COLORS.dim : COLORS.magenta;
+			else if (s.fg) next.fg = s.fg;
+			if (s.bg) next.bg = s.bg;
+			return next;
 		});
-	return lines;
-}
-
-const isBlankLine = (line: Line): boolean => line.every(s => /^[ \t]*$/.test(s.text));
-
-function trimLineStart(line: Line): Line {
-	const out = [...line];
-	while (out.length) {
-		const first = out[0]!;
-		const trimmed = first.text.replace(/^[ \t]+/, "");
-		if (trimmed) {
-			out[0] = trimmed === first.text ? first : { ...first, text: trimmed };
-			break;
+		if (shown !== rawHref) {
+			out.push({ text: ` (${rawHref})`, fg: COLORS.faint, code: false });
 		}
-		out.shift();
+		return { spans: out };
 	}
-	return out;
+
+	const bare =
+		!isImage &&
+		(!shown.trim() ||
+			shown === rawHref ||
+			URL.parse(shown)?.href === url.href ||
+			`mailto:${shown}` === rawHref ||
+			`http://${shown}` === rawHref);
+
+	let out: MarkdownInlineSpan[];
+	if (bare) {
+		out = [
+			{
+				text: compactLinkLabel(url),
+				fg: dim ? COLORS.dim : COLORS.blue,
+				attributes: (labelSpans[0]?.attributes ?? 0) | TextAttributes.UNDERLINE,
+				link: { url: url.href },
+				code: false,
+			},
+		];
+	} else {
+		out = labelSpans.map(s => {
+			const next: MarkdownInlineSpan = {
+				text: s.text,
+				fg: isImage ? (dim ? COLORS.dim : COLORS.magenta) : dim ? COLORS.dim : s.code ? COLORS.cyan : COLORS.blue,
+				attributes: (s.attributes ?? 0) | TextAttributes.UNDERLINE,
+				link: { url: url.href },
+				code: s.code,
+			};
+			if (s.bg) next.bg = s.bg;
+			return next;
+		});
+	}
+	return { spans: out, link: { href: url.href, raw: rawHref } };
 }
 
-function trimLineEnd(line: Line): Line {
-	const out = [...line];
-	while (out.length) {
-		const last = out.at(-1)!;
-		const trimmed = last.text.replace(/[ \t]+$/, "");
-		if (trimmed) {
-			out[out.length - 1] = trimmed === last.text ? last : { ...last, text: trimmed };
-			break;
+function toTextChunk(s: MarkdownInlineSpan): TextChunk {
+	const chunk: TextChunk = { __isChunk: true, text: s.text };
+	if (s.fg) chunk.fg = s.fg;
+	if (s.bg) chunk.bg = s.bg;
+	if (s.attributes !== undefined) chunk.attributes = s.attributes;
+	if (s.link) chunk.link = s.link;
+	return chunk;
+}
+
+function processInlineSpans(inputSpans: readonly MarkdownInlineSpan[], source: string, dim: boolean): ProcessedInline {
+	const groups = groupLinkedSpans(inputSpans);
+	const sourceTokens = scanInlineTokens(source);
+	let tokIdx = 0;
+
+	const outSpans: MarkdownInlineSpan[] = [];
+	const links: ChunkLink[] = [];
+
+	const emitPolicy = (labelSpans: readonly MarkdownInlineSpan[], rawHref: string, isImage: boolean): void => {
+		const startIdx = outSpans.length;
+		const applied = applyLinkPolicy(labelSpans, rawHref, dim, isImage);
+		outSpans.push(...applied.spans);
+		if (applied.link && applied.spans.length > 0) {
+			const indices: number[] = [];
+			for (let k = startIdx; k < outSpans.length; k++) indices.push(k);
+			links.push({ href: applied.link.href, raw: applied.link.raw, indices });
 		}
-		out.pop();
-	}
-	return out;
-}
+	};
 
-function linesToParts<T>(lines: readonly Line[]): Part<T>[] {
-	return lines.map(spans => ({ kind: "line", spans }));
-}
-
-function blocksParts<T>(
-	tokens: readonly Token[],
-	resolveImage: NonNullable<MarkdownBlocksOptions<T>["resolveImage"]>,
-): Part<T>[] {
-	const out: Part<T>[] = [];
-	let gap = 0;
-	for (const token of tokens) {
-		if (token.type === "space") {
-			gap += trailingNewlines(token.raw);
+	for (const group of groups) {
+		if (group.kind === "plain") {
+			outSpans.push(group.span);
 			continue;
 		}
-		if (token.type === "checkbox" || token.type === "def") continue;
-		if (out.length) for (let i = 1; i < gap; i++) out.push({ kind: "line", spans: [] });
-		out.push(...blockParts(token, resolveImage));
-		gap = trailingNewlines(token.raw);
-	}
-	return out;
-}
 
-function blockParts<T>(token: Token, resolveImage: NonNullable<MarkdownBlocksOptions<T>["resolveImage"]>): Part<T>[] {
-	switch (token.type) {
-		case "paragraph":
-		case "text":
-			return "tokens" in token && token.tokens
-				? inlineParts(token.tokens, {}, resolveImage)
-				: linesToParts(split([span(token.text)]));
-		case "heading": {
-			const t = token as Tokens.Heading;
-			const style: Style = { color: t.depth <= 2 ? "blue" : "cyan", bold: true };
-			return inlineParts(t.tokens, style, resolveImage);
-		}
-		case "blockquote":
-			return blocksParts((token as Tokens.Blockquote).tokens, resolveImage).map((part): Part<T> =>
-				part.kind === "line"
-					? {
-							kind: "line",
-							spans: [span("│ ", "faint"), ...part.spans.map(s => (s.color ? s : { ...s, color: "dim" as const }))],
-						}
-					: { ...part, indent: part.indent + 2 },
-			);
-		case "list": {
-			const t = token as Tokens.List;
-			const start = typeof t.start === "number" ? t.start : 1;
-			return t.items.flatMap((item, i): Part<T>[] => {
-				const marker = (t.ordered ? `${start + i}. ` : "• ") + (item.task ? (item.checked ? "[x] " : "[ ] ") : "");
-				const markerWidth = [...marker].length;
-				const pad = span(" ".repeat(markerWidth));
-				const raw = blocksParts(item.tokens, resolveImage);
-				const out: Part<T>[] = [];
-				let marked = false;
-				for (const part of raw) {
-					if (part.kind === "line") {
-						out.push({ kind: "line", spans: [marked ? pad : span(marker, "cyan"), ...part.spans] });
-						marked = true;
-					} else {
-						if (!marked) {
-							out.push({ kind: "line", spans: [span(marker.trimEnd(), "cyan")] });
-							marked = true;
-						}
-						out.push({ ...part, indent: part.indent + markerWidth });
-					}
-				}
-				return t.loose && i ? [{ kind: "line", spans: [] }, ...out] : out;
-			});
-		}
-		default:
-			return linesToParts(block(token));
-	}
-}
+		let remaining = group.spans;
+		const url = group.url;
+		let guard = 0;
 
-function inlineParts<T>(
-	tokens: readonly Token[],
-	style: Style,
-	resolveImage: NonNullable<MarkdownBlocksOptions<T>["resolveImage"]>,
-): Part<T>[] {
-	const out: Part<T>[] = [];
-	let spans: Span[] = [];
-	let afterImage = false;
-	const flush = (beforeImage: boolean): void => {
-		if (!spans.length) return;
-		const lines = split(spans);
-		spans = [];
-		if (afterImage) {
-			while (lines.length && isBlankLine(lines[0]!)) lines.shift();
-			if (lines.length) lines[0] = trimLineStart(lines[0]!);
-		}
-		if (beforeImage) {
-			while (lines.length && isBlankLine(lines.at(-1)!)) lines.pop();
-			if (lines.length) lines[lines.length - 1] = trimLineEnd(lines.at(-1)!);
-		}
-		for (const line of lines) out.push({ kind: "line", spans: line });
-	};
-	const visit = (list: readonly Token[], current: Style): void => {
-		for (const token of list) {
-			switch (token.type) {
-				case "text":
-					if ("tokens" in token && token.tokens) visit(token.tokens, current);
-					else spans.push({ text: token.text, ...current });
-					break;
-				case "escape":
-					spans.push({ text: token.text, ...current });
-					break;
-				case "strong":
-					visit((token as Tokens.Strong).tokens, { ...current, bold: true });
-					break;
-				case "em":
-					visit((token as Tokens.Em).tokens, { ...current, italic: true });
-					break;
-				case "del":
-					visit((token as Tokens.Del).tokens, { ...current, strike: true });
-					break;
-				case "codespan":
-					spans.push({ text: token.text, ...current, color: "cyan" });
-					break;
-				case "br":
-					spans.push(span("\n"));
-					break;
-				case "link": {
-					const t = token as Tokens.Link;
-					spans.push(...linked(inline(t.tokens, { ...current, color: "blue" }), t.href));
-					break;
+		while (guard++ < 64) {
+			const remainingText = remaining.map(s => s.text).join("");
+			const tok = sourceTokens[tokIdx];
+
+			if (
+				tok?.kind === "linked-image" &&
+				(tok.linkHref === undefined || tok.linkHref === url) &&
+				remainingText.startsWith(tok.alt)
+			) {
+				tokIdx++;
+				const { tail } = sliceSpansByChars(remaining, tok.alt.length);
+				const label = `[image: ${tok.alt || "untitled"}]`;
+				const innerSpans: MarkdownInlineSpan[] = [{ text: label, fg: dim ? COLORS.dim : COLORS.magenta, code: false }];
+				if (!safeLinkUrl(tok.imgHref) && label !== tok.imgHref) {
+					innerSpans.push({ text: ` (${tok.imgHref})`, fg: COLORS.faint, code: false });
 				}
-				case "image": {
-					const t = token as Tokens.Image;
-					const resolved = resolveImage({ alt: t.text, href: t.href });
-					if (resolved !== undefined) {
-						flush(true);
-						out.push({ kind: "image", alt: t.text, href: t.href, image: resolved, indent: 0 });
-						afterImage = true;
-					} else {
-						spans.push(...linked([span(`[image: ${t.text || "untitled"}]`, "magenta")], t.href));
-					}
-					break;
-				}
-				case "html":
-					spans.push(span(token.raw, "dim"));
-					break;
-				default:
-					spans.push({ text: token.raw, ...current });
-					break;
+				emitPolicy(innerSpans, url, false);
+				if (!tail.length) break;
+				remaining = tail;
+				continue;
 			}
-		}
-	};
-	visit(tokens, style);
-	flush(false);
-	return out;
-}
 
-function blocks(tokens: readonly Token[]): Line[] {
-	const out: Line[] = [];
-	let gap = 0;
-	for (const token of tokens) {
-		if (token.type === "space") {
-			gap += trailingNewlines(token.raw);
-			continue;
+			if (tok?.kind === "image" && (tok.href === undefined || tok.href === url) && remainingText.startsWith(tok.alt)) {
+				tokIdx++;
+				const { tail } = sliceSpansByChars(remaining, tok.alt.length);
+				const label = `[image: ${tok.alt || "untitled"}]`;
+				emitPolicy([{ text: label, fg: dim ? COLORS.dim : COLORS.magenta, code: false }], url, true);
+				if (!tail.length) break;
+				remaining = tail;
+				continue;
+			}
+
+			if (tok?.kind === "link" && (tok.href === undefined || tok.href === url)) {
+				tokIdx++;
+				if (!group.hasTrailer && tok.plainLabel.length > 0 && tok.plainLabel.length < remainingText.length) {
+					if (remainingText.startsWith(tok.plainLabel)) {
+						const { head, tail } = sliceSpansByChars(remaining, tok.plainLabel.length);
+						emitPolicy(head, url, false);
+						remaining = tail;
+						continue;
+					}
+				}
+				emitPolicy(remaining, url, false);
+				break;
+			}
+
+			// Autolink or bare URL (or unmatched reference link): consume the whole run.
+			emitPolicy(remaining, url, false);
+			break;
 		}
-		if (token.type === "checkbox" || token.type === "def") continue;
-		if (out.length) for (let i = 1; i < gap; i++) out.push([]);
-		out.push(...block(token));
-		gap = trailingNewlines(token.raw);
 	}
-	return out;
+
+	const chunks = outSpans.map(toTextChunk);
+	const plainText = outSpans.map(s => s.text).join("");
+	return { spans: outSpans, chunks, links, plainText };
 }
 
-function block(token: Token): Line[] {
-	switch (token.type) {
-		case "paragraph":
-		case "text":
-			return split("tokens" in token && token.tokens ? inline(token.tokens) : [span(token.text)]);
-		case "heading": {
-			const t = token as Tokens.Heading;
-			const style: Style = { color: t.depth <= 2 ? "blue" : "cyan", bold: true };
-			return split(inline(t.tokens, style));
-		}
-		case "code": {
-			const t = token as Tokens.Code;
-			const body = t.text
-				.split("\n")
-				.map((line): Line => [span("│ ", "faint"), ...(line ? [span(line, "green")] : [])]);
-			return t.lang ? [[span(`╭ ${t.lang}`, "faint")], ...body] : body;
-		}
-		case "blockquote":
-			return indent(tint(blocks((token as Tokens.Blockquote).tokens), "dim"), span("│ ", "faint"), span("│ ", "faint"));
-		case "list": {
-			const t = token as Tokens.List;
-			const start = typeof t.start === "number" ? t.start : 1;
-			return t.items.flatMap((item, i) => {
-				const marker = (t.ordered ? `${start + i}. ` : "• ") + (item.task ? (item.checked ? "[x] " : "[ ] ") : "");
-				const lines = indent(blocks(item.tokens), span(marker, "cyan"), span(" ".repeat([...marker].length)));
-				return t.loose && i ? [[], ...lines] : lines;
-			});
-		}
-		case "table":
-			return table(token as Tokens.Table);
-		case "hr":
-			return [[span("─".repeat(40), "faint")]];
-		case "html":
-			return split([span(token.raw.replace(/\n+$/, ""), "dim")]);
-		default:
-			return split([span(token.raw.replace(/\n+$/, ""))]);
+// --- Table conversion from OpenTUI's native Zig GFM table parser to ScrollableTable ---
+
+const COLOR_ENTRIES = Object.entries(COLORS) as [ColorName, (typeof COLORS)[ColorName]][];
+
+function colorNameFor(rgba: MarkdownInlineSpan["fg"]): ColorName | undefined {
+	if (!rgba) return undefined;
+	for (const [name, candidate] of COLOR_ENTRIES) {
+		if (candidate.equals(rgba)) return name;
 	}
+	return undefined;
 }
 
-function table(t: Tokens.Table): Line[] {
-	const header = t.header.map(cell => inline(cell.tokens, { bold: true }));
-	const rows = t.rows.map(row => row.map(cell => inline(cell.tokens)));
+function processedToSpans(processed: ProcessedInline): Span[] {
+	const destinations = new Map<number, { readonly raw: string; readonly href: string }>();
+	for (const entry of processed.links) {
+		const dest = { raw: entry.raw, href: entry.href };
+		for (const idx of entry.indices) destinations.set(idx, dest);
+	}
+	return processed.spans.map((s, idx): Span => {
+		const color = colorNameFor(s.fg);
+		const attrs = s.attributes ?? 0;
+		const dest = destinations.get(idx);
+		return {
+			text: s.text,
+			...(color ? { color } : {}),
+			...(attrs & TextAttributes.BOLD ? { bold: true } : {}),
+			...(attrs & TextAttributes.ITALIC ? { italic: true } : {}),
+			...(attrs & TextAttributes.STRIKETHROUGH ? { strike: true } : {}),
+			...(dest ? { href: dest.href, destination: { raw: dest.raw } } : {}),
+		};
+	});
+}
+
+function shareDestinations(spans: Span[], processed: ProcessedInline): Span[] {
+	const shared = new Map<number, { readonly raw: string }>();
+	for (const entry of processed.links) {
+		const dest = { raw: entry.raw };
+		for (const idx of entry.indices) shared.set(idx, dest);
+	}
+	return spans.map((s, idx) => {
+		const dest = shared.get(idx);
+		return dest ? { ...s, destination: dest } : s;
+	});
+}
+
+const spanWidth = (spans: readonly Span[]) => spans.reduce((n, s) => n + stringWidth(s.text), 0);
+const joinLines = (lines: readonly Span[][]): Span[] => lines.flatMap((line, i) => (i ? [span("\n"), ...line] : line));
+
+function extractLinkDefinitions(source: string): string {
+	const defs: string[] = [];
+	for (const line of source.split("\n")) {
+		if (/^[ ]{0,3}\[[^\]]+\]:[ \t]+\S/.test(line)) defs.push(line);
+	}
+	return defs.join("\n");
+}
+
+function buildTableBlockFromMarkdown(
+	ctx: RenderContext,
+	tableRaw: string,
+	linkDefs: string,
+	dim: boolean,
+): { readonly block: MarkdownTableBlock; readonly plainText: string } {
+	const resources = getMarkdownResources(ctx);
+	const cellProcessed: ProcessedInline[] = [];
+	const content = normalizeEmptyImages(tableRaw) + (linkDefs ? `\n\n${linkDefs}` : "");
+	const tmp = new MarkdownRenderable(ctx, {
+		content,
+		syntaxStyle: dim ? resources.dimTableStyle : resources.tableStyle,
+		fg: dim ? COLORS.dim : COLORS.text,
+		conceal: true,
+		inlineHook: (spans, ic) => {
+			if (!ic.tableCell) return spans;
+			const processed = processInlineSpans(spans, ic.source, dim);
+			cellProcessed.push(processed);
+			return processed.spans;
+		},
+	});
+
+	let alignments: ("left" | "center" | "right")[] = [];
+	let rowCount = 0;
+	let colCount = 0;
+	const tableNode = tmp.blocks.find(b => b.kind === "table")?.renderable;
+	if (tableNode instanceof TextTableRenderable) {
+		alignments = [...(tableNode.columnAlignments ?? [])];
+		rowCount = tableNode.content.length;
+		colCount = tableNode.content[0]?.length ?? 0;
+	}
+	tmp.destroyRecursively();
+
+	// Reconstruct rows from the processed cells (each cell called inlineHook in row-major order).
+	const rows: Span[][][] = [];
+	let cellIdx = 0;
+	for (let r = 0; r < rowCount; r++) {
+		const row: Span[][] = [];
+		for (let c = 0; c < colCount; c++) {
+			const processed = cellProcessed[cellIdx++];
+			row.push(processed ? shareDestinations(processedToSpans(processed), processed) : []);
+		}
+		rows.push(row);
+	}
+
+	const headerCells = rows[0] ?? [];
+	const bodyRows = rows.slice(1);
 	// Bound padding so a single long value cannot inflate every other row.
-	const widths = header.map((cell, c) =>
+	const widths = headerCells.map((cell, c) =>
 		Math.min(
 			80,
-			rows.reduce((w, row) => Math.max(w, width(row[c] ?? [])), width(cell)),
+			bodyRows.reduce((w, row) => Math.max(w, spanWidth(row[c] ?? [])), spanWidth(cell)),
 		),
 	);
 	const pad = (cell: Span[], c: number): Span[] => {
-		const extra = Math.max(0, widths[c]! - width(cell));
-		const left = t.align[c] === "right" ? extra : t.align[c] === "center" ? extra >> 1 : 0;
+		const extra = Math.max(0, (widths[c] ?? 0) - spanWidth(cell));
+		const align = alignments[c] ?? "left";
+		const left = align === "right" ? extra : align === "center" ? extra >> 1 : 0;
 		return [span(" ".repeat(left)), ...cell, span(" ".repeat(extra - left))];
 	};
-	const row = (cells: Span[][]): Line =>
+	const formatRow = (cells: Span[][]): Span[] =>
 		cells.flatMap((cell, c) => [...(c ? [span(" │ ", "faint")] : []), ...pad(cell, c)]);
-	return [row(header), [span(widths.map(w => "─".repeat(w)).join("─┼─"), "faint")], ...rows.map(row)];
+	const lines: Span[][] = [
+		formatRow(headerCells),
+		[span(widths.map(w => "─".repeat(w)).join("─┼─"), "faint")],
+		...bodyRows.map(formatRow),
+	];
+	const [header = [], ...rest] = lines;
+	const block: MarkdownTableBlock = {
+		kind: "table",
+		header,
+		body: joinLines(rest),
+		width: Math.max(1, ...lines.map(spanWidth)),
+		rows: lines.length,
+		gapBefore: 0,
+	};
+	const plainText = lines.map(line => line.map(s => s.text).join("")).join("\n");
+	return { block, plainText };
 }
 
-function inline(tokens: readonly Token[], style: Style = {}): Span[] {
-	return tokens.flatMap((token): Span[] => {
-		switch (token.type) {
-			case "text":
-				return "tokens" in token && token.tokens ? inline(token.tokens, style) : [{ text: token.text, ...style }];
-			case "escape":
-				return [{ text: token.text, ...style }];
-			case "strong":
-				return inline((token as Tokens.Strong).tokens, { ...style, bold: true });
-			case "em":
-				return inline((token as Tokens.Em).tokens, { ...style, italic: true });
-			case "del":
-				return inline((token as Tokens.Del).tokens, { ...style, strike: true });
-			case "codespan":
-				return [{ text: token.text, ...style, color: "cyan" }];
-			case "br":
-				return [span("\n")];
-			case "link": {
-				const t = token as Tokens.Link;
-				return linked(inline(t.tokens, { ...style, color: "blue" }), t.href);
-			}
-			case "image": {
-				const t = token as Tokens.Image;
-				return linked([span(`[image: ${t.text || "untitled"}]`, "magenta")], t.href);
-			}
-			case "html":
-				return [span(token.raw, "dim")];
-			default:
-				return [{ text: token.raw, ...style }];
-		}
+// --- Inline local image splitting for paragraphs, headings, blockquotes, and lists ---
+
+type SplitSegment =
+	| { readonly kind: "prose"; readonly source: string }
+	| { readonly kind: "image"; readonly alt: string; readonly href: string; readonly resolved: ResolvedMarkdownImage };
+
+function trimProseAroundImage(text: string, trimStart: boolean, trimEnd: boolean): string {
+	const lines = text.split("\n");
+	if (trimStart) {
+		while (lines.length && /^[ \t]*$/.test(lines[0]!)) lines.shift();
+		if (lines.length) lines[0] = lines[0]!.replace(/^[ \t]+/, "");
+	}
+	if (trimEnd) {
+		while (lines.length && /^[ \t]*$/.test(lines.at(-1)!)) lines.pop();
+		if (lines.length) lines[lines.length - 1] = lines.at(-1)!.replace(/[ \t]+$/, "");
+	}
+	return lines.join("\n");
+}
+
+function splitParagraphImages(
+	raw: string,
+	resolveImage: NonNullable<RenderMarkdownOptions["resolveImage"]>,
+): SplitSegment[] | undefined {
+	const tokens = scanInlineTokens(raw);
+	const segments: SplitSegment[] = [];
+	let cursor = 0;
+	let anyResolved = false;
+
+	for (const tok of tokens) {
+		if (tok.kind !== "image" || tok.href === undefined) continue;
+		const resolved = resolveImage({ alt: tok.alt, href: tok.href });
+		if (!resolved) continue;
+		anyResolved = true;
+		const before = trimProseAroundImage(raw.slice(cursor, tok.start), segments.length > 0, true);
+		if (before.trim()) segments.push({ kind: "prose", source: before });
+		segments.push({ kind: "image", alt: tok.alt, href: tok.href, resolved });
+		cursor = tok.end;
+	}
+
+	if (!anyResolved) return undefined;
+	const after = trimProseAroundImage(raw.slice(cursor), true, false);
+	if (after.trim()) segments.push({ kind: "prose", source: after });
+	return segments;
+}
+
+function unwrapBlockquote(raw: string): string {
+	return raw
+		.split("\n")
+		.map(line => line.replace(/^[ ]{0,3}> ?/, ""))
+		.join("\n");
+}
+
+function unwrapListItem(raw: string): string {
+	const lines = raw.split("\n");
+	const first = lines[0] ?? "";
+	const match = /^([ ]{0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+\[[ xX]\])?[ \t]*)/.exec(first);
+	const prefixLen = match ? match[1]!.length : 0;
+	const strippedFirst = first.slice(prefixLen);
+	const rest = lines.slice(1).map(line => {
+		let cut = 0;
+		while (cut < prefixLen && line[cut] === " ") cut++;
+		return line.slice(cut);
 	});
+	return [strippedFirst, ...rest].join("\n");
+}
+
+function listIsLoose(raw: string, itemCount: number): boolean {
+	if (itemCount <= 1) return false;
+	return /\n[ \t]*\n/.test(raw);
+}
+
+// --- Code block presentation ---
+
+function wrapCodeBlock(ctx: RenderContext, code: CodeRenderable, lang: string, dim: boolean): BoxRenderable {
+	code.fg = dim ? COLORS.dim : COLORS.green;
+	const outer = new BoxRenderable(ctx, {
+		flexDirection: "column",
+		flexShrink: 0,
+		width: "100%",
+	});
+	if (lang) {
+		outer.add(
+			new TextRenderable(ctx, {
+				content: styled([span(`╭ ${lang}`, "faint")]),
+				wrapMode: "none",
+				flexShrink: 0,
+				selectable: false,
+			}),
+		);
+	}
+	const body = new BoxRenderable(ctx, {
+		flexDirection: "column",
+		flexShrink: 0,
+		width: "100%",
+		border: ["left"],
+		borderColor: COLORS.faint,
+		paddingLeft: 1,
+	});
+	body.add(code);
+	outer.add(body);
+	return outer;
+}
+
+// --- Main Markdown renderer ---
+
+type BlockMeta =
+	| { readonly kind: "code"; readonly code: CodeRenderable; readonly text: string }
+	| { readonly kind: "table"; readonly table: ScrollableTable; readonly plainText: string }
+	| {
+			readonly kind: "composite";
+			readonly items: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath)[];
+			readonly tables: ScrollableTable[];
+			readonly images: MarkdownImageRef[];
+			readonly codeBlocks: CodeRenderable[];
+			readonly plainText: string;
+	  };
+
+type InternalRenderOptions = RenderMarkdownOptions & {
+	readonly mathRefs?: RenderedMarkdown["math"];
+	readonly protectedMath?: ReturnType<typeof protectMath>;
+	readonly indent?: number;
+	readonly quote?: boolean;
+	readonly linkDefs?: string;
+};
+
+function renderMarkdownInternal(ctx: RenderContext, source: string, options: InternalRenderOptions): RenderedMarkdown {
+	const resources = getMarkdownResources(ctx);
+	const dim = options.dim === true;
+	const quote = options.quote === true;
+	const indent = options.indent ?? 0;
+	const availableWidth = Math.max(1, options.width);
+	const linkDefs = options.linkDefs ?? extractLinkDefinitions(source);
+	const math = options.mathRefs ?? [];
+	const protectedMath = options.protectedMath ?? protectMath(source);
+	const { formulas, pattern } = protectedMath;
+	const content = normalizeEmptyImages(options.protectedMath ? source : protectedMath.content);
+	const nested = { mathRefs: math, ...(options.math ? { math: options.math } : {}) };
+
+	const proseQueue: ProcessedInline[] = [];
+	const blockMeta = new Map<Renderable, BlockMeta>();
+
+	const syntaxStyle = dim ? resources.dimStyle : quote ? resources.quoteStyle : resources.style;
+	const baseFg = dim || quote ? COLORS.dim : COLORS.text;
+
+	const md = new MarkdownRenderable(ctx, {
+		content,
+		syntaxStyle,
+		fg: baseFg,
+		conceal: true,
+		concealCode: false,
+		taskMarkers: { unchecked: "[ ]", checked: "[x]" },
+		treeSitterClient: resources.treeSitterClient,
+		flexShrink: 0,
+		width: "100%",
+		inlineHook: (spans: MarkdownInlineSpan[], ic: MarkdownInlineContext) => {
+			const pieces = spans.flatMap(s =>
+				s.text
+					.split(pattern)
+					.filter(Boolean)
+					.map(text => ({ ...s, text })),
+			);
+			const processed = processInlineSpans(formulas.size ? pieces : spans, ic.source, dim);
+			for (const [i, chunk] of processed.chunks.entries()) {
+				const formula = formulas.get(chunk.text);
+				if (!formula) continue;
+				Object.assign(chunk, { text: formula.latex, math: formula.latex, fg: COLORS.cyan });
+				Object.assign(processed.spans[i]!, { text: formula.latex, fg: COLORS.cyan });
+			}
+			if (formulas.size) Object.assign(processed, { plainText: processed.chunks.map(c => c.text).join("") });
+			if (!ic.tableCell) proseQueue.push(processed);
+			return processed.spans;
+		},
+		renderBlock: (block: NativeMarkdownBlock, context) => {
+			if (block.kind === "code") {
+				const def = context.defaultRender();
+				if (!(def instanceof CodeRenderable)) return def;
+				const wrapper = wrapCodeBlock(ctx, def, block.lang ?? "", dim);
+				blockMeta.set(wrapper, { kind: "code", code: def, text: block.text });
+				return wrapper;
+			}
+
+			if (block.kind === "table") {
+				const { block: tableBlock, plainText } = buildTableBlockFromMarkdown(ctx, block.raw, linkDefs, dim);
+				const table = new ScrollableTable(ctx, tableBlock, availableWidth, {
+					dim,
+					...(options.onChange ? { onChange: options.onChange } : {}),
+				});
+				blockMeta.set(table, { kind: "table", table, plainText });
+				return table;
+			}
+
+			const formula = formulas.get(block.raw.trim());
+			if (formula?.display) {
+				const view = options.math
+					? new MarkdownMath(ctx, {
+							latex: formula.latex,
+							cache: options.math,
+							width: availableWidth,
+							...(options.onChange ? { onChange: options.onChange } : {}),
+						})
+					: new TextRenderable(ctx, { content: styled([span(formula.latex, "cyan")]), flexShrink: 0 });
+				if (view instanceof MarkdownMath) math.push({ view, indent });
+				blockMeta.set(view, {
+					kind: "composite",
+					items: view instanceof MarkdownMath ? [view] : [],
+					tables: [],
+					images: [],
+					codeBlocks: [],
+					plainText: formula.latex,
+				});
+				return view;
+			}
+			if (
+				(options.resolveImage && block.raw.includes("![")) ||
+				((block.kind === "list" || block.kind === "quote") && /\$|\\[([]|(?:`{3,}|~{3,})\s*math/.test(block.raw))
+			) {
+				if (options.resolveImage && (block.kind === "paragraph" || block.kind === "heading")) {
+					const prefix = block.kind === "heading" ? `${"#".repeat(block.level ?? 1)} ` : "";
+					const bodyRaw = block.kind === "heading" ? block.raw.replace(/^[ ]{0,3}#{1,6}[ \t]+/, "") : block.raw;
+					const segments = splitParagraphImages(bodyRaw, options.resolveImage);
+					if (segments) {
+						const container = new BoxRenderable(ctx, {
+							flexDirection: "column",
+							flexShrink: 0,
+							width: "100%",
+						});
+						const subItems: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath)[] = [];
+						const subTables: ScrollableTable[] = [];
+						const subImages: MarkdownImageRef[] = [];
+						const subCodes: CodeRenderable[] = [];
+						const subPlain: string[] = [];
+
+						for (const seg of segments) {
+							if (seg.kind === "prose") {
+								const childSource = prefix + seg.source + (linkDefs ? `\n\n${linkDefs}` : "");
+								const rendered = renderMarkdownInternal(ctx, childSource, {
+									...nested,
+									protectedMath,
+									width: availableWidth,
+									indent,
+									dim,
+									quote,
+									linkDefs,
+									...(options.onChange ? { onChange: options.onChange } : {}),
+								});
+								container.add(rendered.root);
+								subItems.push(...rendered.items);
+								subTables.push(...rendered.tables);
+								subImages.push(...rendered.images);
+								subCodes.push(...rendered.codeBlocks);
+								if (rendered.plainText) subPlain.push(rendered.plainText);
+							} else {
+								const image = new MarkdownImage(ctx, {
+									thumbnail: seg.resolved.thumbnail,
+									source: seg.resolved.source,
+									label: seg.resolved.label,
+									width: availableWidth,
+								});
+								container.add(image);
+								subImages.push({ view: image, indent });
+								subItems.push(image);
+							}
+						}
+						blockMeta.set(container, {
+							kind: "composite",
+							items: subItems,
+							tables: subTables,
+							images: subImages,
+							codeBlocks: subCodes,
+							plainText: subPlain.join("\n"),
+						});
+						return container;
+					}
+				}
+
+				if (block.kind === "quote") {
+					const innerSource = unwrapBlockquote(block.raw);
+					const rendered = renderMarkdownInternal(ctx, innerSource, {
+						width: Math.max(1, availableWidth - 2),
+						indent: indent + 2,
+						dim,
+						quote: true,
+						...nested,
+						...(options.resolveImage ? { resolveImage: options.resolveImage } : {}),
+						linkDefs,
+						...(options.onChange ? { onChange: options.onChange } : {}),
+					});
+					const box = new BoxRenderable(ctx, {
+						flexDirection: "column",
+						flexShrink: 0,
+						width: "100%",
+						border: ["left"],
+						borderColor: COLORS.faint,
+						paddingLeft: 1,
+						rowGap: 1,
+					});
+					box.add(rendered.root);
+					blockMeta.set(box, {
+						kind: "composite",
+						items: rendered.items,
+						tables: rendered.tables,
+						images: rendered.images,
+						codeBlocks: rendered.codeBlocks,
+						plainText: rendered.plainText,
+					});
+					return box;
+				}
+
+				if (block.kind === "list") {
+					const ordered = block.ordered === true;
+					const start = block.start ?? 1;
+					const itemCount = block.children.length;
+					const numWidth = ordered ? `${start + Math.max(0, itemCount - 1)}`.length + 1 : 1;
+					const loose = listIsLoose(block.raw, itemCount);
+
+					const listBox = new BoxRenderable(ctx, {
+						flexDirection: "column",
+						flexShrink: 0,
+						width: "100%",
+						rowGap: loose ? 1 : 0,
+					});
+					const subItems: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath)[] = [];
+					const subTables: ScrollableTable[] = [];
+					const subImages: MarkdownImageRef[] = [];
+					const subCodes: CodeRenderable[] = [];
+					const subPlain: string[] = [];
+
+					for (let i = 0; i < itemCount; i++) {
+						const item = block.children[i]!;
+						const task = item.checked === undefined ? "" : item.checked ? " [x]" : " [ ]";
+						const marker = (ordered ? `${start + i}.`.padStart(numWidth) : "-") + task + " ";
+						const markerWidth = stringWidth(marker);
+						const itemBody = unwrapListItem(item.raw);
+
+						const row = new BoxRenderable(ctx, {
+							flexDirection: "row",
+							flexShrink: 0,
+							width: "100%",
+						});
+						row.add(
+							new TextRenderable(ctx, {
+								content: styled([span(marker, dim ? "dim" : "cyan")]),
+								flexShrink: 0,
+							}),
+						);
+						const contentBox = new BoxRenderable(ctx, {
+							flexDirection: "column",
+							flexGrow: 1,
+							flexShrink: 1,
+						});
+						const rendered = renderMarkdownInternal(ctx, itemBody, {
+							width: Math.max(1, availableWidth - markerWidth),
+							indent: indent + markerWidth,
+							dim,
+							quote,
+							...nested,
+							...(options.resolveImage ? { resolveImage: options.resolveImage } : {}),
+							linkDefs,
+							...(options.onChange ? { onChange: options.onChange } : {}),
+						});
+						contentBox.add(rendered.root);
+						row.add(contentBox);
+						listBox.add(row);
+
+						subItems.push(...rendered.items);
+						subTables.push(...rendered.tables);
+						subImages.push(...rendered.images);
+						subCodes.push(...rendered.codeBlocks);
+						if (rendered.plainText) subPlain.push(marker + rendered.plainText);
+					}
+
+					blockMeta.set(listBox, {
+						kind: "composite",
+						items: subItems,
+						tables: subTables,
+						images: subImages,
+						codeBlocks: subCodes,
+						plainText: subPlain.join("\n"),
+					});
+					return listBox;
+				}
+			}
+
+			return undefined;
+		},
+	});
+
+	// Collect selectable items, tables, images, code blocks, and plain text in exact document order.
+	const items: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath)[] = [];
+	const tables: ScrollableTable[] = [];
+	const images: MarkdownImageRef[] = [];
+	const codeBlocks: CodeRenderable[] = [];
+	const plainParts: string[] = [];
+	const visited = new Set<Renderable>();
+	let proseIdx = 0;
+
+	for (const { kind, renderable } of md.blocks) {
+		if (!renderable || visited.has(renderable)) continue;
+		const meta = blockMeta.get(renderable);
+		if (meta) {
+			visited.add(renderable);
+			if (meta.kind === "code") {
+				codeBlocks.push(meta.code);
+				if (meta.text) plainParts.push(meta.text);
+			} else if (meta.kind === "table") {
+				tables.push(meta.table);
+				items.push(meta.table, ...meta.table.links);
+				if (meta.plainText) plainParts.push(meta.plainText);
+			} else {
+				items.push(...meta.items);
+				tables.push(...meta.tables);
+				images.push(...meta.images);
+				codeBlocks.push(...meta.codeBlocks);
+				if (meta.plainText) plainParts.push(meta.plainText);
+			}
+			continue;
+		}
+		if ((kind === "paragraph" || kind === "heading") && renderable instanceof TextRenderable) {
+			visited.add(renderable);
+			const processed = proseQueue[proseIdx++];
+			if (processed) {
+				let line = renderable;
+				if (options.math && processed.chunks.some(chunk => "math" in chunk)) {
+					const view = new MathTextRenderable(ctx, {
+						cache: options.math,
+						width: availableWidth,
+						chunks: processed.chunks,
+					});
+					const parent = renderable.parent!;
+					parent.add(view, parent.getChildren().indexOf(renderable));
+					renderable.destroyRecursively();
+					math.push({ view, indent });
+					line = view;
+				}
+				items.push(...linksInChunks(line, processed.chunks, processed.links));
+				if (processed.plainText) plainParts.push(processed.plainText);
+			}
+		} else if (kind === "html" && renderable instanceof TextRenderable) {
+			visited.add(renderable);
+			const raw = renderable.chunks.map(c => c.text).join("");
+			if (raw) plainParts.push(raw);
+		}
+	}
+
+	return {
+		root: md,
+		math,
+		items,
+		tables,
+		images,
+		codeBlocks,
+		plainText: plainParts.join("\n"),
+	};
+}
+
+/** Render GFM Markdown via OpenTUI's native MarkdownRenderable with syntax highlighting, safe links, tables, and inline images. */
+export function renderMarkdown(ctx: RenderContext, text: string, options: RenderMarkdownOptions): RenderedMarkdown {
+	const source = clean(text);
+	return renderMarkdownInternal(ctx, source, options);
 }

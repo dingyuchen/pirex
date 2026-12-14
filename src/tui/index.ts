@@ -47,6 +47,9 @@ import { agentLabel, attachmentKey } from "./layout.js";
 import { MarkdownImage, trayItem, TranscriptAttachment } from "./attachments.js";
 import { ScrollableTable, TABLE_PAN_STEP } from "./tables.js";
 import { TranscriptLink, openLink } from "./links.js";
+import { MathCache, initMathEngine } from "./latex.js";
+import { MarkdownMath } from "./math.js";
+import { destroyMarkdownResources } from "./markdown.js";
 import { TranscriptView } from "./groups.js";
 import {
 	COMPOSER_MAX_LENGTH,
@@ -151,6 +154,7 @@ export class ChatUI {
 	#queuePanel: TextRenderable;
 	#steers: QueuedSteer[] = [];
 	#thumbnails = new Thumbnails();
+	readonly #math = new MathCache();
 	/** Attachments waiting in the composer, sent with the next line. */
 	#pending: Attachment[] = [];
 	#chips: BoxRenderable[] = [];
@@ -239,6 +243,7 @@ export class ChatUI {
 			width: renderer.width - 2,
 			cwd: options.cwd ?? process.cwd(),
 			thumbnails: this.#thumbnails,
+			math: this.#math,
 			attach: a => this.#addPending(a),
 			onSelectionChange: () => {
 				if (!this.#renderer.isDestroyed) this.refresh();
@@ -355,11 +360,33 @@ export class ChatUI {
 		}
 		root.add(this.#inputBox);
 		renderer.root.add(root);
+		const refitMath = () => {
+			if (!renderer.isDestroyed) this.#transcript.relayout(renderer.width - 2);
+		};
+		const foreground = (color?: string | null) => {
+			const next = color ?? (renderer.themeMode === "light" ? "#1a1b26" : "#c0caf5");
+			if (this.#math.color === next) return;
+			this.#math.color = next;
+			refitMath();
+		};
+		// OpenTUI invalidates and refreshes its palette on theme changes.
+		renderer.on("theme_mode", () => foreground());
+		renderer.on("palette", (palette: { defaultForeground: string | null }) => foreground(palette.defaultForeground));
+		foreground();
+		void renderer
+			.getPalette()
+			.then(palette => foreground(palette.defaultForeground))
+			.catch(() => {});
+		void initMathEngine()
+			.then(refitMath)
+			.catch(() => {});
 		renderer.once("destroy", () => {
 			this.#openingThread?.abort();
 			this.#usage?.abort();
 			this.#mentions.close();
 			this.#closeReviews();
+			this.#math.dispose();
+			void destroyMarkdownResources(this.#ctx);
 		});
 		this.#closed = new Promise<void>(resolve => renderer.once("destroy", () => resolve()));
 	}
@@ -1166,7 +1193,7 @@ export class ChatUI {
 				? "Enter open"
 				: selected instanceof TranscriptAttachment
 					? "z fold · a attach"
-					: selected instanceof MarkdownImage
+					: selected instanceof MarkdownImage || selected instanceof MarkdownMath
 						? "z fold"
 						: selected instanceof ScrollableTable
 							? this.#renderer.width >= 84
@@ -1178,7 +1205,7 @@ export class ChatUI {
 				? "Enter open"
 				: selected instanceof TranscriptAttachment
 					? "z/a"
-					: selected instanceof MarkdownImage
+					: selected instanceof MarkdownImage || selected instanceof MarkdownMath
 						? "z"
 						: selected instanceof ScrollableTable
 							? "←/→"

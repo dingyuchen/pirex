@@ -1664,7 +1664,7 @@ test("tool images stay in their group while displays and Markdown replies split 
 	conversation.record({ kind: "media", text: "**Preview**", attachments: [image] });
 	conversation.record({ kind: "tool", id: "c", name: "Test" });
 	conversation.record({ kind: "message", text: "## Report\n\n- *Passed* with `npm test`" });
-	const screen = await frame(f => !!picture(f) && text().includes("• Passed with npm test"), "formatted reply");
+	const screen = await frame(f => !!picture(f) && text().includes("- Passed with npm test"), "formatted reply");
 	const preview = text()
 		.split("\n")
 		.findIndex(line => line.includes("Preview"));
@@ -2299,7 +2299,7 @@ test("parent and pirex messages render Markdown while user prompts stay literal"
 	);
 	const rendered = text();
 	assert.match(rendered, /Run bun test and verify/);
-	assert.match(rendered, /• first item/);
+	assert.match(rendered, /- first item/);
 	assert.match(rendered, /Check src\/tui\/index\.ts for status/);
 	assert.doesNotMatch(rendered, /`bun test`|\*\*verify\*\*|`src\/tui\/index\.ts`|\*\*status\*\*/);
 
@@ -3210,4 +3210,100 @@ test("image pills strip cleanly on send and interoperate with slash commands and
 		session.sent[2]?.attachments.map(a => a.name),
 		["foo @2x.png"],
 	);
+});
+
+test("fenced code blocks in assistant replies syntax-highlight via Tree-sitter and copy without frame chrome", async () => {
+	const copied: string[] = [];
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "md-code-hl-")), { copied });
+	conversation.record({
+		kind: "message",
+		phase: "final_answer",
+		text: '```ts\nconst answer: number = 42;\nconst label = "ok";\n```',
+	});
+	const screen = await frame(f => {
+		const spans = f.lines.flatMap(l => l.spans);
+		const kw = spans.find(s => s.text.trim() === "const");
+		const str = spans.find(s => s.text.trim() === '"ok"');
+		return (
+			kw?.fg.buffer.every((v, i) => v === COLORS.magenta.buffer[i]) === true &&
+			str?.fg.buffer.every((v, i) => v === COLORS.green.buffer[i]) === true
+		);
+	}, "syntax-highlighted TypeScript code block");
+	assert.match(text(), /╭ ts/);
+	const spans = screen.lines.flatMap(l => l.spans);
+	const num = spans.find(s => s.text.trim() === "42");
+	assert.ok(num);
+	assert.deepEqual(num.fg.buffer, COLORS.yellow.buffer, "number token highlighted yellow");
+
+	const lines = text().split("\n");
+	const firstY = lines.findIndex(line => line.includes("const answer"));
+	const secondY = lines.findIndex(line => line.includes("const label"));
+	assert.ok(firstY >= 0 && secondY === firstY + 1);
+	const barX = lines[firstY]!.indexOf("▏");
+	await t.mockMouse.drag(barX, firstY, lines[secondY]!.indexOf(";") + 1, secondY);
+	assert.deepEqual(copied, ['const answer: number = 42;\nconst label = "ok";']);
+});
+
+test("math upgrades after resolution, refits, and folds independently of inline graphics", async () => {
+	const draw = spyOn(OptimizedBuffer.prototype, "drawImage");
+	try {
+		const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "math-")));
+		conversation.record({ kind: "message", text: "Before $x^2$ after\n\n$$\\frac{1}{2}$$" });
+		await frame(() => text().includes("x^2") && text().includes("frac"), "headless math source");
+		const resolution = (width: number, height: number) =>
+			Object.defineProperty(t.renderer, "resolution", { configurable: true, value: { width, height } });
+		resolution(800, 800);
+		const kitty = () => draw.mock.calls.filter(call => call[11] === "kitty");
+		await frame(
+			() => kitty().some(call => call[4] === 1 && call[6] === 20) && kitty().some(call => call[4] > 1),
+			"both Kitty formulas",
+		);
+		assert.doesNotMatch(text(), /x\^2|frac/);
+		draw.mockClear();
+		t.renderer.emit("palette", { defaultForeground: "#ff0000" });
+		await frame(() => kitty().some(call => call[4] === 1), "recolored inline math");
+		const pixels = kitty()
+			.find(call => call[4] === 1)![0]
+			.raw().data;
+		assert.ok(
+			pixels.some(
+				(red, i) => i % 4 === 0 && red === 255 && pixels[i + 1] === 0 && pixels[i + 2] === 0 && pixels[i + 3]! > 128,
+			),
+		);
+		t.mockInput.pressKey("p", { ctrl: true });
+		await t.renderOnce();
+		t.mockInput.pressKey("z");
+		await frame(() => text().includes("frac"), "folded display source");
+		assert.ok(!text().includes("x^2"));
+		t.mockInput.pressKey(" ");
+		await frame(() => !text().includes("frac"), "expanded display");
+		t.resize(60, 40);
+		resolution(720, 960);
+		await frame(() => kitty().some(call => call[4] === 1 && call[6] === 24), "refitted inline math");
+	} finally {
+		draw.mockRestore();
+	}
+});
+
+test("peer messages, display captions and opened child replies draw inline math", async () => {
+	const draw = spyOn(OptimizedBuffer.prototype, "drawImage");
+	try {
+		const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "math-senders-")));
+		Object.defineProperty(t.renderer, "resolution", { configurable: true, value: { width: 800, height: 800 } });
+		const drawn = () =>
+			new Set(draw.mock.calls.filter(call => call[11] === "kitty" && call[4] === 1).map(call => call[2])).size;
+		conversation.record({ kind: "pirex", name: "message", from: "parent", text: "Peer $a^2$" });
+		conversation.record({ kind: "media", text: "Caption $b^2$" });
+		await frame(() => drawn() >= 2 && text().includes("Peer") && text().includes("Caption"), "peer and display math");
+		conversation.send(await delivery("c-1", "Answer $c^2$"), "pirex", [], { from: "c-1", agent: "codex" });
+		await frame(() => text().includes("▸ ✓ finished"), "child report");
+		assert.ok(!text().includes("Answer"));
+		t.mockInput.pressKey("p", { ctrl: true });
+		await frame(() => text().includes("c-1 result selected"), "child selected");
+		draw.mockClear();
+		t.mockInput.pressKey("z");
+		await frame(() => drawn() >= 3 && text().includes("Answer"), "math inside child report");
+	} finally {
+		draw.mockRestore();
+	}
 });

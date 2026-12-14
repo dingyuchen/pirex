@@ -1,6 +1,6 @@
-import type { ScrollBoxRenderable, TextRenderable } from "@opentui/core";
+import { type ScrollBoxRenderable, StyledText, type TextChunk, type TextRenderable } from "@opentui/core";
 import stringWidth from "string-width";
-import { isVisible, styled, type ColorName, type Span } from "./style.js";
+import { COLORS, isVisible, styled, type ColorName, type Span } from "./style.js";
 
 export async function openLink(href: string): Promise<void> {
 	const command =
@@ -72,4 +72,51 @@ export function linksIn(
 		}
 	}
 	return links;
+}
+
+export type ChunkLink = {
+	readonly href: string;
+	readonly raw: string;
+	/** Chunk indices in the TextRenderable belonging to this single link occurrence. */
+	readonly indices: readonly number[];
+};
+
+export function linksInChunks(
+	node: TextRenderable,
+	chunks: readonly TextChunk[],
+	entries: readonly ChunkLink[],
+	pan?: (x: number, width: number) => void,
+): TranscriptLink[] {
+	if (!entries.length) return [];
+	const positions = new Map<number, { column: number; x: number; width: number }>();
+	let column = 0;
+	let x = 0;
+	for (let idx = 0; idx < chunks.length; idx++) {
+		const lines = chunks[idx]!.text.split("\n");
+		const width = stringWidth(lines[0]!);
+		positions.set(idx, { column, x, width });
+		column += width;
+		x += width;
+		for (let i = 1; i < lines.length; i++) {
+			x = stringWidth(lines[i]!);
+			column += x + 1;
+		}
+	}
+	return entries.flatMap(({ href, raw, indices }) => {
+		const first = indices[0];
+		if (first === undefined) return [];
+		const pos = positions.get(first);
+		if (!pos) return [];
+		const activeSet = new Set(indices);
+		const normal = new StyledText([...chunks]);
+		const focused = new StyledText(
+			chunks.map((chunk, i) => (activeSet.has(i) ? { ...chunk, bg: COLORS.blue, fg: COLORS.bg } : chunk)),
+		);
+		return [
+			new TranscriptLink(node, href, raw, pos.column, active => {
+				node.content = active ? focused : normal;
+				if (active) pan?.(pos.x, pos.width);
+			}),
+		];
+	});
 }

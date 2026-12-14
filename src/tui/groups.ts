@@ -9,12 +9,14 @@ import {
 	type RenderContext,
 	type Renderable,
 	type ScrollBoxRenderable,
+	TextBufferRenderable,
 	TextRenderable,
 } from "@opentui/core";
 import stringWidth from "string-width";
 import type { Attachment, TranscriptEntry } from "../domain.js";
+import type { MathCache } from "./latex.js";
 import type { Thumbnails } from "../images.js";
-import { markdown, markdownBlocks } from "./markdown.js";
+import { type MarkdownImageRef, type RenderedMarkdown, renderMarkdown } from "./markdown.js";
 import { ScrollableTable } from "./tables.js";
 import { WorkGroup } from "./work.js";
 import { ToolGroup, ToolCall } from "./tools.js";
@@ -168,6 +170,7 @@ export type TranscriptOptions = {
 	width: number;
 	cwd: string;
 	thumbnails: Thumbnails;
+	math?: MathCache;
 	attach: (attachment: Attachment) => void;
 	onSelectionChange?: () => void;
 };
@@ -188,10 +191,11 @@ export class TranscriptView {
 	readonly #singleLines = new Map<TextRenderable, number>();
 	readonly #tools: ToolGroup[] = [];
 	readonly #tables: ScrollableTable[] = [];
-	readonly #images: MarkdownImage[] = [];
+	readonly #math = new Set<RenderedMarkdown["math"][number]>();
+	readonly #images: MarkdownImageRef[] = [];
 	#batch: ToolGroup | undefined;
 	// Only infer progress from later tools when the message has no recognized phase.
-	readonly #pendingMessages: { nodes: Renderable[]; items: Item[]; spans: Span[]; index: number }[] = [];
+	readonly #pendingMessages: { nodes: Renderable[]; items: Item[]; text: string; index: number }[] = [];
 	#divider: TextRenderable | undefined;
 	readonly #workGroups: WorkGroup[] = [];
 	#active: WorkGroup | undefined;
@@ -280,38 +284,21 @@ export class TranscriptView {
 	}
 
 	#markdown(group: MessageGroup, text: string, inlineImages = false): { nodes: Renderable[]; items: Item[] } {
-		const nodes: Renderable[] = [];
-		const start = this.items.length;
-		const blocks = inlineImages
-			? markdownBlocks(text, { resolveImage: markdownImageResolver(this.#opts.cwd, this.#opts.thumbnails) })
-			: markdownBlocks(text);
-		for (const part of blocks) {
-			if (part.kind === "prose") {
-				const line = group.text(part.spans, { marginTop: part.gapBefore });
-				nodes.push(line);
-				this.items.push(...linksIn(line, part.spans));
-			} else if (part.kind === "table") {
-				const table = new ScrollableTable(this.#ctx, part, this.#inner, { onChange: () => this.#reconcileSelection() });
-				group.add(table);
-				nodes.push(table);
-				this.#tables.push(table);
-				this.items.push(table, ...table.links);
-			} else {
-				const image = new MarkdownImage(this.#ctx, {
-					thumbnail: part.image.thumbnail,
-					source: part.image.source,
-					label: part.image.label,
-					indent: part.indent,
-					marginTop: part.gapBefore,
-					width: this.#inner,
-				});
-				group.add(image);
-				nodes.push(image);
-				this.#images.push(image);
-				this.items.push(image);
-			}
+		const rendered = renderMarkdown(this.#ctx, text, {
+			width: this.#inner,
+			...(this.#opts.math ? { math: this.#opts.math } : {}),
+			...(inlineImages ? { resolveImage: markdownImageResolver(this.#opts.cwd, this.#opts.thumbnails) } : {}),
+			onChange: () => this.#reconcileSelection(),
+		});
+		group.add(rendered.root);
+		this.#tables.push(...rendered.tables);
+		this.#images.push(...rendered.images);
+		for (const ref of rendered.math) {
+			this.#math.add(ref);
+			ref.view.once("destroyed", () => this.#math.delete(ref));
 		}
-		return { nodes, items: this.items.slice(start) };
+		this.items.push(...rendered.items);
+		return { nodes: [rendered.root], items: rendered.items };
 	}
 
 	#message(group: MessageGroup, entry: TranscriptEntry, text: string): void {
@@ -319,7 +306,7 @@ export class TranscriptView {
 			this.#endWork();
 			this.#markdown(group, text || entry.questions.map(q => q.title).join("\n"), true);
 		} else if (entry.phase === "commentary") {
-			this.items.push(...this.#work(group).update(markdown(text)));
+			this.items.push(...this.#work(group).update(text));
 		} else {
 			if (this.#active) {
 				this.#active.setLive(false);
@@ -331,7 +318,7 @@ export class TranscriptView {
 				this.#pendingMessages.push({
 					nodes,
 					items,
-					spans: markdown(text),
+					text,
 					index: this.#active?.body.getChildrenCount() ?? 0,
 				});
 		}
@@ -343,21 +330,37 @@ export class TranscriptView {
 		this.#divider = undefined;
 		let inserted = 0;
 		let removedSelected = false;
-		for (const { nodes, items, spans, index } of this.#pendingMessages) {
+		for (const { nodes, items, text, index } of this.#pendingMessages) {
 			for (const item of items) {
 				if (this.#selected === item) removedSelected = true;
-				if (item instanceof ScrollableTable) this.#tables.splice(this.#tables.indexOf(item), 1);
-				if (item instanceof MarkdownImage) this.#images.splice(this.#images.indexOf(item), 1);
-				this.items.splice(this.items.indexOf(item), 1);
+				if (item instanceof ScrollableTable) {
+					const idx = this.#tables.indexOf(item);
+					if (idx >= 0) this.#tables.splice(idx, 1);
+				}
+				if (item instanceof MarkdownImage) {
+					const idx = this.#images.findIndex(ref => ref.view === item);
+					if (idx >= 0) this.#images.splice(idx, 1);
+				}
+				const itemIdx = this.items.indexOf(item);
+				if (itemIdx >= 0) this.items.splice(itemIdx, 1);
 			}
 			for (const node of nodes) node.destroyRecursively();
 			const position = index + inserted++;
-			const links = work.update(spans, position);
-			if (links.length) {
+			const promoted = work.update(text, position);
+			if (promoted.length) {
 				// Explicit commentary may already follow this inferred update inside the work body.
 				const later = new Set(work.body.getChildren().slice(position + 1));
-				const before = this.items.findIndex(item => later.has(item instanceof TranscriptLink ? item.parent : item));
-				this.items.splice(before < 0 ? this.items.length : before, 0, ...links);
+				const before = this.items.findIndex(item => {
+					for (
+						let cur: Renderable | null = item instanceof TranscriptLink ? item.parent : item;
+						cur;
+						cur = cur.parent
+					) {
+						if (later.has(cur)) return true;
+					}
+					return false;
+				});
+				this.items.splice(before < 0 ? this.items.length : before, 0, ...promoted);
 			}
 		}
 		this.#pendingMessages.length = 0;
@@ -470,6 +473,7 @@ export class TranscriptView {
 				// Collapsed to one row; the person's open/closed choice stays with the reply.
 				const reply = new ChildReply(this.#ctx, from, parsed, text, this.#inner, () => this.#reconcileSelection(), {
 					cwd: this.#opts.cwd,
+					...(this.#opts.math ? { math: this.#opts.math } : {}),
 					thumbnails: this.#opts.thumbnails,
 				});
 				group.add(reply);
@@ -640,12 +644,12 @@ export class TranscriptView {
 	startSelection(x: number, y: number): void {
 		const group = this.#groups.findLast(g => y >= g.y && y < g.y + g.height);
 		if (!group) return;
-		let nearest: TextRenderable | undefined;
+		let nearest: TextBufferRenderable | undefined;
 		let distance = Infinity;
 		function visit(parent: Renderable): void {
 			for (const child of parent.getChildren()) {
 				if (!child.visible || y < child.y || y >= child.y + child.height) continue;
-				if (child instanceof TextRenderable) {
+				if (child instanceof TextBufferRenderable) {
 					if (!child.selectable) continue;
 					const gap = Math.max(child.x - x, x - (child.x + child.width - 1));
 					if (gap < distance) {
@@ -667,7 +671,8 @@ export class TranscriptView {
 		for (const [line, cells] of this.#singleLines) line.textAlign = cells <= this.#inner ? "right" : "left";
 		for (const work of this.#workGroups) work.refit(this.#inner);
 		for (const table of this.#tables) table.refit(this.#inner);
-		for (const image of this.#images) image.refit(this.#inner);
+		for (const img of this.#images) img.view.refit(Math.max(1, this.#inner - img.indent));
+		for (const { view, indent } of this.#math) view.refit(Math.max(1, this.#inner - indent));
 		for (const reply of this.replies) reply.refit(this.#inner);
 		for (const view of this.views) view.refit(this.#widthFor(view.parent));
 	}
@@ -691,8 +696,8 @@ export class TranscriptView {
 			found = true;
 		}
 		if (n === undefined) {
-			for (const image of this.#images) {
-				image.setFolded(folded);
+			for (const img of this.#images) {
+				img.view.setFolded(folded);
 				found = true;
 			}
 			for (const reply of this.replies) {

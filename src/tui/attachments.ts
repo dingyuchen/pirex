@@ -33,7 +33,7 @@ function thumbnailOf(attachment: Attachment, thumbnails: Thumbnails): NativeImag
 }
 
 /** Reserve whole cells for layout while painting graphics at their exact pixel dimensions. */
-class InlineImage extends ImageRenderable {
+export class InlineImage extends ImageRenderable {
 	#pixels: { width: number; height: number } | undefined;
 	#padded: NativeImage | undefined;
 	#right: boolean;

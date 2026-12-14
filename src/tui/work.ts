@@ -1,8 +1,9 @@
-import { linksIn, type TranscriptLink } from "./links.js";
+import type { TranscriptLink } from "./links.js";
 import { BoxRenderable, type RenderContext, TextRenderable } from "@opentui/core";
 import stringWidth from "string-width";
-import { clean } from "./markdown.js";
-import { highlight, isVisible, type Selectable, span, type Span, styled } from "./style.js";
+import { clean, renderMarkdown } from "./markdown.js";
+import type { ScrollableTable } from "./tables.js";
+import { highlight, isVisible, type Selectable, span, styled } from "./style.js";
 
 const graphemes = new Intl.Segmenter();
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
@@ -26,6 +27,7 @@ export class WorkGroup extends BoxRenderable implements Selectable {
 	readonly body: BoxRenderable;
 	readonly #preview: TextRenderable;
 	readonly #changed: () => void;
+	readonly #tables: ScrollableTable[] = [];
 	#cells: number;
 	#selected = false;
 	#live = true;
@@ -79,6 +81,8 @@ export class WorkGroup extends BoxRenderable implements Selectable {
 
 	refit(cells: number): void {
 		this.#cells = cells;
+		const bodyWidth = Math.max(1, cells - 2);
+		for (const table of this.#tables) table.refit(bodyWidth);
 		this.#draw();
 	}
 
@@ -103,17 +107,21 @@ export class WorkGroup extends BoxRenderable implements Selectable {
 	}
 
 	/** Inferred updates can arrive retroactively, before more recent thoughts or explicit commentary. */
-	update(spans: readonly Span[], index = this.body.getChildrenCount()): TranscriptLink[] {
+	update(text: string, index = this.body.getChildrenCount()): (TranscriptLink | ScrollableTable)[] {
 		this.#updates++;
+		const rendered = renderMarkdown(this.ctx, text, {
+			width: Math.max(1, this.#cells - 2),
+			dim: true,
+			onChange: this.#changed,
+		});
 		if (index > this.#latestIndex) {
 			this.#latestIndex = index;
-			this.#update = oneLine(spans.map(s => s.text).join(""));
+			this.#update = oneLine(rendered.plainText);
 		} else this.#latestIndex++;
-		const dim = spans.map(s => ({ ...s, color: "dim" as const }));
-		const line = new TextRenderable(this.ctx, { content: styled(dim), wrapMode: "word", flexShrink: 0 });
-		this.body.add(line, index);
+		this.body.add(rendered.root, index);
+		this.#tables.push(...rendered.tables);
 		this.#draw();
-		return linksIn(line, dim);
+		return rendered.items as (TranscriptLink | ScrollableTable)[];
 	}
 
 	start(showTools: boolean): void {

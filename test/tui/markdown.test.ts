@@ -1,44 +1,134 @@
 import assert from "node:assert/strict";
-import { test } from "bun:test";
-import { TextAttributes } from "@opentui/core";
-import { markdown, markdownBlocks } from "../../src/tui/markdown.js";
-import { styled } from "../../src/tui/style.js";
+import { afterEach, test } from "bun:test";
+import { CodeRenderable, NativeImage, TextAttributes, TextRenderable } from "@opentui/core";
+import { createTestRenderer } from "@opentui/core/testing";
+import { TranscriptLink } from "../../src/tui/links.js";
+import {
+	clean,
+	compactLinkLabel,
+	destroyMarkdownResources,
+	renderMarkdown,
+	type RenderedMarkdown,
+	type RenderMarkdownOptions,
+	safeLinkUrl,
+} from "../../src/tui/markdown.js";
+import { COLORS } from "../../src/tui/style.js";
+import { ScrollableTable } from "../../src/tui/tables.js";
+import { MarkdownImage } from "../../src/tui/attachments.js";
 
-test("Markdown formats headings, nested styles, lists and literal code", () => {
-	const spans = markdown(
+type TestSetup = Awaited<ReturnType<typeof createTestRenderer>>;
+
+const setups: TestSetup[] = [];
+
+async function makeRenderer(width = 80, height = 30, hyperlinks = false): Promise<TestSetup> {
+	const setup = await createTestRenderer({ width, height });
+	if (hyperlinks) {
+		Object.defineProperty(setup.renderer.root.ctx, "capabilities", {
+			value: { ...setup.renderer.root.ctx.capabilities, hyperlinks: true },
+		});
+	}
+	setups.push(setup);
+	return setup;
+}
+
+async function closeAll(): Promise<void> {
+	while (setups.length) {
+		const setup = setups.pop()!;
+		const ctx = setup.renderer.root.ctx;
+		setup.renderer.destroy();
+		await destroyMarkdownResources(ctx);
+	}
+}
+
+afterEach(closeAll);
+
+async function renderOne(
+	source: string,
+	options: Partial<RenderMarkdownOptions> & { width?: number; height?: number; hyperlinks?: boolean } = {},
+): Promise<{ setup: TestSetup; rendered: RenderedMarkdown; text: string }> {
+	await closeAll();
+	const width = options.width ?? 80;
+	const height = options.height ?? 30;
+	const setup = await makeRenderer(width, height, options.hyperlinks ?? false);
+	const rendered = renderMarkdown(setup.renderer.root.ctx, source, {
+		width,
+		...(options.math ? { math: options.math } : {}),
+		...(options.dim !== undefined ? { dim: options.dim } : {}),
+		...(options.resolveImage ? { resolveImage: options.resolveImage } : {}),
+		...(options.onChange ? { onChange: options.onChange } : {}),
+	});
+	setup.renderer.root.add(rendered.root);
+	await setup.renderOnce();
+	if (rendered.codeBlocks.length) {
+		await Promise.all(rendered.codeBlocks.map(code => code.highlightingDone));
+		await setup.renderOnce();
+	}
+	const text = setup
+		.captureCharFrame()
+		.split("\n")
+		.map(line => line.trimEnd())
+		.join("\n")
+		.replace(/\n+$/, "");
+	return { setup, rendered, text };
+}
+
+function png1x1(): NativeImage {
+	return NativeImage.fromRgba(new Uint8Array([255, 0, 0, 255]), 1, 1);
+}
+
+test("Markdown formats headings, nested styles, lists, blockquotes and literal code", async () => {
+	const { setup, text } = await renderOne(
 		"# Title\n\n1. **strong** and *light*\n2. ~~old~~ `**literal**`\n\n> [docs](https://example.org)\n\n```js\n  let x = '*';\n```",
 	);
-	assert.equal(
-		spans.map(s => s.text).join(""),
-		"Title\n\n1. strong and light\n2. old **literal**\n\n│ docs\n\n╭ js\n│   let x = '*';",
-	);
-	assert.ok(spans.find(s => s.text === "Title")?.bold);
-	assert.ok(spans.find(s => s.text === "strong")?.bold);
-	assert.ok(spans.find(s => s.text === "light")?.italic);
-	assert.ok(spans.find(s => s.text === "old")?.strike);
+	assert.equal(text, "Title\n\n1. strong and light\n2. old **literal**\n\n│ docs\n\n╭ js\n│   let x = '*';");
+	const spans = setup.captureSpans().lines.flatMap(line => line.spans);
+	const find = (needle: string) => {
+		const found = spans.find(s => s.text.includes(needle));
+		assert.ok(found, `expected span containing ${JSON.stringify(needle)}`);
+		return found;
+	};
+	assert.ok((find("Title").attributes & TextAttributes.BOLD) !== 0);
+	assert.ok((find("strong").attributes & TextAttributes.BOLD) !== 0);
+	assert.ok((find("light").attributes & TextAttributes.ITALIC) !== 0);
+	assert.ok((find("old").attributes & TextAttributes.STRIKETHROUGH) !== 0);
+	assert.deepEqual(find("**literal**").fg.buffer, COLORS.cyan.buffer);
 });
 
-test("Markdown measures tables in cells, strips control codes and keeps image references inert", () => {
-	const plain = (s: string) =>
-		markdown(s)
-			.map(p => p.text)
-			.join("");
-	assert.equal(plain("| 名 | Time |\n|---|---:|\n| x | 1 |"), "名 │ Time\n───┼─────\nx  │    1");
-	assert.equal(plain("![test](file:///tmp/photo.png)"), "[image: test]");
-	assert.doesNotMatch(plain("hello\x1b]52;c;AAAA\x07"), /[\x1b\x07]/);
+test("Markdown measures tables in cells, strips control codes and keeps image references inert", async () => {
+	const table = await renderOne("| 名 | Time |\n|---|---:|\n| x | 1 |");
+	assert.equal(table.text, "名 │ Time\n───┼─────\nx  │    1");
+
+	const img = await renderOne("![test](file:///tmp/photo.png)");
+	assert.equal(img.text, "[image: test]");
+
+	assert.doesNotMatch(clean("hello\x1b]52;c;AAAA\x07"), /[\x1b\x07]/);
+	const esc = await renderOne("hello\x1b]52;c;AAAA\x07");
+	assert.doesNotMatch(esc.text, /[\x1b\x07]/);
+
 	// Bidi controls could make text read as something else; the letters of right-to-left scripts stay.
-	assert.equal(plain("run \u202etxt.exe\u202c and \u2067x\u2069 \u200f\u061c"), "run txt.exe and x ");
-	assert.equal(plain("שלום עולם"), "שלום עולם");
+	const bidi = await renderOne("run \u202etxt.exe\u202c and \u2067x\u2069 \u200f\u061c");
+	assert.equal(bidi.text, "run txt.exe and x");
+	const rtl = await renderOne("שלום עולם");
+	assert.equal(rtl.text, "שלום עולם");
 });
 
-test("Markdown links carry a safe target, underlined and hyperlinked when styled", () => {
-	const href = (s: string) => markdown(s).find(p => p.href)?.href;
-	assert.equal(href("[docs](https://example.org/a)"), "https://example.org/a");
-	assert.equal(href("<https://example.org>"), "https://example.org/");
-	assert.equal(href("see https://example.org/x"), "https://example.org/x", "bare URLs are links");
-	assert.equal(href("[mail](mailto:a@example.org)"), "mailto:a@example.org");
-	assert.equal(href("[f](/tmp/a.png)"), "file:///tmp/a.png");
-	assert.equal(href("![shot](/tmp/a.png)"), "file:///tmp/a.png", "image references link without loading");
+test("Markdown links carry a safe target, underlined and hyperlinked when styled", async () => {
+	const firstLink = async (s: string) => {
+		const { rendered } = await renderOne(s);
+		return rendered.items.find((item): item is TranscriptLink => item instanceof TranscriptLink);
+	};
+
+	assert.equal((await firstLink("[docs](https://example.org/a)"))?.href, "https://example.org/a");
+	assert.equal((await firstLink("<https://example.org>"))?.href, "https://example.org/");
+	assert.equal((await firstLink("see https://example.org/x"))?.href, "https://example.org/x", "bare URLs are links");
+	assert.equal((await firstLink("[mail](mailto:a@example.org)"))?.href, "mailto:a@example.org");
+	assert.equal((await firstLink("[f](/tmp/a.png)"))?.href, "file:///tmp/a.png");
+	assert.equal(
+		(await firstLink("![shot](/tmp/a.png)"))?.href,
+		"file:///tmp/a.png",
+		"image references link without loading",
+	);
+
 	for (const unsafe of [
 		"[x](javascript:alert(1))",
 		"[x](vscode://file/etc)",
@@ -46,99 +136,238 @@ test("Markdown links carry a safe target, underlined and hyperlinked when styled
 		"[x](//example.org)",
 		"[x](src/a.ts)",
 		"[x](data:text/html,hi)",
-	])
-		assert.equal(href(unsafe), undefined, unsafe);
+	]) {
+		assert.equal(await firstLink(unsafe), undefined, unsafe);
+	}
+
 	// Only the label is printed until the user focuses the link.
+	assert.equal((await renderOne("[click](https://evil.example)")).text, "click");
 	assert.equal(
-		markdown("[click](https://evil.example)")
-			.map(p => p.text)
-			.join(""),
-		"click",
-	);
-	assert.equal(
-		markdown("| a |\n|---|\n| [x](https://example.org) |").find(p => p.href)?.href,
+		(await firstLink("| a |\n|---|\n| [x](https://example.org) |"))?.href,
 		"https://example.org/",
 		"links keep their target in table cells",
 	);
-	assert.equal(markdown("> [q](https://example.org)").find(p => p.href)?.href, "https://example.org/");
+	assert.equal((await firstLink("> [q](https://example.org)"))?.href, "https://example.org/");
 
-	const chunks = styled(markdown("[docs](https://example.org)")).chunks;
-	const linked = chunks.find(c => c.link);
-	assert.equal(linked?.link?.url, "https://example.org/");
-	assert.ok((linked!.attributes ?? 0) & TextAttributes.UNDERLINE, "links are underlined");
+	// Verify OSC 8 link URL and underline attribute on rendered chunks.
+	const { rendered } = await renderOne("[docs](https://example.org)");
+	const linkItem = rendered.items.find((item): item is TranscriptLink => item instanceof TranscriptLink);
+	assert.ok(linkItem);
+	const linkedChunk = linkItem.parent.chunks.find(c => c.link);
+	assert.equal(linkedChunk?.link?.url, "https://example.org/");
+	assert.ok(((linkedChunk?.attributes ?? 0) & TextAttributes.UNDERLINE) !== 0, "links are underlined");
+
 	const long = `https://example.org/${"a".repeat(600)}`;
-	assert.ok(!styled(markdown(`[long](${long})`)).chunks.some(c => c.link), "over-long URLs stay plain text");
+	assert.equal(safeLinkUrl(long), undefined, "over-long URLs are rejected");
+	assert.equal(await firstLink(`[long](${long})`), undefined, "over-long URLs stay plain text");
 });
 
-test("bare links have compact labels and focused styled fragments retain terminal links", () => {
-	const plain = (text: string) =>
-		markdown(text)
-			.map(part => part.text)
-			.join("");
-	assert.equal(plain("https://www.example.org/docs/start?token=hidden"), "example.org/start");
-	assert.equal(plain("<file:///tmp/report.txt>"), "report.txt");
-	assert.equal(plain("www.example.org"), "example.org");
-	assert.equal(plain("a@example.org"), "email · example.org");
-	assert.equal(plain("[https://example.org](https://example.org/)"), "example.org");
-	const parts = markdown("[one **two**](https://example.org)[three](https://example.org)");
-	assert.equal(parts[0]?.destination, parts[1]?.destination);
-	assert.notEqual(parts[1]?.destination, parts[2]?.destination);
-	const chunks = styled(parts, "text", parts[0]?.destination).chunks;
-	assert.ok(chunks.every(chunk => chunk.link?.url === "https://example.org/"));
-	assert.ok(chunks[0]?.bg && chunks[1]?.bg && !chunks[2]?.bg);
+test("bare links have compact labels and focused styled fragments retain terminal links", async () => {
+	assert.equal((await renderOne("https://www.example.org/docs/start?token=hidden")).text, "example.org/start");
+	assert.equal((await renderOne("<file:///tmp/report.txt>")).text, "report.txt");
+	assert.equal((await renderOne("www.example.org")).text, "example.org");
+	assert.equal((await renderOne("a@example.org")).text, "email · example.org");
+	assert.equal((await renderOne("[https://example.org](https://example.org/)")).text, "example.org");
+	assert.equal(compactLinkLabel(new URL("https://example.org/" + "a".repeat(60))).length, 44);
+
+	// Adjacent same-URL links remain independently focusable both with and without terminal hyperlink capability.
+	for (const hyperlinks of [false, true]) {
+		const { rendered } = await renderOne("[one **two**](https://example.org)[three](https://example.org)", {
+			hyperlinks,
+		});
+		const links = rendered.items.filter((item): item is TranscriptLink => item instanceof TranscriptLink);
+		assert.equal(links.length, 2, `expected 2 independent links (hyperlinks=${hyperlinks})`);
+		links[0]!.setSelected(true);
+		const chunks = links[0]!.parent.chunks;
+		assert.ok(chunks.every(chunk => chunk.link?.url === "https://example.org/"));
+		assert.ok(chunks[0]?.bg && chunks[1]?.bg && !chunks[2]?.bg);
+	}
 });
 
-test("markdownBlocks splits resolved inline images in order and keeps unresolved, code, link and table images inline", () => {
+test("renderMarkdown splits resolved inline images in order and keeps unresolved, code, link and table images inline", async () => {
 	const seen: string[] = [];
 	const allowed = new Set(["a.png", "b.png", "quote.png", "item.png"]);
-	const blocks = markdownBlocks(
-		[
-			"Before ![first](a.png) middle ![missing](/tmp/nope.png) after.",
-			"",
-			"![second](b.png)",
-			"",
-			"> Quoted",
-			"> ![q](quote.png)",
-			"",
-			"- ![li](item.png)",
-			"- `![code](a.png)` and [![badge](a.png)](https://example.org)",
-			"",
-			"```md",
-			"![fenced](a.png)",
-			"```",
-			"",
-			"| col |",
-			"| --- |",
-			"| ![cell](a.png) |",
-		].join("\n"),
-		{
-			resolveImage: ({ href }) => {
-				seen.push(href);
-				return allowed.has(href) ? `img:${href}` : undefined;
+	const thumb = png1x1();
+	try {
+		const { rendered, text } = await renderOne(
+			[
+				"Before ![first](a.png) middle ![missing](/tmp/nope.png) after.",
+				"",
+				"![second](b.png)",
+				"",
+				"> Quoted",
+				"> ![q](quote.png)",
+				"",
+				"- ![li](item.png)",
+				"- `![code](a.png)` and [![badge](a.png)](https://example.org)",
+				"",
+				"```md",
+				"![fenced](a.png)",
+				"```",
+				"",
+				"| col |",
+				"| --- |",
+				"| ![cell](a.png) |",
+			].join("\n"),
+			{
+				height: 50,
+				resolveImage: ({ alt, href }) => {
+					seen.push(href);
+					return allowed.has(href) ? { thumbnail: thumb, source: { width: 1, height: 1 }, label: alt } : undefined;
+				},
 			},
-		},
-	);
-	assert.deepEqual(seen, ["a.png", "/tmp/nope.png", "b.png", "quote.png", "item.png"]);
-	const summary = blocks.map(part =>
-		part.kind === "prose"
-			? ["prose", part.spans.map(s => s.text).join(""), part.gapBefore]
-			: part.kind === "image"
-				? ["image", part.alt, part.image, part.indent, part.gapBefore]
-				: ["table", part.rows, part.gapBefore],
-	);
-	assert.deepEqual(summary, [
-		["prose", "Before", 0],
-		["image", "first", "img:a.png", 0, 0],
-		["prose", "middle [image: missing] after.", 0],
-		["image", "second", "img:b.png", 0, 1],
-		["prose", "│ Quoted", 1],
-		["image", "q", "img:quote.png", 2, 0],
-		["prose", "•", 1],
-		["image", "li", "img:item.png", 2, 0],
-		["prose", "• ![code](a.png) and [image: badge] (a.png)\n\n╭ md\n│ ![fenced](a.png)", 0],
-		["table", 3, 1],
-	]);
-	const fallbackProse = blocks[2];
-	assert.equal(fallbackProse?.kind, "prose");
-	assert.equal(fallbackProse.spans.find(s => s.href)?.href, "file:///tmp/nope.png");
+		);
+
+		assert.deepEqual(seen, ["a.png", "/tmp/nope.png", "b.png", "quote.png", "item.png"]);
+		assert.equal(rendered.images.length, 4);
+		assert.deepEqual(
+			rendered.images.map(img => img.indent),
+			[0, 0, 2, 2],
+		);
+		assert.equal(rendered.tables.length, 1);
+
+		// Verify transcript item order: first image -> fallback link -> second image -> quote image -> list image -> badge link -> table.
+		const itemKinds = rendered.items.map(item =>
+			item instanceof MarkdownImage
+				? "image"
+				: item instanceof ScrollableTable
+					? "table"
+					: "href" in item
+						? `link:${item.href}`
+						: "math",
+		);
+		assert.deepEqual(itemKinds, [
+			"image",
+			"link:file:///tmp/nope.png",
+			"image",
+			"image",
+			"image",
+			"link:https://example.org/",
+			"table",
+		]);
+
+		assert.match(text, /Before/);
+		assert.match(text, /middle \[image: missing\] after\./);
+		assert.match(text, /│ Quoted/);
+		assert.match(text, /- !\[code\]\(a\.png\) and \[image: badge\] \(a\.png\)/);
+		assert.match(text, /╭ md\n│ !\[fenced\]\(a\.png\)/);
+		assert.match(text, /\[image: cell\] \(a\.png\)/);
+	} finally {
+		thumb.dispose();
+	}
+});
+
+test("fenced code blocks apply language-specific Tree-sitter syntax highlighting for TS, JS, and Zig", async () => {
+	const tsSource = [
+		"```ts",
+		"// greet helper",
+		"const count: number = 42;",
+		'function greet(name: string) { return "hi"; }',
+		"```",
+	].join("\n");
+	const ts = await renderOne(tsSource);
+	assert.equal(ts.rendered.codeBlocks.length, 1);
+	assert.ok(ts.rendered.codeBlocks[0] instanceof CodeRenderable);
+	assert.equal(ts.rendered.codeBlocks[0].filetype, "typescript");
+
+	const tsSpans = ts.setup.captureSpans().lines.flatMap(line => line.spans);
+	const findColor = (spans: typeof tsSpans, needle: string) => {
+		const found = spans.find(s => s.text.trim() === needle);
+		assert.ok(found, `expected span matching ${JSON.stringify(needle)}`);
+		return found;
+	};
+	const kw = findColor(tsSpans, "const");
+	const num = findColor(tsSpans, "42");
+	const str = findColor(tsSpans, '"hi"');
+	const fn = findColor(tsSpans, "greet");
+	const comment = findColor(tsSpans, "// greet helper");
+	assert.deepEqual(kw.fg.buffer, COLORS.magenta.buffer, "TS keyword is magenta");
+	assert.deepEqual(num.fg.buffer, COLORS.yellow.buffer, "TS number is yellow");
+	assert.deepEqual(str.fg.buffer, COLORS.green.buffer, "TS string is green");
+	assert.deepEqual(fn.fg.buffer, COLORS.blue.buffer, "TS function is blue");
+	assert.deepEqual(comment.fg.buffer, COLORS.faint.buffer, "TS comment is faint");
+	assert.ok((comment.attributes & TextAttributes.ITALIC) !== 0, "TS comment is italic");
+
+	// Zig highlighting
+	const zig = await renderOne("```zig\nconst answer: u32 = 7;\n```");
+	assert.equal(zig.rendered.codeBlocks[0]?.filetype, "zig");
+	const zigSpans = zig.setup.captureSpans().lines.flatMap(line => line.spans);
+	assert.deepEqual(findColor(zigSpans, "const").fg.buffer, COLORS.magenta.buffer, "Zig keyword is magenta");
+	assert.deepEqual(findColor(zigSpans, "u32").fg.buffer, COLORS.cyan.buffer, "Zig builtin type is cyan");
+	assert.deepEqual(findColor(zigSpans, "7").fg.buffer, COLORS.yellow.buffer, "Zig number is yellow");
+
+	// JavaScript highlighting
+	const js = await renderOne('```js\nexport const msg = "ok";\n```');
+	assert.equal(js.rendered.codeBlocks[0]?.filetype, "javascript");
+	const jsSpans = js.setup.captureSpans().lines.flatMap(line => line.spans);
+	assert.deepEqual(findColor(jsSpans, "export").fg.buffer, COLORS.magenta.buffer, "JS keyword is magenta");
+	assert.deepEqual(findColor(jsSpans, '"ok"').fg.buffer, COLORS.green.buffer, "JS string is green");
+});
+
+test("unrecognized and plain fenced code blocks render cleanly without crashing", async () => {
+	const unknown = await renderOne("```not-a-real-lang\nalpha = 1\n```\n\n```\nplain fence\n```");
+	assert.match(unknown.text, /╭ not-a-real-lang\n│ alpha = 1/);
+	assert.match(unknown.text, /│ plain fence/);
+	const spans = unknown.setup.captureSpans().lines.flatMap(line => line.spans);
+	const plainLine = spans.find(s => s.text.includes("plain fence"));
+	assert.ok(plainLine);
+	assert.deepEqual(plainLine.fg.buffer, COLORS.green.buffer, "plain code block uses green fallback");
+	const unknownLine = spans.find(s => s.text.includes("alpha = 1"));
+	assert.ok(unknownLine);
+	assert.deepEqual(unknownLine.fg.buffer, COLORS.green.buffer, "unrecognized language uses green fallback");
+});
+
+test("dimmed Markdown renders prose dimmed while preserving focusable links", async () => {
+	const { rendered, setup } = await renderOne("Checking [docs](https://example.org)", { dim: true });
+	const links = rendered.items.filter((item): item is TranscriptLink => item instanceof TranscriptLink);
+	assert.equal(links.length, 1);
+	assert.equal(links[0]!.href, "https://example.org/");
+	assert.ok(links[0]!.parent instanceof TextRenderable);
+	const spans = setup.captureSpans().lines.flatMap(line => line.spans);
+	const checking = spans.find(s => s.text.includes("Checking"));
+	assert.ok(checking);
+	assert.deepEqual(checking.fg.buffer, COLORS.dim.buffer);
+});
+
+import { protectMath } from "../../src/tui/math-markdown.js";
+import { MathCache } from "../../src/tui/latex.js";
+
+test("math delimiters respect escapes, code, URLs and currency", () => {
+	const inline = (source: string) => [...protectMath(source).formulas.values()].map(f => f.latex);
+	for (const source of [
+		"$5–$10",
+		"$5 - $10",
+		"$HOME",
+		"\\$x$",
+		"$ x$",
+		"$x $",
+		"$x$2",
+		"`$x$`",
+		"[link](https://example.org/$x$)",
+		"https://example.org/$x$",
+		"    $x$",
+		"```tex\n$x$\n```",
+		"```latex\n$x$\n```",
+	]) {
+		assert.deepEqual(inline(source), [], source);
+	}
+	assert.deepEqual(inline("**$x_i$** and \\(a+b\\) with $a\\$b$"), ["x_i", "a+b", "a\\$b"]);
+	assert.deepEqual(inline("$$a$$\n\\[b\\]\n```math\nc\n```"), ["a", "b", "c"]);
+});
+
+test("math in nested quotes and lists retains indentation and raw fallback", async () => {
+	const math = new MathCache();
+	try {
+		const { rendered, text } = await renderOne("> - $x_i$ here\n>\n>   $$y^2$$\n\n```math\nz_1\n```", { math });
+		assert.match(text, /x_i/);
+		assert.match(text, /y\^2/);
+		assert.match(text, /z_1/);
+		assert.deepEqual(
+			rendered.math.map(ref => ref.indent),
+			[4, 4, 0],
+		);
+		assert.equal(rendered.items.length, 2);
+	} finally {
+		math.dispose();
+	}
 });
