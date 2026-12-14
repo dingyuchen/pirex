@@ -49,7 +49,7 @@ import type { DiffLauncher } from "../hunk/launch.js";
 import { agentLabel, attachmentKey } from "./layout.js";
 import { MarkdownImage, trayItem, TranscriptAttachment } from "./attachments.js";
 import { ScrollableTable, TABLE_PAN_STEP } from "./tables.js";
-import { TranscriptLink, openLink } from "./links.js";
+import { TranscriptLink, openImage, openLink } from "./links.js";
 import { MathCache, initMathEngine } from "./latex.js";
 import { MarkdownMath } from "./math.js";
 import { MarkdownMermaid, MermaidCache } from "./mermaid.js";
@@ -265,7 +265,7 @@ export class ChatUI {
 			math: this.#math,
 			mermaid: this.#mermaid,
 			attach: a => this.#addPending(a),
-			openLink: href => this.#openHref(href),
+			openLink: href => this.#openHref(href, openImage),
 			onSelectionChange: () => {
 				if (!this.#renderer.isDestroyed) this.refresh();
 			},
@@ -716,7 +716,15 @@ export class ChatUI {
 		return {
 			overlay: this.#overlay,
 			selected:
-				item instanceof ScrollableTable ? "table" : item instanceof TranscriptLink ? "link" : item ? "item" : undefined,
+				item instanceof ScrollableTable
+					? "table"
+					: item instanceof TranscriptLink
+						? "link"
+						: item?.openImage
+							? "image"
+							: item
+								? "item"
+								: undefined,
 			suggestions: this.#suggestions.open,
 			question: this.#questions.pending,
 			answering: this.#answering,
@@ -901,6 +909,9 @@ export class ChatUI {
 					else item.pan(name === "left" ? -TABLE_PAN_STEP : TABLE_PAN_STEP);
 				}
 				this.refresh();
+				break;
+			case "image.open":
+				if (item && !(item instanceof TranscriptLink)) item.openImage?.();
 				break;
 			case "link.open":
 				if (item instanceof TranscriptLink) this.#openHref(item.href);
@@ -1124,8 +1135,8 @@ export class ChatUI {
 	}
 
 	/** Put an attachment in the composer's tray (and insert an inline pill for images). */
-	#openHref(href: string): void {
-		void (this.#options.openLink ?? openLink)(href).catch(() => {
+	#openHref(href: string, opener = openLink): void {
+		void (this.#options.openLink ?? opener)(href).catch(() => {
 			if (!this.#renderer.isDestroyed) this.note("Could not open link", "yellow");
 		});
 	}
@@ -1496,7 +1507,7 @@ export class ChatUI {
 								: "←/→ pan"
 							: "z open/close";
 		const compactAction =
-			selected instanceof TranscriptLink
+			selected instanceof TranscriptLink || selected?.openImage
 				? "Enter open"
 				: selected instanceof TranscriptAttachment
 					? "z/a"
@@ -1505,12 +1516,13 @@ export class ChatUI {
 						: selected instanceof ScrollableTable
 							? "←/→"
 							: "z";
+		const openHint = selected && !(selected instanceof TranscriptLink) && selected.openImage ? "Enter open · " : "";
 		const hint = compact
 			? selected
 				? `${picked} selected · ${compactAction} · Esc`
 				: "Alt-p select · /help"
 			: selected
-				? `${picked} selected · j/k move · ${itemAction} · Esc back`
+				? `${picked} selected · j/k move · ${openHint}${itemAction} · Esc back`
 				: action + (wide ? " · Shift+Enter newline" : "") + " · Alt-n/p select · /help";
 		const state = wait
 			? span(`◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`, "yellow")

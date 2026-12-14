@@ -83,6 +83,7 @@ export interface Selectable extends Renderable {
 	readonly name: string;
 	/** Whether this item is currently visible and reachable with Alt-n/p. */
 	canSelect(): boolean;
+	readonly openImage?: () => void;
 	/** The renderable to scroll into view when selected (defaults to the item itself). */
 	readonly scrollTarget?: Renderable;
 	/** Toggle the item's open or folded state (z or Space). */

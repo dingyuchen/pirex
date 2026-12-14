@@ -156,6 +156,7 @@ export type TranscriptAttachmentOptions = {
 
 /** One attachment in the transcript: expanded or folded for a decodable image, one line for anything else. */
 export class TranscriptAttachment extends BoxRenderable implements Selectable {
+	readonly openImage?: () => void;
 	readonly attachment: Attachment;
 	readonly number: number;
 	readonly name: string;
@@ -211,6 +212,7 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 			return;
 		}
 
+		if (options.openLink) this.openImage = () => options.openLink?.(fileHref(attachment.path));
 		this.#folded = folded;
 		this.#source = { width: attachment.width ?? thumbnail.width, height: attachment.height ?? thumbnail.height };
 		const edge = right ? "flex-end" : "flex-start";
@@ -228,7 +230,7 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 					if (event.button !== 0 || event.modifiers.ctrl) return;
 					event.preventDefault();
 					event.stopPropagation();
-					options.openLink?.(fileHref(attachment.path));
+					this.openImage?.();
 				},
 			},
 			right,
@@ -360,6 +362,7 @@ export type MarkdownImageOptions = {
 
 /** One ephemeral local image rendered inline from Markdown (no attachment number, persistence or reattach). */
 export class MarkdownImage extends BoxRenderable implements Selectable {
+	readonly openImage?: () => void;
 	readonly name = "image";
 	readonly #indent: number;
 	readonly #source: { readonly width: number; readonly height: number };
@@ -381,6 +384,8 @@ export class MarkdownImage extends BoxRenderable implements Selectable {
 			...(options.marginTop ? { marginTop: options.marginTop } : {}),
 		});
 		this.#indent = indent;
+		const { path, openLink } = options;
+		if (path && openLink) this.openImage = () => openLink(fileHref(path));
 		this.#source = options.source;
 		this.#image = new InlineImage(
 			ctx,
@@ -395,7 +400,7 @@ export class MarkdownImage extends BoxRenderable implements Selectable {
 					if (event.button !== 0 || event.modifiers.ctrl) return;
 					event.preventDefault();
 					event.stopPropagation();
-					if (options.path) options.openLink?.(fileHref(options.path));
+					this.openImage?.();
 				},
 			},
 			false,

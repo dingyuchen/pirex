@@ -565,6 +565,9 @@ test("display without Markdown stays inline on replay and supports folding, reus
 	assert.ok(picture(t.captureSpans()), "clicking inline display opens it without folding");
 	transcriptKey(t, "p");
 	await frame(() => text().includes("#1 selected"), "selected display");
+	t.mockInput.pressEnter();
+	await t.renderOnce();
+	assert.equal(opened.pop(), opened.at(-1), "Enter opens the same image as clicking");
 	t.mockInput.pressKey("z");
 	await frame(f => !picture(f) && text().includes("[▣ #1"), "explicitly folded display");
 	t.mockInput.pressKey("z");
@@ -2451,7 +2454,7 @@ test("Alt-n/p selects a multi-call tool group, steps into its calls and media wh
 	t.mockInput.pressKey("z");
 	await frame(() => text().includes("first.ts") && text().includes("[▣ #1 plot.png"), "Read expanded with media chip");
 	transcriptKey(t, "n");
-	await frame(() => text().includes("#1 selected · j/k move · z fold · a attach"), "media selected");
+	await frame(() => text().includes("#1 selected · j/k move · Enter open · z fold · a attach"), "media selected");
 	t.mockInput.pressKey("z");
 	await frame(f => picture(f) !== undefined, "media unfolded");
 	t.mockInput.pressKey("a");
@@ -3707,6 +3710,9 @@ test("clicking inline Markdown images and Mermaid diagrams opens them like Markd
 
 	transcriptKey(t, "p");
 	await frame(() => text().includes("image selected"), "Markdown image selected");
+	t.mockInput.pressEnter();
+	await t.renderOnce();
+	assert.equal(opened.pop(), opened.at(-1), "Enter opens the same image as clicking");
 	t.mockInput.pressKey("z");
 	const foldedMd = await frame(f => !picture(f) && text().includes("[▣ Local"), "Markdown image folded");
 	const mdChip = cells(foldedMd).find(c => c.ch === "▸")!;
@@ -3752,6 +3758,9 @@ test("clicking inline Markdown images and Mermaid diagrams opens them like Markd
 		// Keyboard fold still folds the Mermaid diagram to its chip + source.
 		transcriptKey(t, "p");
 		await frame(() => text().includes("mermaid selected"), "Mermaid selected");
+		t.mockInput.pressEnter();
+		await t.renderOnce();
+		assert.equal(opened.pop(), opened.at(-1), "Enter opens the same image as clicking");
 		t.mockInput.pressKey("z");
 		await frame(() => text().includes("[◇ flowchart") && text().includes("Start Process"), "Mermaid folded");
 	} finally {

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { type ScrollBoxRenderable, StyledText, type TextChunk, type TextRenderable } from "@opentui/core";
 import stringWidth from "string-width";
 import { COLORS, isVisible, styled, type ColorName, type Span } from "./style.js";
@@ -7,6 +7,17 @@ import { COLORS, isVisible, styled, type ColorName, type Span } from "./style.js
 /** Convert a local filesystem path into a `file://` URL suitable for `openLink`. */
 export function fileHref(filePath: string): string {
 	return pathToFileURL(path.resolve(filePath)).href;
+}
+
+// Only verified image paths should be transferred to the Rex client, never arbitrary link targets.
+export async function openImage(href: string): Promise<void> {
+	if (!process.env["REX_BLOCK"] || !Bun.which("rex")) return openLink(href);
+	const child = Bun.spawn(["rex", "open", "--", fileURLToPath(href)], {
+		stdin: "ignore",
+		stdout: "ignore",
+		stderr: "ignore",
+	});
+	if ((await child.exited) !== 0) throw new Error("Could not open image");
 }
 
 export async function openLink(href: string): Promise<void> {

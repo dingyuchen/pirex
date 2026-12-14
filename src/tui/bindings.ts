@@ -13,7 +13,7 @@ import { movementAliases } from "./keys.js";
 export type KeyContext = {
 	overlay: boolean;
 	released?: boolean;
-	selected: "table" | "link" | "item" | undefined;
+	selected: "table" | "image" | "link" | "item" | undefined;
 	suggestions: boolean;
 	question: boolean;
 	answering: boolean;
@@ -44,6 +44,7 @@ export type Action =
 	| "transcript.move"
 	| "transcript.release"
 	| "table.pan"
+	| "image.open"
 	| "link.open"
 	| "item.toggle"
 	| "item.attach"
@@ -198,6 +199,7 @@ export function createBindings(renderer: CliRenderer, read: () => KeyContext) {
 	}
 	layer(70, shortcuts, c => !c.approval && !c.starting);
 	layer(60, table, c => c.selected === "table");
+	layer(60, bind(enter, "image.open", "Open image"), c => c.selected === "image");
 	layer(60, link, c => c.selected === "link");
 	layer(50, transcript, c => !!c.selected);
 	layer(40, suggestions, c => !c.selected && !c.released && c.suggestions);

@@ -1224,7 +1224,7 @@ export class MarkdownMermaid extends BoxRenderable implements Selectable {
 							if (event.button !== 0 || event.modifiers.ctrl) return;
 							event.preventDefault();
 							event.stopPropagation();
-							this.#openFullResolution();
+							this.openImage();
 						},
 						onLoad: () => {
 							if (!this.isDestroyed && this.#image === img && this.#sourceDims) {
@@ -1249,7 +1249,7 @@ export class MarkdownMermaid extends BoxRenderable implements Selectable {
 		if (wasGraphic !== this.#hasGraphic) this.#onChange?.();
 	}
 
-	#openFullResolution(): void {
+	openImage(): void {
 		if (!this.#openLink) return;
 		const exported = exportMermaidPng(this.source, this.#cache ? { theme: this.#cache.theme } : {});
 		if (exported) this.#openLink(fileHref(exported));

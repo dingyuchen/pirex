@@ -128,7 +128,7 @@ const KEYS = [
 	],
 	[
 		"Alt-n/p",
-		"select transcript items: work, tools, results, links, tables, handoffs, attachments (Enter opens links, j/k or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)",
+		"select transcript items: work, tools, results, links, tables, handoffs, attachments (Enter opens links and images, j/k or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)",
 	],
 	["Ctrl-c", "clear the line · Alt-X shows command shortcuts"],
 	["scroll", "mouse wheel, or PageUp/PageDown"],
