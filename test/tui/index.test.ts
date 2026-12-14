@@ -583,6 +583,10 @@ test("display without Markdown stays inline on replay and supports folding, reus
 	assert.ok(picture(t.captureSpans()), "clicking inline display opens it without folding");
 	transcriptKey(t, "p");
 	await frame(() => text().includes("#1 selected"), "selected display");
+	const focused = text().split("\n");
+	for (let row = pic.y; row <= pic.y + pic.rows; row++) assert.match(focused[row]!, /^ ▌/);
+	assert.match(focused[pic.y + pic.rows]!, /↗ Open full resolution/);
+	assert.match(focused[pic.y + pic.rows + 1]!, /^ ▏.*After/);
 	t.mockInput.pressEnter();
 	await t.renderOnce();
 	assert.equal(opened.pop(), opened.at(-1), "Enter opens the same image as clicking");
