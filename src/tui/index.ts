@@ -221,7 +221,36 @@ export class ChatUI {
 
 	private constructor(renderer: CliRenderer, options: ChatOptions) {
 		this.#renderer = renderer;
-		this.#bindings = createBindings(renderer, () => this.#keyContext());
+		this.#bindings = createBindings(renderer, {
+			read: () => this.#keyContext(),
+			before: key => this.#beforeKey(key),
+			path: () => this.#prefix?.path ?? [],
+			release: () => this.#releaseTranscript(),
+			pending: path => {
+				this.#cancelPrefix(false);
+				this.#prefix = { owner: modeOwner(this.#keyContext()), path };
+				this.#syncPopups();
+			},
+			miss: key => {
+				if (this.#prefix) {
+					if (key.name !== "escape")
+						this.#showNotice(
+							span(" " + displaySafe([...this.#prefix.path, key.name].join(" "), 80) + " is undefined", "yellow"),
+						);
+					this.#cancelPrefix();
+					key.preventDefault();
+				} else this.#releaseTranscript();
+			},
+			run: (action, key) => {
+				if (this.#whichKey.panel.visible && opensPicker(action)) {
+					this.#runAction(action, shortcut(key).name);
+					if (!this.#overlay) this.#cancelPrefix();
+				} else {
+					this.#cancelPrefix();
+					if (this.#runAction(action, shortcut(key).name)) key.preventDefault();
+				}
+			},
+		});
 		configureSelection(renderer);
 		this.#ctx = renderer.root.ctx;
 		this.#options = options;
@@ -399,7 +428,7 @@ export class ChatUI {
 			root.add(this.#lineage.panel);
 		}
 		this.#whichKey = new WhichKey(r, key => {
-			if (this.#prefix && !this.#covered) this.#dispatch(this.#bindings.event(key), key);
+			if (this.#prefix && !this.#covered) this.#bindings.send(key);
 		});
 		root.add(this.#whichKey.panel);
 		root.add(this.#inputBox);
@@ -545,48 +574,6 @@ export class ChatUI {
 			if (this.#suggestions.open) this.#suggest();
 		};
 		this.#input.onSubmit = () => this.#submitComposer(false);
-		this.#renderer.keyInput.on("keypress", (key: KeyEvent) => {
-			const input = shortcut(key);
-			if (this.#stackedApproval) {
-				if (this.#approvalPicker.key(input)) key.preventDefault();
-				else if (input.ctrl && input.name === "return") {
-					key.preventDefault();
-					this.#answerStackedApproval(true);
-				}
-				return;
-			}
-			if (this.#stackedQuestions.pending) {
-				if (this.#sendingAnswer) key.preventDefault();
-				else if (input.name === "escape") {
-					key.preventDefault();
-					this.#dismissQuestion();
-				} else if (!this.#questionInput.value && (input.name === "up" || input.name === "down")) {
-					key.preventDefault();
-					if (this.#stackedQuestions.move(input.name === "up" ? -1 : 1)) this.refresh();
-				}
-				return;
-			}
-			const picker = this.#activePicker;
-			if (picker) {
-				key.preventDefault();
-				this.#cancellingPicker = input.name === "escape" || (input.ctrl && input.name === "c");
-				try {
-					if (
-						input.name === "linefeed" ||
-						(input.ctrl && !input.meta && !input.shift && (input.name === "j" || input.name === "k"))
-					) {
-						picker.key({ ...input, ctrl: false, name: input.name === "k" ? "up" : "down", sequence: "" });
-					} else picker.key(input);
-				} finally {
-					this.#cancellingPicker = false;
-				}
-				return;
-			}
-			if (this.#dispatch(key, input.name)) {
-				key.preventDefault();
-				return;
-			}
-		});
 		// Mouse reporting hands drags to OpenTUI, which highlights the text but copies nothing: copy when the drag ends.
 		this.#renderer.on("selection", () => void this.#copySelection());
 		this.#renderer.keyInput.on("paste", (event: PasteEvent) =>
@@ -822,7 +809,55 @@ export class ChatUI {
 		this.#syncPopups();
 	}
 
-	#dispatch(key: KeyEvent, name: string): boolean {
+	#releaseTranscript() {
+		if (this.#transcript.selected) {
+			this.#transcript.select(undefined);
+			this.refresh();
+		}
+	}
+	#beforeKey(key: KeyEvent): boolean {
+		const input = shortcut(key);
+		if (this.#stackedApproval) {
+			if (this.#approvalPicker.key(input)) key.preventDefault();
+			else if (input.ctrl && input.name === "return") {
+				key.preventDefault();
+				this.#answerStackedApproval(true);
+			}
+			return true;
+		}
+		if (this.#stackedQuestions.pending) {
+			if (this.#sendingAnswer) key.preventDefault();
+			else if (input.name === "escape") {
+				key.preventDefault();
+				this.#dismissQuestion();
+			} else if (!this.#questionInput.value && (input.name === "up" || input.name === "down")) {
+				key.preventDefault();
+				if (this.#stackedQuestions.move(input.name === "up" ? -1 : 1)) this.refresh();
+			}
+			return true;
+		}
+		const picker = this.#activePicker;
+		if (picker) {
+			key.preventDefault();
+			this.#cancellingPicker = input.name === "escape" || (input.ctrl && input.name === "c");
+			try {
+				if (
+					input.name === "linefeed" ||
+					(input.ctrl && !input.meta && !input.shift && (input.name === "j" || input.name === "k"))
+				) {
+					picker.key({ ...input, ctrl: false, name: input.name === "k" ? "up" : "down", sequence: "" });
+				} else picker.key(input);
+			} finally {
+				this.#cancellingPicker = false;
+			}
+			return true;
+		}
+		const name = input.name;
+		const handled = this.#menuKey(key, name);
+		if (handled) key.preventDefault();
+		return handled;
+	}
+	#menuKey(key: KeyEvent, name: string): boolean {
 		const context = this.#keyContext();
 		const owner = modeOwner(context);
 		if (this.#prefix && this.#prefix.owner !== owner) this.#cancelPrefix();
@@ -840,32 +875,14 @@ export class ChatUI {
 					return true;
 				}
 				const pick = rows[this.#hintIndex];
-				if (pick) return this.#dispatch(this.#bindings.event(pick.key), pick.key);
+				if (pick) {
+					this.#bindings.send(pick.key);
+					return true;
+				}
 			}
 		}
-		let { action, pending } = this.#bindings.dispatch(key, path);
-		if (!action && !pending.length && !this.#prefix && context.selected) {
-			this.#transcript.select(undefined);
-			this.refresh();
-			action = this.#bindings.dispatch(key, [], true).action;
-		}
-		if (pending.length) {
-			this.#cancelPrefix(false);
-			this.#prefix = { owner, path: pending };
-			this.#syncPopups();
-			return true;
-		}
-		if (action && this.#whichKey.panel.visible && opensPicker(action)) {
-			this.#runAction(action, name);
-			if (!this.#overlay) this.#cancelPrefix();
-			return true;
-		}
-		if (!action && this.#prefix && name !== "escape")
-			this.#showNotice(span(" " + displaySafe([...path, name].join(" "), 80) + " is undefined", "yellow"));
-		this.#cancelPrefix();
-		return action ? this.#runAction(action, name) : !!path.length;
+		return false;
 	}
-
 	#runAction(action: Action, name: string): boolean {
 		const item = this.#transcript.selected;
 		const step = name === "up" || name === "k" || name === "p" ? -1 : 1;

@@ -1,18 +1,10 @@
 import type { CliRenderer, KeyEvent } from "@opentui/core";
-import { Keymap } from "@opentui/keymap";
-import { createOpenTuiKeymapHost } from "@opentui/keymap/opentui";
-import {
-	registerDefaultKeys,
-	registerEnabledFields,
-	registerLeader,
-	registerMetadataFields,
-	registerEscapeClearsPendingSequence,
-} from "@opentui/keymap/addons";
+import { createDefaultOpenTuiKeymap, createOpenTuiKeymapHost } from "@opentui/keymap/opentui";
+import { registerLeader, registerEscapeClearsPendingSequence } from "@opentui/keymap/addons";
 import { movementAliases } from "./keys.js";
 
 export type KeyContext = {
 	overlay: boolean;
-	released?: boolean;
 	selected: "table" | "image" | "link" | "item" | undefined;
 	suggestions: boolean;
 	question: boolean;
@@ -158,22 +150,22 @@ const annotations: Partial<Record<Action, string>> = {
 };
 
 export type PrefixState = { owner: string; path: string[] };
-export function createBindings(renderer: CliRenderer, read: () => KeyContext) {
-	const host = createOpenTuiKeymapHost(renderer);
-	// The chat routes picker and approval input first. Feed only remaining presses to the map.
-	let press!: (event: KeyEvent) => void;
-	host.onKeyPress = listener => {
-		press = listener;
-		return () => {};
-	};
-	const map = new Keymap(host);
-	registerDefaultKeys(map);
-	registerEnabledFields(map);
-	registerMetadataFields(map);
+export function createBindings(
+	renderer: CliRenderer,
+	ui: {
+		read: () => KeyContext;
+		before: (event: KeyEvent) => boolean;
+		run: (action: Action, event: KeyEvent) => void;
+		pending: (path: string[]) => void;
+		miss: (event: KeyEvent) => void;
+		path: () => readonly string[];
+		release: () => void;
+	},
+) {
+	const map = createDefaultOpenTuiKeymap(renderer);
 	registerLeader(map, { trigger: "meta+x" });
 	registerEscapeClearsPendingSequence(map);
-	let context: KeyContext;
-	let action: Action | undefined;
+	let context: KeyContext | undefined;
 	map.registerBindingFields({
 		when(value, ctx) {
 			if (typeof value !== "function") throw new TypeError("Expected a binding guard");
@@ -191,8 +183,9 @@ export function createBindings(renderer: CliRenderer, read: () => KeyContext) {
 				...(annotations[command] ? { group: annotations[command] } : {}),
 				// Enter may still submit a completed command with an optional argument.
 				preventDefault: command !== "suggest.accept",
-				cmd: () => {
-					action = command;
+				cmd: ({ event }) => {
+					if (bindings === shared) ui.release();
+					ui.run(command, event);
 				},
 			})),
 		});
@@ -202,22 +195,51 @@ export function createBindings(renderer: CliRenderer, read: () => KeyContext) {
 	layer(60, bind(enter, "image.open", "Open image"), c => c.selected === "image");
 	layer(60, link, c => c.selected === "link");
 	layer(50, transcript, c => !!c.selected);
-	layer(40, suggestions, c => !c.selected && !c.released && c.suggestions);
-	layer(30, question, c => !c.selected && !c.released && c.question && !c.approval);
-	layer(20, history, c => !c.selected && !c.released && !c.approval);
-	layer(10, shared, c => !c.selected);
-	function event(name: string, meta = false) {
-		const event = host.createCommandEvent();
-		return Object.assign(event, { name, meta });
+	layer(40, suggestions, c => !c.selected && c.suggestions);
+	layer(30, question, c => !c.selected && c.question && !c.approval);
+	layer(20, history, c => !c.selected && !c.approval);
+	layer(10, shared, () => true);
+
+	const { createCommandEvent } = createOpenTuiKeymapHost(renderer);
+	function send(name: string, meta = false) {
+		renderer.keyInput.emit("keypress", Object.assign(createCommandEvent(), { name, meta }));
 	}
+	let restoring = false;
 	function resume(path: readonly string[]) {
-		context = read();
-		if (path.length && !map.hasPendingSequence()) {
-			// Restore the menu after a picker or approval took focus.
-			press(event("x", true));
-			for (const key of path.slice(1)) press(event(key));
+		if (!path.length || map.hasPendingSequence() || restoring) return;
+		// OpenTUI clears a chord on a focus change. Restore a suspended menu without redrawing it.
+		restoring = true;
+		try {
+			send("x", true);
+			for (const key of path.slice(1)) send(key);
+		} finally {
+			restoring = false;
 		}
 	}
+	map.intercept(
+		"key",
+		({ event, consume }) => {
+			if (!restoring && ui.before(event)) {
+				context = undefined;
+				if (event.defaultPrevented) consume();
+				return;
+			}
+			context = ui.read();
+			if (!restoring) resume(ui.path());
+		},
+		{ priority: 100 },
+	);
+	map.intercept("key:after", ({ event, reason, pendingSequence }) => {
+		if (restoring || !context) return;
+		if (reason === "sequence-pending")
+			ui.pending(pendingSequence.map(part => (part.tokenName === "leader" ? "M-x" : part.stroke.name)));
+		else if (
+			reason === "sequence-miss" ||
+			reason === "no-match" ||
+			(reason === "intercept-consumed" && event.name === "escape")
+		)
+			ui.miss(event);
+	});
 	function hints(path: readonly string[]) {
 		resume(path);
 		const rows = map.getActiveKeys({ includeMetadata: true }).map(k => ({
@@ -227,20 +249,7 @@ export function createBindings(renderer: CliRenderer, read: () => KeyContext) {
 		}));
 		return { title: path.join(" ") + (path.length > 1 ? "  Threads" : ""), rows };
 	}
-	function dispatch(key: KeyEvent, path: readonly string[], released = false) {
-		resume(path);
-		context.released = released;
-		action = undefined;
-		press(key);
-		const pending = map.getPendingSequence().map(part => (part.tokenName === "leader" ? "M-x" : part.stroke.name));
-		return { action: action as Action | undefined, pending };
-	}
-	return {
-		dispatch,
-		hints,
-		clear: () => map.clearPendingSequence(),
-		event,
-	};
+	return { send, hints, clear: () => map.clearPendingSequence() };
 }
 
 export function opensPicker(action: Action): boolean {
