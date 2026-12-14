@@ -24,7 +24,7 @@ import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } 
 import type { Attachment } from "../domain.js";
 import { errorMessage, findExecutable } from "../fsutil.js";
 import { COMPILED } from "../pane.js";
-import { type Failure, oneLine, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
+import { type Failure, oneLine, type SendOptions, SessionBase, type ModelChoice, type StartOptions } from "./types.js";
 
 /** A user message's content, as the SDK takes it. */
 export type ClaudeContent = SDKUserMessage["message"]["content"];
@@ -153,6 +153,8 @@ export class ClaudeSession extends SessionBase {
 	#input = new InputQueue();
 	#query: Query;
 	#interrupted = false;
+	/** Interrupting the active turn to run an immediate steering message next, without ending the busy period. */
+	#redirecting = false;
 	#failure: string | undefined;
 	#failureKind: Failure | undefined;
 	/** The `error` code of the last assistant message that carried one (`rate_limit`, `authentication_failed`, ...). */
@@ -252,26 +254,31 @@ export class ClaudeSession extends SessionBase {
 			: { behavior: "deny", message: "The person declined this in Pirex." };
 	};
 
-	send(text: string, attachments: readonly Attachment[] = []): void {
+	send(text: string, attachments: readonly Attachment[] = [], options?: SendOptions): void {
 		if (this.closed) throw new Error("the Claude session is closed");
 		const content = claudeContent(text, attachments);
 		const steer = this.busy;
 		if (!steer) {
 			this.#interrupted = false;
+			this.#redirecting = false;
 			this.#failure = undefined;
 			this.#failureKind = undefined;
 			this.#errorCode = undefined;
 			this.#rejectedUntil = undefined;
 			this.begin();
 		}
+		const immediate = steer && options?.immediate === true;
+		if (immediate) this.#redirecting = true;
 		this.#sent++;
 		this.#input.push({
 			type: "user",
 			message: { role: "user", content },
 			parent_tool_use_id: null,
-			// Input sent while Claude works joins the running turn after its current tool round.
-			...(steer ? { priority: "next" as const } : {}),
+			// Input sent while Claude works joins the running turn after its current tool round;
+			// immediate steering interrupts the active turn so this message starts right away.
+			...(steer && !immediate ? { priority: "next" as const } : {}),
 		});
+		if (immediate) void this.#query.interrupt().catch(() => {});
 	}
 
 	async #consume(): Promise<void> {
@@ -341,6 +348,7 @@ export class ClaudeSession extends SessionBase {
 				if ("isReplay" in message && message.isReplay) {
 					if (!message.isSynthetic && this.#consumed < this.#sent) {
 						this.#consumed++;
+						if (this.#consumed >= this.#sent) this.#redirecting = false;
 						this.emit({ type: "prompt-accepted" });
 					}
 					break;
@@ -385,7 +393,8 @@ export class ClaudeSession extends SessionBase {
 				}
 				this.#errorCode = undefined;
 				this.#rejectedUntil = undefined;
-				if (this.#failure && !this.#interrupted) this.emit({ type: "notice", level: "error", text: this.#failure });
+				if (this.#failure && !this.#interrupted && !this.#redirecting)
+					this.emit({ type: "notice", level: "error", text: this.#failure });
 				// The work is over once every input sent has been taken up; otherwise a late one starts the next turn.
 				if (this.#consumed >= this.#sent || this.#interrupted) this.#end();
 				break;
@@ -413,6 +422,7 @@ export class ClaudeSession extends SessionBase {
 	async interrupt(): Promise<void> {
 		if (!this.busy) return;
 		this.#interrupted = true;
+		this.#redirecting = false;
 		this.#consumed = this.#sent;
 		await this.#query.interrupt().catch(() => {});
 	}

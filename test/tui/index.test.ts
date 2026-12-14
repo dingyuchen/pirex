@@ -15,7 +15,7 @@ import {
 	type Renderable,
 } from "@opentui/core";
 import { createMockKeys, createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { type IncomingMedia, SessionBase } from "../../src/agents/types.js";
+import { type IncomingMedia, type SendOptions, SessionBase } from "../../src/agents/types.js";
 import { Conversation } from "../../src/conversation.js";
 import { readTranscript } from "../../src/transcript.js";
 import type { Attachment } from "../../src/domain.js";
@@ -29,11 +29,11 @@ class FakeSession extends SessionBase {
 	readonly agent = "fake";
 	readonly sessionId = "fake-session";
 	readonly model = undefined;
-	readonly steering = "native" as const;
-	sent: { text: string; attachments: readonly Attachment[] }[] = [];
+	readonly steering: "native" | "queued" = "native";
+	sent: { text: string; attachments: readonly Attachment[]; immediate?: boolean }[] = [];
 
-	send(text: string, attachments: readonly Attachment[] = []): void {
-		this.sent.push({ text, attachments });
+	send(text: string, attachments: readonly Attachment[] = [], options?: SendOptions): void {
+		this.sent.push({ text, attachments, ...(options?.immediate ? { immediate: true } : {}) });
 		this.begin();
 	}
 	/** The agent sends an image back (from a tool call when `toolId` is given), then ends its work. */
@@ -2419,4 +2419,52 @@ test("horizontal wheel pans only the table while vertical wheel bubbles to the t
 	await frame(() => text().includes("table selected"), "stepped into child reply's wide table");
 	t.mockInput.pressKey("\x1b[F");
 	await frame(() => text().includes("z-end"), "panned child reply's wide table to end");
+});
+
+test("Ctrl+Enter sends an immediate steering message while busy, withdraws pending approvals, and sends normally when idle", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "ctrl-enter-"));
+	const { t, session, conversation, frame, text } = await open(dir, { width: 100, height: 30 });
+	const kitty = createMockKeys(t.renderer, { kittyKeyboard: true });
+
+	// When idle, Ctrl+Enter sends normally without setting immediate.
+	await t.mockInput.typeText("first task");
+	kitty.pressEnter({ ctrl: true });
+	await frame(() => session.sent.length === 1 && text().includes("Ctrl+Enter steers now"), "first task sent and busy");
+	assert.equal(session.sent[0]?.text, "first task");
+	assert.equal(session.sent[0]?.immediate, undefined);
+
+	// Plain Enter while busy sends a normal (non-immediate) steer.
+	await t.mockInput.typeText("normal steer");
+	t.mockInput.pressEnter();
+	await frame(() => session.sent.length === 2, "normal steer sent");
+	assert.equal(session.sent[1]?.text, "normal steer");
+	assert.equal(session.sent[1]?.immediate, undefined);
+
+	// Ctrl+Enter (Kitty CSI u) while busy sends an immediate steer and withdraws any pending approval.
+	const approval = session.ask("run rm -rf tmp");
+	await frame(() => text().includes("approve? y / n"), "approval prompt shown");
+	await t.mockInput.typeText("stop, do not run that");
+	kitty.pressEnter({ ctrl: true });
+	await frame(() => session.sent.length === 3, "immediate steer sent");
+	assert.equal(await approval, false, "pending approval declined when immediately steering");
+	assert.equal(session.sent[2]?.text, "stop, do not run that");
+	assert.equal(session.sent[2]?.immediate, true);
+	assert.ok(
+		conversation.recorded.some(e => e.kind === "steer" && e.text === "stop, do not run that"),
+		"recorded as a steer in the transcript",
+	);
+
+	// modifyOtherKeys Ctrl+Enter (\x1b[27;5;13~) also triggers immediate steering.
+	await t.mockInput.typeText("second urgent steer");
+	t.renderer.stdin.emit("data", Buffer.from("\x1b[27;5;13~"));
+	await frame(() => session.sent.length === 4, "modifyOtherKeys immediate steer sent");
+	assert.equal(session.sent[3]?.text, "second urgent steer");
+	assert.equal(session.sent[3]?.immediate, true);
+
+	// /help documents Ctrl+Enter.
+	session.end();
+	await frame(() => text().includes("idle"), "idle again");
+	await t.mockInput.typeText("/help");
+	t.mockInput.pressEnter();
+	await frame(() => text().includes("Ctrl+Enter"), "/help lists Ctrl+Enter");
 });

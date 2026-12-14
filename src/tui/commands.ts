@@ -116,7 +116,8 @@ export type CommandName = (typeof COMMANDS)[number]["name"];
 
 /** Keys and gestures listed by /help after the commands. */
 const KEYS = [
-	["Enter", "send: steers the running work, or starts the next turn when idle"],
+	["Enter", "send: steers or queues while busy, or starts the next turn when idle"],
+	["Ctrl+Enter", "steer immediately (interrupts the active turn and sends now)"],
 	["Shift+Enter", "insert a new line"],
 	["/", "suggest commands (↑↓ move, Tab complete, Enter run, Esc close)"],
 	["↑↓", "recall sent messages, including after reopening"],

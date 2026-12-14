@@ -23,7 +23,7 @@ import type { AsyncQuestion, Attachment } from "../domain.js";
 import { type Obj, obj, str } from "./json.js";
 import { classifyFailure } from "./failures.js";
 import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.js";
-import { type Failure, type ModelChoice, oneLine, SessionBase, type StartOptions } from "./types.js";
+import { type Failure, type ModelChoice, oneLine, type SendOptions, SessionBase, type StartOptions } from "./types.js";
 import { VERSION } from "../version.js";
 
 /** What an ACP agent said it accepts in prompts, beyond text and resource links. */
@@ -178,6 +178,8 @@ export class AcpSession extends SessionBase {
 	#prompting = false;
 	#promptAccepted = false;
 	#interrupted = false;
+	/** Cancelling the in-flight prompt to run an immediate steering message next, without ending the busy period. */
+	#redirecting = false;
 	#failure: string | undefined;
 	#failureKind: Failure | undefined;
 	#text = "";
@@ -442,7 +444,7 @@ export class AcpSession extends SessionBase {
 		return this.#capabilities;
 	}
 
-	send(text: string, attachments: readonly Attachment[] = []): void {
+	send(text: string, attachments: readonly Attachment[] = [], options?: SendOptions): void {
 		if (this.closed) throw new Error(`the ${this.agent} session is closed`);
 		const elicitation = this.#pendingElicitations.shift();
 		if (elicitation) {
@@ -452,9 +454,17 @@ export class AcpSession extends SessionBase {
 		const prompt = acpPrompt(text, attachments, this.#capabilities);
 		if (this.#prompting) {
 			this.#queue.push(prompt);
+			if (options?.immediate) {
+				this.#redirecting = true;
+				this.#cancelElicitations();
+				try {
+					this.#rpc.notify("session/cancel", { sessionId: this.#sessionId });
+				} catch {}
+			}
 			return;
 		}
 		this.#interrupted = false;
+		this.#redirecting = false;
 		this.begin();
 		void this.#prompt(prompt);
 	}
@@ -479,7 +489,7 @@ export class AcpSession extends SessionBase {
 			this.#acceptPrompt();
 			const stop = str(response["stopReason"]);
 			if (stop && stop !== "end_turn") this.#log(`acp session/prompt stopReason=${stop}`);
-			if (stop === "cancelled") this.#interrupted = true;
+			if (stop === "cancelled" && !this.#redirecting) this.#interrupted = true;
 			else if (stop === "refusal") this.#failure = "the agent refused";
 			else if (stop === "max_tokens" || stop === "max_turn_requests") this.#failure = `stopped: ${stop}`;
 			if (this.#failure) this.#failureKind = { kind: "other", message: this.#failure };
@@ -489,7 +499,7 @@ export class AcpSession extends SessionBase {
 			this.#log(
 				`acp session/prompt failed (${this.#failureKind.kind}${error instanceof JsonRpcError ? ` code=${error.code}` : ""}): ${this.#failure}`,
 			);
-			if (!this.closed) this.emit({ type: "notice", level: "error", text: this.#failure });
+			if (!this.closed && !this.#redirecting) this.emit({ type: "notice", level: "error", text: this.#failure });
 		}
 		this.#cancelElicitations();
 		this.#flushFallbackQuestions();
@@ -497,9 +507,11 @@ export class AcpSession extends SessionBase {
 		this.#prompting = false;
 		if (this.closed) return;
 		if (this.#queue.length && !this.#interrupted) {
+			this.#redirecting = false;
 			void this.#prompt(this.#queue.splice(0).flat());
 			return;
 		}
+		this.#redirecting = false;
 		this.#queue = [];
 		if (this.#interrupted) this.finish("interrupted");
 		else if (this.#failure) this.finish("failed", this.#failure, this.#failureKind);
@@ -726,6 +738,7 @@ export class AcpSession extends SessionBase {
 	async interrupt(): Promise<void> {
 		if (!this.#prompting) return;
 		this.#interrupted = true;
+		this.#redirecting = false;
 		this.#queue = [];
 		this.#cancelElicitations();
 		try {

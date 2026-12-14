@@ -124,6 +124,12 @@ export type ModelChoice = {
 	explicitEffort?: boolean;
 };
 
+/** Options for `AgentSession.send`. */
+export type SendOptions = {
+	/** Interrupt in-flight work and send this steering message immediately, within the same busy period. */
+	readonly immediate?: boolean;
+};
+
 /** One live conversation with an agent. */
 export interface AgentSession {
 	readonly limits?: readonly Limit[];
@@ -142,7 +148,7 @@ export interface AgentSession {
 	 */
 	readonly steering: "native" | "queued";
 	/** Start work, or steer the work in progress, with any attachments (stored copies; see attachments.ts). */
-	send(text: string, attachments?: readonly Attachment[]): void;
+	send(text: string, attachments?: readonly Attachment[], options?: SendOptions): void;
 	/** Stop the work in progress; queued input is dropped. Resolves once the runtime has been told. */
 	interrupt(): Promise<void>;
 	/** End the session and its process. */
@@ -186,7 +192,7 @@ export abstract class SessionBase implements AgentSession {
 		return this.#busy;
 	}
 
-	abstract send(text: string, attachments?: readonly Attachment[]): void;
+	abstract send(text: string, attachments?: readonly Attachment[], options?: SendOptions): void;
 	abstract interrupt(): Promise<void>;
 	abstract close(): Promise<void>;
 

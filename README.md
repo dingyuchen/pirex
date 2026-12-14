@@ -70,6 +70,8 @@ The same composer, tool output, approval prompts, attachments and keyboard contr
 | Claude Code | The [Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/overview) with your Claude Code login | Sends input for the next tool round |
 | [Agent Client Protocol](https://agentclientprotocol.com) | A registered ACP command | Queues the next prompt |
 
+Press **Ctrl+Enter** while an agent is working to interrupt the active turn and send your steering message immediately across all harnesses (especially useful for ACP agents, where plain Enter queues until the turn ends).
+
 ```sh
 pirex --agent codex --child-agent claude
 pirex agents add gemini -- gemini --experimental-acp

@@ -289,7 +289,7 @@ How each runtime is driven:
 | Conversation | A Codex thread (`thread/start`, `thread/resume`) | A Claude Code session (`sessionId`, `resume`) | `session/new`, `session/load` when the agent supports it |
 | Pirex's MCP server | `mcp_servers` in `thread/start`'s config | `mcpServers` | `mcpServers` in `session/new` |
 | Instructions | `developerInstructions` | appended to Claude Code's system prompt | prepended to the first prompt |
-| Steering | `turn/steer` | input with `priority: "next"` | queued as the next prompt |
+| Steering | `turn/steer` (Ctrl+Enter: `turn/interrupt` + new turn) | input with `priority: "next"` (Ctrl+Enter: `interrupt()` + new input) | queued as the next prompt (Ctrl+Enter: `session/cancel` + next prompt) |
 | Stop | `turn/interrupt` | `interrupt()` | `session/cancel` |
 
 ## Failures and usage limits

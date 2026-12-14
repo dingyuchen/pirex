@@ -1785,6 +1785,70 @@ test.skipIf(!hasClaude)(
 	},
 );
 
+test("ACP: immediate steering cancels the in-flight turn and runs the steering message right away in one busy period", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "acp-immediate-"));
+	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	try {
+		const { events, idle } = collect(session);
+		const started = Date.now();
+		const done = idle();
+		session.send("long [slow:20000]");
+		await waitUntil(() => events.some(event => event.type === "prompt-accepted"), 5_000);
+		session.send("urgent pivot", [], { immediate: true });
+		const outcome = await within(done, "immediate steer to complete", 5_000);
+		assert.equal(outcome.status, "completed", outcome.error);
+		assert.equal(outcome.text, "done: urgent pivot");
+		assert.ok(Date.now() - started < 5_000, "cancelled the 20s turn instead of waiting for it");
+		assert.equal(events.filter(event => event.type === "busy").length, 1, "one busy period");
+		assert.equal(
+			events.filter(event => event.type === "notice" && event.level === "error").length,
+			0,
+			"no error notice for intentional redirect cancel",
+		);
+	} finally {
+		await session.close();
+	}
+});
+
+test("Codex: immediate steering interrupts the active turn and starts the steering message in the same busy period", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "codex-immediate-"));
+	const session = await scriptedCodex(
+		cwd,
+		`
+		const text = params?.input?.[0]?.text ?? "";
+		if (method === "turn/start" && text.includes("slow")) {
+			const turn = { id: "t1" };
+			send({ id, result: { turn } });
+			send({ method: "turn/started", params: { threadId: "thread", turn } });
+		} else if (method === "turn/interrupt") {
+			send({ id, result: {} });
+			send({ method: "turn/completed", params: { threadId: "thread", turn: { id: params.turnId, status: "interrupted" } } });
+		} else if (method === "turn/start") {
+			const turn = { id: "t2" };
+			send({ id, result: { turn } });
+			send({ method: "turn/started", params: { threadId: "thread", turn } });
+			send({ method: "item/completed", params: { threadId: "thread", item: { id: "m2", type: "agentMessage", text: "steered: " + text } } });
+			send({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status: "completed" } } });
+		} else {
+			send({ id, result: {} });
+		}
+	`,
+	);
+	try {
+		const { events, idle } = collect(session);
+		const done = idle();
+		session.send("slow first task");
+		await waitUntil(() => events.some(event => event.type === "prompt-accepted"), 5_000);
+		session.send("stop and fix this", [], { immediate: true });
+		const outcome = await within(done, "codex immediate steer");
+		assert.equal(outcome.status, "completed", outcome.error);
+		assert.equal(outcome.text, "steered: stop and fix this");
+		assert.equal(events.filter(event => event.type === "busy").length, 1, "one busy period");
+	} finally {
+		await session.close();
+	}
+});
+
 async function waitUntil(condition: () => boolean, ms = 10_000): Promise<void> {
 	const deadline = Date.now() + ms;
 	while (!condition()) {

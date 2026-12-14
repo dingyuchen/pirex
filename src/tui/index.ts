@@ -377,16 +377,7 @@ export class ChatUI {
 				this.refresh();
 			}
 		};
-		this.#input.onSubmit = () => {
-			if (this.#startingSession || this.#opening) return;
-			const value = this.#input.value;
-			const answering = this.#answering && (!value.trimStart().startsWith("/") || value.includes("\n"));
-			const text = answering ? this.#questions.answer(value) : value.trim();
-			this.#input.value = "";
-			this.#historyIndex = this.#history.length;
-			if (text !== undefined) void this.#submit(text, answering);
-			else this.refresh();
-		};
+		this.#input.onSubmit = () => this.#submitComposer(false);
 		this.#renderer.keyInput.on("keypress", (key: KeyEvent) => {
 			const binding = shortcut(key);
 			if (this.#picker?.active) {
@@ -400,6 +391,14 @@ export class ChatUI {
 				this.#lineage.key(binding);
 			} else if (this.#navigation(key, binding)) {
 				key.preventDefault();
+			} else if (
+				key.ctrl &&
+				!key.meta &&
+				!key.shift &&
+				(key.name === "return" || key.name === "enter" || key.name === "kpenter")
+			) {
+				key.preventDefault();
+				this.#submitComposer(true);
 			} else if (key.ctrl && key.name === "c") {
 				this.#historyIndex = this.#history.length;
 				key.preventDefault();
@@ -923,7 +922,9 @@ export class ChatUI {
 			this.#inputBox.borderColor = COLORS.yellow;
 		} else if (busy) {
 			this.#inputBox.title =
-				session.steering === "native" ? " steer: joins the running work " : " queued: sent when this turn ends ";
+				session.steering === "native"
+					? " steer: Enter joins · Ctrl+Enter steers now "
+					: " queued: Enter queues · Ctrl+Enter steers now ";
 			this.#inputBox.borderColor = COLORS.yellow;
 		} else {
 			this.#inputBox.title = " message ";
@@ -933,8 +934,10 @@ export class ChatUI {
 		const picked = selected?.name;
 		const action = this.#answering
 			? "Answer pending"
-			: busy && session.steering === "native"
-				? "Enter steers"
+			: busy
+				? session.steering === "native"
+					? "Enter steers · Ctrl+Enter now"
+					: "Enter queues · Ctrl+Enter now"
 				: "Enter send";
 		const compact = this.#renderer.width < 65;
 		const wide = this.#renderer.width >= 90;
@@ -993,28 +996,43 @@ export class ChatUI {
 		}
 	}
 
-	async #submit(text: string, answering = false): Promise<void> {
+	#submitComposer(immediate = false): void {
+		if (this.#startingSession || this.#opening) return;
+		const value = this.#input.value;
+		const answering = this.#answering && (!value.trimStart().startsWith("/") || value.includes("\n"));
+		const text = answering ? this.#questions.answer(value) : value.trim();
+		this.#input.value = "";
+		this.#historyIndex = this.#history.length;
+		if (text !== undefined) void this.#submit(text, answering, immediate);
+		else this.refresh();
+	}
+
+	async #submit(text: string, answering = false, immediate = false): Promise<void> {
 		if (!text && !this.#pending.length) return;
 		const approval = this.#approvals[0];
 		if (approval) {
 			const answer = text.toLowerCase();
-			if (answer !== "y" && answer !== "n" && answer !== "yes" && answer !== "no") {
-				this.note("answer y or n");
+			const isApprovalReply = answer === "y" || answer === "n" || answer === "yes" || answer === "no";
+			if (!immediate || isApprovalReply) {
+				if (!isApprovalReply) {
+					this.note("answer y or n");
+					return;
+				}
+				this.#approvals.shift();
+				const allow = answer.startsWith("y");
+				approval.respond(allow);
+				this.#reportApprovals();
+				this.note(allow ? "allowed" : "declined", allow ? "green" : "yellow");
+				this.refresh();
 				return;
 			}
-			this.#approvals.shift();
-			const allow = answer.startsWith("y");
-			approval.respond(allow);
-			this.#reportApprovals();
-			this.note(allow ? "allowed" : "declined", allow ? "green" : "yellow");
-			this.refresh();
-			return;
 		}
 		if (!answering && text.startsWith("/") && !text.includes("\n")) return this.#command(text);
 		const o = this.#options;
 		const attachments = [...this.#pending];
 		try {
-			if (!(o.intercept && (await o.intercept(text, attachments)))) o.conversation.send(text, "user", attachments);
+			if (!(o.intercept && (await o.intercept(text, attachments))))
+				o.conversation.send(text, "user", attachments, undefined, immediate ? { immediate: true } : undefined);
 			if (answering) this.#questions.dismiss(!!this.#input.value);
 			// Sent: the tray empties (it keeps the attachments when sending failed).
 			this.#pending = [];

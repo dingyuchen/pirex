@@ -15,6 +15,7 @@ import {
 	type Failure,
 	type McpServerSpec,
 	oneLine,
+	type SendOptions,
 	SessionBase,
 	type ModelChoice,
 	type StartOptions,
@@ -128,6 +129,9 @@ export class CodexSession extends SessionBase {
 	/** Input items waiting for the next turn of this busy period. */
 	#queue: Obj[] = [];
 	#interrupted = false;
+	/** Interrupting the active turn to run an immediate steering message next, without ending the busy period. */
+	#redirecting = false;
+	#redirectGen = 0;
 	#lastStatus: "completed" | "interrupted" | "failed" = "completed";
 	#lastError: string | undefined;
 	#lastFailure: Failure | undefined;
@@ -239,13 +243,23 @@ export class CodexSession extends SessionBase {
 		if (!this.#threadId) throw new Error("Codex app-server returned no thread ID");
 	}
 
-	send(text: string, attachments: readonly Attachment[] = []): void {
+	send(text: string, attachments: readonly Attachment[] = [], options?: SendOptions): void {
 		if (this.closed) throw new Error("the Codex session is closed");
 		const items = codexInput(text, attachments);
 		if (this.#turnId === undefined && this.#starting === undefined && this.#refreshing === undefined) {
 			this.#interrupted = false;
+			this.#redirecting = false;
 			this.begin();
 			this.#startTurn(items);
+		} else if (options?.immediate) {
+			this.#queue.push(...items);
+			if (this.#refreshing !== undefined) {
+				this.#refreshAbort?.abort();
+				return;
+			}
+			this.#redirecting = true;
+			const gen = ++this.#redirectGen;
+			void this.#interruptForRedirect(gen);
 		} else if (this.#turnId !== undefined) {
 			const turnId = this.#turnId;
 			this.#rpc.request("turn/steer", { threadId: this.#threadId, input: items, expectedTurnId: turnId }).catch(() => {
@@ -259,6 +273,14 @@ export class CodexSession extends SessionBase {
 		} else {
 			this.#queue.push(...items); // a turn is starting or limits are refreshing; it goes next
 		}
+	}
+
+	async #interruptForRedirect(gen: number): Promise<void> {
+		await this.#starting?.catch(() => {});
+		if (this.closed || !this.#redirecting || this.#redirectGen !== gen) return;
+		const turnId = this.#turnId;
+		if (turnId !== undefined)
+			await this.#rpc.request("turn/interrupt", { threadId: this.#threadId, turnId }).catch(() => {});
 	}
 
 	#startTurn(items: Obj[]): void {
@@ -302,9 +324,11 @@ export class CodexSession extends SessionBase {
 		if (this.closed || this.#turnId !== undefined || this.#starting !== undefined || this.#refreshing !== undefined)
 			return;
 		if (this.#queue.length && !this.#interrupted) {
+			this.#redirecting = false;
 			this.#startTurn(this.#queue.splice(0));
 			return;
 		}
+		this.#redirecting = false;
 		this.#queue = [];
 		if (
 			allowRefresh &&
@@ -495,6 +519,8 @@ export class CodexSession extends SessionBase {
 
 	async interrupt(): Promise<void> {
 		this.#interrupted = true;
+		this.#redirecting = false;
+		this.#redirectGen++;
 		this.#queue = [];
 		this.#refreshAbort?.abort();
 		await this.#starting?.catch(() => {});

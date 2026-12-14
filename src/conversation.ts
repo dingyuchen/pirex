@@ -21,7 +21,14 @@ import fs from "node:fs";
 import { drainDisplays, isDisplay } from "./display.js";
 export { attachmentsDir } from "./attachments.js";
 import { attachmentsDir, displaySafe, importBytes, importFile, LIMITS } from "./attachments.js";
-import type { AgentSession, ApprovalRequest, Failure, IncomingMedia, TurnOutcome } from "./agents/types.js";
+import type {
+	AgentSession,
+	ApprovalRequest,
+	Failure,
+	IncomingMedia,
+	SendOptions,
+	TurnOutcome,
+} from "./agents/types.js";
 import {
 	type ApprovalOutcome,
 	type Attachment,
@@ -594,8 +601,9 @@ export class Conversation {
 		kind: "task" | "user" | "pirex" = "user",
 		attachments: readonly Attachment[] = [],
 		meta?: SenderMeta,
+		options?: SendOptions,
 	): void {
-		this.#submit(text, kind, attachments, meta);
+		this.#submit(text, kind, attachments, meta, undefined, options);
 	}
 
 	/**
@@ -628,6 +636,7 @@ export class Conversation {
 		attachments: readonly Attachment[],
 		meta?: SenderMeta,
 		delivery?: Delivery,
+		options?: SendOptions,
 	): void {
 		if (attachments.length > LIMITS.maxPerMessage)
 			throw new Error(`at most ${LIMITS.maxPerMessage} attachments per message`);
@@ -642,7 +651,7 @@ export class Conversation {
 		this.#endWait("message");
 		const failed = pending && ((error: unknown) => this.#giveUp(pending, error));
 		try {
-			this.#sendNow(text, kind, attachments, meta, failed, delivery);
+			this.#sendNow(text, kind, attachments, meta, failed, delivery, options);
 		} catch (error) {
 			failed?.(error);
 			throw error;
@@ -681,6 +690,7 @@ export class Conversation {
 		meta?: SenderMeta,
 		failed?: (error: unknown) => void,
 		delivery?: Delivery,
+		options?: SendOptions,
 	): void {
 		const busy = this.session.busy;
 		// A retry or resume belongs to the original provider, even with a switch queued.
@@ -690,7 +700,7 @@ export class Conversation {
 				kind,
 				send: () => {
 					try {
-						this.#sendNow(text, kind, attachments, meta, failed, delivery);
+						this.#sendNow(text, kind, attachments, meta, failed, delivery, options);
 					} catch (error) {
 						delivery?.unsent(error);
 						if (failed) failed(error);
@@ -711,13 +721,20 @@ export class Conversation {
 			this.#emit({ type: "state" });
 			return;
 		}
+		const immediate = Boolean(options?.immediate && busy);
+		// Immediate steering interrupts the running turn; decline any pending approvals so it unwinds right away.
+		if (immediate) this.#withdrawApprovals();
 		const recorded = kind === "user" && busy ? "steer" : kind;
 		const prelude = busy ? undefined : this.prelude?.();
 		this.record({ ...meta, kind: recorded, text, ...(attachments.length ? { attachments: [...attachments] } : {}) });
 		if (!busy) this.#pendingPrelude = prelude;
 		const previousOutcome = this.lastOutcome;
 		try {
-			this.session.send(prelude ? withHandoff(prelude.context, text) : text, attachments);
+			this.session.send(
+				prelude ? withHandoff(prelude.context, text) : text,
+				attachments,
+				immediate ? { immediate: true } : undefined,
+			);
 		} catch (error) {
 			if (!busy) this.#pendingPrelude = undefined;
 			throw error;
