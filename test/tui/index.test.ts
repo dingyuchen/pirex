@@ -10,7 +10,6 @@ import {
 	ImageRenderable,
 	NativeImage,
 	OptimizedBuffer,
-	RGBA,
 	TextAttributes,
 	type CapturedFrame,
 	type Renderable,
@@ -334,24 +333,15 @@ test("transcript: dragging inside a right-aligned user prompt highlights and cop
 	await t.mockMouse.drag(x, y, x + 8, y);
 	await t.renderOnce();
 	assert.deepEqual(copied, ["copy this"]);
-	const selected = t.captureSpans().lines[y]!.spans.find(part => part.text === "copy this");
-	assert.ok(selected && selected.attributes & TextAttributes.INVERSE, "reverse video until the palette arrives");
-	assert.ok(selected.attributes & TextAttributes.BOLD);
-
-	// Recolor the existing selection, including a canvas too close to the preferred blue.
-	for (const [background, fill] of [
-		["#fafbfc", "#a4cdfb"],
-		["#111213", "#63a8f8"],
-		["#a4cdfb", "#63a8f8"],
-	] as const) {
+	for (const background of [null, "#fafbfc", "#111213"]) {
 		t.renderer.emit("palette", { defaultBackground: background });
 		await t.renderOnce();
 		const row = t.captureSpans().lines[y]!.spans;
-		const current = row.find(part => part.text === "copy this");
-		assert.deepEqual(current?.bg.toInts(), RGBA.fromHex(fill).toInts());
-		assert.deepEqual(current?.fg.toInts(), RGBA.fromHex("#00002e").toInts());
-		assert.equal(current?.attributes, TextAttributes.BOLD);
-		assert.equal(row.find(part => part.text === "please ")?.fg.intent, "default");
+		const selected = row.find(part => part.text === "copy this");
+		assert.equal(selected?.attributes, TextAttributes.INVERSE);
+		assert.equal(selected?.bg.intent, "default");
+		assert.equal(selected?.fg.intent, "default");
+		assert.equal(row.find(part => part.text === "please ")?.attributes, 0);
 	}
 
 	const bar = lines[y]!.indexOf("▕");
@@ -376,6 +366,34 @@ test("transcript: dragging across a wrapped prompt preserves its original line b
 	const last = lines.findIndex(line => line.includes("Last line"));
 	await t.mockMouse.drag(1, first, lines[last]!.indexOf("▕"), last);
 	assert.deepEqual(copied, [prompt]);
+});
+
+test("transcript: reverse video preserves Markdown colors and attributes", async () => {
+	const copied: string[] = [];
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "left-gutter-")), { copied });
+	conversation.record({ kind: "message", text: "Try *emphasis* and **bold** with `code` and ▏ literal" });
+	const screen = await frame(() => text().includes("Try emphasis"), "Markdown reply");
+	const lines = text().split("\n");
+	const y = lines.findIndex(line => line.includes("Try emphasis"));
+	const line = lines[y]!;
+	await t.mockMouse.drag(line.indexOf("Try"), y, line.indexOf("literal") + 6, y);
+	assert.deepEqual(copied, ["Try emphasis and bold with code and ▏ literal"]);
+	await t.renderOnce();
+	const selected = t.captureSpans().lines[y]!.spans;
+	for (const [word, attribute, color] of [
+		["Try ", 0, COLORS.text],
+		["emphasis", TextAttributes.ITALIC, COLORS.text],
+		["bold", TextAttributes.BOLD, COLORS.text],
+		["code", 0, COLORS.cyan],
+	] as const) {
+		const before = screen.lines[y]!.spans.find(s => s.text === word);
+		const after = selected.find(s => s.text === word);
+		assert.deepEqual(before?.fg.buffer, color.buffer);
+		assert.deepEqual(after?.fg.buffer, color.buffer, "reverse video uses each original foreground");
+		assert.equal(after?.bg.intent, "default");
+		assert.equal(after?.attributes, attribute | TextAttributes.INVERSE);
+	}
+	assert.equal(selected.find(s => s.text.includes("▏") && !s.text.includes("literal"))?.attributes, 0);
 });
 
 test("transcript: a narrow vertical drag includes the right-aligned user header and prompt", async () => {
