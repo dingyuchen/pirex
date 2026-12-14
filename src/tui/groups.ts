@@ -597,6 +597,16 @@ export class TranscriptView {
 		for (const work of this.#workGroups) work.expand(mode === "expand", false);
 	}
 
+	/** A drag can start in the margin on either side of a prompt. Keep the anchor outside the text
+	 * so a drag confined to the gutter selects nothing. */
+	startPromptSelection(x: number, y: number): void {
+		const group = this.#groups.findLast(g => g.rightAligned && y >= g.y && y < g.y + g.height);
+		const line = group
+			?.getChildren()
+			.find(child => child instanceof TextRenderable && y >= child.y && y < child.y + child.height);
+		if (line && (x < line.x || x >= line.x + line.width)) this.#ctx.startSelection(line, x, y);
+	}
+
 	/** Apply a new transcript inner width: gutters on every group, pictures and tables refit. */
 	relayout(width: number): void {
 		this.#width = width;

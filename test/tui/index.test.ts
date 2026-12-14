@@ -6,8 +6,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, spyOn, test } from "bun:test";
-import { ImageRenderable, NativeImage, OptimizedBuffer, type CapturedFrame, type Renderable } from "@opentui/core";
-import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
+import {
+	ImageRenderable,
+	NativeImage,
+	OptimizedBuffer,
+	RGBA,
+	TextAttributes,
+	type CapturedFrame,
+	type Renderable,
+} from "@opentui/core";
+import { createMockKeys, createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 import { type IncomingMedia, SessionBase } from "../../src/agents/types.js";
 import { Conversation } from "../../src/conversation.js";
 import { readTranscript } from "../../src/transcript.js";
@@ -141,9 +149,11 @@ async function open(
 		height = 40,
 		replay = false,
 		clipboard,
+		copied,
 		models,
 		taskLabel,
 	}: {
+		copied?: string[];
 		models?: ModelSource;
 		width?: number;
 		height?: number;
@@ -166,6 +176,7 @@ async function open(
 			...(models ? { models } : {}),
 			...(replay ? { replay: readTranscript(transcript) } : {}),
 			...(clipboard ? { clipboard: () => Promise.resolve({ bytes: clipboard, mime: "image/png" }) } : {}),
+			...(copied ? { copy: (text: string) => Promise.resolve(void copied.push(text)) } : {}),
 		},
 		setup.renderer,
 	);
@@ -291,6 +302,119 @@ test("composer: removing chips with /detach, Backspace on an empty line, and a c
 	await frame(() => /no attachment 3/.test(text()), "the refusal");
 	await type("/attach missing.png");
 	await frame(() => /not attached: no such file/.test(text()), "the error");
+});
+
+test("transcript: dragging confirms the copy and Cmd-C does not copy again", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "copy-"));
+	const copied: string[] = [];
+	const { t, ui, frame, text } = await open(dir, { copied });
+	ui.line([span("copy this line")]);
+	await frame(f => f.lines.some(l => l.spans.some(s => s.text.includes("copy this line"))), "the line");
+	const row = text()
+		.split("\n")
+		.findIndex(l => l.includes("copy this line"));
+	const col = text().split("\n")[row]!.indexOf("copy");
+	await t.mockMouse.drag(col, row, col + 8, row);
+	await frame(() => /◇ idle.*Copied to clipboard *$/m.test(text()), "copy confirmation at the right edge");
+	assert.equal(copied[0], "copy this");
+	// A kitty-keyboard terminal reports Cmd as super.
+	createMockKeys(t.renderer, { kittyKeyboard: true }).pressKey("c", { super: true });
+	await t.renderOnce();
+	assert.deepEqual(copied, ["copy this"]);
+});
+
+test("transcript: dragging inside a right-aligned user prompt highlights and copies just those words", async () => {
+	const copied: string[] = [];
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "prompt-copy-")), { copied });
+	conversation.record({ kind: "user", text: "please copy this part" });
+	await frame(() => text().includes("please copy this part ▕"), "right-aligned prompt");
+	const lines = text().split("\n");
+	const y = lines.findIndex(line => line.includes("please copy"));
+	const x = lines[y]!.indexOf("copy");
+	await t.mockMouse.drag(x, y, x + 8, y);
+	await t.renderOnce();
+	assert.deepEqual(copied, ["copy this"]);
+	const selected = t.captureSpans().lines[y]!.spans.find(part => part.text === "copy this");
+	assert.ok(selected && selected.attributes & TextAttributes.INVERSE, "reverse video until the palette arrives");
+	assert.ok(selected.attributes & TextAttributes.BOLD);
+
+	// Recolor the existing selection, including a canvas too close to the preferred blue.
+	for (const [background, fill] of [
+		["#fafbfc", "#a4cdfb"],
+		["#111213", "#63a8f8"],
+		["#a4cdfb", "#63a8f8"],
+	] as const) {
+		t.renderer.emit("palette", { defaultBackground: background });
+		await t.renderOnce();
+		const row = t.captureSpans().lines[y]!.spans;
+		const current = row.find(part => part.text === "copy this");
+		assert.deepEqual(current?.bg.toInts(), RGBA.fromHex(fill).toInts());
+		assert.deepEqual(current?.fg.toInts(), RGBA.fromHex("#00002e").toInts());
+		assert.equal(current?.attributes, TextAttributes.BOLD);
+		assert.equal(row.find(part => part.text === "please ")?.fg.intent, "default");
+	}
+
+	const bar = lines[y]!.indexOf("▕");
+	await t.mockMouse.drag(1, y, 4, y);
+	assert.equal(copied.length, 1, "dragging in the gutter leaves the clipboard alone");
+	await t.mockMouse.drag(bar, y, 3, y);
+	await t.mockMouse.drag(2, y, bar, y);
+	assert.deepEqual(copied.slice(1), ["please copy this part", "please copy this part"]);
+});
+
+test("transcript: dragging across a wrapped prompt preserves its original line breaks", async () => {
+	const copied: string[] = [];
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "wrapped-copy-")), {
+		copied,
+		width: 50,
+	});
+	const prompt = "First line 012345678901234567890123456789 wraps here\n  indented\n\nLast line";
+	conversation.record({ kind: "user", text: prompt });
+	await frame(() => text().includes("Last line"), "wrapped prompt");
+	const lines = text().split("\n");
+	const first = lines.findIndex(line => line.includes("First line"));
+	const last = lines.findIndex(line => line.includes("Last line"));
+	await t.mockMouse.drag(1, first, lines[last]!.indexOf("▕"), last);
+	assert.deepEqual(copied, [prompt]);
+});
+
+test("transcript: a narrow vertical drag includes the right-aligned user header and prompt", async () => {
+	const copied: string[] = [];
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "header-copy-")), { copied });
+	conversation.record({ kind: "user", text: "right aligned prompt" });
+	conversation.record({ kind: "message", text: "reply" });
+	await frame(() => text().includes("reply"), "reply");
+	const lines = text().split("\n");
+	const header = lines.findIndex(line => line.includes("you ▕"));
+	const reply = lines.findIndex(line => line.includes("reply"));
+	await t.mockMouse.drag(3, header, 3, reply);
+	await t.renderOnce();
+	assert.match(copied[0] ?? "", /^\d\d:\d\d you\nright aligned prompt\n/);
+	await t.mockMouse.drag(3, reply, 3, header);
+	assert.equal(copied[1], copied[0]);
+});
+
+test("transcript: selections skip both message borders and the expanded tool gutter", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "gutter-"));
+	const copied: string[] = [];
+	const { t, conversation, frame, text, type } = await open(dir, { copied });
+	conversation.record({ kind: "user", text: "start here" });
+	conversation.record({ kind: "tool", id: "a", name: "Read" });
+	conversation.record({ kind: "tool", id: "b", name: "Edit" });
+	conversation.record({ kind: "message", text: "end here" });
+	await type("/tools list");
+	const before = await frame(() => text().includes("▾ 2 ▸") && text().includes("end here"), "open tool list");
+	const lines = text().split("\n");
+	const gutter = cells(before).find(cell => cell.ch === "▾" && lines[cell.y]!.includes("▾ 2 ▸"))!;
+	const start = lines.findIndex(line => line.includes("start here"));
+	const end = lines.findIndex(line => line.includes("end here"));
+	await t.mockMouse.drag(lines[start]!.indexOf("start here"), start, lines[end]!.indexOf("end here") + 7, end);
+	const after = await frame(() => copied.length === 1, "a copy across the tool list");
+	assert.match(copied[0]!, /^start here.*Read.*Edit.*end here$/s);
+	assert.doesNotMatch(copied[0]!, /[▏▕]|▾ 2/);
+	assert.deepEqual(cells(after).find(cell => cell.x === gutter.x && cell.y === gutter.y)?.bg, gutter.bg);
+	await t.mockMouse.click(gutter.x, gutter.y);
+	await frame(() => text().includes("2 tool calls"), "folded tool list");
 });
 
 test("composer: Ctrl-V attaches the clipboard's screenshot; a pasted path attaches the file", async () => {
@@ -1379,7 +1503,7 @@ test("Rex uses Kitty for the tray and the transcript, keeping the remove button 
 			return node instanceof ImageRenderable ? [node] : node.getChildren().flatMap(images);
 		}
 		await type("/attach shot.png");
-		const screen = await frame(() => text().includes("img: kitty") && text().includes("#1 shot.png"), "kitty tray");
+		const screen = await frame(() => text().includes("#1 shot.png"), "kitty tray");
 		const thumb = images(ui.chips[0]!)[0]!;
 		assert.equal(thumb.effectiveProtocol, "kitty");
 		assert.equal(cells(screen).find(c => c.y === thumb.y && c.x === thumb.x + thumb.width)?.ch, "×");

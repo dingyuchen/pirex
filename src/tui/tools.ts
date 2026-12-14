@@ -199,6 +199,8 @@ export class ToolGroup extends BoxRenderable implements Selectable {
 		this.#summary.visible = count > 1;
 		this.#list.visible = count === 1 || this.#open;
 		if (count <= 1) return;
+		// When expanded, the summary becomes a clickable fold control in the side gutter.
+		this.#summary.selectable = !this.#open;
 		this.#summary.flexGrow = this.#open ? 0 : 1;
 		this.#summary.flexShrink = this.#open ? 0 : 1;
 		this.#summary.marginRight = this.#open ? 1 : 0;

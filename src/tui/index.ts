@@ -32,9 +32,10 @@ import type { ApprovalOutcome, Attachment, TranscriptEntry } from "../domain.js"
 import { errorMessage } from "../fsutil.js";
 import type { HistoryThread, OpenedThread, ThreadHistory } from "../history.js";
 import type { LineageSource } from "../lineage.js";
-import { effectiveProtocol, type ClipboardImage, readClipboardImage, Thumbnails } from "../images.js";
+import { type ClipboardImage, readClipboardImage, Thumbnails } from "../images.js";
 import { registerResume, type ResumeTarget } from "../resume.js";
 import type { ModelSource } from "../models.js";
+import { configureSelection, copyText, includeCrossedRows } from "./selection.js";
 import { shortcut, type Shortcut } from "./keys.js";
 import { usageLines } from "./usage.js";
 import { QuestionList } from "./questions.js";
@@ -104,6 +105,8 @@ export type ChatOptions = {
 	lineage?: LineageSource;
 	/** Reads a screenshot from the clipboard (default: the system clipboard). */
 	clipboard?: () => Promise<ClipboardImage | string>;
+	/** Puts copied transcript text on the clipboard (default: system clipboard and OSC 52 in Rex). */
+	copy?: (text: string) => Promise<void>;
 	/** `/diff`: launch an interactive diff viewer (Hunk) that feeds review prompts back to this conversation. */
 	diff?: DiffLauncher;
 };
@@ -116,6 +119,8 @@ export class ChatUI {
 	#options: ChatOptions;
 	#log: ScrollBoxRenderable;
 	#status: TextRenderable;
+	#copyNotice: TextRenderable;
+	#copyTimer?: ReturnType<typeof setTimeout>;
 	#inputBox: BoxRenderable;
 	#input: InputRenderable;
 	#tray: BoxRenderable;
@@ -163,6 +168,7 @@ export class ChatUI {
 
 	private constructor(renderer: CliRenderer, options: ChatOptions) {
 		this.#renderer = renderer;
+		configureSelection(renderer);
 		this.#ctx = renderer.root.ctx;
 		this.#options = options;
 		const r = this.#ctx;
@@ -184,7 +190,13 @@ export class ChatUI {
 			minHeight: 0,
 			stickyScroll: true,
 			scrollbarOptions: { visible: false },
-			onMouseDown: event => event.preventDefault(),
+			onMouseDown: event => {
+				event.preventDefault();
+				if (event.button !== 0 || event.modifiers.ctrl) return;
+				if (!event.target?.selectable) this.#transcript.startPromptSelection(event.x, event.y);
+				const selection = renderer.getSelection();
+				if (selection?.isDragging) includeCrossedRows(selection, renderer);
+			},
 			stickyStart: "bottom",
 			paddingLeft: 1,
 			paddingRight: 1,
@@ -202,13 +214,9 @@ export class ChatUI {
 		const status = new BoxRenderable(r, { flexDirection: "row", height: 1, flexShrink: 0 });
 		this.#status = new TextRenderable(r, { flexGrow: 1, flexShrink: 1, minWidth: 0, wrapMode: "none", paddingLeft: 1 });
 		status.add(this.#status);
-		const protocol = new TextRenderable(r, { fg: COLORS.dim, flexShrink: 0 });
-		const updateProtocol = () => {
-			protocol.content = " img: " + effectiveProtocol(r);
-		};
-		updateProtocol();
+		this.#copyNotice = new TextRenderable(r, { flexShrink: 0, wrapMode: "none", selectable: false });
+		status.add(this.#copyNotice);
 		renderer.on("capabilities", () => {
-			updateProtocol();
 			this.#transcript.relayout(this.#renderer.width - 2);
 			if (this.#pending.length) this.#renderTray();
 		});
@@ -217,10 +225,8 @@ export class ChatUI {
 		renderer.setFrameCallback(async () => {
 			if (resolution === r.resolution) return;
 			resolution = r.resolution;
-			updateProtocol();
 			this.#transcript.relayout(renderer.width - 2);
 		});
-		status.add(protocol);
 		this.#tray = new BoxRenderable(r, {
 			flexDirection: "row",
 			flexWrap: "wrap",
@@ -393,6 +399,8 @@ export class ChatUI {
 				this.#log.scrollBy(key.name === "pageup" ? -page : page);
 			}
 		});
+		// Mouse reporting hands drags to OpenTUI, which highlights the text but copies nothing: copy when the drag ends.
+		this.#renderer.on("selection", () => void this.#copySelection());
 		this.#renderer.keyInput.on("paste", (event: PasteEvent) =>
 			this.#overlay ? event.preventDefault() : this.#paste(event),
 		);
@@ -676,6 +684,25 @@ export class ChatUI {
 		} catch (error) {
 			this.note(`not attached: ${displaySafe(errorMessage(error), 300)}`, "red");
 		}
+	}
+
+	/** Copy on drag end and briefly show the result without adding a transcript entry. */
+	async #copySelection(): Promise<void> {
+		const text = this.#renderer.getSelection()?.getSelectedText();
+		if (!text) return;
+		let notice: Span;
+		try {
+			const target = this.#options.copy ? await this.#options.copy(text) : await copyText(this.#renderer, text);
+			notice = span(target === "terminal" ? " Sent to terminal" : " Copied to clipboard", "green");
+		} catch {
+			notice = span(" Could not copy to clipboard", "yellow");
+		}
+		if (this.#renderer.isDestroyed) return;
+		this.#copyNotice.content = styled([notice]);
+		clearTimeout(this.#copyTimer);
+		this.#copyTimer = setTimeout(() => {
+			if (!this.#renderer.isDestroyed) this.#copyNotice.content = "";
+		}, 1800);
 	}
 
 	/** Attach the screenshot on the clipboard (Ctrl-V, /paste). */
@@ -1387,6 +1414,7 @@ export class ChatUI {
 
 	/** Give the terminal back. Idempotent. */
 	close(): void {
+		clearTimeout(this.#copyTimer);
 		this.#closeReviews();
 		clearInterval(this.#timer);
 		this.#picker?.close();
