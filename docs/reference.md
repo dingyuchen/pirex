@@ -529,7 +529,7 @@ By default, agents of a run share one workspace directory (and nested children i
 - `test/doctor.test.ts` checks version parsing, tested ranges and the text report.
 - `test/prune.test.ts` covers run-state hygiene. `prune` deletes old finished runs. It keeps recent, unfinished and cut-off runs, and runs whose parent or worker lock another process holds. `--dry-run` changes nothing. The test also covers the command line, the `info/exclude` entry (added exactly once, in subdirectories, custom state dirs and linked worktrees, skipped when already ignored or outside the repository) and log rotation.
 - `test/lock.test.ts` checks the writer locks across processes: a held lock is seen and refused, survives a garbage collection in its holder, and is released by the kernel when the holder is killed with SIGKILL.
-- `test/acceptance.ts` uses the fake ACP agent as parent and children, real Rex panes, and keystrokes typed into them:
+- `test/acceptance.ts` runs serially under Bun’s test runner via `bun run acceptance`. It uses the fake ACP agent as parent and children, real Rex panes, and keystrokes typed into them:
   - model selection, switching providers with the handoff line, and returning to a saved session after reattaching, which receives only the delta
   - two children working in parallel
   - steering a working child from its pane
