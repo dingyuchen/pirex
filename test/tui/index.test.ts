@@ -1348,6 +1348,32 @@ async function openKeymaps(draft = "my draft") {
 	return { ...chat, keys, prefix: () => keys.pressKey("x", { meta: true }) };
 }
 
+test("leader cancellation and invalid continuations leave the draft intact", async () => {
+	const { t, keys, prefix, ui, session } = await openKeymaps();
+	prefix();
+	keys.pressKey("t");
+	keys.pressKey("g", { ctrl: true });
+	keys.pressKey("r");
+	assert.equal(ui.draftText, "my draftr");
+	prefix();
+	createMockKeys(t.renderer, { kittyKeyboard: true }).pressEscape();
+	keys.pressKey("m");
+	assert.equal(ui.draftText, "my draftrm");
+	prefix();
+	keys.pressKey("q");
+	assert.equal(ui.draftText, "my draftrm");
+	assert.deepEqual(session.sent, []);
+});
+
+test("Ctrl-B and Ctrl-F move within the draft without invoking commands", async () => {
+	const { keys, ui } = await openKeymaps();
+	keys.pressKey("b", { ctrl: true });
+	keys.pressKey("!");
+	keys.pressKey("f", { ctrl: true });
+	keys.pressKey("?");
+	assert.equal(ui.draftText, "my draf!t?");
+});
+
 test("M-x commands work before hints appear and each picker owns subsequent keys", async () => {
 	const { keys, prefix, frame, text, ui, session } = await openKeymaps();
 	prefix();

@@ -36,8 +36,8 @@ import { shortWorkspace, terminalTitle } from "../title.js";
 import type { ModelSource } from "../models.js";
 import { configureSelection, copyText, includeCrossedRows } from "./selection.js";
 import { shortcut } from "./keys.js";
-import { stroke, type PrefixState, type Stroke } from "./keymap.js";
-import { bindings, hints, modeOwner, opensPicker, type KeyContext, type Action } from "./bindings.js";
+
+import { createBindings, type PrefixState, modeOwner, opensPicker, type KeyContext, type Action } from "./bindings.js";
 import { ApprovalPicker, WhichKey } from "./picker-list.js";
 import { usageLines } from "./usage.js";
 import { QuestionList } from "./questions.js";
@@ -178,6 +178,7 @@ export class ChatUI {
 	#sendingAnswer = false;
 	#shield: BoxRenderable;
 	#cancellingPicker = false;
+	#bindings: ReturnType<typeof createBindings>;
 	#prefix: PrefixState | undefined;
 	#hintTimer: ReturnType<typeof setTimeout> | undefined;
 	#hintIndex = 0;
@@ -220,6 +221,7 @@ export class ChatUI {
 
 	private constructor(renderer: CliRenderer, options: ChatOptions) {
 		this.#renderer = renderer;
+		this.#bindings = createBindings(renderer, () => this.#keyContext());
 		configureSelection(renderer);
 		this.#ctx = renderer.root.ctx;
 		this.#options = options;
@@ -397,7 +399,7 @@ export class ChatUI {
 			root.add(this.#lineage.panel);
 		}
 		this.#whichKey = new WhichKey(r, key => {
-			if (this.#prefix && !this.#covered) this.#dispatch({ original: key }, key);
+			if (this.#prefix && !this.#covered) this.#dispatch(this.#bindings.event(key), key);
 		});
 		root.add(this.#whichKey.panel);
 		root.add(this.#inputBox);
@@ -580,7 +582,7 @@ export class ChatUI {
 				}
 				return;
 			}
-			if (this.#dispatch(stroke(key), input.name)) {
+			if (this.#dispatch(key, input.name)) {
 				key.preventDefault();
 				return;
 			}
@@ -789,10 +791,11 @@ export class ChatUI {
 			this.#hintTimer = setTimeout(() => this.#showHints(), 350);
 	}
 
-	#cancelPrefix(): void {
+	#cancelPrefix(clearSequence = true): void {
 		if (!this.#prefix) return;
 		clearTimeout(this.#hintTimer);
 		this.#hintTimer = undefined;
+		if (clearSequence) this.#bindings.clear();
 		this.#prefix = undefined;
 		this.#hintIndex = 0;
 		if (!this.#renderer.isDestroyed) {
@@ -806,49 +809,53 @@ export class ChatUI {
 		if (!state || this.#renderer.isDestroyed) return;
 		const context = this.#keyContext();
 		if (state.owner !== modeOwner(context)) return this.#cancelPrefix();
-		const { title, rows } = hints(context, state.path);
+		const { title, rows } = this.#bindings.hints(state.path);
 		this.#whichKey.show(title, rows, this.#hintIndex);
 		this.#syncPopups();
 	}
 
-	#dispatch(key: Stroke, name: string): boolean {
+	#dispatch(key: KeyEvent, name: string): boolean {
 		const context = this.#keyContext();
-		const mode = modeOwner(context);
-		if (this.#prefix && this.#prefix.owner !== mode) this.#cancelPrefix();
-		let result = bindings.step(context, this.#prefix, mode, key);
-		if (result.kind === "unbound" && !context.overlay && context.selected) {
-			// Release selection once and skip the composer's minor maps for this event.
-			this.#transcript.select(undefined);
-			this.refresh();
-			context.released = true;
-			result = bindings.step(context, undefined, modeOwner(this.#keyContext()), key);
-		}
-		if (result.kind === "unbound") return false;
-		if (result.kind === "invalid" && this.#prefix) {
-			// A real continuation always takes precedence over list navigation.
-			const movement = key.alias ?? key.original;
-			const rows = bindings.continuations(context, this.#prefix.path);
-			if (rows.length && (movement === "up" || movement === "down")) {
-				this.#hintIndex = (this.#hintIndex + (movement === "up" ? -1 : 1) + rows.length) % rows.length;
-				if (this.#whichKey.panel.visible) this.#showHints();
+		const owner = modeOwner(context);
+		if (this.#prefix && this.#prefix.owner !== owner) this.#cancelPrefix();
+		const path = this.#prefix?.path ?? [];
+		if (this.#prefix) {
+			if (key.ctrl && key.name === "g") {
+				this.#cancelPrefix();
 				return true;
 			}
-			const pick = rows[this.#hintIndex];
-			if (pick && ["return", "enter", "kpenter"].includes(key.original))
-				return this.#dispatch({ original: pick.key }, pick.key);
-			this.#showNotice(span(" " + displaySafe(result.path.join(" "), 80) + " is undefined", "yellow"));
+			if (["up", "down", "return", "enter", "kpenter"].includes(name)) {
+				const rows = this.#bindings.hints(path).rows;
+				if (name === "up" || name === "down") {
+					this.#hintIndex = (this.#hintIndex + (name === "up" ? -1 : 1)) % rows.length;
+					if (this.#whichKey.panel.visible) this.#showHints();
+					return true;
+				}
+				const pick = rows[this.#hintIndex];
+				if (pick) return this.#dispatch(this.#bindings.event(pick.key), pick.key);
+			}
 		}
-		if (result.kind === "command" && this.#whichKey.panel.visible && opensPicker(result.command)) {
-			this.#runAction(result.command, name);
+		let { action, pending } = this.#bindings.dispatch(key, path);
+		if (!action && !pending.length && !this.#prefix && context.selected) {
+			this.#transcript.select(undefined);
+			this.refresh();
+			action = this.#bindings.dispatch(key, [], true).action;
+		}
+		if (pending.length) {
+			this.#cancelPrefix(false);
+			this.#prefix = { owner, path: pending };
+			this.#syncPopups();
+			return true;
+		}
+		if (action && this.#whichKey.panel.visible && opensPicker(action)) {
+			this.#runAction(action, name);
 			if (!this.#overlay) this.#cancelPrefix();
 			return true;
 		}
+		if (!action && this.#prefix && name !== "escape")
+			this.#showNotice(span(" " + displaySafe([...path, name].join(" "), 80) + " is undefined", "yellow"));
 		this.#cancelPrefix();
-		if (result.kind === "prefix") {
-			this.#prefix = result.state;
-			this.#syncPopups();
-		} else if (result.kind === "command") return this.#runAction(result.command, name);
-		return true;
+		return action ? this.#runAction(action, name) : !!path.length;
 	}
 
 	#runAction(action: Action, name: string): boolean {

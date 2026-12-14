@@ -9,6 +9,8 @@ const directions = new Map([
 	["f", "right"],
 ]);
 
+export const movementAliases = new Map([...directions].map(([key, direction]) => [direction, "ctrl+" + key]));
+
 /** Normalize Cocoa movement for every pane control. Unhandled keys still reach OpenTUI unchanged. */
 export function shortcut(key: Shortcut): Shortcut {
 	const name = key.ctrl && !key.meta && !key.shift ? directions.get(key.name) : undefined;

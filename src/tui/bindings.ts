@@ -1,4 +1,14 @@
-import { createKeymap, type Keymap } from "./keymap.js";
+import type { CliRenderer, KeyEvent } from "@opentui/core";
+import { Keymap } from "@opentui/keymap";
+import { createOpenTuiKeymapHost } from "@opentui/keymap/opentui";
+import {
+	registerDefaultKeys,
+	registerEnabledFields,
+	registerLeader,
+	registerMetadataFields,
+	registerEscapeClearsPendingSequence,
+} from "@opentui/keymap/addons";
+import { movementAliases } from "./keys.js";
 
 export type KeyContext = {
 	overlay: boolean;
@@ -45,7 +55,7 @@ export type Action =
 	| "edit"
 	| "page";
 
-type Layer = Keymap<KeyContext, Action>;
+type Layer = { key: string; command: Action; label: string; when?: Guard }[];
 type Guard = (context: KeyContext) => boolean;
 
 function bind(keys: string[], command: Action, label: string, when?: Guard): Layer {
@@ -53,20 +63,29 @@ function bind(keys: string[], command: Action, label: string, when?: Guard): Lay
 }
 
 function movement(keys: string[], command: Action, label: string, when?: Guard): Layer {
-	return bind(keys, command, label, when).map(binding => ({ ...binding, alias: true }));
+	return bind(
+		keys.flatMap(key => {
+			const alias = movementAliases.get(key);
+			return alias ? [key, alias] : [key];
+		}),
+		command,
+		label,
+		when,
+	);
 }
 
 const enter = ["return", "enter", "kpenter"];
 const arrows = ["up", "down"];
-const shifted = (keys: string[]) => keys.flatMap(key => [key, "S-" + key]);
-const control = (key: string) => ["C-" + key, "C-S-" + key, "C-M-" + key, "C-M-S-" + key];
-const modified = (keys: string[]) => shifted(keys).flatMap(key => [key, "M-" + key, "C-" + key, "C-M-" + key]);
+const shifted = (keys: string[]) => keys.flatMap(key => [key, "shift+" + key]);
+const control = (key: string) => ["ctrl+" + key, "ctrl+shift+" + key, "ctrl+meta+" + key, "ctrl+meta+shift+" + key];
+const modified = (keys: string[]) =>
+	shifted(keys).flatMap(key => [key, "meta+" + key, "ctrl+" + key, "ctrl+meta+" + key]);
 
 const suggestions: Layer = [
 	...movement(arrows, "suggest.move", "Move suggestion"),
 	...bind(["tab"], "suggest.complete", "Complete suggestion"),
 	...bind(enter, "suggest.accept", "Accept suggestion"),
-	...bind(["escape", "C-escape"], "suggest.dismiss", "Dismiss suggestions"),
+	...bind(["escape", "ctrl+escape"], "suggest.dismiss", "Dismiss suggestions"),
 ];
 
 const question: Layer = [
@@ -91,23 +110,20 @@ const transcript: Layer = [
 ];
 
 const threads: Layer = [
-	{ key: "n", command: "new", label: "New thread" },
-	{ key: "r", command: "resume", label: "Resume thread" },
+	...bind(["<leader>tn"], "new", "New thread"),
+	...bind(["<leader>tr"], "resume", "Resume thread"),
 ];
-const commands: Layer = [
-	{ key: "m", command: "model", label: "Choose model" },
-	{ key: "l", command: "lineage", label: "Show lineage" },
-	{ key: "t", prefix: threads, label: "Threads" },
-	{ key: "j", command: "transcript.move", label: "Next transcript item", when: c => c.selectable },
-	{ key: "k", command: "transcript.move", label: "Previous transcript item", when: c => c.selectable },
+const leader: Layer = [
+	...bind(["<leader>m"], "model", "Choose model"),
+	...bind(["<leader>l"], "lineage", "Show lineage"),
+	...threads,
+	...bind(["<leader>j"], "transcript.move", "Next transcript item", c => c.selectable),
+	...bind(["<leader>k"], "transcript.move", "Previous transcript item", c => c.selectable),
 ];
-
-const leader: Layer = [{ key: "M-x", prefix: commands, label: "Commands", when: c => !c.approval && !c.starting }];
 
 const shared: Layer = [
-	...leader,
 	...bind(
-		enter.map(key => "C-" + key),
+		enter.map(key => "ctrl+" + key),
 		"send",
 		"Send now",
 	),
@@ -133,25 +149,6 @@ export function modeOwner(c: KeyContext): string {
 	return c.suggestions ? composer + ".suggestions" : composer;
 }
 
-export function activeMaps(c: KeyContext): readonly Layer[] {
-	// Pickers have an exclusive input fallback, including for unbound keys.
-	if (c.overlay) return [];
-	if (c.released) return [shared];
-	if (c.selected) {
-		if (c.selected === "table") return [table, transcript, leader];
-		if (c.selected === "link") return [link, transcript, leader];
-		return [transcript, leader];
-	}
-	const maps: Layer[] = [];
-	if (c.suggestions) maps.push(suggestions);
-	if (c.question && !c.approval) maps.push(question);
-	if (!c.approval) maps.push(history);
-	maps.push(shared);
-	return maps;
-}
-
-export const bindings = createKeymap<KeyContext, Action>(activeMaps);
-
 const annotations: Partial<Record<Action, string>> = {
 	model: "Change the active model",
 	lineage: "Browse related agents",
@@ -159,18 +156,89 @@ const annotations: Partial<Record<Action, string>> = {
 	resume: "Open a saved conversation",
 };
 
-export function hints(context: KeyContext, path: readonly string[]) {
-	const label = path.length > 1 && bindings.resolve(context, path.slice(0, -1), path.at(-1)!)?.label;
-	const title = label ? `${path.join(" ")}  ${label}` : path.join(" ");
-	const rows = bindings.continuations(context, path).map(match => ({
-		key: match.key,
-		label: match.label,
-		annotation:
-			match.kind === "prefix"
-				? `+ ${bindings.continuations(context, [...path, match.key]).length} commands`
-				: (annotations[match.command] ?? ""),
-	}));
-	return { title, rows };
+export type PrefixState = { owner: string; path: string[] };
+export function createBindings(renderer: CliRenderer, read: () => KeyContext) {
+	const host = createOpenTuiKeymapHost(renderer);
+	// The chat routes picker and approval input first. Feed only remaining presses to the map.
+	let press!: (event: KeyEvent) => void;
+	host.onKeyPress = listener => {
+		press = listener;
+		return () => {};
+	};
+	const map = new Keymap(host);
+	registerDefaultKeys(map);
+	registerEnabledFields(map);
+	registerMetadataFields(map);
+	registerLeader(map, { trigger: "meta+x" });
+	registerEscapeClearsPendingSequence(map);
+	let context: KeyContext;
+	let action: Action | undefined;
+	map.registerBindingFields({
+		when(value, ctx) {
+			if (typeof value !== "function") throw new TypeError("Expected a binding guard");
+			ctx.activeWhen(() => !!context && value(context));
+		},
+	});
+	function layer(priority: number, bindings: Layer, active: Guard) {
+		map.registerLayer({
+			priority,
+			enabled: () => !!context && active(context),
+			bindings: bindings.map(({ key, command, label, when }) => ({
+				key,
+				desc: label,
+				...(when && { when }),
+				...(annotations[command] ? { group: annotations[command] } : {}),
+				// Enter may still submit a completed command with an optional argument.
+				preventDefault: command !== "suggest.accept",
+				cmd: () => {
+					action = command;
+				},
+			})),
+		});
+	}
+	layer(70, leader, c => !c.approval && !c.starting);
+	layer(60, table, c => c.selected === "table");
+	layer(60, link, c => c.selected === "link");
+	layer(50, transcript, c => !!c.selected);
+	layer(40, suggestions, c => !c.selected && !c.released && c.suggestions);
+	layer(30, question, c => !c.selected && !c.released && c.question && !c.approval);
+	layer(20, history, c => !c.selected && !c.released && !c.approval);
+	layer(10, shared, c => !c.selected);
+	function event(name: string, meta = false) {
+		const event = host.createCommandEvent();
+		return Object.assign(event, { name, meta });
+	}
+	function resume(path: readonly string[]) {
+		context = read();
+		if (path.length && !map.hasPendingSequence()) {
+			// Restore the menu after a picker or approval took focus.
+			press(event("x", true));
+			for (const key of path.slice(1)) press(event(key));
+		}
+	}
+	function hints(path: readonly string[]) {
+		resume(path);
+		const rows = map.getActiveKeys({ includeMetadata: true }).map(k => ({
+			key: k.stroke.name,
+			label: k.continues ? "Threads" : String(k.bindingAttrs?.["desc"] ?? ""),
+			annotation: k.continues ? `+ ${threads.length} commands` : String(k.bindingAttrs?.["group"] ?? ""),
+		}));
+		return { title: path.join(" ") + (path.length > 1 ? "  Threads" : ""), rows };
+	}
+	function dispatch(key: KeyEvent, path: readonly string[], released = false) {
+		resume(path);
+		context.released = released;
+		action = undefined;
+		press(key);
+		const pending = map.getPendingSequence().map(part => (part.tokenName === "leader" ? "M-x" : part.stroke.name));
+		return { action: action as Action | undefined, pending };
+	}
+	return {
+		dispatch,
+		hints,
+		clear: () => map.clearPendingSequence(),
+		event,
+	};
 }
 
 export function opensPicker(action: Action): boolean {
