@@ -1,7 +1,7 @@
 // Pirex's interactive terminal UI, built on OpenTUI (https://opentui.com): one conversation, live, in a terminal.
 //
 // The header and child counts sit above a sticky transcript. Your groups align right, agents and children left.
-// Enter sends or steers; Shift+Enter inserts a new line. Ctrl-C clears, Ctrl-D leaves, y/n answers an approval. Up/Down recall sent messages.
+// Enter sends or queues; Ctrl+Enter flushes queued steers; Shift+Enter inserts a new line. Ctrl-C clears, Ctrl-D leaves, y/n answers an approval. Up/Down recall sent messages.
 // Typing / opens fuzzy command suggestions above the composer (see tui/commands.ts for the table).
 // /attach, path drops and Ctrl-V add previews to the tray and inline pills for images. Delete a pill or click × on a file to remove one.
 // From the composer, Ctrl-p selects the newest transcript item and Ctrl-n selects the oldest. Ctrl-p / Ctrl-n
@@ -83,6 +83,13 @@ export const attachmentCaption = (attachment: Attachment): Span[] => [
 	span(describeAttachment(attachment), "dim"),
 ];
 
+type QueuedSteer = {
+	text: string;
+	attachments: Attachment[];
+	draft: ComposerDraft;
+	pillIds: Map<Attachment, string>;
+};
+
 export type ChatOptions = {
 	header: { left: readonly Span[]; right?: () => readonly Span[] };
 	/** Terminal window/tab title (OSC 0) set while this pane is open (cleared on exit). */
@@ -109,6 +116,12 @@ export type ChatOptions = {
 	cwd?: string;
 	/** `/resume`: this workspace's saved threads, and how to open one in this pane. */
 	history?: ThreadHistory;
+	/** `/new` / `/clear` in a parent pane: create and open a fresh run in place of this one. */
+	newRun?: (signal: AbortSignal) => Promise<OpenedThread>;
+	/** Show the fresh-context divider on open (after `/new` switched to a fresh run). */
+	fresh?: boolean;
+	/** Initial composer text (e.g. text drafted while `/new` was starting). */
+	draft?: string | undefined;
 	/** `/lineage`: this run's parent and subagents, and how to focus or reopen one. */
 	lineage?: LineageSource;
 	/** Reads a screenshot from the clipboard (default: the system clipboard). */
@@ -135,6 +148,8 @@ export class ChatUI {
 	#composerHeight = 3;
 	#input: ComposerInput;
 	#tray: BoxRenderable;
+	#queuePanel: TextRenderable;
+	#steers: QueuedSteer[] = [];
 	#thumbnails = new Thumbnails();
 	/** Attachments waiting in the composer, sent with the next line. */
 	#pending: Attachment[] = [];
@@ -155,7 +170,7 @@ export class ChatUI {
 	/** The /resume switch in flight, if any: run() waits for it, so a thread opened late is released. */
 	#switch: Promise<void> | undefined;
 	/** The opening thread was given up on (Esc): it is released when it arrives. */
-	#abandoned = false;
+	#openingThread: AbortController | undefined;
 	#suggestions: SuggestionList;
 	#mentions: MentionModelCache;
 	#questions: QuestionList;
@@ -178,7 +193,7 @@ export class ChatUI {
 	#reviewClosers = new Set<() => void>();
 	#reviewsClosed = false;
 	#reviewQueue: string[] = [];
-	#drainingReview = false;
+	#drainingQueue = false;
 	#closed: Promise<void>;
 	#leave: (next?: OpenedThread) => void = () => {};
 
@@ -285,6 +300,14 @@ export class ChatUI {
 		});
 		root.add(this.#destination);
 		root.add(status);
+		this.#queuePanel = new TextRenderable(r, {
+			visible: false,
+			wrapMode: "none",
+			paddingLeft: 1,
+			flexShrink: 0,
+			maxHeight: "25%",
+		});
+		root.add(this.#queuePanel);
 		root.add(this.#tray);
 		this.#questions = new QuestionList(r);
 		root.add(this.#questions.panel);
@@ -296,6 +319,7 @@ export class ChatUI {
 				if (renderer.isDestroyed) return;
 				if (error) this.note(displaySafe(error, 300), "yellow");
 				this.#sessionChanged();
+				this.#scheduleDrain();
 				this.#input.focus();
 			});
 			root.add(this.#picker.panel);
@@ -308,7 +332,8 @@ export class ChatUI {
 				thread => void this.#switchTo(thread),
 				cancelled => {
 					if (renderer.isDestroyed) return;
-					if (cancelled && this.#switching) this.#abandoned = true;
+					if (cancelled) this.#openingThread?.abort();
+					this.#scheduleDrain();
 					this.#input.focus();
 					this.#suggest();
 					this.refresh();
@@ -322,6 +347,7 @@ export class ChatUI {
 				if (result?.action === "focused") this.note(`focused ${result.address}`);
 				else if (result?.action === "reopened") this.note(`reopened ${result.address} in a new Rex pane`);
 				this.#input.focus();
+				this.#scheduleDrain();
 				this.#suggest();
 				this.refresh();
 			});
@@ -330,6 +356,7 @@ export class ChatUI {
 		root.add(this.#inputBox);
 		renderer.root.add(root);
 		renderer.once("destroy", () => {
+			this.#openingThread?.abort();
 			this.#usage?.abort();
 			this.#mentions.close();
 			this.#closeReviews();
@@ -348,14 +375,26 @@ export class ChatUI {
 				})),
 			options,
 		);
-		if (!renderer && options.resume) {
-			const target = options.resume;
-			const refresh = () => {
-				if (!ui.#exitReason) reportResume(target);
+		if (!renderer) {
+			const onHangup = () => {
+				if (!ui.#renderer.isDestroyed) ui.#renderer.destroy();
 			};
-			refresh();
-			ui.#renderer.on("focus", refresh);
-			ui.#renderer.once("destroy", () => ui.#renderer.off("focus", refresh));
+			process.stdin.once("end", onHangup);
+			process.stdin.once("close", onHangup);
+			if (process.stdin.readableEnded || process.stdin.destroyed) queueMicrotask(onHangup);
+			ui.#renderer.once("destroy", () => {
+				process.stdin.off("end", onHangup);
+				process.stdin.off("close", onHangup);
+			});
+			if (options.resume) {
+				const target = options.resume;
+				const refresh = () => {
+					if (!ui.#exitReason) reportResume(target);
+				};
+				refresh();
+				ui.#renderer.on("focus", refresh);
+				ui.#renderer.once("destroy", () => ui.#renderer.off("focus", refresh));
+			}
 		}
 		ui.#start();
 		return ui;
@@ -375,25 +414,30 @@ export class ChatUI {
 		this.#setTerminalTitle(o.title);
 		for (const entry of o.replay ?? []) this.#show(entry, true);
 		if (o.replay?.length) this.line([span("── reopened ──", "faint")]);
+		if (o.fresh) this.line([span("── new session · fresh context ──", "cyan")]);
 		if (o.intro) this.line([span(o.intro, "dim")]);
+		if (o.draft) {
+			this.#input.setNonPillText(o.draft);
+			this.#input.gotoBufferEnd();
+		}
 		for (const entry of o.conversation.recorded) this.#show(entry);
 		// Questions asked before this UI opened (an agent can ask as soon as the task is sent).
 		for (const request of o.conversation.approvals) this.#ask(request);
 		this.#offConversation = o.conversation.on(event => {
 			if (event.type === "entry") {
 				this.#show(event.entry);
-				if (event.entry.kind === "idle") this.#scheduleReviewDrain();
+				if (event.entry.kind === "idle") this.#scheduleDrain();
 			} else if (event.type === "tool-output") this.#transcript.toolChunk(event.id, event.text);
 			else if (event.type === "approval") this.#ask(event.request);
 			else if (event.type === "session") {
 				this.#sessionChanged();
-				this.#scheduleReviewDrain();
+				this.#scheduleDrain();
 			} else if (event.type === "approval-settled") {
 				this.#settled(event.request, event.outcome);
-				this.#scheduleReviewDrain();
+				this.#scheduleDrain();
 			} else {
 				this.refresh();
-				if (event.type === "state") this.#scheduleReviewDrain();
+				if (event.type === "state") this.#scheduleDrain();
 			}
 		});
 		this.#input.onInput = () => {
@@ -444,6 +488,17 @@ export class ChatUI {
 			} else if (key.name === "backspace" && !this.#input.value && this.#pending.length) {
 				key.preventDefault();
 				this.detach(this.#pending.length - 1);
+			} else if (
+				key.name === "backspace" &&
+				!key.ctrl &&
+				!key.meta &&
+				!this.#input.value &&
+				this.#steers.length &&
+				!this.#approvals.length &&
+				!this.#answering
+			) {
+				key.preventDefault();
+				this.#editLastSteer();
 			} else if (key.name === "pageup" || key.name === "pagedown") {
 				// Scroll the transcript (pictures take room) without leaving the input.
 				key.preventDefault();
@@ -517,7 +572,7 @@ export class ChatUI {
 
 	/** A thread chosen with /resume is opening and not given up on: the composer waits for it. */
 	get #opening(): boolean {
-		return this.#switching && !this.#abandoned;
+		return !this.#startingSession && this.#switching && !this.#openingThread?.signal.aborted;
 	}
 
 	/** Whether a picker (models, threads, lineage) owns the keyboard. */
@@ -530,6 +585,11 @@ export class ChatUI {
 		return this.#exitReason;
 	}
 
+	/** Current non-pill composer draft text (preserved across `/new` run switches). */
+	get draftText(): string {
+		return this.#input.strippedText();
+	}
+
 	/** Whether the operator has an unsent draft, tray attachment, open overlay, transcript selection, or local action. */
 	get hasPendingInteraction(): boolean {
 		return (
@@ -540,8 +600,9 @@ export class ChatUI {
 			this.#overlay ||
 			this.#startingSession ||
 			this.#switching ||
+			this.#steers.length > 0 ||
 			this.#reviewQueue.length > 0 ||
-			this.#drainingReview ||
+			this.#drainingQueue ||
 			this.#reviewClosers.size > 0 ||
 			this.#transcript.selected !== undefined
 		);
@@ -725,7 +786,7 @@ export class ChatUI {
 		if (run) {
 			this.#input.replaceRange(cmd.removeStart, cmd.removeEnd, "");
 			this.#historyIndex = this.#history.length;
-			void this.#submit(next.trim());
+			void this.#command(next.trim());
 		} else {
 			this.#input.replaceRange(cmd.start, cmd.end, next);
 			this.#input.focus();
@@ -1056,7 +1117,6 @@ export class ChatUI {
 	/** Redraw the status line and the input box's title for the conversation's state. */
 	refresh(): void {
 		const conversation = this.#options.conversation;
-		const session = conversation.session;
 		const busy = conversation.busy;
 		const wait = conversation.usageWait;
 		this.#updateHeader();
@@ -1084,10 +1144,7 @@ export class ChatUI {
 			this.#inputBox.title = " paused: a message goes now · /continue · /cancel ";
 			this.#inputBox.borderColor = COLORS.yellow;
 		} else if (busy) {
-			this.#inputBox.title =
-				session.steering === "native"
-					? " steer: Enter joins · Ctrl+Enter steers now "
-					: " queued: Enter queues · Ctrl+Enter steers now ";
+			this.#inputBox.title = " steer: Enter queues · Ctrl+Enter steers now ";
 			this.#inputBox.borderColor = COLORS.yellow;
 		} else {
 			this.#inputBox.title = " message ";
@@ -1099,10 +1156,8 @@ export class ChatUI {
 		if (selected instanceof TranscriptLink) this.#destination.content = selected.raw;
 		const action = this.#answering
 			? "Answer pending"
-			: busy
-				? session.steering === "native"
-					? "Enter steers · Ctrl+Enter now"
-					: "Enter queues · Ctrl+Enter now"
+			: busy && !wait && !conversation.retrying
+				? "Enter queues · Ctrl+Enter now"
 				: "Enter send";
 		const compact = this.#renderer.width < 65;
 		const wide = this.#renderer.width >= 90;
@@ -1175,22 +1230,32 @@ export class ChatUI {
 
 	#submitComposer(immediate = false): void {
 		if (this.#startingSession || this.#opening) return;
-		const cmd = !this.#approvals.length ? this.#input.slashCommand() : undefined;
+		const cmd = this.#input.slashCommand();
 		if (cmd) {
 			this.#input.replaceRange(cmd.removeStart, cmd.removeEnd, "");
 			this.#historyIndex = this.#history.length;
-			void this.#submit(cmd.text.trim(), false, immediate);
+			void this.#command(cmd.text.trim());
 			return;
 		}
 		const rawText = this.#input.strippedText();
 		const trimmed = rawText.trim();
-		if (this.#approvals.length) {
+		const approval = this.#approvals[0];
+		if (approval) {
 			const answer = trimmed.toLowerCase();
 			const isApprovalReply = answer === "y" || answer === "n" || answer === "yes" || answer === "no";
 			if (!immediate || isApprovalReply) {
 				this.#withoutPillSync(() => this.#input.clearNonPillText());
 				this.#historyIndex = this.#history.length;
-				void this.#submit(trimmed, false, immediate);
+				if (!isApprovalReply) {
+					this.note("answer y or n");
+					return;
+				}
+				this.#approvals.shift();
+				const allow = answer.startsWith("y");
+				approval.respond(allow);
+				this.#reportApprovals();
+				this.note(allow ? "allowed" : "declined", allow ? "green" : "yellow");
+				this.refresh();
 				return;
 			}
 		}
@@ -1202,7 +1267,7 @@ export class ChatUI {
 			this.refresh();
 			return;
 		}
-		if (!text && !this.#pending.length) {
+		if (!text && !this.#pending.length && !(immediate && this.#steers.length)) {
 			this.#withoutPillSync(() => {
 				this.#input.value = "";
 			});
@@ -1217,40 +1282,36 @@ export class ChatUI {
 		void this.#submit(text, answering, immediate, draft);
 	}
 
-	async #submit(text: string, answering = false, immediate = false, draft?: ComposerDraft): Promise<void> {
-		if (!text && !this.#pending.length) return;
-		const approval = this.#approvals[0];
-		if (approval) {
-			const answer = text.toLowerCase();
-			const isApprovalReply = answer === "y" || answer === "n" || answer === "yes" || answer === "no";
-			if (!immediate || isApprovalReply) {
-				if (!isApprovalReply) {
-					this.note("answer y or n");
-					return;
-				}
-				this.#approvals.shift();
-				const allow = answer.startsWith("y");
-				approval.respond(allow);
-				this.#reportApprovals();
-				this.note(allow ? "allowed" : "declined", allow ? "green" : "yellow");
-				this.refresh();
-				return;
-			}
-		}
+	async #submit(text: string, answering: boolean, immediate: boolean, draft: ComposerDraft): Promise<void> {
 		if (!answering && text.startsWith("/") && !text.includes("\n")) return this.#command(text);
 		const o = this.#options;
-		const attachments = [...this.#pending];
+		const { conversation } = o;
+		if (!answering && !immediate && conversation.busy && !conversation.usageWait && !conversation.retrying) {
+			const pillIds = new Map<Attachment, string>();
+			for (const attachment of this.#pending) {
+				const id = this.#attachmentPills.get(attachment);
+				if (id) pillIds.set(attachment, id);
+			}
+			this.#steers.push({ text, draft, attachments: this.#pending, pillIds });
+			this.#renderQueue();
+			this.#emptyTray();
+			return;
+		}
+		const batch = immediate && !answering ? this.#steers.slice() : [];
+		const attachments = [...batch.flatMap(item => item.attachments), ...this.#pending];
+		if (batch.length) text = [...batch.map(item => item.text), text].filter(Boolean).join("\n\n");
 		try {
-			if (!(o.intercept && (await o.intercept(text, attachments))))
+			const intercepted = o.intercept?.(text, attachments);
+			if (!(intercepted instanceof Promise ? await intercepted : intercepted))
 				o.conversation.send(text, "user", attachments, undefined, immediate ? { immediate: true } : undefined);
 			if (answering) this.#questions.dismiss(!!this.#input.value);
-			// Sent: the tray empties (it keeps the attachments when sending failed).
-			this.#pending = [];
-			this.#pillAttachments.clear();
-			this.#attachmentPills.clear();
-			this.#renderTray();
+			if (batch.length) {
+				this.#steers.splice(0, batch.length);
+				this.#renderQueue();
+			}
+			this.#emptyTray();
 		} catch (error) {
-			if (draft && !this.#input.value && !this.#renderer.isDestroyed && draft.pills.length) {
+			if (!this.#input.value && !this.#renderer.isDestroyed) {
 				this.#withoutPillSync(() => {
 					this.#input.restoreDraft(draft);
 				});
@@ -1258,6 +1319,40 @@ export class ChatUI {
 			this.note(`could not send: ${errorMessage(error)}`, "red");
 		}
 		this.refresh();
+	}
+
+	#emptyTray(): void {
+		this.#pending = [];
+		this.#pillAttachments.clear();
+		this.#attachmentPills.clear();
+		this.#renderTray();
+	}
+
+	#editLastSteer(): void {
+		const item = this.#steers.pop()!;
+		this.#pending = item.attachments;
+		this.#attachmentPills = item.pillIds;
+		this.#pillAttachments = new Map([...item.pillIds].map(([attachment, id]) => [id, attachment]));
+		this.#withoutPillSync(() => this.#input.restoreDraft(item.draft));
+		this.#input.gotoBufferEnd();
+		this.#renderQueue();
+		this.#renderTray();
+	}
+
+	#renderQueue(): void {
+		const count = this.#steers.length;
+		this.#queuePanel.visible = count > 0;
+		if (!count) {
+			this.#queuePanel.content = "";
+			return;
+		}
+		const rows = [span(`queued (${count})`, "cyan"), span(" · Ctrl+Enter send now · Backspace edit last", "dim")];
+		for (const [i, item] of this.#steers.entries()) {
+			rows.push(span(`\n  ${i + 1}. `, "dim"));
+			for (const a of item.attachments) rows.push(span(`[${displaySafe(a.name, 22)}] `, "cyan"));
+			rows.push(span(displaySafe(item.text.replace(/\s+/g, " "), 200)));
+		}
+		this.#queuePanel.content = styled(rows);
 	}
 
 	async #command(line: string): Promise<void> {
@@ -1276,6 +1371,11 @@ export class ChatUI {
 				break;
 			case "new": {
 				if (rest) return this.note(usage(name), "yellow");
+				if (this.#steers.length) return this.note("Send or remove queued steers first", "yellow");
+				if (o.newRun) {
+					await this.#startNewRun(o.newRun);
+					break;
+				}
 				if (!o.models?.newSession) return this.note("Starting a new session is unavailable in this pane", "yellow");
 				this.#startingSession = true;
 				this.#suggest();
@@ -1299,7 +1399,7 @@ export class ChatUI {
 					if (!this.#renderer.isDestroyed) {
 						this.#suggest();
 						this.refresh();
-						this.#scheduleReviewDrain();
+						this.#scheduleDrain();
 					}
 				}
 				break;
@@ -1370,6 +1470,11 @@ export class ChatUI {
 				this.#showLineage();
 				break;
 			case "cancel":
+				if (this.#steers.length) {
+					this.#steers = [];
+					this.#renderQueue();
+					this.note("cleared queued steers");
+				}
 				if (!o.conversation.busy) {
 					this.note("nothing is running");
 					break;
@@ -1476,13 +1581,14 @@ export class ChatUI {
 			this.note("nothing is waiting: /continue carries on during a usage wait or a retry delay");
 	}
 
-	/** Whether a queued Hunk review prompt may be sent right now without steering, disrupting switches, or overlapping approvals. */
-	#canSendReview(): boolean {
+	/** Whether a queued steer or Hunk review prompt may be sent right now without steering, disrupting switches, or overlapping approvals. */
+	#canDrain(): boolean {
 		return (
 			!this.#reviewsClosed &&
 			!this.#renderer.isDestroyed &&
 			!this.#startingSession &&
 			!this.#switching &&
+			(!this.#steers.length || !this.#overlay) &&
 			!this.#approvals.length &&
 			!this.#options.conversation.busy
 		);
@@ -1493,43 +1599,55 @@ export class ChatUI {
 		if (this.#reviewsClosed || this.#renderer.isDestroyed) return;
 		if (!prompt.trim()) return;
 		this.#reviewQueue.push(prompt);
-		if (this.#canSendReview() && !this.#drainingReview) {
-			void this.#drainReviews();
+		if (this.#canDrain() && !this.#drainingQueue) {
+			void this.#drainQueue();
 		} else {
 			this.note("Hunk review queued (will send when idle)");
 		}
 	}
 
-	#scheduleReviewDrain(): void {
-		if (!this.#reviewQueue.length || this.#reviewsClosed || this.#renderer.isDestroyed) return;
-		queueMicrotask(() => void this.#drainReviews());
+	#scheduleDrain(): void {
+		if ((!this.#steers.length && !this.#reviewQueue.length) || this.#reviewsClosed || this.#renderer.isDestroyed)
+			return;
+		queueMicrotask(() => void this.#drainQueue());
 	}
 
-	async #drainReviews(): Promise<void> {
-		if (this.#drainingReview) return;
-		this.#drainingReview = true;
+	async #drainQueue(): Promise<void> {
+		if (this.#drainingQueue) return;
+		this.#drainingQueue = true;
 		try {
-			while (this.#reviewQueue.length && this.#canSendReview()) {
-				const prompt = this.#reviewQueue.shift()!;
+			while ((this.#steers.length || this.#reviewQueue.length) && this.#canDrain()) {
+				const steer = this.#steers[0];
+				const prompt = steer?.text ?? this.#reviewQueue[0]!;
+				const attachments = steer?.attachments ?? [];
 				const o = this.#options;
 				try {
-					if (!(o.intercept && (await o.intercept(prompt, [])))) {
-						if (!this.#canSendReview()) {
-							if (!this.#reviewsClosed && !this.#renderer.isDestroyed) this.#reviewQueue.unshift(prompt);
-							break;
-						}
-						o.conversation.send(prompt, "user", []);
+					const intercepted = o.intercept && (await o.intercept(prompt, attachments));
+					if (this.#renderer.isDestroyed || this.#reviewsClosed) return;
+					// An edit, cancellation or immediate send may have removed this item during interception.
+					if (steer && this.#steers[0] !== steer) continue;
+					if (!intercepted) {
+						if (!this.#canDrain()) break;
+						o.conversation.send(prompt, "user", attachments);
+					}
+					if (steer) {
+						this.#steers.shift();
+						this.#renderQueue();
 					}
 				} catch (error) {
-					if (!this.#renderer.isDestroyed)
-						this.note(`could not send review: ${displaySafe(errorMessage(error), 300)}`, "red");
+					if (this.#renderer.isDestroyed) return;
+					this.note(
+						`could not send ${steer ? "queued steer" : "review"}: ${displaySafe(errorMessage(error), 300)}`,
+						"red",
+					);
+					if (steer) return;
 				}
+				if (!steer) this.#reviewQueue.shift();
 				if (!this.#renderer.isDestroyed) this.refresh();
 			}
 		} finally {
-			this.#drainingReview = false;
+			this.#drainingQueue = false;
 		}
-		if (this.#reviewQueue.length && this.#canSendReview()) this.#scheduleReviewDrain();
 	}
 
 	/** Close all active Hunk review inboxes for this conversation and drop any unsent queued reviews. Idempotent. */
@@ -1558,6 +1676,7 @@ export class ChatUI {
 	}
 
 	#resume(query: string): void {
+		if (this.#steers.length) return this.note("Send or remove queued steers first", "yellow");
 		if (!this.#threads) return this.note("Switching threads is unavailable in this pane", "yellow");
 		if (this.#switching) return this.note("A thread is already opening", "yellow");
 		const refusal = this.#switchRefusal();
@@ -1604,30 +1723,98 @@ export class ChatUI {
 		await switching;
 	}
 
+	async #startNewRun(create: (signal: AbortSignal) => Promise<OpenedThread>): Promise<void> {
+		if (this.#switching) return this.note("A thread is already opening", "yellow");
+		const refusal = this.#newRunRefusal();
+		if (refusal) return this.note(refusal, "yellow");
+		const starting = this.#openNewRun(create);
+		this.#switch = starting;
+		await starting;
+	}
+
+	#newRunRefusal(starting = false): string | undefined {
+		const o = this.#options;
+		if (!starting && this.#startingSession) return "Wait for the new session to start";
+		if (this.#approvals.length) return "Answer the pending approval first";
+		if (o.conversation.usageWait)
+			return "This conversation is waiting for a usage reset: /continue or /cancel it first";
+		if (o.conversation.busy) return "Wait for the pane to be idle before starting a new session";
+		if (o.models?.hasQueuedProvider?.()) return "A model switch is queued";
+		if (this.#reviewQueue.length) return "A review for this conversation is waiting to be sent";
+		return undefined;
+	}
+
+	async #openNewRun(create: (signal: AbortSignal) => Promise<OpenedThread>): Promise<void> {
+		this.#startingSession = true;
+		this.#switching = true;
+		this.#picker?.close();
+		this.#threads?.close(true);
+		this.#openingThread = new AbortController();
+		this.#lineage?.close();
+		this.#suggest();
+		this.refresh();
+		let opened: OpenedThread;
+		try {
+			opened = await create(this.#openingThread.signal);
+		} catch (error) {
+			this.#openingThread = undefined;
+			this.#startingSession = false;
+			this.#switching = false;
+			if (this.#renderer.isDestroyed) return;
+			this.note(`Could not start a new session: ${displaySafe(errorMessage(error), 300)}`, "yellow");
+			this.#suggest();
+			this.refresh();
+			this.#scheduleDrain();
+			return;
+		}
+		this.#openingThread = undefined;
+		const late = this.#renderer.isDestroyed ? "closed" : this.#newRunRefusal(true);
+		if (late) {
+			await opened.cancel().catch(() => {});
+			this.#startingSession = false;
+			this.#switching = false;
+			if (this.#renderer.isDestroyed) return;
+			if (late !== "closed") this.note(`Could not start a new session: ${late}`, "yellow");
+			this.#suggest();
+			this.refresh();
+			this.#scheduleDrain();
+			return;
+		}
+		this.#closeReviews();
+		opened.commit();
+		this.#exitReason = "switch";
+		this.#leave(opened);
+	}
+
 	async #openThread(history: ThreadHistory, picker: HistoryPicker, thread: HistoryThread): Promise<void> {
 		this.#switching = true;
-		this.#abandoned = false;
+		const controller = new AbortController();
+		this.#openingThread = controller;
 		picker.opened(thread);
 		this.#suggest();
 		this.refresh();
 		let opened: OpenedThread;
 		try {
-			opened = await history.open(thread);
+			opened = await history.open(thread, controller.signal);
 		} catch (error) {
 			this.#switching = false;
 			if (this.#renderer.isDestroyed) return;
+			this.#openingThread = undefined;
 			const message = `Could not open that thread: ${displaySafe(errorMessage(error), 300)}`;
-			if (picker.active) picker.fail(message, "red");
-			else this.note(message, "red");
+			if (!controller.signal.aborted) {
+				if (picker.active) picker.fail(message, "red");
+				else this.note(message, "red");
+			}
 			this.#suggest();
 			this.refresh();
-			this.#scheduleReviewDrain();
+			this.#scheduleDrain();
 			return;
 		}
-		const late = this.#renderer.isDestroyed || this.#abandoned ? "abandoned" : this.#switchRefusal();
+		const late = this.#renderer.isDestroyed || controller.signal.aborted ? "abandoned" : this.#switchRefusal();
 		if (late) {
 			// Still switching until the thread is released: a new /resume could not open it (or anything) meanwhile.
 			await opened.cancel().catch(() => {});
+			this.#openingThread = undefined;
 			this.#switching = false;
 			if (this.#renderer.isDestroyed) return;
 			if (late !== "abandoned") {
@@ -1636,9 +1823,10 @@ export class ChatUI {
 			}
 			this.#suggest();
 			this.refresh();
-			this.#scheduleReviewDrain();
+			this.#scheduleDrain();
 			return;
 		}
+		this.#openingThread = undefined;
 		this.#closeReviews();
 		opened.commit();
 		this.#exitReason = "switch";

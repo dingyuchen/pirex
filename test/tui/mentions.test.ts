@@ -588,3 +588,402 @@ test("ChatUI @ picker without ModelSource lists project files and never spawns e
 	await frame(() => composerRows(text())[0] === "@hello.ts", "Enter inserts file mention");
 	assert.deepEqual(session.sent, [], "never sends on Enter");
 });
+
+// ── Fuzzy thinking-level (`/effort`) picker tests ─────────────────────────
+
+test("suggestMentions fuzzy-matches model effort levels directly in the @ picker without hijacking file paths", () => {
+	const delegates: DelegateMention[] = [
+		{ kind: "provider", ref: "codex", provider: "codex", providerLabel: "Codex", current: true },
+		{ kind: "provider", ref: "claude", provider: "claude", providerLabel: "Claude Code" },
+		{
+			kind: "model",
+			ref: "codex:gpt-6.3-astra",
+			provider: "codex",
+			providerLabel: "Codex",
+			modelLabel: "GPT-6.3-Astra",
+			current: true,
+			efforts: ["low", "medium", "high", "xhigh"],
+			defaultEffort: "medium",
+			effort: "high",
+		},
+		{
+			kind: "model",
+			ref: "claude:opus",
+			resolved: "claude-opus-5-5",
+			provider: "claude",
+			providerLabel: "Claude Code",
+			modelLabel: "Opus 5.5",
+			efforts: ["low", "medium", "high"],
+		},
+		{
+			kind: "model",
+			ref: "claude:basic",
+			provider: "claude",
+			providerLabel: "Claude Code",
+			modelLabel: "Basic",
+		},
+	];
+	const files = ["src/tui/mentions.ts", "src/tui/index.ts", "src/a:b/c.ts", "README.md"];
+
+	// 1. Bare `@` stays uncluttered: providers, base models, and files only.
+	const bare = suggestMentions("@", 1, { cwd: tmp, files, delegates })!;
+	assert.ok(
+		bare.items.every(i => !i.description?.startsWith("effort")),
+		"bare @ does not flood with effort variants",
+	);
+
+	// 2. Typing a model query (`@astra`) ranks the base model first, followed by its efforts in provider order.
+	const byModel = suggestMentions("@astra", 6, { cwd: tmp, files, delegates })!;
+	assert.deepEqual(
+		byModel.items.map(i => i.label),
+		[
+			"@codex:gpt-6.3-astra",
+			"@codex:gpt-6.3-astra/low",
+			"@codex:gpt-6.3-astra/medium",
+			"@codex:gpt-6.3-astra/high",
+			"@codex:gpt-6.3-astra/xhigh",
+		],
+	);
+	assert.deepEqual(
+		byModel.items.slice(1).map(i => i.description),
+		["effort · Codex", "effort · default · Codex", "effort · current · Codex", "effort · Codex"],
+	);
+
+	// 3. Fuzzy queries combining model + effort (`@astrahi`, `@astra/m`, `@opush`) jump straight to the matching effort!
+	const compact = suggestMentions("ask @astrahi please", 12, { cwd: tmp, files, delegates })!;
+	assert.deepEqual(
+		compact.items.map(i => i.label),
+		["@codex:gpt-6.3-astra/high", "@codex:gpt-6.3-astra/xhigh"],
+	);
+	assert.deepEqual(compact.items[0]?.positions, [15, 16, 17, 18, 19, 21, 22], "highlights model + effort chars");
+	assert.equal(complete("ask @astrahi please", compact, compact.items[0]!), "ask @codex:gpt-6.3-astra/high  please");
+
+	const slashed = suggestMentions("@astra/m", 8, { cwd: tmp, files, delegates })!;
+	assert.equal(slashed.items[0]?.label, "@codex:gpt-6.3-astra/medium");
+
+	const opusHigh = suggestMentions("@opush", 6, { cwd: tmp, files, delegates })!;
+	assert.equal(opusHigh.items[0]?.label, "@claude:opus/high");
+
+	// 4. Trailing slash (`@codex:gpt-6.3-astra/`) lists efforts in provider order.
+	const trailingSlash = suggestMentions("@codex:gpt-6.3-astra/", 21, { cwd: tmp, files, delegates })!;
+	assert.deepEqual(
+		trailingSlash.items.map(i => i.label),
+		[
+			"@codex:gpt-6.3-astra/low",
+			"@codex:gpt-6.3-astra/medium",
+			"@codex:gpt-6.3-astra/high",
+			"@codex:gpt-6.3-astra/xhigh",
+		],
+	);
+
+	// 5. Resolved alias (`claude-opus-5-5`) fuzzy-matches canonical `@claude:opus/high`.
+	const resolved = suggestMentions("@claude:claude-opus-5-5/hi", 26, { cwd: tmp, files, delegates })!;
+	assert.equal(resolved.items[0]?.label, "@claude:opus/high");
+
+	// 6. Models without efforts and unmatched effort queries return no bogus suggestions.
+	assert.equal(suggestMentions("@claude:basic/", 14, { cwd: tmp, files, delegates }), undefined);
+	assert.equal(suggestMentions("@codex:gpt-6.3-astra/zzz", 24, { cwd: tmp, files, delegates }), undefined);
+
+	// 7. Project file mentions containing `/` (even with `:` in a subdir name) stay file mentions.
+	const tuiFiles = suggestMentions("@src/tui/", 9, { cwd: tmp, files, delegates })!;
+	assert.deepEqual(
+		tuiFiles.items.map(i => i.label),
+		["@src/tui/index.ts", "@src/tui/mentions.ts"],
+	);
+	assert.ok(tuiFiles.items.every(i => i.description === "file"));
+
+	const colonPath = suggestMentions("@src/a:b/", 9, { cwd: tmp, files, delegates })!;
+	assert.deepEqual(
+		colonPath.items.map(i => i.label),
+		["@src/a:b/c.ts"],
+	);
+	assert.equal(colonPath.items[0]?.description, "file");
+
+	// 8. Loading provider returns a loading placeholder when querying that provider directly; non-loading unknown returns undefined.
+	const loading = suggestMentions("@agy:gemini-4-neon/hi", 21, { cwd: tmp, files, delegates, loading: ["agy"] })!;
+	assert.equal(loading.kind, "mention");
+	assert.deepEqual(loading.items, []);
+	assert.equal(loading.loading, "loading models…");
+	assert.equal(suggestMentions("@codex:nonexistent/", 19, { cwd: tmp, files, delegates, loading: ["agy"] }), undefined);
+});
+
+test("MentionModelCache preserves effort metadata including active current, defaultEffort, and ACP explicitEffort", async () => {
+	const source: ModelSource = {
+		providers: () => [
+			{ id: "codex", label: "Codex", current: true },
+			{ id: "agy", label: "Antigravity (agy)" },
+		],
+		open: async () => {
+			throw new Error("unused");
+		},
+		listModels: async provider =>
+			provider === "codex"
+				? [
+						{
+							id: "gpt-6.3-astra",
+							label: "GPT-6.3-Astra",
+							current: true,
+							efforts: ["low", "medium", "high", "high"],
+							defaultEffort: "medium",
+							effort: "high",
+						},
+						{
+							id: "gpt-5.4-mini",
+							label: "GPT-5.4 Mini",
+							efforts: ["low", "high"],
+							defaultEffort: "low",
+						},
+					]
+				: [
+						{
+							id: "gemini-4-neon",
+							label: "Gemini 4 Neon",
+							efforts: ["low", "medium", "high"],
+							effort: "medium",
+							explicitEffort: true,
+						},
+					],
+	};
+
+	const cache = new MentionModelCache(source);
+	await new Promise<void>(resolve => {
+		cache.ensureLoaded(() => {
+			if (cache.loading().length === 0) resolve();
+		});
+	});
+	const delegates = cache.delegates();
+	const astra = delegates.find(d => d.ref === "codex:gpt-6.3-astra")!;
+	assert.deepEqual(astra.efforts, ["low", "medium", "high"], "dedupes effort levels");
+	assert.equal(astra.effort, "high");
+	assert.equal(astra.defaultEffort, "medium");
+	assert.equal(astra.current, true);
+
+	const mini = delegates.find(d => d.ref === "codex:gpt-5.4-mini")!;
+	assert.deepEqual(mini.efforts, ["low", "high"]);
+	assert.equal(mini.effort, undefined);
+	assert.equal(mini.defaultEffort, "low");
+
+	const neon = delegates.find(d => d.ref === "agy:gemini-4-neon")!;
+	assert.deepEqual(neon.efforts, ["low", "medium", "high"]);
+	assert.equal(neon.effort, undefined, "non-active ACP preview effort maps to defaultEffort");
+	assert.equal(neon.defaultEffort, "medium");
+	cache.close();
+});
+
+test("ChatUI @ picker fuzzy-matches model + effort directly alongside project files, multiline drafts, and image pills", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "tui-effort-"));
+	fs.mkdirSync(path.join(dir, "src", "tui"), { recursive: true });
+	fs.writeFileSync(path.join(dir, "src", "tui", "mentions.ts"), "export {};\n");
+	fs.writeFileSync(path.join(dir, "src", "tui", "index.ts"), "export {};\n");
+
+	const models: ModelSource = {
+		providers: () => [
+			{ id: "codex", label: "Codex", current: true },
+			{ id: "claude", label: "Claude Code" },
+		],
+		open: async () => {
+			throw new Error("unused");
+		},
+		listModels: async provider =>
+			provider === "codex"
+				? [
+						{
+							id: "gpt-6.3-astra",
+							label: "GPT-6.3-Astra",
+							current: true,
+							efforts: ["low", "medium", "high", "xhigh"],
+							defaultEffort: "medium",
+							effort: "high",
+						},
+					]
+				: [{ id: "no-effort", label: "No Effort Model" }],
+	};
+
+	const { t, session, frame, text, shiftEnter } = await openChat(dir, { models });
+	const pickerOpen = () => text().includes("Tab/Enter insert");
+
+	// 1. Typing `@astra` shows the base model first and its effort levels beneath with default/current tags;
+	//    continuing to type `hi` fuzzy-matches `@codex:gpt-6.3-astra/high` in one step.
+	await t.mockInput.typeText("ask @astra");
+	await frame(
+		() =>
+			pickerOpen() &&
+			/› @codex:gpt-6\.3-astra\s+model · Codex/.test(text()) &&
+			text().includes("@codex:gpt-6.3-astra/medium") &&
+			text().includes("effort · default · Codex") &&
+			text().includes("effort · current · Codex"),
+		"@astra shows base model and effort variants",
+	);
+	await t.mockInput.typeText("hi");
+	await frame(() => /› @codex:gpt-6\.3-astra\/high/.test(text()), "@astrahi fuzzy-matches high effort");
+	t.mockInput.pressTab();
+	await frame(
+		() => !pickerOpen() && composerRows(text())[0] === "ask @codex:gpt-6.3-astra/high",
+		"Tab inserts @provider:model/effort",
+	);
+	assert.deepEqual(session.sent, [], "Tab never sends");
+
+	// 2. Continue typing and use `@src/tui/` — must stay a project file picker!
+	await t.mockInput.typeText("to check @src/tui/");
+	await frame(
+		() => pickerOpen() && text().includes("@src/tui/mentions.ts") && text().includes("file"),
+		"@src/tui/ opens file picker",
+	);
+	await t.mockInput.typeText("men");
+	await frame(() => /› @src\/tui\/mentions\.ts/.test(text()), "@src/tui/men highlights mentions.ts");
+	t.mockInput.pressEnter();
+	await frame(
+		() => !pickerOpen() && composerRows(text())[0] === "ask @codex:gpt-6.3-astra/high to check @src/tui/mentions.ts",
+		"file mention inserted after effort mention",
+	);
+	t.mockInput.pressEnter();
+	await frame(() => session.sent.length === 1, "Enter sends final prompt");
+	assert.equal(session.sent[0], "ask @codex:gpt-6.3-astra/high to check @src/tui/mentions.ts");
+	session.end();
+
+	// 3. Model without efforts shows no effort variants and `@no-effort/` closes cleanly.
+	await t.mockInput.typeText("ask @no-effort");
+	await frame(() => /› @claude:no-effort/.test(text()), "highlights no-effort model");
+	assert.ok(!text().includes("effort · Claude Code"), "no effort rows for model without efforts");
+	await t.mockInput.typeText("/");
+	await new Promise(resolve => setTimeout(resolve, 30));
+	await t.renderOnce();
+	assert.equal(pickerOpen(), false, "no bogus effort suggestions for model without efforts");
+	t.mockInput.pressKey("c", { ctrl: true });
+	await frame(() => text().includes("type a message"), "cleared composer");
+
+	// 4. Arrow navigation and mouse click pick an effort directly from `@astra/`.
+	await t.mockInput.typeText("direct @astra/");
+	await frame(() => pickerOpen() && /› @codex:gpt-6\.3-astra\/low/.test(text()), "@astra/ lists efforts in order");
+	t.mockInput.pressArrow("down");
+	t.mockInput.pressArrow("down");
+	t.mockInput.pressArrow("down");
+	await frame(() => /› @codex:gpt-6\.3-astra\/xhigh/.test(text()), "arrow navigation selects xhigh");
+	t.mockInput.pressEnter();
+	await frame(
+		() => !pickerOpen() && composerRows(text())[0] === "direct @codex:gpt-6.3-astra/xhigh",
+		"Enter inserts xhigh without sending",
+	);
+	assert.equal(session.sent.length, 1, "Enter on effort picker never sends");
+	t.mockInput.pressKey("c", { ctrl: true });
+	await frame(() => text().includes("type a message"), "cleared composer");
+
+	await t.mockInput.typeText("click @astra/");
+	const effortScreen = await frame(
+		() => pickerOpen() && text().includes("@codex:gpt-6.3-astra/high"),
+		"effort picker open for mouse click",
+	);
+	const effortLines = effortScreen.split("\n");
+	const highY = effortLines.findLastIndex(line => line.includes("@codex:gpt-6.3-astra/high"));
+	assert.ok(highY >= 0, "found high effort row");
+	const highX = effortLines[highY]!.indexOf("@codex:gpt-6.3-astra/high") + 1;
+	await t.mockMouse.click(highX, highY);
+	await frame(
+		() => !pickerOpen() && composerRows(text())[0] === "click @codex:gpt-6.3-astra/high",
+		"mouse click inserts effort mention",
+	);
+	assert.equal(session.sent.length, 1, "mouse click on effort picker never sends");
+	t.mockInput.pressKey("c", { ctrl: true });
+	await frame(() => text().includes("type a message"), "cleared composer");
+
+	// 5. Multiline draft fuzzy-matches model + effort cleanly on line 2.
+	await t.mockInput.typeText("line 1");
+	shiftEnter();
+	await t.mockInput.typeText("use @astra/med");
+	await frame(
+		() => pickerOpen() && /› @codex:gpt-6\.3-astra\/medium/.test(text()),
+		"multiline @astra/med highlights medium effort",
+	);
+	t.mockInput.pressEnter();
+	await frame(
+		() => !pickerOpen() && composerRows(text())[1] === "use @codex:gpt-6.3-astra/medium",
+		"inserted effort on line 2",
+	);
+	t.mockInput.pressEnter();
+	await frame(() => session.sent.length === 2, "sent multiline draft");
+	assert.equal(session.sent[1], "line 1\nuse @codex:gpt-6.3-astra/medium");
+	session.end();
+
+	// 6. Works alongside an inline image pill without corrupting the pill.
+	const tinyPng = Buffer.from(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+		"base64",
+	);
+	fs.writeFileSync(path.join(dir, "shot.png"), tinyPng);
+	ui!.attachFile("shot.png");
+	await frame(() => ui!.pending.length === 1 && text().includes("[▣ shot.png]"), "attached image pill");
+	await t.mockInput.typeText(" @astrahi");
+	await frame(
+		() => pickerOpen() && /› @codex:gpt-6\.3-astra\/high/.test(text()) && text().includes("[▣ shot.png]"),
+		"@astrahi fuzzy-matches effort after image pill",
+	);
+	t.mockInput.pressEnter();
+	await frame(
+		() => !pickerOpen() && text().includes("[▣ shot.png] @codex:gpt-6.3-astra/high"),
+		"effort inserted with pill intact",
+	);
+	t.mockInput.pressEnter();
+	await frame(() => session.sent.length === 3 && ui!.pending.length === 0, "sent pill + effort mention");
+	assert.equal(session.sent[2], "@codex:gpt-6.3-astra/high");
+});
+
+test("ChatUI @ picker shows loading state while provider catalog loads and populates efforts once settled", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "tui-effort-async-"));
+	fs.writeFileSync(path.join(dir, "readme.md"), "");
+
+	let resolveClaude!: (models: ModelChoice[]) => void;
+	let resolveAgy!: (models: ModelChoice[]) => void;
+
+	const models: ModelSource = {
+		providers: () => [
+			{ id: "claude", label: "Claude Code", current: true },
+			{ id: "agy", label: "Antigravity (agy)" },
+		],
+		open: async () => {
+			throw new Error("unused");
+		},
+		listModels: provider =>
+			new Promise<ModelChoice[]>(resolve => {
+				if (provider === "claude") resolveClaude = resolve;
+				else resolveAgy = resolve;
+			}),
+	};
+
+	const { t, frame, text } = await openChat(dir, { models });
+
+	// 1. Typing `@claude:claude-opus-5-5/hi` while claude is still loading shows loading state, then populates efforts.
+	await t.mockInput.typeText("run @claude:claude-opus-5-5/hi");
+	await frame(
+		() => text().includes("loading models…") && text().includes("Esc close"),
+		"loading state shown while provider catalog is in flight",
+	);
+
+	resolveClaude([
+		{
+			id: "claude-opus-5-5",
+			label: "Claude Opus 5.5",
+			current: true,
+			efforts: ["low", "medium", "high"],
+		},
+	]);
+	await frame(
+		() => text().includes("Tab/Enter insert") && /› @claude:claude-opus-5-5\/high/.test(text()),
+		"matching effort populates once provider catalog resolves",
+	);
+	t.mockInput.pressEnter();
+	await frame(
+		() => !text().includes("Tab/Enter insert") && composerRows(text())[0] === "run @claude:claude-opus-5-5/high",
+		"inserted effort after async load",
+	);
+	t.mockInput.pressKey("c", { ctrl: true });
+	await frame(() => text().includes("type a message"), "cleared composer");
+
+	// 2. Typing `@agy:plain/` while agy is loading shows loading state, then closes cleanly if model has no efforts.
+	await t.mockInput.typeText("@agy:plain/");
+	await frame(() => text().includes("loading models…"), "loading shown for agy");
+	resolveAgy([{ id: "plain", label: "Plain" }]);
+	await frame(
+		() => !text().includes("loading models…") && !text().includes("Esc close"),
+		"loading closes for model without efforts",
+	);
+});

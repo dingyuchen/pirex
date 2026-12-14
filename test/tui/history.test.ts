@@ -326,3 +326,37 @@ test("/resume is unavailable in a pane without saved threads (a child's)", async
 	await type("/resume");
 	await shows("Switching threads is unavailable in this pane");
 });
+
+test("/resume checks a locked local pane on Enter and click, and Esc aborts startup", async () => {
+	const row = thread("locked", "Check this thread", { locked: true, reclaimable: true });
+	const signals: AbortSignal[] = [];
+	const history: ThreadHistory = {
+		threads: () => [row],
+		open: (_, signal) =>
+			new Promise((_, reject) => {
+				assert.ok(signal);
+				signals.push(signal);
+				signal.addEventListener("abort", () => reject(new Error("startup cancelled")));
+			}),
+	};
+	const { t, type, shows, text } = await open({ history });
+	for (const method of ["enter", "click"]) {
+		await type("/resume");
+		await shows("check and open");
+		assert.doesNotMatch(text(), /open elsewhere/);
+		if (method === "enter") t.mockInput.pressEnter();
+		else
+			await t.mockMouse.click(
+				5,
+				text()
+					.split("\n")
+					.findIndex(line => line.includes("Check this thread")),
+			);
+		await shows("Checking pane for");
+		t.mockInput.pressEscape();
+		await settle();
+		assert.equal(signals.at(-1)?.aborted, true);
+		assert.doesNotMatch(text(), /startup cancelled/);
+	}
+	assert.equal(signals.length, 2);
+});

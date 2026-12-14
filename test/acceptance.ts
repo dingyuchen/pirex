@@ -310,9 +310,11 @@ async function main(): Promise<void> {
 			const id = await until("the child", () => children(runDir)[0]);
 			const block = await until("the child's pane", () => blockOf(runDir, id));
 			await until("the task to start", () => fs.existsSync(childPaths(runDir, id).started));
-			await until("the pane's UI", async () => /message|queued/.test(await rex.capture(session, block)));
+			await until("the pane's UI", async () => /message|Enter queues/.test(await rex.capture(session, block)));
 			await rex.send(session, block, "also write the lexer");
 			await rex.sendKey(session, block, "enter");
+			await until("the queued steer", async () => (await rex.capture(session, block)).includes("queued (1)"));
+			await rex.sendKey(session, block, "ctrl+enter");
 			const exit = await running;
 			const transcript = readTranscript(childPaths(runDir, id).transcript);
 			check("the steer is recorded in the child's transcript", () =>
@@ -347,7 +349,7 @@ async function main(): Promise<void> {
 			check("exit 0, after a second launch", () => {
 				assert.equal(exit.code, 0, exit.stderr);
 				assert.equal(manifest?.launches.length, 2);
-				assert.match(manifest?.launches[0]?.ended?.reason ?? "", /worker exited/);
+				assert.match(manifest?.launches[0]?.ended?.reason ?? "", /^(?:worker exited\b|worker pane is gone$)/);
 			});
 			check("the relaunch reopened the same agent session and continued the task", () => {
 				assert.equal(readRecord(Records.session, childPaths(runDir, id).session)?.sessionId, firstSession);
@@ -377,7 +379,7 @@ async function main(): Promise<void> {
 			const id = await until("the child", () => children(runDir)[0]);
 			const block = await until("the child's pane", () => blockOf(runDir, id));
 			await until("the task to start", () => fs.existsSync(childPaths(runDir, id).started));
-			await until("the pane's UI", async () => /queued|message/.test(await rex.capture(session, block)));
+			await until("the pane's UI", async () => /Enter queues|message/.test(await rex.capture(session, block)));
 			await rex.send(session, block, "/exit");
 			await rex.sendKey(session, block, "enter");
 			const refused = await until(
@@ -711,12 +713,14 @@ async function main(): Promise<void> {
 			const id = await until("the child", () => children(runDir)[0]);
 			const block = await until("the child's pane", () => blockOf(runDir, id));
 			await until("the task to start", () => fs.existsSync(childPaths(runDir, id).started));
-			await until("the pane's UI", async () => /queued|message/.test(await rex.capture(session, block)));
+			await until("the pane's UI", async () => /Enter queues|message/.test(await rex.capture(session, block)));
 			await rex.send(session, block, "/attach second.png");
 			await rex.sendKey(session, block, "enter");
 			await until("the chip", async () => /#1 /.test(await rex.capture(session, block)), 10_000);
 			await rex.send(session, block, "also add captions");
 			await rex.sendKey(session, block, "enter");
+			await until("the queued steer", async () => (await rex.capture(session, block)).includes("queued (1)"));
+			await rex.sendKey(session, block, "ctrl+enter");
 			const exit = await running;
 			const sha = (data: Uint8Array): string => new Bun.CryptoHasher("sha256").update(data).digest("hex");
 			const steer = readTranscript(childPaths(runDir, id).transcript).find(entry => entry.kind === "steer");

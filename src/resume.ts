@@ -15,8 +15,10 @@ export type ResumeTarget = { runDir: string; cwd: string; childId?: string };
 
 export function resumeSequence(secret: string, pid: number, time: number, target?: ResumeTarget): string {
 	if (!/^[A-Za-z0-9_-]{22,64}$/.test(secret)) return "";
+	if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(time) || time < 0) return "";
 	let body = `pid=${pid}:time=${time}`;
 	if (target) {
+		if (!target.runDir) return "";
 		const args = [...PIREX_COMMAND, "attach", path.resolve(target.runDir)];
 		if (target.childId) args.push("--child", target.childId);
 		if (!path.isAbsolute(target.cwd) || [...args, target.cwd].some(arg => /\p{Cc}/u.test(arg))) return "";
@@ -28,11 +30,16 @@ export function resumeSequence(secret: string, pid: number, time: number, target
 
 /** Replace this process's report, or clear it when leaving the pane intentionally. */
 export function reportResume(target?: ResumeTarget): void {
-	if (!token || !process.stdout.isTTY) return;
+	if (!token || !process.stdout.isTTY || process.stdout.destroyed) return;
 	const sequence = resumeSequence(token, process.pid, Math.floor(Date.now() / 1000), target);
 	if (!sequence) return;
+	const bytes = Buffer.from(sequence, "utf8");
 	try {
-		writeSync(1, sequence);
+		for (let offset = 0; offset < bytes.length;) {
+			const written = writeSync(1, bytes, offset, bytes.length - offset);
+			if (written <= 0) break;
+			offset += written;
+		}
 	} catch {
 		// A disappearing terminal must not prevent cleanup.
 	}

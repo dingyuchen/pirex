@@ -6,12 +6,19 @@
 // whose earlier session is resumed gets what it missed. The handoff is owed in session.json (`handoff`, pending) and
 // goes inline with the next prompt and is marked injected on the provider's acknowledgement.
 // `/model PROVIDER --fresh` switches without one.
+import fs from "node:fs";
 import { saveModelPreference, listAgents, parseAgentRef, startAgent } from "./agents/registry.js";
 import type { ModelChoice, StartOptions } from "./agents/types.js";
 import type { Conversation } from "./conversation.js";
 import { readTranscript } from "./transcript.js";
-import type { HandoffStrategy, PendingHandoff, SessionRecord } from "./domain.js";
-import { errorMessage, writeJsonAtomic } from "./fsutil.js";
+import {
+	Records,
+	type HandoffStrategy,
+	type PendingHandoff,
+	type SessionRecord,
+	type TranscriptEntry,
+} from "./domain.js";
+import { errorCode, errorMessage, readRecord, writeJsonAtomic } from "./fsutil.js";
 import { buildHandoff, transitionPolicy } from "./handoff.js";
 import { queryUsage, type UsageReport } from "./usage.js";
 
@@ -48,25 +55,58 @@ type PaneOptions = {
 
 const providerOf = (agent: string): string => parseAgentRef(agent).name;
 
+/** Only replace damaged metadata if a transcript survives. Backup is deferred until the open commits. */
+export function readSavedSession(file: string, replay: readonly TranscriptEntry[]) {
+	try {
+		return { earlier: readRecord(Records.session, file) };
+	} catch (error) {
+		if (errorCode(error) || !replay.length) throw error;
+		return {
+			earlier: undefined,
+			backup: () => {
+				const backup = file + ".damaged-" + crypto.randomUUID();
+				fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL);
+				return backup;
+			},
+		};
+	}
+}
+
 /**
  * What a reopened pane owes its session. A native session that cannot reopen (an ACP agent without `loadSession`, an
  * expired thread) is replaced by an empty one, which needs the whole history: a pending delta becomes a full handoff,
  * and a session that had already been used (with any handoff it got already injected) is owed one afresh.
  */
-export function handoffAfterReopen(earlier: SessionRecord | undefined, resumed: boolean): PendingHandoff | undefined {
+export function handoffAfterReopen(
+	earlier: SessionRecord | undefined,
+	resumed: boolean,
+	replay: readonly TranscriptEntry[],
+	agent: string,
+): PendingHandoff | undefined {
 	const handoff = earlier?.handoff;
-	if (resumed || !earlier) return handoff;
-	const since = earlier.contextStart ?? 0;
+	if (resumed) return handoff;
+	const since = earlier?.contextStart ?? 0;
 	if (handoff?.state === "pending") {
 		return handoff.strategy === "delta_since_target_last_seen"
 			? { ...handoff, strategy: "full_thread_summary", since }
 			: handoff;
 	}
-	if (earlier.unused) return handoff;
+	// An unused --fresh switch has older history by design. A prompt recorded *after* the
+	// session was opened can precede the busy event that would have cleared unused.
+	if (!earlier || earlier.unused) {
+		const hasWork = replay
+			.slice(since)
+			.some(
+				entry =>
+					["user", "task", "pirex", "busy", "message"].includes(entry.kind) &&
+					(!earlier || Date.parse(entry.at) >= Date.parse(earlier.updatedAt)),
+			);
+		if (!hasWork) return handoff;
+	}
 	return {
 		state: "pending",
 		strategy: "full_thread_summary",
-		from: earlier.agent,
+		from: earlier?.agent ?? agent,
 		since,
 		at: new Date().toISOString(),
 	};
@@ -451,7 +491,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			signal.throwIfAborted();
 			const models = (await conversation.session.listModels?.()) ?? [];
 			signal.throwIfAborted();
-			return models;
+			return models.map(m => (m.current && record.effort && !m.explicitEffort ? { ...m, effort: record.effort } : m));
 		}
 		const candidate = await startAgent(provider, {
 			...pane.options,

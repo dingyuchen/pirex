@@ -75,6 +75,8 @@ export type RecoveryEvent =
 export type RecoveryOptions = {
 	/** Where a usage wait is kept while it lasts (`usage-wait.json`); without it a wait does not survive a restart. */
 	readonly waitFile?: string | undefined;
+	/** Opening a candidate thread must leave queued displays untouched until the switch commits. */
+	readonly deferDisplays?: boolean;
 	/** Wait for a usage limit's reset and carry on (default true; `--no-auto-resume` turns it off). */
 	readonly autoResume?: boolean | undefined;
 	/** Retries of a transient failure per busy period (default 3). */
@@ -181,7 +183,7 @@ export class Conversation {
 		this.attachments = attachmentsDir(transcript);
 		this.#recovery = recovery;
 		this.#off = this.#listen(session);
-		this.#displays();
+		if (!recovery.deferDisplays) this.drainDisplays();
 	}
 
 	/** The usage wait in progress, if the conversation is paused by a usage limit. */
@@ -209,7 +211,7 @@ export class Conversation {
 		this.#emit({ type: "session" });
 	}
 
-	#displays(): void {
+	drainDisplays(): void {
 		try {
 			drainDisplays(this.transcript, ({ text, attachments }) => {
 				this.record({
@@ -229,7 +231,7 @@ export class Conversation {
 		const outputs = new Map<string, string>();
 		return session.on(event => {
 			// Drain before completion so a worker includes displayed images in its result.
-			if (event.type === "tool-done" || event.type === "message" || event.type === "idle") this.#displays();
+			if (event.type === "tool-done" || event.type === "message" || event.type === "idle") this.drainDisplays();
 			switch (event.type) {
 				case "busy":
 					// A retry or a resumed wait continues the busy period that is already open.
@@ -497,10 +499,20 @@ export class Conversation {
 	 * the recorded time. `prompt` replaces the usage-reset message (a worker whose session could not be reopened sends
 	 * the task again). Returns the wait, or undefined when there is none.
 	 */
-	restoreWait(prompt?: Held): UsageWait | undefined {
+	restoreWait(prompt?: Held, replay?: readonly TranscriptEntry[]): UsageWait | undefined {
 		const file = this.#recovery.waitFile;
 		const record = file ? readRecordLenient(Records.usageWait, file) : undefined;
-		if (!record || this.#wait) return this.#wait?.record;
+		if (this.#wait) return this.#wait.record;
+		const last = replay?.findLast(entry => entry.kind === "idle" || entry.kind === "busy");
+		if (
+			!record ||
+			record.failure.kind !== "usage_limit" ||
+			last?.kind === "idle" ||
+			(last && Date.parse(last.at) > Date.parse(record.since))
+		) {
+			if (file && fs.statSync(file, { throwIfNoEntry: false })?.isFile()) fs.rmSync(file, { force: true });
+			return undefined;
+		}
 		this.#period = record.sessionId === this.session.sessionId;
 		const outcome: TurnOutcome = { status: "failed", text: "", error: record.failure.message, failure: record.failure };
 		this.#wait = { record, outcome, timer: undefined, prompt };
@@ -592,6 +604,20 @@ export class Conversation {
 		} as TranscriptEntry;
 		this.#recorded.push(entry);
 		try {
+			// A crash may have left the last JSON line unterminated. Separate it from the first new entry.
+			if (this.#recorded.length === 1) {
+				const size = fs.statSync(this.transcript, { throwIfNoEntry: false })?.size;
+				if (size) {
+					const fd = fs.openSync(this.transcript, "r");
+					try {
+						const last = Buffer.alloc(1);
+						fs.readSync(fd, last, 0, 1, size - 1);
+						if (last[0] !== 10) fs.appendFileSync(this.transcript, "\n");
+					} finally {
+						fs.closeSync(fd);
+					}
+				}
+			}
 			appendJsonl(this.transcript, entry);
 		} catch {}
 		this.#emit({ type: "entry", entry });

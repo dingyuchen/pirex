@@ -157,7 +157,11 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 	if (interactive) {
 		const title = await initialParentTitle(runDir);
 		return withTerminalTitle(title, () =>
-			interactiveParent(runDir, { task: task.trim() || undefined, attach: values.attach }),
+			interactiveParent(runDir, {
+				respectTarget: Boolean(values["rex-session"]),
+				task: task.trim() || undefined,
+				attach: values.attach,
+			}),
 		);
 	}
 	console.error(`pirex: run ${runDir}`);

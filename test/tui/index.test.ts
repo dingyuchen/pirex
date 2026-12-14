@@ -63,6 +63,13 @@ class FakeSession extends SessionBase {
 	toolOutput(id: string, text: string): void {
 		this.emit({ type: "tool-output", id, text });
 	}
+	limit(): void {
+		this.finish("failed", "usage limit", {
+			kind: "usage_limit",
+			message: "usage limit",
+			resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
+		});
+	}
 	end(): void {
 		this.finish("completed");
 	}
@@ -2827,6 +2834,155 @@ test("inline Markdown images bound attempts and previews per message and clean u
 	assert.equal(countImages(t.renderer.root), MAX_MARKDOWN_IMAGES, "promoted provisional image is destroyed");
 });
 
+test("busy Enter queues above the composer and idle sends FIFO without consuming the next draft", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "queue-"));
+	fs.writeFileSync(path.join(dir, "notes.md"), "notes");
+	const { session, ui, frame, text, type, t } = await open(dir);
+	await type("work");
+	ui.attachFile("notes.md");
+	await type("first addition");
+	await type("second addition");
+	await frame(() => text().includes("queued (2)") && text().includes("second addition"), "two queued previews");
+	assert.ok(text().indexOf("first addition") < text().indexOf("second addition"));
+	assert.ok(text().indexOf("second addition") < text().indexOf("Enter queues · Ctrl+Enter steers now"));
+	assert.ok(text().includes("[notes.md]"));
+	assert.equal(session.sent.length, 1);
+	assert.ok(ui.hasPendingInteraction);
+	assert.equal(ui.pending.length, 0);
+	await t.mockInput.typeText("still writing");
+	session.end();
+	await frame(() => text().includes("queued (1)"), "one left");
+	assert.equal(session.sent.length, 2);
+	assert.equal(session.sent[1]?.text, "first addition");
+	assert.equal(session.sent[1]?.attachments[0]?.name, "notes.md");
+	session.end();
+	await frame(() => !text().includes("queued (") && text().includes("│ still writing"), "draft intact");
+	assert.deepEqual(session.sent[2], { text: "second addition", attachments: [] });
+});
+
+test("Backspace edits the last queued steer with its pill and Ctrl+Enter flushes FIFO plus draft once", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "flush-"));
+	fs.writeFileSync(path.join(dir, "shot.png"), redOverBlue(64, 32));
+	fs.writeFileSync(path.join(dir, "notes.md"), "notes");
+	const { session, ui, frame, text, type, t } = await open(dir);
+	await type("work");
+	await type("one");
+	await t.mockInput.typeText("see ");
+	ui.attachFile("shot.png");
+	await type(" here");
+	await frame(() => text().includes("[shot.png] see here"), "preview with image");
+	assert.equal(ui.pending.length, 0);
+	ui.attachFile("notes.md");
+	t.mockInput.pressBackspace();
+	assert.equal(ui.pending.length, 0);
+	t.mockInput.pressBackspace();
+	await frame(() => text().includes("see [▣ shot.png] here") && text().includes("queued (1)"), "restored pill");
+	await type(" too");
+	ui.attachFile("notes.md");
+	await t.mockInput.typeText("three");
+	createMockKeys(t.renderer, { kittyKeyboard: true }).pressEnter({ ctrl: true });
+	await frame(() => !text().includes("queued (") && !ui.pending.length, "queue flushed");
+	assert.equal(session.sent.length, 2);
+	assert.equal(session.sent[1]?.immediate, true);
+	assert.equal(session.sent[1]?.text, "one\n\nsee here too\n\nthree");
+	assert.deepEqual(
+		session.sent[1]?.attachments.map(a => a.name),
+		["shot.png", "notes.md"],
+	);
+	assert.equal(ui.hasPendingInteraction, false);
+});
+
+test("queued steers survive approvals and commands, guard thread changes and clear on cancel", async () => {
+	const { session, ui, frame, text, type } = await open(fs.mkdtempSync(path.join(tmp, "queue-commands-")));
+	await type("work");
+	await type("later");
+	for (const reply of ["y", "n"]) {
+		const approval = session.ask("continue");
+		await type(reply);
+		assert.equal(await approval, reply === "y");
+	}
+	await type("/status");
+	await frame(() => text().includes("test details"), "status");
+	for (const command of ["/new", "/resume"]) {
+		await type(command);
+		await frame(() => text().includes("Send or remove queued steers first"), command);
+	}
+	assert.equal(session.sent.length, 1);
+	assert.ok(ui.hasPendingInteraction);
+	await type("/cancel");
+	await frame(() => text().includes("cleared queued steers") && !ui.hasPendingInteraction, "cancelled");
+	session.end();
+	await Promise.resolve();
+	assert.equal(session.sent.length, 1);
+});
+
+test("queued steer waits for the model picker to close and model changes to settle", async () => {
+	const models: ModelSource = {
+		providers: () => [{ id: "fake", label: "Fake", current: true }],
+		open: async provider => ({
+			provider,
+			context: "active",
+			handoff: undefined,
+			models: [{ id: "quick", label: "Quick" }],
+			select: async () => "applied" as const,
+		}),
+	};
+	const { session, conversation, frame, text, type, t } = await open(fs.mkdtempSync(path.join(tmp, "queue-picker-")), {
+		models,
+	});
+	await type("work");
+	await type("later");
+	await type("/model");
+	await frame(() => text().includes("Switch Model"), "picker");
+	session.end();
+	await t.renderOnce();
+	assert.equal(session.sent.length, 1);
+	let release!: () => void;
+	void conversation.hold(
+		new Promise<void>(resolve => {
+			release = resolve;
+		}),
+	);
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("Switch Model"), "picker closed");
+	assert.equal(session.sent.length, 1);
+	release();
+	await frame(() => session.sent.length === 2, "queued steer after model change");
+	assert.equal(session.sent[1]?.text, "later");
+});
+
+test("an oversized immediate batch preserves attachment-only steers and the draft", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "queue-limit-"));
+	fs.writeFileSync(path.join(dir, "notes.md"), "notes");
+	const { session, ui, frame, text, type, t } = await open(dir);
+	await type("work");
+	for (let i = 0; i < 10; i++) {
+		ui.attachFile("notes.md");
+		t.mockInput.pressEnter();
+	}
+	ui.attachFile("notes.md");
+	await t.mockInput.typeText("last");
+	createMockKeys(t.renderer, { kittyKeyboard: true }).pressEnter({ ctrl: true });
+	await frame(() => text().includes("at most 10 attachments") && text().includes("│ last"), "batch refused");
+	assert.equal(session.sent.length, 1);
+	assert.equal(ui.pending.length, 1);
+	assert.ok(text().includes("queued (10)"));
+	session.end();
+	await frame(() => text().includes("queued (9)"), "oldest attachment sent separately");
+	assert.equal(session.sent[1]?.text, "");
+	assert.equal(session.sent[1]?.attachments[0]?.name, "notes.md");
+});
+
+test("a message during a usage wait wakes the agent immediately", async () => {
+	const { session, conversation, type } = await open(fs.mkdtempSync(path.join(tmp, "wake-")));
+	await type("work");
+	session.limit();
+	assert.ok(conversation.usageWait);
+	await type("try this");
+	assert.equal(conversation.usageWait, undefined);
+	assert.deepEqual(session.sent[1], { text: "try this", attachments: [] });
+});
+
 test("Ctrl+Enter sends an immediate steering message while busy, withdraws pending approvals, and sends normally when idle", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "ctrl-enter-"));
 	const { t, session, conversation, frame, text } = await open(dir, { width: 100, height: 30 });
@@ -2839,12 +2995,15 @@ test("Ctrl+Enter sends an immediate steering message while busy, withdraws pendi
 	assert.equal(session.sent[0]?.text, "first task");
 	assert.equal(session.sent[0]?.immediate, undefined);
 
-	// Plain Enter while busy sends a normal (non-immediate) steer.
+	// Plain Enter holds the steer until Ctrl+Enter with an empty composer.
 	await t.mockInput.typeText("normal steer");
 	t.mockInput.pressEnter();
-	await frame(() => session.sent.length === 2, "normal steer sent");
+	await frame(() => text().includes("queued (1)"), "normal steer queued");
+	assert.equal(session.sent.length, 1);
+	kitty.pressEnter({ ctrl: true });
+	await frame(() => session.sent.length === 2, "queued steer sent");
 	assert.equal(session.sent[1]?.text, "normal steer");
-	assert.equal(session.sent[1]?.immediate, undefined);
+	assert.equal(session.sent[1]?.immediate, true);
 
 	// Ctrl+Enter (Kitty CSI u) while busy sends an immediate steer and withdraws any pending approval.
 	const approval = session.ask("run rm -rf tmp");

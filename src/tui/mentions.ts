@@ -1,12 +1,14 @@
-// Composer `@` mention picker: project files under `cwd` and available delegate providers/models.
-// Triggers when `@` starts the draft or follows whitespace, up to the current cursor offset on single-line or
-// multiline drafts (never mid-word like `foo@bar.com`). Files come from `git ls-files` in Git repositories with a
-// bounded filesystem fallback outside Git; delegate models load lazily through `ModelSource` and cache per provider.
+// Composer `@` mention picker: project files under `cwd` and available delegate providers/models (including `/effort`
+// thinking-level variants matched directly by fuzzy search). Triggers when `@` starts the draft or follows whitespace,
+// up to the current cursor offset on single-line or multiline drafts (never mid-word like `foo@bar.com`). Files come
+// from `git ls-files` in Git repositories with a bounded filesystem fallback outside Git; delegate models load lazily
+// through `ModelSource` and cache per provider.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { listAgents } from "../agents/registry.js";
 import type { ModelChoice } from "../agents/types.js";
+import { modelEffort } from "../model-choice.js";
 import type { ModelSource } from "../models.js";
 import { fuzzyMatch, quotePath, type Suggestion, type Suggestions } from "./commands.js";
 
@@ -34,7 +36,16 @@ export type DelegateMention = {
 	provider: string;
 	providerLabel: string;
 	modelLabel?: string;
+	/** Resolved model ID when `ref` uses an alias (e.g. Claude aliases). */
+	resolved?: string;
 	current?: boolean;
+	/** Supported thinking/effort levels for a model mention. */
+	efforts?: readonly string[];
+	/** Active effort level for this model, if known. */
+	effort?: string;
+	/** Provider-reported default effort level for this model, if known. */
+	defaultEffort?: string;
+	explicitEffort?: boolean;
 };
 
 export type MentionSources = {
@@ -244,13 +255,22 @@ export class MentionModelCache {
 				const ref = `${p.id}:${model.id}`;
 				if (seenModels.has(ref)) continue;
 				seenModels.add(ref);
+				const efforts = model.efforts?.filter((e, i, arr) => Boolean(e) && arr.indexOf(e) === i);
+				const active = Boolean(p.current && model.current);
+				const effort = active ? modelEffort(model) : undefined;
+				const defaultEffort = model.defaultEffort ?? (!active && model.explicitEffort ? model.effort : undefined);
 				modelEntries.push({
 					kind: "model",
 					ref,
 					provider: p.id,
 					providerLabel: pLabel,
 					...(model.label ? { modelLabel: model.label } : {}),
-					...(p.current && model.current ? { current: true } : {}),
+					...(model.resolved ? { resolved: model.resolved } : {}),
+					...(active ? { current: true } : {}),
+					...(efforts?.length ? { efforts } : {}),
+					...(effort && efforts?.includes(effort) ? { effort } : {}),
+					...(defaultEffort && efforts?.includes(defaultEffort) ? { defaultEffort } : {}),
+					...(model.explicitEffort ? { explicitEffort: true } : {}),
 				});
 			}
 		}
@@ -303,6 +323,81 @@ function delegateSuggestion(item: DelegateMention, positions: number[]): Suggest
 	};
 }
 
+function effortSuggestion(model: DelegateMention, level: string, positions: number[]): Suggestion {
+	const full = `@${model.ref}/${level}`;
+	const tags: string[] = ["effort"];
+	if (level === model.effort) tags.push("current");
+	if (level === model.defaultEffort) tags.push("default");
+	tags.push(model.providerLabel);
+	return {
+		label: full,
+		positions,
+		insert: full,
+		description: tags.join(" · "),
+	};
+}
+
+const roundScore = (value: number): number => Math.round(value * 10) / 10;
+
+function scoreEffort(
+	query: string,
+	model: DelegateMention,
+	level: string,
+	baseScore: number | undefined,
+): { suggestion: Suggestion; score: number } | undefined {
+	const fullRef = `${model.ref}/${level}`;
+	const refMatch = fuzzyMatch(query, fullRef);
+	if (refMatch) {
+		const lastPos = refMatch.positions[refMatch.positions.length - 1] ?? -1;
+		// When the query hasn't matched past `/`, keep effort levels in provider order (rather than letting effort name
+		// length reorder `medium` after `xhigh`) and sit them just below matching base models.
+		const score =
+			lastPos < model.ref.length
+				? (baseScore ?? refMatch.score) - 1.5
+				: lastPos === model.ref.length
+					? roundScore(refMatch.score + level.length * 0.1)
+					: refMatch.score;
+		return {
+			suggestion: effortSuggestion(
+				model,
+				level,
+				refMatch.positions.map(p => p + 1),
+			),
+			score,
+		};
+	}
+	if (model.resolved) {
+		const resolvedRef = `${model.provider}:${model.resolved}/${level}`;
+		const resolvedMatch = fuzzyMatch(query, resolvedRef);
+		if (resolvedMatch) {
+			const prefixLen = model.provider.length + 1 + model.resolved.length;
+			const lastPos = resolvedMatch.positions[resolvedMatch.positions.length - 1] ?? -1;
+			const score =
+				lastPos < prefixLen
+					? (baseScore ?? resolvedMatch.score - 0.5) - 1.5
+					: lastPos === prefixLen
+						? roundScore(resolvedMatch.score - 0.5 + level.length * 0.1)
+						: resolvedMatch.score - 0.5;
+			return { suggestion: effortSuggestion(model, level, []), score };
+		}
+	}
+	if (model.modelLabel) {
+		const labelRef = `${model.modelLabel}/${level}`;
+		const labelMatch = fuzzyMatch(query, labelRef);
+		if (labelMatch) {
+			const lastPos = labelMatch.positions[labelMatch.positions.length - 1] ?? -1;
+			const score =
+				lastPos < model.modelLabel.length
+					? (baseScore ?? labelMatch.score - 1) - 1.5
+					: lastPos === model.modelLabel.length
+						? roundScore(labelMatch.score - 1 + level.length * 0.1)
+						: labelMatch.score - 1;
+			return { suggestion: effortSuggestion(model, level, []), score };
+		}
+	}
+	return undefined;
+}
+
 function fileSuggestion(filePath: string, positions: number[]): Suggestion {
 	return {
 		label: "@" + filePath,
@@ -342,36 +437,57 @@ export function suggestMentions(
 	const scored: { suggestion: Suggestion; score: number; order: number }[] = [];
 	let order = 0;
 	for (const d of delegates) {
+		let baseScore: number | undefined;
 		const refMatch = fuzzyMatch(found.query, d.ref);
 		if (refMatch) {
+			baseScore = refMatch.score;
 			scored.push({
 				suggestion: delegateSuggestion(
 					d,
 					refMatch.positions.map(p => p + 1),
 				),
-				score: refMatch.score,
+				score: baseScore,
 				order: order++,
 			});
-			continue;
-		}
-		if (d.modelLabel) {
-			const labelMatch = fuzzyMatch(found.query, d.modelLabel);
-			if (labelMatch) {
+		} else if (d.resolved) {
+			const resolvedMatch = fuzzyMatch(found.query, `${d.provider}:${d.resolved}`);
+			if (resolvedMatch) {
+				baseScore = resolvedMatch.score - 0.5;
 				scored.push({
 					suggestion: delegateSuggestion(d, []),
-					score: labelMatch.score - 1,
+					score: baseScore,
 					order: order++,
 				});
-				continue;
 			}
 		}
-		const providerMatch = fuzzyMatch(found.query, d.providerLabel);
-		if (providerMatch) {
-			scored.push({
-				suggestion: delegateSuggestion(d, []),
-				score: providerMatch.score - 2,
-				order: order++,
-			});
+		if (baseScore === undefined && d.modelLabel) {
+			const labelMatch = fuzzyMatch(found.query, d.modelLabel);
+			if (labelMatch) {
+				baseScore = labelMatch.score - 1;
+				scored.push({
+					suggestion: delegateSuggestion(d, []),
+					score: baseScore,
+					order: order++,
+				});
+			}
+		}
+		if (baseScore === undefined) {
+			const providerMatch = fuzzyMatch(found.query, d.providerLabel);
+			if (providerMatch) {
+				baseScore = providerMatch.score - 2;
+				scored.push({
+					suggestion: delegateSuggestion(d, []),
+					score: baseScore,
+					order: order++,
+				});
+			}
+		}
+		if (d.kind === "model" && d.efforts?.length) {
+			for (const level of d.efforts) {
+				if (!level) continue;
+				const match = scoreEffort(found.query, d, level, baseScore);
+				if (match) scored.push({ suggestion: match.suggestion, score: match.score, order: order++ });
+			}
 		}
 	}
 	for (const f of files) {
@@ -386,7 +502,21 @@ export function suggestMentions(
 			order: order++,
 		});
 	}
-	if (!scored.length) return undefined;
+	if (!scored.length) {
+		const colon = found.query.indexOf(":");
+		const loadingProvider = colon > 0 ? found.query.slice(0, colon) : undefined;
+		if (loadingProvider && sources.loading?.includes(loadingProvider)) {
+			return {
+				kind: "mention",
+				start: found.start,
+				end: found.end,
+				word: found.query,
+				items: [],
+				loading: "loading models…",
+			};
+		}
+		return undefined;
+	}
 	scored.sort((a, b) => b.score - a.score || a.order - b.order);
 	return {
 		kind: "mention",

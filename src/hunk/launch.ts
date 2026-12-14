@@ -41,7 +41,9 @@ export type DiffLauncher = (
 ) => Promise<DiffLaunchResult>;
 
 export type HunkLaunchTarget = {
-	readonly rexSessionId: string;
+	readonly rexSessionId: string | (() => string);
+	/** Optional recovery hook when `rexSessionId` no longer exists in Rex. */
+	readonly rebindRexSession?: (failedSessionId: string) => Promise<string | undefined>;
 	readonly cwd: string;
 	/** Existing Pirex conversation inbox directory (`<runDir>/inbox` or `<childDir>/inbox`). */
 	readonly inbox: string;
@@ -83,12 +85,24 @@ export function hunkDiffLauncher(target: HunkLaunchTarget, deps: HunkLaunchDeps 
 		try {
 			const extensionPath = path.join(review.dir, "extension.mjs");
 			fs.writeFileSync(extensionPath, hunkExtensionSource, { mode: 0o600 });
-			const placement = await runInSession(target.rexSessionId, hunkDiffArgv(hunkBin, extensionPath, staged), {
-				cwd: target.cwd,
-				label: staged ? "pirex diff --staged" : "pirex diff",
-				focus: true,
-				env: { PIREX_REVIEW_DIR: review.dir, PIREX_HUNK_BIN: hunkBin },
-			});
+			const launchIn = (sessionId: string) =>
+				runInSession(sessionId, hunkDiffArgv(hunkBin, extensionPath, staged), {
+					cwd: target.cwd,
+					label: staged ? "pirex diff --staged" : "pirex diff",
+					focus: true,
+					env: { PIREX_REVIEW_DIR: review.dir, PIREX_HUNK_BIN: hunkBin },
+				});
+			let sessionId = typeof target.rexSessionId === "function" ? target.rexSessionId() : target.rexSessionId;
+			let placement: rex.Placement;
+			try {
+				placement = await launchIn(sessionId);
+			} catch (error) {
+				if (signal.aborted || !rex.isTargetNotFound(error) || !target.rebindRexSession) throw error;
+				const rebound = await target.rebindRexSession(sessionId);
+				if (signal.aborted || !rebound || rebound === sessionId) throw error;
+				sessionId = rebound;
+				placement = await launchIn(sessionId);
+			}
 			if (signal.aborted) return { ok: false, reason: "pane closed" };
 			return { ok: true, placement, close };
 		} catch (error) {

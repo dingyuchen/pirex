@@ -29,7 +29,8 @@ export function endsBusy(entries: readonly TranscriptEntry[]): boolean {
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const kind = entries[i]?.kind;
 		if (kind === "idle") return false;
-		if (kind === "busy") return true;
+		// Prompts are appended before session.send can emit busy.
+		if (kind === "busy" || kind === "task" || kind === "user" || kind === "pirex") return true;
 	}
 	return false;
 }

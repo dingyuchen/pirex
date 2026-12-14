@@ -35,6 +35,7 @@ import { acquireStoreLock, probeStoreLock, StoreLockedError } from "./lock.js";
 import { PARENT } from "./messages.js";
 import { PIREX_COMMAND } from "./pane.js";
 import * as rex from "./rex.js";
+import { rebindDeadRexSession } from "./rex-session.js";
 import { HOOKS_ENV } from "./testhooks.js";
 
 /** Set on Rex panes Pirex creates for children (supervisor launches and `/lineage` reopens). */
@@ -120,6 +121,7 @@ export type LineageRex = {
 	listBlocks: typeof rex.listBlocks;
 	blockProcess: typeof rex.blockProcess;
 	resolveSession: typeof rex.resolveSession;
+	createSession?: typeof rex.createSession;
 	focus: typeof rex.focus;
 	runInSession: typeof rex.runInSession;
 	closeBlock: typeof rex.closeBlock;
@@ -129,6 +131,7 @@ const defaultRex: LineageRex = {
 	listBlocks: rex.listBlocks,
 	blockProcess: rex.blockProcess,
 	resolveSession: rex.resolveSession,
+	createSession: rex.createSession,
 	focus: rex.focus,
 	runInSession: rex.runInSession,
 	closeBlock: rex.closeBlock,
@@ -496,22 +499,31 @@ export async function activateLineageNode(
 		? [...PIREX_COMMAND, "attach", runDir]
 		: [...PIREX_COMMAND, "attach", runDir, "--child", node.address];
 	const label = isParent ? `pirex ${run.runId}` : childPaneLabel(node.address, node.name);
-	const env: Record<string, string> = {
-		...forwardedEnv(),
-		[REX_SESSION_ENV]: run.rex.sessionId,
-		...(isParent ? {} : { [OWNED_PANE_ENV]: "1" }),
-	};
-	const placed = await deps.runInSession(run.rex.sessionId, argv, {
-		cwd: callerWorkspace(runDir, run, node.address),
-		label,
-		focus: true,
-		env,
-	});
+	let sessionId = run.rex.sessionId;
+	const place = (targetSessionId: string) =>
+		deps.runInSession(targetSessionId, argv, {
+			cwd: callerWorkspace(runDir, run, node.address),
+			label,
+			focus: true,
+			env: {
+				...forwardedEnv(),
+				[REX_SESSION_ENV]: targetSessionId,
+				...(isParent ? {} : { [OWNED_PANE_ENV]: "1" }),
+			},
+		});
+	let placed: rex.Placement;
+	try {
+		placed = await place(sessionId);
+	} catch (error) {
+		if (!rex.isTargetNotFound(error)) throw error;
+		sessionId = await rebindDeadRexSession(runDir, run, sessionId, { rex: deps });
+		placed = await place(sessionId);
+	}
 	return {
 		action: "reopened",
 		address: node.address,
 		...(placed.blockId ? { blockId: placed.blockId } : {}),
-		sessionId: run.rex.sessionId,
+		sessionId,
 	};
 }
 

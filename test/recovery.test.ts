@@ -743,3 +743,107 @@ test("conversation: /cancel of a message that ended a usage wait, held back for 
 	assert.equal(conversation.busy, false);
 	await conversation.close();
 });
+
+for (const state of ["missing", "damaged", "unused"] as const) {
+	test(`parent: recover the latest prompt and history with a ${state} session record`, async () => {
+		const { runDir, workspace } = fakeRun();
+		const paths = runPaths(runDir);
+		const at = new Date().toISOString();
+		for (const entry of [
+			{ kind: "task", text: "parent task" },
+			{ kind: "busy" },
+			{ kind: "message", text: "remember this detail" },
+			{ kind: "idle" },
+			{ kind: "user", text: "NEW REQUEST" },
+		])
+			appendJsonl(paths.transcript, { at, ...entry });
+		fs.appendFileSync(paths.transcript, '{"kind":"bu');
+		if (state === "damaged") fs.writeFileSync(paths.session, "{incomplete");
+		if (state === "unused")
+			writeJsonAtomic(paths.session, {
+				agent: "fake",
+				sessionId: "unused",
+				model: null,
+				startedAt: at,
+				updatedAt: at,
+				unused: true,
+			});
+		writeJsonAtomic(paths.result, { runId: "r1", finishedAt: at, status: "done", answer: "old", reason: null });
+		fs.writeFileSync(paths.usageWait, "{");
+		const abandoned = await openParent(runDir, { log: () => {} });
+		await abandoned.close();
+		assert.equal(fs.existsSync(paths.usageWait), true);
+		assert.equal(
+			fs.readdirSync(runDir).some(file => file.includes(".damaged-")),
+			false,
+		);
+		await driveParent(runDir, { log: () => {} });
+		assert.equal(fs.existsSync(paths.usageWait), false);
+		const prompts = readPromptLog(workspace);
+		assert.equal(prompts.length, 1);
+		const text = prompts[0]!.blocks.map(b => b.text).join("");
+		assert.match(text, /remember this detail/);
+		assert.match(text, /carry on with the user's request:\s+NEW REQUEST/);
+		assert.equal(readTranscript(paths.transcript).filter(e => e.kind === "pirex").length, 1);
+		if (state === "damaged")
+			assert.equal(
+				fs.readFileSync(
+					path.join(
+						runDir,
+						fs.readdirSync(runDir).find(file => file.includes(".damaged-"))!,
+					),
+					"utf8",
+				),
+				"{incomplete",
+			);
+	});
+}
+
+test("parent: a completed follow-up supersedes an older result and usage wait", async () => {
+	const { runDir } = fakeRun();
+	const paths = runPaths(runDir);
+	const at = new Date().toISOString();
+	const old = new Date(Date.now() - 5000).toISOString();
+	const future = new Date(Date.now() + 86400000).toISOString();
+	writeJsonAtomic(paths.result, { runId: "r1", finishedAt: old, status: "done", answer: "old", reason: null });
+	writeJsonAtomic(paths.usageWait, {
+		since: old,
+		resetsAt: future,
+		resumeAt: future,
+		agent: "fake",
+		sessionId: "stale",
+		failure: { kind: "usage_limit", message: "wait" },
+	});
+	for (const entry of [
+		{ kind: "task", text: "parent task" },
+		{ kind: "busy" },
+		{ kind: "message", text: "old" },
+		{ kind: "idle" },
+		{ kind: "user", text: "follow-up" },
+		{ kind: "busy" },
+		{ kind: "message", text: "NEW ANSWER" },
+		{ kind: "idle" },
+	])
+		appendJsonl(paths.transcript, { at, ...entry });
+	const result = await driveParent(runDir, { log: () => {} });
+	assert.equal(result.answer, "NEW ANSWER");
+	assert.equal(fs.existsSync(paths.usageWait), false);
+});
+
+test("worker: a damaged session does not strand a started task with a transcript", async () => {
+	const { runDir, childId, workspace } = childRun("build it");
+	const paths = childPaths(runDir, childId);
+	const at = new Date().toISOString();
+	writeJsonAtomic(paths.started, { at, launch: 1, sessionId: "lost" });
+	fs.writeFileSync(paths.session, "not JSON");
+	for (const entry of [{ kind: "task", text: "build it" }, { kind: "busy" }, { kind: "message", text: "partial work" }])
+		appendJsonl(paths.transcript, { at, ...entry });
+	assert.equal(await runWorker({ runDir, childId, launch: 1, interactive: false }), 0);
+	assert.match(
+		readPromptLog(workspace)[0]!
+			.blocks.map(b => b.text)
+			.join(""),
+		/partial work/,
+	);
+	assert.equal(readRecord(Records.childResult, paths.result)?.interrupted, true);
+});

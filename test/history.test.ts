@@ -14,6 +14,18 @@ import { acquireStoreLock } from "../src/lock.js";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-history-"));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
+function writeWait(file: string) {
+	const at = new Date().toISOString();
+	writeJsonAtomic(file, {
+		since: at,
+		resetsAt: at,
+		resumeAt: at,
+		agent: "fake",
+		sessionId: "fake",
+		failure: { kind: "usage_limit", message: "wait" },
+	});
+}
+
 function writeRun(
 	stateDir: string,
 	id: string,
@@ -62,7 +74,7 @@ test("threads: this workspace only, most recently active first, empty runs left 
 		answer: "ok",
 		reason: null,
 	});
-	fs.writeFileSync(runPaths(path.join(state, "runs", "fresh")).usageWait, "{}");
+	writeWait(runPaths(path.join(state, "runs", "fresh")).usageWait);
 
 	const threads = workspaceThreads(state, workspace, { current, probe: () => false });
 	assert.deepEqual(
@@ -93,6 +105,8 @@ test("threads: a later turn waiting for a usage reset shows as waiting, though a
 		reason: null,
 	});
 	fs.writeFileSync(runPaths(dir).usageWait, "{}");
+	assert.equal(workspaceThreads(state, workspace, { probe: () => false })[0]?.status, "done");
+	writeWait(runPaths(dir).usageWait);
 	assert.equal(workspaceThreads(state, workspace, { probe: () => false })[0]?.status, "waiting");
 });
 

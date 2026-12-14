@@ -61,11 +61,11 @@ export class HistoryPicker {
 		this.#message = undefined;
 		this.#opening = undefined;
 		const rows = this.rows;
-		// The thread shown here is rarely the one wanted: start on the next one.
-		this.#index = Math.max(
-			0,
-			rows.findIndex(thread => !thread.current),
+		// Prefer the newest thread that can be opened or checked.
+		const preferred = [rows.findIndex(thread => !unavailable(thread)), rows.findIndex(thread => !thread.current)].find(
+			index => index >= 0,
 		);
+		this.#index = preferred ?? 0;
 		this.panel.visible = true;
 		this.draw();
 	}
@@ -112,8 +112,9 @@ export class HistoryPicker {
 			if (rows.length) this.#index = (this.#index + rows.length + (name === "up" ? -1 : 1)) % rows.length;
 			this.#message = undefined;
 		} else if (name === "pageup" || name === "pagedown") {
+			this.#message = undefined;
 			if (rows.length) this.#index = Math.max(0, Math.min(rows.length - 1, this.#index + (name === "pageup" ? -8 : 8)));
-		} else if (name === "return" || name === "enter") {
+		} else if (name === "return" || name === "enter" || name === "kpenter") {
 			return this.#pick(rows[this.#index]);
 		} else if (name === "backspace") {
 			this.#filter = this.#filter.slice(0, -1);
@@ -137,27 +138,43 @@ export class HistoryPicker {
 					content: styled(parts),
 					height: 1,
 					wrapMode: "none",
-					...(click ? { onMouseDown: click } : {}),
+					...(click
+						? {
+								onMouseDown: event => {
+									if (event.button === 0) click();
+								},
+							}
+						: {}),
 				}),
 			);
 		const width = Math.max(20, (panel.ctx.terminalWidth ?? 80) - 2);
 		const rows = this.rows;
+		const index = rows.length ? Math.min(this.#index, rows.length - 1) : 0;
+		this.#index = index;
 		line([
 			span("Resume a thread", "text", { bold: true }),
-			span(`  ${rows.length ? this.#index + 1 : 0}/${rows.length} · this workspace, recent first`, "dim"),
+			span(`  ${rows.length ? index + 1 : 0}/${rows.length} · this workspace, recent first`, "dim"),
 		]);
 		line([span("  Search: "), span(displaySafe(this.#filter, 200)), span("▏", "blue")]);
 		if (this.#opening) {
-			line([span(`Opening ${clip(this.#opening.title, width - 24)}…`, "yellow"), span("  Esc cancel", "dim")]);
+			const reclaimable = Boolean(this.#opening.locked && this.#opening.reclaimable);
+			const action = reclaimable ? "Checking pane for" : "Opening";
+			const label = clip(this.#opening.title, Math.max(4, width - action.length - 16));
+			line([span(`${action} ${label.endsWith("…") ? label : `${label}…`}`, "yellow"), span("  Esc cancel", "dim")]);
 			return;
 		}
+		const highlighted = rows[index];
+		const highlightedReclaimable = Boolean(highlighted?.locked && highlighted.reclaimable);
 		if (this.#message) line([span(displaySafe(this.#message.text, 300), this.#message.color)]);
+		else if (highlightedReclaimable) {
+			line([span(clip("Enter checks the local pane and opens this thread if the pane is gone", width), "dim")]);
+		}
 		if (!this.#threads.length) line([span("No saved threads in this workspace yet", "dim")]);
 		else if (!rows.length) line([span("No matches · Backspace to edit", "dim")]);
 		const budget = Math.max(3, Math.min(10, (panel.ctx.terminalHeight ?? 24) - 12));
-		const first = Math.max(0, Math.min(rows.length - budget, this.#index - Math.floor(budget / 2)));
+		const first = Math.max(0, Math.min(rows.length - budget, index - Math.floor(budget / 2)));
 		rows.slice(first, first + budget).forEach((thread, offset) => {
-			const selected = first + offset === this.#index;
+			const selected = first + offset === index;
 			const tags: Span[] = [];
 			const tag = (text: string, color: "dim" | "yellow" | "green" | "red" | "cyan") =>
 				tags.push(span(" · ", "faint"), span(text, color));
@@ -166,10 +183,10 @@ export class HistoryPicker {
 			const status = thread.status;
 			tag(status, status === "done" ? "green" : status === "failed" ? "red" : status === "waiting" ? "yellow" : "dim");
 			if (thread.current) tag("this pane", "cyan");
-			else if (thread.locked) tag("open elsewhere", "yellow");
+			else if (thread.locked) tag(thread.reclaimable ? "check pane" : "open elsewhere", "yellow");
 			const tail = tags.reduce((n, part) => n + stringWidth(part.text), 0);
 			const title = clip(thread.title, Math.max(10, width - 2 - tail));
-			const muted = thread.current || thread.locked;
+			const muted = Boolean(unavailable(thread));
 			line(
 				[
 					span(selected ? "› " : "  ", "blue"),
@@ -188,7 +205,7 @@ export class HistoryPicker {
 			span("type", "blue"),
 			span(" search  ", "dim"),
 			span("enter", "blue"),
-			span(" open here  ", "dim"),
+			span(highlightedReclaimable ? " check and open  " : " open here  ", "dim"),
 			span("esc", "blue"),
 			span(" close", "dim"),
 		]);

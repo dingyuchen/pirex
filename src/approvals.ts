@@ -92,7 +92,15 @@ export function readApprovalState(
 	const state = readRecordLenient(Records.approval, paths.approval);
 	if (!state?.requests.length) return undefined;
 	const probe = probeStoreLock(paths.lock);
-	return { state, live: probe.held && probe.owner?.role !== "supervisor" };
+	return {
+		state,
+		live:
+			probe.held &&
+			probe.owner?.role === "worker" &&
+			probe.owner.pid === state.pid &&
+			state.childId === childId &&
+			(probe.owner.launch === undefined || probe.owner.launch === state.launch),
+	};
 }
 
 /** The questions a live worker of `childId` waits on (none when there are none, or the file is stale). */

@@ -11,7 +11,14 @@
 // result has been delivered, its inbox is empty, and no open child is still answering one of its messages.
 import fs from "node:fs";
 import path from "node:path";
-import { defaultModel, listAgents, resolveAgentRef, startAgent } from "./agents/registry.js";
+import {
+	defaultModel,
+	formatAgentRef,
+	listAgents,
+	parseAgentRef,
+	resolveAgentRef,
+	startAgent,
+} from "./agents/registry.js";
 import type { Access, AgentSession, FailureKind, TurnOutcome } from "./agents/types.js";
 import { approvalBadge, pendingApprovals } from "./approvals.js";
 import { importFile } from "./attachments.js";
@@ -28,23 +35,33 @@ import {
 	type RunManifest,
 	type SessionRecord,
 } from "./domain.js";
-import { appendEvent, appendLog, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
+import {
+	appendEvent,
+	appendLog,
+	errorMessage,
+	readRecord,
+	readRecordLenient,
+	requireRecord,
+	sleep,
+	writeJsonAtomic,
+} from "./fsutil.js";
 import { inspectWorktree } from "./worktree.js";
 import { excludeStateDir } from "./git-exclude.js";
 import { hunkDiffLauncher } from "./hunk/launch.js";
 import { type ThreadHistory, workspaceThreads } from "./history.js";
 import { childPaths, defaultStateDir, inboxFiles, isChildId, newRunId, runPaths } from "./layout.js";
 import { currentPaneOwnerInfo, runLineage, stopDescendants, type StopDescendantsResult } from "./lineage.js";
-import { acquireStoreLock, type StoreLock } from "./lock.js";
+import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
 import { agentFiles, awaitingReplies, InboxPump, PARENT, postMessage, readInbox, resultMessageId } from "./messages.js";
 import { reportResume } from "./resume.js";
 import * as rex from "./rex.js";
+import { rebindDeadRexSession, reclaimOrphanedPaneLock, resolveCallerRexSession } from "./rex-session.js";
 import { testHooks } from "./testhooks.js";
 import { type SupervisorOptions, superviseChild } from "./supervise.js";
 export { parseDelivery } from "./tui/layout.js";
 import { clock } from "./tui/layout.js";
-import { handoffAfterReopen, paneModels, sessionModel, type ModelSource } from "./models.js";
+import { handoffAfterReopen, paneModels, readSavedSession, sessionModel, type ModelSource } from "./models.js";
 import { parentTerminalTitle } from "./title.js";
 import { ChatUI, chatTitle, span } from "./tui/index.js";
 
@@ -83,6 +100,7 @@ export type CreateRunOptions = {
 	/** The task; null for an interactive run, whose first message becomes its task. */
 	task: string | null;
 	agent?: string | undefined;
+	effort?: string | undefined;
 	childAgent?: string | undefined;
 	access?: Access | undefined;
 	workspace?: string | undefined;
@@ -104,7 +122,7 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 	if (!fs.statSync(workspace, { throwIfNoEntry: false })?.isDirectory())
 		throw new Error(`Workspace ${workspace} is not a directory`);
 	const { agent, effort } = options.agent
-		? { agent: resolveAgentRef(options.agent), effort: undefined }
+		? { agent: resolveAgentRef(options.agent), effort: options.effort }
 		: defaultModel();
 	const childAgent = options.childAgent ? resolveAgentRef(options.childAgent) : null;
 
@@ -125,10 +143,17 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 
 	let sessionId: string;
 	let created = false;
-	const callerBlock = process.env["REX_BLOCK"];
+	const callerBlock = process.env["REX_BLOCK"]?.trim();
 	if (options.rexSession) sessionId = await rex.resolveSession(options.rexSession);
-	else if (options.sessionOfCaller && callerBlock) sessionId = await rex.resolveSession(callerBlock);
-	else {
+	else if (options.sessionOfCaller && callerBlock) {
+		try {
+			sessionId = await rex.resolveSession(callerBlock);
+		} catch (error) {
+			if (!rex.isTargetNotFound(error)) throw error;
+			sessionId = await rex.createSession(`pirex ${runId}`, { cwd: workspace });
+			created = true;
+		}
+	} else {
 		sessionId = await rex.createSession(`pirex ${runId}`, { cwd: workspace });
 		created = true;
 	}
@@ -407,6 +432,8 @@ type OpenParent = {
 	resumed: boolean;
 	/** Whether `start` picked up a usage wait recorded before (it carries on by itself at the reset). */
 	readonly waiting: boolean;
+	/** Active provider/model and effort for this pane (preserved when `/new` starts a fresh run). */
+	currentModel: () => { agent: string; effort?: string | undefined };
 	/**
 	 * Take up the thread's work: pick up a recorded usage wait and supervise its children (launching their panes and
 	 * delivering their results). Until then, opening the thread changes nothing a later `close` would have to undo.
@@ -415,6 +442,21 @@ type OpenParent = {
 	lastOutcome: () => TurnOutcome | undefined;
 	close: (options?: { stopSubagents?: boolean }) => Promise<StopDescendantsResult | undefined>;
 };
+
+/** Both panes must give back the writer lock even when an agent or Rex stalls during shutdown. */
+export async function finishPane(tasks: Promise<unknown>[], timeoutMs = 5000): Promise<void> {
+	let timer: NodeJS.Timeout | undefined;
+	try {
+		await Promise.race([
+			Promise.allSettled(tasks),
+			new Promise<void>(resolve => {
+				timer = setTimeout(resolve, timeoutMs);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 /**
  * Open the run's parent conversation under its lock. Nothing of the thread's work is taken up until `start`, so a
@@ -425,31 +467,60 @@ export async function openParent(
 	{
 		log,
 		interactive = false,
+		respectTarget = false,
+		signal,
 		supervisorOptions,
-	}: { log: Log; interactive?: boolean; supervisorOptions?: SupervisorOptions | undefined },
+	}: {
+		log: Log;
+		interactive?: boolean;
+		signal?: AbortSignal | undefined;
+		respectTarget?: boolean;
+		supervisorOptions?: SupervisorOptions | undefined;
+	},
 ): Promise<OpenParent> {
 	const paths = runPaths(runDir);
 	const { runId } = requireRecord(Records.run, paths.manifest);
-	const lock: StoreLock = acquireStoreLock(paths.lock, {
-		role: "parent",
-		info: { runId, ...currentPaneOwnerInfo(interactive) },
-	});
+	const callerSessionId = interactive ? await resolveCallerRexSession() : undefined;
+	signal?.throwIfAborted();
+	const ownerInfo = {
+		runId,
+		...currentPaneOwnerInfo(interactive),
+		...(callerSessionId ? { rexSessionId: callerSessionId } : {}),
+	};
+	let lock: StoreLock;
+	try {
+		lock = acquireStoreLock(paths.lock, { role: "parent", info: ownerInfo });
+	} catch (error) {
+		if (!(error instanceof StoreLockedError)) throw error;
+		if (!(await reclaimOrphanedPaneLock(paths.lock, error.owner, { log, signal }))) throw error;
+		signal?.throwIfAborted();
+		lock = acquireStoreLock(paths.lock, { role: "parent", waitMs: 500, info: ownerInfo });
+	}
 	let run: RunManifest;
-	let earlier: SessionRecord | undefined;
+	let instructions: string;
+	let saved: ReturnType<typeof readSavedSession>;
+	let replay: OpenParent["replay"];
 	try {
 		run = requireRecord(Records.run, paths.manifest);
-		earlier = readRecord(Records.session, paths.session);
+		replay = readTranscript(paths.transcript, { strict: true });
+		saved = readSavedSession(paths.session, replay);
+		instructions = parentInstructions(run);
 	} catch (error) {
 		lock.release();
 		throw error;
 	}
-	const replay = readTranscript(paths.transcript);
+	const previousRexSession =
+		!respectTarget && callerSessionId && callerSessionId !== run.rex.sessionId ? run.rex.sessionId : undefined;
+	if (previousRexSession && callerSessionId) {
+		run.rex = { sessionId: callerSessionId, created: false };
+	}
+	const { earlier } = saved;
 	const effort = earlier ? earlier.effort : run.effort;
 	const options = {
 		cwd: run.workspace,
 		effort,
 		model: sessionModel(earlier),
-		instructions: parentInstructions(run),
+		instructions,
 		access: run.access,
 		mcpServers: [paneMcpServer(runDir)],
 		log: (line: string) => appendLog(path.join(runDir, "parent.log"), `[${new Date().toISOString()}] ${line}\n`),
@@ -459,15 +530,17 @@ export async function openParent(
 	// A switch writes session.json first. It is authoritative if a crash leaves the run's default behind.
 	const agent = earlier?.agent ?? run.agent;
 	try {
+		const startup = signal ? { ...options, signal } : options;
 		if (earlier && !earlier.unused) {
 			try {
-				session = await startAgent(agent, { ...options, resume: earlier.sessionId });
+				session = await startAgent(agent, { ...startup, resume: earlier.sessionId });
 				resumed = session.sessionId === earlier.sessionId;
 			} catch (error) {
+				signal?.throwIfAborted();
 				log(`could not reopen the parent's session ${earlier.sessionId}: ${errorMessage(error)}; starting a new one`);
-				session = await startAgent(agent, options);
+				session = await startAgent(agent, startup);
 			}
-		} else session = await startAgent(agent, options);
+		} else session = await startAgent(agent, startup);
 	} catch (error) {
 		lock.release();
 		throw new Error(`${agent} did not start: ${errorMessage(error)}`);
@@ -475,7 +548,7 @@ export async function openParent(
 	let opened: Conversation | undefined;
 	try {
 		const now = new Date().toISOString();
-		const handoff = handoffAfterReopen(earlier, resumed);
+		const handoff = handoffAfterReopen(earlier, resumed, replay, agent);
 		const record: SessionRecord = {
 			agent,
 			sessionId: session.sessionId,
@@ -488,14 +561,17 @@ export async function openParent(
 			...(earlier?.previous ? { previous: earlier.previous } : {}),
 			...(handoff ? { handoff } : {}),
 		};
-		const updateRun = (agent: string, effort?: string): void => {
-			writeJsonAtomic(paths.manifest, { ...run, agent, effort });
+		const updateRun = (agent: string, effort?: string, committing = false): void => {
+			const current = requireRecord(Records.run, paths.manifest);
+			if (!committing || !previousRexSession) run.rex = current.rex;
+			writeJsonAtomic(paths.manifest, { ...current, rex: run.rex, agent, effort });
 			run.agent = agent;
 			if (effort) run.effort = effort;
 			else delete run.effort;
 		};
 		const conversation = new Conversation(session, paths.transcript, {
 			waitFile: paths.usageWait,
+			deferDisplays: true,
 			autoResume: run.autoResume !== false,
 			event: event => appendEvent(paths.events, { at: new Date().toISOString(), ...event }),
 			jitterMs: testHooks().usageJitterMs,
@@ -509,8 +585,11 @@ export async function openParent(
 			if (started || closed) return;
 			started = true;
 			// The thread's records change only now: an abandoned `/resume` leaves its session, manifest and events alone.
+			if (saved.backup) log(`Damaged session saved to ${saved.backup()}. Recovering from transcript.`);
 			writeJsonAtomic(paths.session, record);
-			if (run.agent !== agent || run.effort !== effort) updateRun(agent, effort);
+			conversation.drainDisplays();
+			if (run.agent !== agent || run.effort !== effort || previousRexSession) updateRun(agent, effort, true);
+			if (previousRexSession) log(`rebound Rex session from ${previousRexSession} to ${run.rex.sessionId}`);
 			appendEvent(paths.events, {
 				at: new Date().toISOString(),
 				type: "parent_opened",
@@ -522,7 +601,7 @@ export async function openParent(
 			// A usage wait recorded before a restart carries on: the parent stays busy until the reset.
 			const task = recoveryTask(run, replay, record.contextStart);
 			const fallback = !resumed && task ? { text: restartPrompt(task.text), attachments: task.attachments } : undefined;
-			waiting = Boolean(conversation.restoreWait(fallback));
+			waiting = Boolean(conversation.restoreWait(fallback, replay));
 			supervisor.start();
 		};
 
@@ -530,7 +609,7 @@ export async function openParent(
 			if (closed) return undefined;
 			closed = true;
 			supervisor.stop();
-			await Promise.allSettled([supervisor.drain(), conversation.close().catch(() => {})]);
+			await finishPane([supervisor.drain(), conversation.close()]);
 			try {
 				if (stopSubagents) {
 					return await stopDescendants(runDir, {
@@ -552,6 +631,15 @@ export async function openParent(
 			hasOutstandingChildren: () => parentOutstanding(runDir),
 			updateRun,
 		});
+		const currentModel = (): { agent: string; effort?: string | undefined } => {
+			const active = conversation.session;
+			const parsed = parseAgentRef(active.agent);
+			const model = parsed.model ?? (active.model && active.model !== "default" ? active.model : undefined);
+			return {
+				agent: formatAgentRef({ name: parsed.name, model }),
+				...(record.effort ? { effort: record.effort } : {}),
+			};
+		};
 		return {
 			runDir,
 			run,
@@ -564,12 +652,13 @@ export async function openParent(
 			get waiting() {
 				return waiting;
 			},
+			currentModel,
 			start,
 			lastOutcome: () => conversation.lastOutcome,
 			close,
 		};
 	} catch (error) {
-		await (opened ?? session).close().catch(() => {});
+		await finishPane([(opened ?? session).close()]);
 		lock.release();
 		throw error;
 	}
@@ -611,10 +700,13 @@ const restartPrompt = (task: string): string =>
 
 /** Recover interrupted work only from the current context, including its attachments. */
 function recoveryTask(run: RunManifest, replay: OpenParent["replay"], contextStart: number | undefined) {
-	if (contextStart === undefined)
-		return run.task ? { text: run.task, attachments: run.taskAttachments ?? [] } : undefined;
-	const latest = replay.slice(contextStart).findLast(entry => entry.kind === "user" || entry.kind === "task");
-	return latest?.text ? { text: latest.text, attachments: latest.attachments ?? [] } : undefined;
+	const latest = replay
+		.slice(contextStart)
+		.findLast(entry => entry.kind === "user" || entry.kind === "task" || entry.kind === "steer");
+	if (latest?.text) return { text: latest.text, attachments: latest.attachments ?? [] };
+	return contextStart === undefined && run.task
+		? { text: run.task, attachments: run.taskAttachments ?? [] }
+		: undefined;
 }
 
 /** What the parent should be sent when its conversation is (re)opened, if anything. */
@@ -624,7 +716,12 @@ function openingMessage(
 	const task = recoveryTask(parent.run, parent.replay, parent.contextStart);
 	if (!task || parent.waiting) return undefined;
 	const { text, attachments } = task;
-	if (parent.contextStart === undefined && !parent.replay.some(entry => entry.kind === "task"))
+	if (
+		parent.contextStart === undefined &&
+		!parent.replay.some(
+			entry => entry.kind === "task" || entry.kind === "user" || entry.kind === "busy" || entry.kind === "idle",
+		)
+	)
 		return { text, kind: "task", attachments };
 	if (endsBusy(parent.replay.slice(parent.contextStart)))
 		return { text: restartPrompt(text), kind: "pirex", attachments };
@@ -647,11 +744,16 @@ export async function driveParent(
 	const paths = runPaths(runDir);
 	const run = requireRecord(Records.run, paths.manifest);
 	if (!run.task) throw new Error(`Run ${run.runId} has no task yet; open it with: pirex attach ${runDir}`);
-	const recorded = readRecord(Records.parentResult, paths.result);
+	const replay = readTranscript(paths.transcript, { strict: true });
+	const cached = readRecordLenient(Records.parentResult, paths.result);
+	const idle = replay.findLast(entry => entry.kind === "idle");
+	const recorded =
+		cached?.runId === run.runId && (!idle || Date.parse(idle.at) <= Date.parse(cached.finishedAt)) ? cached : undefined;
 	if (
 		recorded &&
 		!parentOutstanding(runDir) &&
-		!endsBusy(readTranscript(paths.transcript)) &&
+		!endsBusy(replay) &&
+		!fs.existsSync(paths.usageWait) &&
 		!(continueRun && recorded.status !== "done")
 	) {
 		return recorded;
@@ -676,7 +778,11 @@ export async function driveParent(
 		parent.start();
 		const opening = openingMessage(parent);
 		if (opening) parent.conversation.send(opening.text, opening.kind, opening.attachments);
-		else if (!parent.waiting && continueRun && recorded && recorded.status !== "done")
+		else if (
+			!parent.waiting &&
+			continueRun &&
+			(recorded ? recorded.status !== "done" : idle?.status === "failed" || idle?.status === "interrupted")
+		)
 			parent.conversation.send("[Pirex] Continue the user's request.", "pirex");
 		// Closed by a signal: shutdown ends the process, and the run has no result yet.
 		if (!(await quiescent(parent))) return await new Promise<never>(() => {});
@@ -696,7 +802,9 @@ function lastOutcomeFromTranscript(runDir: string, contextStart: number | undefi
 	const entries = readTranscript(runPaths(runDir).transcript).slice(contextStart);
 	const idle = entries.findLast(entry => entry.kind === "idle");
 	if (!idle) return undefined;
-	const message = entries.findLast(entry => entry.kind === "message");
+	const message = entries
+		.slice(entries.findLastIndex(entry => entry.kind === "busy") + 1)
+		.findLast(entry => entry.kind === "message");
 	return outcomeFromIdle(idle, message?.text ?? "");
 }
 
@@ -711,15 +819,21 @@ export async function interactiveParent(
 	runDir: string,
 	{
 		task,
+		respectTarget = false,
 		attach = [],
 		supervisorOptions,
-	}: { task?: string | undefined; attach?: readonly string[]; supervisorOptions?: SupervisorOptions } = {},
+	}: {
+		task?: string | undefined;
+		respectTarget?: boolean;
+		attach?: readonly string[];
+		supervisorOptions?: SupervisorOptions;
+	} = {},
 ): Promise<number> {
 	let log = paneLog();
-	let parent = await openParent(runDir, { log: log.write, interactive: true, supervisorOptions });
-	let start: { task?: string | undefined; attach: readonly string[]; left?: string } = { task, attach };
+	let parent = await openParent(runDir, { log: log.write, interactive: true, respectTarget, supervisorOptions });
+	let start: PaneStart = { task, attach };
 	for (;;) {
-		let outcome: { next?: { parent: OpenParent; log: PaneLog }; explicitExit: boolean } = { explicitExit: false };
+		let outcome: PaneOutcome = { explicitExit: false };
 		let stopped: StopDescendantsResult | undefined;
 		try {
 			outcome = await parentPane(parent, log, start, supervisorOptions);
@@ -739,18 +853,33 @@ export async function interactiveParent(
 			}
 			return 0;
 		}
-		const waiting = listChildren(parent.runDir, PARENT).filter(state => !state.delivered).length;
-		start = {
-			attach: [],
-			left:
-				`left run ${parent.run.runId}` +
-				(waiting
-					? `; its ${waiting} unfinished child${waiting === 1 ? "" : "ren"} keep${waiting === 1 ? "s" : ""} working, and the results arrive when you open it again (/resume)`
-					: ""),
-		};
+		if (outcome.next.fresh) {
+			start = { attach: [], fresh: true, ...(outcome.next.draft ? { draft: outcome.next.draft } : {}) };
+		} else {
+			const waiting = listChildren(parent.runDir, PARENT).filter(state => !state.delivered).length;
+			start = {
+				attach: [],
+				left:
+					`left run ${parent.run.runId}` +
+					(waiting
+						? `; its ${waiting} unfinished child${waiting === 1 ? "" : "ren"} keep${waiting === 1 ? "s" : ""} working, and the results arrive when you open it again (/resume)`
+						: ""),
+			};
+		}
 		({ parent, log } = outcome.next);
 	}
 }
+
+type PaneStart = {
+	task?: string | undefined;
+	attach: readonly string[];
+	left?: string;
+	fresh?: boolean;
+	draft?: string;
+};
+
+type NextPane = { parent: OpenParent; log: PaneLog; fresh?: boolean; draft?: string };
+type PaneOutcome = { next?: NextPane; explicitExit: boolean };
 
 /** Where a parent's log lines go: the pane showing it, or a buffer until one does. */
 type PaneLog = { write: Log; show: (ui: ChatUI) => void; hide: () => void };
@@ -774,22 +903,35 @@ function paneLog(): PaneLog {
 async function parentPane(
 	parent: OpenParent,
 	log: PaneLog,
-	{ task, attach, left }: { task?: string | undefined; attach: readonly string[]; left?: string },
+	{ task, attach, left, fresh, draft }: PaneStart,
 	supervisorOptions: SupervisorOptions | undefined,
-): Promise<{ next?: { parent: OpenParent; log: PaneLog }; explicitExit: boolean }> {
+): Promise<PaneOutcome> {
 	const runDir = parent.runDir;
 	const paths = runPaths(runDir);
 	const { run, conversation } = parent;
 	// A thread chosen with /resume takes up its work only now, after the one it replaces was closed.
 	parent.start();
 	let watching = true;
-	let chosen: { parent: OpenParent; log: PaneLog } | undefined;
+	let chosen: NextPane | undefined;
 	let ui: ChatUI | undefined;
+	const stateDir = path.dirname(path.dirname(runDir));
 	const history: ThreadHistory = {
-		threads: () => workspaceThreads(path.dirname(path.dirname(runDir)), run.workspace, { current: runDir }),
-		open: async thread => {
+		threads: () => workspaceThreads(stateDir, run.workspace, { current: runDir }),
+		open: async (thread, signal) => {
 			const nextLog = paneLog();
-			const opened = await openParent(thread.runDir, { log: nextLog.write, interactive: true, supervisorOptions });
+			let opened: OpenParent;
+			try {
+				opened = await openParent(thread.runDir, { log: nextLog.write, interactive: true, supervisorOptions, signal });
+			} catch (error) {
+				if (error instanceof StoreLockedError) {
+					throw new Error(
+						thread.reclaimable
+							? "The other pane is still open or could not be verified. Close it first."
+							: "That thread is open in another Pirex process; leave it there first",
+					);
+				}
+				throw error;
+			}
 			return {
 				runDir: thread.runDir,
 				commit: () => {
@@ -805,6 +947,50 @@ async function parentPane(
 				},
 			};
 		},
+	};
+	const newRun = async (signal: AbortSignal) => {
+		if (parentOutstanding(runDir)) throw new Error("Wait for outstanding children before starting a new session");
+		const { agent, effort } = parent.currentModel();
+		const nextRunDir = await createRun({
+			task: null,
+			agent,
+			effort,
+			childAgent: run.childAgent ?? undefined,
+			access: run.access,
+			workspace: run.workspace,
+			stateDir,
+			sessionOfCaller: true,
+			maxWorkerLaunches: run.maxWorkerLaunches ?? undefined,
+			keepWorkerPanes: run.keepWorkerPanes,
+			autoResume: run.autoResume,
+		});
+		const nextLog = paneLog();
+		let opened: OpenParent;
+		try {
+			opened = await openParent(nextRunDir, { log: nextLog.write, interactive: true, supervisorOptions, signal });
+		} catch (error) {
+			if (!(error instanceof StoreLockedError)) fs.rmSync(nextRunDir, { recursive: true, force: true });
+			throw error;
+		}
+		if (parentOutstanding(runDir)) {
+			await opened.close();
+			fs.rmSync(nextRunDir, { recursive: true, force: true });
+			throw new Error("Wait for outstanding children before starting a new session");
+		}
+		return {
+			runDir: nextRunDir,
+			commit: () => {
+				const pendingDraft = ui?.draftText;
+				chosen = { parent: opened, log: nextLog, fresh: true, ...(pendingDraft ? { draft: pendingDraft } : {}) };
+				reportResume({ runDir: opened.runDir, cwd: opened.run.workspace });
+				parent.supervisor.stop();
+			},
+			cancel: async () => {
+				if (chosen?.parent === opened) chosen = undefined;
+				await opened.close();
+				fs.rmSync(nextRunDir, { recursive: true, force: true });
+			},
+		};
 	};
 	try {
 		const record = (typed: string, attachments: readonly Attachment[]): void => {
@@ -869,9 +1055,17 @@ async function parentPane(
 			conversation,
 			replay: parent.replay,
 			history,
+			newRun,
+			...(fresh ? { fresh: true } : {}),
+			...(draft ? { draft } : {}),
 			lineage: runLineage(runDir, PARENT),
 			cwd: run.workspace,
-			diff: hunkDiffLauncher({ rexSessionId: run.rex.sessionId, cwd: run.workspace, inbox: paths.inbox }),
+			diff: hunkDiffLauncher({
+				rexSessionId: () => run.rex.sessionId,
+				rebindRexSession: failed => rebindDeadRexSession(runDir, run, failed, { log: log.write }),
+				cwd: run.workspace,
+				inbox: paths.inbox,
+			}),
 			intro: run.task
 				? undefined
 				: "Describe the work. Pirex delegates parts of it to child agents in their own panes. Attach files with /attach PATH or Ctrl-V (a screenshot). /help for commands.",

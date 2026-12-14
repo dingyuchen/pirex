@@ -64,13 +64,15 @@ From the project you want to edit, run `pirex --access supervised`. Answer appro
 
 The same composer, tool output, approval prompts, attachments and keyboard controls work across agents. Choose a harness with `--agent` and a default for delegated tasks with `--child-agent`. Append `:MODEL` to either name to select a model.
 
-| Harness | What Pirex runs | What Enter does while busy |
-| --- | --- | --- |
-| Codex | The official `codex app-server` over JSON-RPC | Steers the active turn |
-| Claude Code | The [Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/overview) with your Claude Code login | Sends input for the next tool round |
-| [Agent Client Protocol](https://agentclientprotocol.com) | A registered ACP command | Queues the next prompt |
+| Harness | What Pirex runs |
+| --- | --- |
+| Codex | The official `codex app-server` over JSON-RPC |
+| Claude Code | The [Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/overview) with your Claude Code login |
+| [Agent Client Protocol](https://agentclientprotocol.com) | A registered ACP command |
 
-Press **Ctrl+Enter** while an agent is working to interrupt the active turn and send your steering message immediately across all harnesses (especially useful for ACP agents, where plain Enter queues until the turn ends).
+Across all harnesses, **Enter** sends when idle. While the agent works, **Enter** queues your message and attachments above the composer. Each time the agent finishes a turn, Pirex sends the oldest queued message. **Ctrl+Enter** interrupts the active turn and sends all queued messages in order, followed by your current draft, as one prompt. This works even with an empty composer.
+
+Press **Backspace** with an empty composer and tray to pull the newest queued message back for editing. **`/cancel`** clears the queue and stops the work.
 
 ```sh
 pirex --agent codex --child-agent claude
@@ -105,7 +107,7 @@ Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Close
 
 Use `/model codex` to go straight to a provider or `/model claude:opus` to pick a specific model. The selection persists when you reopen the pane. Models from the same provider share a session.
 
-To start over in the same pane, type **`/new`** or **`/clear`** with no arguments. Wait until the pane and its delegated tasks are idle. Pirex opens a fresh session with the current provider and model, without a handoff. When it succeeds, a divider marks the new context and the attachment tray empties. Both commands clear scrollback and preserve the saved transcript.
+To start over in the same pane, type **`/new`** or **`/clear`** with no arguments. Wait until the pane and its delegated tasks are idle. In a parent pane, Pirex starts a fresh run with the current provider, model and effort in the live Rex session while preserving the previous run in `/resume`. In a child pane, it opens a fresh session in place without a handoff and preserves the saved transcript. When it succeeds, a divider marks the new context and the attachment tray empties.
 
 **Switching provider hands off the conversation**, so a mid-task switch, for example when one account hits its usage limit, keeps the work so far. Each provider keeps its own native session. A provider that has never seen the conversation gets its history with your next message. A provider you switch back to resumes its session and gets only what it missed. The history comes from Pirex's own transcript. It includes messages, tool calls with their results and output tail, file changes as paths, and errors. Reasoning is left out, attachments are listed rather than re-sent, and the handoff fits a 16,000-token budget. The transcript shows `⇄ handed off from codex · 23 items · 2 omitted`. Click it to see the exact text that was sent.
 
@@ -127,7 +129,7 @@ The header shows child progress and the percentage used in each account window w
 | In any pane | What you get |
 | --- | --- |
 | `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-p / Ctrl-n move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, attachment numbers and `/attach` file paths |
-| `@` | Picker above the composer for project files and available delegate providers/models, fuzzy-matched as you type anywhere in a prompt. ↑ / ↓ move, Tab or Enter inserts `@path` or `@provider:model`, Esc closes |
+| `@` | Picker above the composer for project files and available delegate providers/models (including `/effort` thinking levels when a model supports them), fuzzy-matched as you type anywhere in a prompt. ↑ / ↓ move, Tab or Enter inserts `@path`, `@provider:model` or `@provider:model/effort`, Esc closes |
 | `/model` | Search models across providers. Add `--fresh` to switch provider without a handoff |
 | `/new` or `/clear` | Start a fresh session and clear scrollback |
 | `/resume [SEARCH]` | Pick a saved thread of this workspace, most recent first, and continue it in this pane. Type to search, ↑ / ↓ to move, Enter to open, Esc to stay |
@@ -140,7 +142,7 @@ The header shows child progress and the percentage used in each account window w
 | PageUp / PageDown or mouse wheel | Scroll back through the transcript |
 | `/usage` | Query remaining account quotas and reset times across providers |
 | `/status` | Run, workspace, session and child details: children started and working against the run’s limits, and approvals children wait on |
-| `/cancel` | Interrupt work in this pane, or stop waiting for a usage reset |
+| `/cancel` | Clear queued steers and interrupt work in this pane, or stop waiting for a usage reset |
 | `/continue` | Carry on now instead of waiting for a usage reset or a retry. After `/model` to another provider, carry on there with the handoff |
 | Ctrl-C | Clear the input |
 | `/exit` (or `/quit`), or Ctrl-D on empty input | Leave the conversation and stop this instance's subagents (closing their Pirex worker panes while preserving unrelated shells). In a child pane, finish or cancel a pending delegated task first |

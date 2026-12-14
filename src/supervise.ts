@@ -25,6 +25,7 @@ import { acquireStoreLock, probeStoreLock, StoreLockedError } from "./lock.js";
 import { forwardedEnv, OWNED_PANE_ENV, REX_SESSION_ENV } from "./lineage.js";
 import { workerPaneArgv } from "./pane.js";
 import * as rex from "./rex.js";
+import { rebindDeadRexSession, reclaimOrphanedPaneLock } from "./rex-session.js";
 import { testHooks } from "./testhooks.js";
 
 function abortError(signal: AbortSignal): Error {
@@ -99,6 +100,7 @@ export async function superviseChild({
 	const pollMs = options.pollMs ?? 300;
 	const startupTimeoutMs = options.startupTimeoutMs ?? hooks.startupTimeoutMs ?? 60_000;
 	const maxLaunches = run.maxWorkerLaunches ?? 2;
+	let nextOwnerCheck = 0;
 	let lockSeenForLaunch: number | undefined;
 	let waitedForExit: number | undefined;
 	const approvalsSeen = new Set<string>();
@@ -149,7 +151,7 @@ export async function superviseChild({
 			return undefined;
 		}
 
-		const proc = await rex.launchProcess(run.rex.sessionId, launch.blockId);
+		const proc = await rex.launchProcess(launch.sessionId, launch.blockId);
 		if (proc.state === "exited") return `worker exited (code ${proc.exitCode}) without a result`;
 		if (proc.state === "gone") return "worker pane is gone";
 		if (released) return "worker released its store without a result";
@@ -166,7 +168,14 @@ export async function superviseChild({
 		const manifest = readManifest();
 		const last = manifest.launches.at(-1);
 		if (probe.held) {
-			if (probe.owner?.role === "worker") lockSeenForLaunch = probe.owner.launch ?? last?.n;
+			if (probe.owner?.role === "worker") {
+				lockSeenForLaunch = probe.owner.launch ?? last?.n;
+				// A surviving orphan would otherwise keep the supervisor waiting forever.
+				if (probe.owner.childId === childId && probe.owner.interactive && Date.now() >= nextOwnerCheck) {
+					nextOwnerCheck = Date.now() + 30_000;
+					if (await reclaimOrphanedPaneLock(paths.lock, probe.owner, { role: "worker", signal, log })) continue;
+				}
+			}
 			watchApprovals(manifest);
 			await sleep(pollMs, signal);
 			continue;
@@ -176,8 +185,11 @@ export async function superviseChild({
 			// Recorded but not confirmed: the parent died after asking Rex for the block and before saving its ID.
 			let blocks: rex.Block[] | undefined;
 			try {
-				blocks = await rex.listBlocks(run.rex.sessionId);
-			} catch {}
+				blocks = await rex.listBlocks(last.sessionId);
+			} catch (error) {
+				if (rex.isTargetNotFound(error)) blocks = [];
+			}
+			if (signal?.aborted) throw abortError(signal);
 			const block = blocks?.find(entry => entry.label === last.label);
 			const age = Date.now() - Date.parse(last.at);
 			if (block) {
@@ -207,6 +219,7 @@ export async function superviseChild({
 
 		if (last && last.ended === undefined) {
 			const reason = await missingReason(last);
+			if (signal?.aborted) throw abortError(signal);
 			// A worker that takes the lock after endLaunch sees its launch ended and refuses to run.
 			if (reason === undefined || (await endLaunch(last.n, reason)) === LOCKED) await sleep(pollMs, signal);
 			continue;
@@ -256,27 +269,45 @@ export async function superviseChild({
 		const { n, label } = next.launch;
 		const workspace = childWorkspace(run, manifest);
 		const argv = workerPaneArgv({ runDir, childId, n });
-		let placed: rex.Placement;
-		try {
-			placed = await rex.runInSession(run.rex.sessionId, argv, {
+		let sessionId = next.launch.sessionId;
+		const place = (targetSessionId: string) =>
+			rex.runInSession(targetSessionId, argv, {
 				cwd: workspace,
 				label,
 				env: {
 					...forwardedEnv(),
 					[OWNED_PANE_ENV]: "1",
-					[REX_SESSION_ENV]: run.rex.sessionId,
+					[REX_SESSION_ENV]: targetSessionId,
 				},
 			});
+		let placed: rex.Placement;
+		try {
+			try {
+				placed = await place(sessionId);
+			} catch (error) {
+				if (signal?.aborted || !rex.isTargetNotFound(error)) throw error;
+				sessionId = await rebindDeadRexSession(runDir, run, sessionId, { log });
+				if (signal?.aborted) throw abortError(signal);
+				// Save the retry target before placement so a restarted supervisor can adopt the pane.
+				const current = readManifest();
+				const retry = current.launches.find(entry => entry.n === n);
+				if (!retry || retry.ended) continue;
+				retry.sessionId = sessionId;
+				writeJsonAtomic(paths.manifest, current);
+				placed = await place(sessionId);
+			}
 		} catch (error) {
+			if (signal?.aborted) throw abortError(signal);
 			await endLaunch(n, `placement failed: ${errorMessage(error)}`, { placement: "failed" });
 			throw error;
 		}
+		if (signal?.aborted) throw abortError(signal);
 		if (hooks.crashAfterPlacement) process.kill(process.pid, "SIGKILL");
 		// Only this supervisor writes child.json, and a worker never depends on the block ID: no lock needed here.
 		const current = readManifest();
 		const launch = current.launches.find(entry => entry.n === n);
 		if (launch && launch.blockId === undefined) {
-			Object.assign(launch, placed, { placement: "placed" } satisfies Partial<Launch>);
+			Object.assign(launch, placed, { sessionId, placement: "placed" } satisfies Partial<Launch>);
 			writeJsonAtomic(paths.manifest, current);
 		}
 		event({ type: n === 1 ? "worker_launched" : "worker_relaunched", launch: n, ...placed });

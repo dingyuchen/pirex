@@ -26,6 +26,13 @@ export class RexError extends Error {
 	}
 }
 
+/** Whether `error` came from Rex reporting a missing session or block target (never a missing `rex` binary). */
+export function isTargetNotFound(error: unknown): boolean {
+	if (!(error instanceof RexError)) return false;
+	if (typeof error.code !== "number") return false;
+	return /^(?:Error: )?(?:session|block) target "[^"\n]+" not found\b/im.test(error.stderr ?? "");
+}
+
 async function rex(args: readonly string[], { timeoutMs = 20_000 }: { timeoutMs?: number } = {}): Promise<string> {
 	let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
 	try {
@@ -145,8 +152,7 @@ export async function blockProcess(sessionId: string, blockId: string): Promise<
 	try {
 		out = JSON.parse(await rex(["block", "call", "-s", sessionId, "-b", blockId, "process"]));
 	} catch (error) {
-		const text = error instanceof RexError ? (error.stderr ?? error.message) : String(error);
-		if (/not found/i.test(text)) return { state: "gone" };
+		if (isTargetNotFound(error)) return { state: "gone" };
 		return { state: "unknown", error: error instanceof Error ? error.message : String(error) };
 	}
 	if (!processInfo.check(out) || !processDetail.check(out)) {

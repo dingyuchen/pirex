@@ -101,7 +101,7 @@ export const COMMANDS = [
 		required: true,
 		description: "search the last 20 matching entries in this conversation",
 	},
-	{ name: "cancel", description: "stop the work in progress or cancel a usage wait" },
+	{ name: "cancel", description: "clear queued steers and stop work or a usage wait" },
 	{
 		name: "continue",
 		description: "carry on now during a usage wait or retry delay (on the provider queued with /model, if any)",
@@ -116,13 +116,16 @@ export type CommandName = (typeof COMMANDS)[number]["name"];
 
 /** Keys and gestures listed by /help after the commands. */
 const KEYS = [
-	["Enter", "send: steers or queues while busy, or starts the next turn when idle"],
-	["Ctrl+Enter", "steer immediately (interrupts the active turn and sends now)"],
+	["Enter", "send when idle, queue above the composer while working"],
+	["Ctrl+Enter", "interrupt and send queued messages plus the draft now"],
 	["Shift+Enter", "insert a new line"],
 	["/", "suggest commands (↑↓ move, Tab complete, Enter run, Esc close)"],
-	["@", "mention project files or delegate models (↑↓ move, Tab/Enter insert, Esc close)"],
+	["@", "mention project files or delegate models (↑↓ move, Tab/Enter insert, Esc close; optional /effort)"],
 	["↑↓", "recall sent messages, including after reopening"],
-	["Backspace/Del", "delete an image pill to remove it, or Backspace on an empty line / click × for files"],
+	[
+		"Backspace/Del",
+		"delete an image pill or detach a file · Backspace with empty input and tray edits the last queued steer",
+	],
 	[
 		"Ctrl-n/p",
 		"select transcript items: work, tools, results, links, tables, handoffs, attachments (Enter opens links, Ctrl-p/n or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)",
@@ -493,7 +496,7 @@ export class SuggestionList {
 			if (kept >= 0) this.#index = kept;
 		}
 		this.#index = Math.min(this.#index, Math.max(0, (found?.items.length ?? 1) - 1));
-		this.panel.visible = found !== undefined;
+		this.panel.visible = found !== undefined && (found.items.length > 0 || found.loading !== undefined);
 		this.draw();
 	}
 
@@ -511,6 +514,24 @@ export class SuggestionList {
 		const found = this.#found;
 		if (!found || !panel.visible) return;
 		const rows = found.items;
+		if (!rows.length) {
+			if (!found.loading) return;
+			panel.add(
+				new TextRenderable(panel.ctx, {
+					content: styled([span(`  ${displaySafe(found.loading, 200)}`, "dim")]),
+					height: 1,
+					wrapMode: "none",
+				}),
+			);
+			panel.add(
+				new TextRenderable(panel.ctx, {
+					content: styled([span("Esc close", "faint")]),
+					height: 1,
+					wrapMode: "none",
+				}),
+			);
+			return;
+		}
 		const count = Math.min(8, rows.length, Math.max(2, (panel.ctx.terminalHeight ?? 24) - 14));
 		const first = Math.max(0, Math.min(rows.length - count, this.#index - Math.floor(count / 2)));
 		const shown = rows.slice(first, first + count);

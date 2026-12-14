@@ -119,6 +119,7 @@ test("soft-wraps long lines, grows to show the entire prompt, sends without wrap
 	);
 	assert.equal(session.sent[0]?.text, prompt, "plain Enter sends exact single line with no soft-wrap newlines");
 
+	session.end();
 	// Long unbroken tokens (no spaces) also wrap cleanly and submit without injected newlines.
 	const token = "https://example.com/" + "a".repeat(52);
 	await t.mockInput.typeText(token);

@@ -202,6 +202,8 @@ test("only a live worker's requests count; inspect shows them, and marks a stale
 
 	const lock = acquireStoreLock(childPaths(runDir, childId).lock, { role: "worker", info: { childId, launch: 1 } });
 	try {
+		assert.deepEqual(pendingApprovals(runDir, childId), [], "a new worker does not inherit an old worker's approvals");
+		writeJsonAtomic(file, { ...readRecord(Records.approval, file)!, pid: process.pid });
 		assert.deepEqual(
 			pendingApprovals(runDir, childId).map(r => r.summary),
 			["run make deploy"],

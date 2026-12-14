@@ -30,15 +30,16 @@ import {
 } from "./domain.js";
 import { appendEvent, appendLog, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { hunkDiffLauncher } from "./hunk/launch.js";
+import { rebindDeadRexSession, reclaimOrphanedPaneLock } from "./rex-session.js";
 import { type ChildPaths, childPaths, runPaths } from "./layout.js";
 import { currentPaneOwnerInfo, isStopRequested, runLineage, stopDescendants } from "./lineage.js";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
 import { testHooks } from "./testhooks.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
-import { ChildSupervisor } from "./parent.js";
+import { ChildSupervisor, finishPane } from "./parent.js";
 import { PARENT } from "./messages.js";
 import { cancelChildren, childWorkspace, hasOutstandingChildren } from "./children.js";
-import { handoffAfterReopen, paneModels, sessionModel } from "./models.js";
+import { handoffAfterReopen, paneModels, readSavedSession, sessionModel } from "./models.js";
 import { childTerminalTitle } from "./title.js";
 import { ChatUI, chatTitle, type Span, span } from "./tui/index.js";
 
@@ -171,6 +172,7 @@ async function runWorkerSession(
 
 	// Another worker holding the lock is refused after 5 s; the supervisor holds it only briefly, so it is waited for.
 	let lock: StoreLock;
+	let checkedHolder = false;
 	const waitStarted = Date.now();
 	for (;;) {
 		try {
@@ -182,6 +184,10 @@ async function runWorkerSession(
 			break;
 		} catch (error) {
 			if (!(error instanceof StoreLockedError)) throw error;
+			if (!checkedHolder && error.owner?.role === "worker" && error.owner.childId === childId) {
+				checkedHolder = true;
+				if (await reclaimOrphanedPaneLock(paths.lock, error.owner, { role: "worker", log })) continue;
+			}
 			const limit = error.owner?.role === "supervisor" ? 30_000 : 5_000;
 			if (Date.now() - waitStarted >= limit) {
 				console.error(`pirex: refusing to start: ${error.message}`);
@@ -194,12 +200,15 @@ async function runWorkerSession(
 	// Under the lock: is this launch still wanted? A child with a result is no longer supervised, so any interactive
 	// worker may reopen its conversation.
 	let recorded: ChildResult | undefined;
-	let earlier: SessionRecord | undefined;
+	let saved: ReturnType<typeof readSavedSession>;
+	let replay: TranscriptEntry[];
 	let started: Started | undefined;
 	try {
 		child = requireRecord(Records.child, paths.manifest);
+		fs.rmSync(paths.approval, { force: true });
 		recorded = readRecord(Records.childResult, paths.result);
-		earlier = readRecord(Records.session, paths.session);
+		replay = readTranscript(paths.transcript, { strict: true });
+		saved = readSavedSession(paths.session, replay);
 		started = readRecord(Records.started, paths.started);
 	} catch (error) {
 		lock.release();
@@ -220,6 +229,7 @@ async function runWorkerSession(
 		return 0;
 	}
 	const task = child.task;
+	const { earlier } = saved;
 	const agentRef = earlier?.agent ?? child.agent;
 	/** The address of the agent that delegated this task: its result goes there. */
 	const owner = child.parentId ?? PARENT;
@@ -286,7 +296,6 @@ async function runWorkerSession(
 	}
 
 	// The agent: the earlier session when there is one (a relaunch, or `attach`), else a new one.
-	const replay = readTranscript(paths.transcript);
 	let session: AgentSession;
 	let resumed = false;
 	const initialEffort = earlier ? earlier.effort : child.effort;
@@ -338,7 +347,7 @@ async function runWorkerSession(
 				session.model ?? null,
 			);
 		}
-		await session.close().catch(() => {});
+		await finishPane([session.close()]);
 		lock.release();
 		return 0;
 	}
@@ -351,7 +360,7 @@ async function runWorkerSession(
 		if (current?.explicitEffort) effort = current.effort;
 	}
 	const now = new Date().toISOString();
-	const handoff = handoffAfterReopen(earlier, resumed);
+	const handoff = handoffAfterReopen(earlier, resumed, replay, agentRef);
 	const sessionRecord: SessionRecord = {
 		agent: session.agent,
 		sessionId: session.sessionId,
@@ -365,6 +374,7 @@ async function runWorkerSession(
 		...(handoff ? { handoff } : {}),
 	};
 	const openConversation = () => {
+		if (saved.backup) log(`Damaged session saved to ${saved.backup()}. Recovering from transcript.`);
 		writeJsonAtomic(paths.session, sessionRecord);
 		appendEvent(events, {
 			at: now,
@@ -386,7 +396,7 @@ async function runWorkerSession(
 			event: event => appendEvent(events, { at: new Date().toISOString(), childId, ...event }),
 			jitterMs: hooks.usageJitterMs,
 		});
-		if (taskDone) conversation.restoreWait();
+		if (taskDone) conversation.restoreWait(undefined, replay);
 		// While the agent waits for an answer in this pane, the parent sees it (approval.json).
 		const stopApprovals = trackApprovals(conversation, { runDir, childId, launch });
 		// Before anything is sent: a handoff owed to this provider goes with the next prompt, interactive or not.
@@ -403,7 +413,7 @@ async function runWorkerSession(
 	try {
 		opened = openConversation();
 	} catch (error) {
-		await session.close().catch(() => {});
+		await finishPane([session.close()]);
 		lock.release();
 		throw error;
 	}
@@ -440,7 +450,7 @@ async function runWorkerSession(
 		supervisor.stop();
 		stopModels?.();
 		ui?.close();
-		await Promise.allSettled([conversation.close(), supervisor.drain()]);
+		await finishPane([conversation.close(), supervisor.drain()]);
 		stopApprovals();
 		try {
 			if (stopSubagents)
@@ -571,6 +581,7 @@ async function runWorkerSession(
 							resumed
 								? undefined
 								: { text: continuationPrompt(task, hasOutstandingChildren(runDir, childId)), attachments },
+							replay,
 						)
 					: undefined;
 				if (waiting) log(`waiting for the usage reset; resumes ${waiting.resumeAt}`, { show: false });
@@ -649,7 +660,13 @@ async function runWorkerSession(
 			replay,
 			lineage: runLineage(runDir, childId),
 			cwd: workspace,
-			diff: hunkDiffLauncher({ rexSessionId: run.rex.sessionId, cwd: workspace, inbox: paths.inbox }),
+			diff: hunkDiffLauncher({
+				rexSessionId: () => run.rex.sessionId,
+				rebindRexSession: failed =>
+					rebindDeadRexSession(runDir, run, failed, { log: line => log(line, { show: false }) }),
+				cwd: workspace,
+				inbox: paths.inbox,
+			}),
 			taskLabel: "task (from parent)",
 			intro: recorded
 				? `The delegated task already has its result (${recorded.status}). Type to keep talking to this agent; /exit to close.`

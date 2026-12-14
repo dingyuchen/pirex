@@ -101,7 +101,7 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 		for (const launch of state.child.launches) {
 			let pane: string | null = null;
 			if (rexStatus && launch.blockId) {
-				const proc = await rex.blockProcess(run.rex.sessionId, launch.blockId);
+				const proc = await rex.blockProcess(launch.sessionId, launch.blockId);
 				pane = proc.state === "exited" ? `exited (${proc.exitCode})` : proc.state;
 			}
 			launches.push({

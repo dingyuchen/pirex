@@ -3,10 +3,12 @@
 // only lists, describes and filters.
 import fs from "node:fs";
 import path from "node:path";
-import { realish } from "./fsutil.js";
+import { Records } from "./domain.js";
+import { realish, readRecordLenient } from "./fsutil.js";
 import { listRuns } from "./inspect.js";
 import { runPaths } from "./layout.js";
 import { probeStoreLock } from "./lock.js";
+import { isLocalInteractiveOwner } from "./rex-session.js";
 
 export type HistoryThread = {
 	readonly runId: string;
@@ -23,6 +25,11 @@ export type HistoryThread = {
 	readonly current: boolean;
 	/** Another Pirex process drives it (another pane, or `pirex run`/`resume`). */
 	readonly locked: boolean;
+	/**
+	 * When `locked` is true, whether the holder is a local interactive pane whose liveness can be checked
+	 * when opening (reclaiming automatically if its pane disappeared without exiting properly).
+	 */
+	readonly reclaimable?: boolean;
 };
 
 /** A thread opened for this pane but not yet shown: its lock is held and its agent started. */
@@ -37,7 +44,7 @@ export type OpenedThread = {
 /** How a pane lists saved threads and opens one in place of its own (`/resume`). */
 export type ThreadHistory = {
 	threads: () => readonly HistoryThread[];
-	open: (thread: HistoryThread) => Promise<OpenedThread>;
+	open: (thread: HistoryThread, signal?: AbortSignal) => Promise<OpenedThread>;
 };
 
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
@@ -56,7 +63,7 @@ export function workspaceThreads(
 	{
 		current,
 		limit = 200,
-		probe = (dir: string) => probeStoreLock(runPaths(dir).lock).held,
+		probe,
 	}: { current?: string | undefined; limit?: number; probe?: (runDir: string) => boolean } = {},
 ): HistoryThread[] {
 	const root = path.resolve(stateDir, "runs");
@@ -76,7 +83,7 @@ export function workspaceThreads(
 			const changed = Math.max(mtime(paths.transcript), mtime(paths.session));
 			const created = Date.parse(listing.createdAt) || 0;
 			// An interactive run keeps the result of its last finished turn while a later turn waits for a usage reset.
-			const waiting = fs.existsSync(paths.usageWait);
+			const waiting = readRecordLenient(Records.usageWait, paths.usageWait)?.failure.kind === "usage_limit";
 			return [
 				{
 					runId: listing.runId,
@@ -96,10 +103,16 @@ export function workspaceThreads(
 		.map(thread => {
 			if (thread.current) return thread;
 			let locked = false;
+			let reclaimable = false;
 			try {
-				locked = probe(thread.runDir);
+				if (probe) locked = probe(thread.runDir);
+				else {
+					const result = probeStoreLock(runPaths(thread.runDir).lock);
+					locked = result.held;
+					reclaimable = result.held && isLocalInteractiveOwner(result.owner);
+				}
 			} catch {}
-			return { ...thread, locked };
+			return { ...thread, locked, ...(reclaimable ? { reclaimable: true } : {}) };
 		});
 }
 
@@ -115,7 +128,7 @@ export function filterThreads(threads: readonly HistoryThread[], query: string):
 /** Why `thread` cannot be opened in this pane, if it cannot. */
 export function unavailable(thread: HistoryThread): string | undefined {
 	if (thread.current) return "This pane already shows that thread";
-	if (thread.locked) return "That thread is open in another Pirex process; leave it there first";
+	if (thread.locked && !thread.reclaimable) return "That thread is open in another Pirex process; leave it there first";
 	return undefined;
 }
 
