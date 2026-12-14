@@ -62,6 +62,7 @@ test("Enter after Tab-completing a command with an optional argument runs the li
 	for (const [typed, command] of [
 		["/to", "/tools "],
 		["/dif", "/diff "],
+		["/hun", "/hunk "],
 	] as const) {
 		await t.mockInput.typeText(typed);
 		t.mockInput.pressTab();

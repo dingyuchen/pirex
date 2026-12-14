@@ -63,6 +63,8 @@ test("one table drives help, usage and lookup", () => {
 		help.some(line => line.includes("/quit")),
 		"aliases are listed",
 	);
+	assert.equal(findCommand("hunk"), findCommand("diff"));
+	assert.ok(help.some(line => line.includes("/diff [--staged]") && line.includes("/hunk")));
 	assert.equal(findCommand("quit")?.name, "exit");
 	assert.equal(findCommand("lineage")?.name, "lineage");
 	assert.equal(findCommand("nope"), undefined);
@@ -116,6 +118,7 @@ test("arguments complete from fixed words, providers, attachment numbers and pat
 		assert.equal(labels("/tools list "), undefined, "one argument only");
 		assert.deepEqual(labels("/fold "), ["all", "1", "2"]);
 		assert.deepEqual(labels("/diff --"), ["--staged"]);
+		assert.deepEqual(labels("/hunk --"), ["--staged"]);
 		assert.deepEqual(labels("/detach "), ["all", "1", "#3"]);
 		assert.equal(labels("/model cl"), undefined);
 		assert.equal(labels("/model "), undefined);

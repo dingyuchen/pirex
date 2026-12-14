@@ -164,7 +164,7 @@ The parent pane folds each child result to one row under the child's header (its
 
 ### Interactive diff review with Hunk
 
-`/diff` and `/diff --staged` open Hunk (`hunk diff --watch [--staged] --extension <path>`, using `PIREX_HUNK_BIN` or `hunk` on `PATH`) in a focused tab of the run's Rex session when Hunk and Rex are available; otherwise they fall back to local `git diff`.
+`/diff` and its alias `/hunk` both accept `--staged` and open Hunk (`hunk diff --watch [--staged] --extension <path>`, using `PIREX_HUNK_BIN` or `hunk` on `PATH`) in a focused tab of the run's Rex session when Hunk and Rex are available; otherwise they fall back to local `git diff`.
 
 - Each launch creates a private per-launch directory under the invoking conversation's `inbox/` (passed as `PIREX_REVIEW_DIR`) containing the embedded Hunk extension (`extension.mjs`).
 - Press **c** to comment and **Ctrl+S** to save. Leave the review open while the agent replies. If the terminal sends plain Enter for Ctrl+Enter, choose **Submit saved review comments to Pirex** from Hunk’s Extensions menu.

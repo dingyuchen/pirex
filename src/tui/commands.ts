@@ -94,7 +94,13 @@ export const COMMANDS = [
 		description: "expand one picture or all pictures",
 	},
 	{ name: "changes", description: "show the Git branch and changed files" },
-	{ name: "diff", args: "[--staged]", values: ["--staged"], description: "review unstaged or staged edits in Hunk" },
+	{
+		name: "diff",
+		aliases: ["hunk"],
+		args: "[--staged]",
+		values: ["--staged"],
+		description: "review unstaged or staged edits in Hunk",
+	},
 	{
 		name: "find",
 		args: "TEXT",
