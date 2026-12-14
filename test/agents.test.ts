@@ -950,6 +950,405 @@ test("failures are classified from codes, HTTP statuses, and messages; usage lim
 	);
 });
 
+test("classifyFailure parses relative and clock reset times from usage-limit text as a fallback", () => {
+	const local = (y: number, m: number, d: number, h: number, min: number, s = 0) => new Date(y, m - 1, d, h, min, s, 0);
+	const now = local(2026, 12, 14, 13, 32, 20).getTime();
+
+	// Relative durations
+	assert.equal(
+		classifyFailure({ message: "Usage limit exceeded. Try again in 1h 42m." }, now).resetsAt,
+		new Date(now + (60 + 42) * 60_000).toISOString(),
+	);
+	assert.equal(
+		classifyFailure({ message: "Rate limit hit; try again in 45 minutes" }, now).resetsAt,
+		new Date(now + 45 * 60_000).toISOString(),
+	);
+	assert.equal(
+		classifyFailure({ message: "Too many requests, try again in 30 seconds" }, now).resetsAt,
+		new Date(now + 30_000).toISOString(),
+	);
+	assert.equal(
+		classifyFailure({ message: "Quota exceeded. Retry in 2 hours." }, now).resetsAt,
+		new Date(now + 2 * 3_600_000).toISOString(),
+	);
+	assert.equal(classifyFailure({ message: "Usage limit reached; try again in 0 minutes" }, now).resetsAt, undefined);
+	assert.equal(classifyFailure({ message: "Usage limit reached; try again in 500ms" }, now).resetsAt, undefined);
+
+	// ChatGPT / Codex local clock time: minute-granularity rounds up by 1 minute so truncated :38 doesn't wake early.
+	const chatgpt =
+		"You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:14 PM.";
+	assert.equal(classifyFailure({ message: chatgpt }, now).resetsAt, local(2026, 12, 14, 15, 15, 0).toISOString());
+
+	// 24-hour clock time (minute-granularity rounds up; second-granularity stays exact).
+	assert.equal(
+		classifyFailure({ message: "Usage limit reached; try again at 15:14" }, now).resetsAt,
+		local(2026, 12, 14, 15, 15, 0).toISOString(),
+	);
+	assert.equal(
+		classifyFailure({ message: "Usage limit reached; try again at 15:14:38" }, now).resetsAt,
+		local(2026, 12, 14, 15, 14, 38).toISOString(),
+	);
+
+	// Same minute (3:14:20 PM with "3:14 PM"): rounding up to 3:15:00 PM stays today instead of rolling 24h.
+	const sameMinute = local(2026, 12, 14, 15, 14, 20).getTime();
+	assert.equal(
+		classifyFailure({ message: "Usage limit reached; try again at 3:14 PM" }, sameMinute).resetsAt,
+		local(2026, 12, 14, 15, 15, 0).toISOString(),
+	);
+
+	// Past time-of-day rolls forward to the next day.
+	const laterToday = local(2026, 12, 14, 16, 0, 0).getTime();
+	assert.equal(
+		classifyFailure({ message: "Usage limit reached; try again at 3:14 PM" }, laterToday).resetsAt,
+		local(2026, 12, 15, 15, 15, 0).toISOString(),
+	);
+
+	// Explicit dates (with and without year, including year rollover) and Claude-style "resets ..." phrasing.
+	assert.equal(
+		classifyFailure({ message: "Usage limit reached; try again at Dec 15, 2026 3:14 PM" }, now).resetsAt,
+		local(2026, 12, 15, 15, 15, 0).toISOString(),
+	);
+	assert.equal(
+		classifyFailure({ message: "Usage limit reached; try again at Dec 15, 3:14 PM" }, now).resetsAt,
+		local(2026, 12, 15, 15, 15, 0).toISOString(),
+	);
+	assert.equal(
+		classifyFailure({ message: "You've hit your limit · resets 3pm" }, now).resetsAt,
+		local(2026, 12, 14, 15, 1, 0).toISOString(),
+	);
+	assert.equal(
+		classifyFailure({ message: "You've hit your limit · resets at 3:14 PM" }, now).resetsAt,
+		local(2026, 12, 14, 15, 15, 0).toISOString(),
+	);
+	assert.equal(
+		classifyFailure({ message: "You've hit your limit · resets Dec 15 at 3pm" }, now).resetsAt,
+		local(2026, 12, 15, 15, 1, 0).toISOString(),
+	);
+	const lateDec = local(2026, 12, 30, 12, 0, 0).getTime();
+	assert.equal(
+		classifyFailure({ message: "You've hit your limit · resets Jan 2 at 3pm" }, lateDec).resetsAt,
+		local(2027, 1, 2, 15, 1, 0).toISOString(),
+	);
+
+	// Explicit timezones (UTC, IANA zone, fixed offset) and non-timezone parentheticals.
+	const utcNow = Date.parse("2026-12-14T10:00:00Z");
+	assert.equal(
+		classifyFailure({ message: "You've hit your limit · resets 3pm (UTC)" }, utcNow).resetsAt,
+		"2026-12-14T15:01:00.000Z",
+	);
+	assert.equal(
+		classifyFailure({ message: "You've hit your limit · resets 3pm (America/Los_Angeles)" }, utcNow).resetsAt,
+		"2026-12-14T23:01:00.000Z",
+	);
+	assert.equal(
+		classifyFailure({ message: "You've hit your limit · resets Dec 15 at 3:14 PM (UTC+8)" }, utcNow).resetsAt,
+		"2026-12-15T07:15:00.000Z",
+	);
+	assert.equal(
+		classifyFailure({ message: "Usage limit reached; try again at 3:14 PM (local time)" }, now).resetsAt,
+		local(2026, 12, 14, 15, 15, 0).toISOString(),
+	);
+
+	// Structured signals, |unixTs, and exhaustedReset(limits) always take precedence over text parsing.
+	const exactLimitReset = Math.floor(local(2026, 12, 14, 15, 14, 38).getTime() / 1000);
+	assert.equal(
+		classifyFailure(
+			{
+				message: chatgpt,
+				resetsAt: "2026-12-14T08:00:00Z",
+				limits: [{ window: "5h", used: 100, reset: exactLimitReset }],
+			},
+			now,
+		).resetsAt,
+		"2026-12-14T08:00:00.000Z",
+	);
+	assert.equal(
+		classifyFailure(
+			{
+				message: `Claude AI usage limit reached|1797084000 (try again in 10 minutes)`,
+				limits: [{ window: "5h", used: 100, reset: exactLimitReset }],
+			},
+			now,
+		).resetsAt,
+		new Date(1797084000 * 1000).toISOString(),
+	);
+	assert.equal(
+		classifyFailure({ message: chatgpt, limits: [{ window: "5h", used: 100, reset: exactLimitReset }] }, now).resetsAt,
+		new Date(exactLimitReset * 1000).toISOString(),
+	);
+
+	// Non-matching or malformed text returns no resetsAt.
+	for (const message of [
+		"Usage limit reached",
+		"Rate limit exceeded (at line 12:30)",
+		"Usage limit reached; resets soon",
+		"Usage limit reached; try again at 25:99",
+		"Usage limit reached; resets Feb 30 at 3pm",
+	]) {
+		const failure = classifyFailure({ message }, now);
+		assert.equal(failure.kind, "usage_limit");
+		assert.equal(failure.resetsAt, undefined, message);
+	}
+});
+
+test("Codex: usageLimitExceeded on a user turn with stale limits refreshes account/rateLimits/read and auto-resumes", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "codex-refresh-"));
+	const session = await scriptedCodex(
+		cwd,
+		`
+		globalThis.turns = (globalThis.turns ?? 0) + 1;
+		if (method === "turn/start") {
+			const n = globalThis.turns;
+			const turn = { id: "t" + n };
+			send({ id, result: { turn } });
+			send({ method: "turn/started", params: { threadId: "thread", turn } });
+			if (n === 1) {
+				// First turn succeeds with stale non-exhausted limits.
+				send({
+					method: "account/rateLimits/updated",
+					params: { rateLimits: { primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } },
+				});
+				send({ method: "item/completed", params: { threadId: "thread", item: { id: "m1", type: "agentMessage", text: "first reply" } } });
+				send({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status: "completed" } } });
+			} else if (n === 2) {
+				// User's second turn hits usage limit without a fresh rateLimits/updated notification.
+				send({
+					method: "turn/completed",
+					params: {
+						threadId: "thread",
+						turn: {
+							...turn,
+							status: "failed",
+							error: { message: "You’ve hit your usage limit. Try again at 11:59 PM.", codexErrorInfo: "usageLimitExceeded" },
+						},
+					},
+				});
+			} else {
+				send({ method: "item/completed", params: { threadId: "thread", item: { id: "m3", type: "agentMessage", text: "resumed ok" } } });
+				send({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status: "completed" } } });
+			}
+		} else if (method === "account/rateLimits/read") {
+			const reset = Math.floor(Date.now() / 1000) + 2;
+			send({
+				id,
+				result: {
+					rateLimits: { primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: reset + 3600 } },
+					rateLimitsByLimitId: {
+						codex: { primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: reset + 3600 } },
+						codex_astra: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: reset } },
+					},
+				},
+			});
+		} else {
+			send({ id, result: {} });
+		}
+	`,
+	);
+	const waitFile = path.join(cwd, "usage-wait.json");
+	const conversation = new Conversation(session, path.join(cwd, "transcript.jsonl"), { waitFile, jitterMs: 0 });
+	try {
+		let done = conversation.nextIdle();
+		conversation.send("initial turn", "task");
+		assert.equal((await within(done, "first turn")).text, "first reply");
+
+		const before = Date.now();
+		done = conversation.nextIdle();
+		conversation.send("user follow-up", "user");
+		await waitUntil(() => conversation.usageWait !== undefined);
+		const waitReset = Date.parse(conversation.usageWait!.resetsAt);
+		// Must use the exact 2s reset from account/rateLimits/read (rateLimitsByLimitId), not the "11:59 PM" text fallback.
+		assert.ok(waitReset >= before && waitReset <= before + 5_000, conversation.usageWait!.resetsAt);
+		assert.ok(session.limits.some(limit => limit.window === "codex_astra · 5h" && limit.used === 100));
+
+		const outcome = await within(done, "auto-resumed user turn", 10_000);
+		assert.equal(outcome.status, "completed", outcome.error);
+		assert.equal(outcome.text, "resumed ok");
+		assert.equal(fs.existsSync(waitFile), false);
+	} finally {
+		await conversation.close();
+	}
+});
+
+test("Codex: falls back to text-parsed reset when account/rateLimits/read fails or returns non-exhausted windows", async () => {
+	for (const mode of ["error", "non-exhausted", "turn-start-reject"] as const) {
+		const cwd = fs.mkdtempSync(path.join(tmp, `codex-fallback-${mode}-`));
+		const session = await scriptedCodex(
+			cwd,
+			`
+			if (method === "turn/start") {
+				if (${JSON.stringify(mode)} === "turn-start-reject") {
+					send({ id, error: { code: -32600, message: "You’ve hit your usage limit; try again in 45 minutes" } });
+					return;
+				}
+				const turn = { id: "t1" };
+				send({ id, result: { turn } });
+				send({ method: "turn/started", params: { threadId: "thread", turn } });
+				send({
+					method: "turn/completed",
+					params: {
+						threadId: "thread",
+						turn: {
+							...turn,
+							status: "failed",
+							error: { message: "You’ve hit your usage limit; try again in 45 minutes", codexErrorInfo: "usageLimitExceeded" },
+						},
+					},
+				});
+			} else if (method === "account/rateLimits/read") {
+				if (${JSON.stringify(mode)} === "error") {
+					send({ id, error: { code: -32603, message: "unavailable" } });
+				} else {
+					send({
+						id,
+						result: {
+							rateLimits: { primary: { usedPercent: 55, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 60 } },
+						},
+					});
+				}
+			} else {
+				send({ id, result: {} });
+			}
+		`,
+		);
+		try {
+			const before = Date.now();
+			const outcome = await within(failOnce(session, "work"), `fallback ${mode}`);
+			assert.equal(outcome.status, "failed");
+			assert.equal(outcome.failure?.kind, "usage_limit");
+			const reset = Date.parse(outcome.failure?.resetsAt ?? "");
+			assert.ok(
+				reset >= before + 44 * 60_000 && reset <= Date.now() + 46 * 60_000,
+				`${mode}: expected ~45m fallback, got ${outcome.failure?.resetsAt}`,
+			);
+		} finally {
+			await session.close();
+		}
+	}
+});
+
+test("Codex: interrupt, close, and queued input during account/rateLimits/read refresh behave cleanly", async () => {
+	// 1. interrupt() during a hanging refresh ends immediately as interrupted.
+	{
+		const cwd = fs.mkdtempSync(path.join(tmp, "codex-refresh-interrupt-"));
+		const session = await scriptedCodex(
+			cwd,
+			`
+			if (method === "turn/start") {
+				const turn = { id: "t1" };
+				send({ id, result: { turn } });
+				send({ method: "turn/started", params: { threadId: "thread", turn } });
+				send({
+					method: "turn/completed",
+					params: {
+						threadId: "thread",
+						turn: { ...turn, status: "failed", error: { message: "usage limit reached", codexErrorInfo: "usageLimitExceeded" } },
+					},
+				});
+			} else if (method === "account/rateLimits/read") {
+				await sleep(10_000);
+				send({ id, result: {} });
+			} else send({ id, result: {} });
+		`,
+		);
+		try {
+			const { events, idle } = collect(session);
+			const done = idle();
+			session.send("work");
+			await waitUntil(() => events.some(event => event.type === "prompt-accepted"));
+			await new Promise(resolve => setTimeout(resolve, 100));
+			assert.equal(session.busy, true, "stays busy while refreshing limits");
+			const start = Date.now();
+			await within(session.interrupt(), "interrupt during refresh", 1_000);
+			const outcome = await within(done, "interrupted idle", 1_000);
+			assert.equal(outcome.status, "interrupted");
+			assert.equal(session.busy, false);
+			assert.ok(Date.now() - start < 2_000, "did not wait for the 5s refresh timeout");
+		} finally {
+			await session.close();
+		}
+	}
+
+	// 2. close() during a hanging refresh does not emit a stale idle event.
+	{
+		const cwd = fs.mkdtempSync(path.join(tmp, "codex-refresh-close-"));
+		const session = await scriptedCodex(
+			cwd,
+			`
+			if (method === "turn/start") {
+				const turn = { id: "t1" };
+				send({ id, result: { turn } });
+				send({ method: "turn/started", params: { threadId: "thread", turn } });
+				send({
+					method: "turn/completed",
+					params: {
+						threadId: "thread",
+						turn: { ...turn, status: "failed", error: { message: "usage limit reached", codexErrorInfo: "usageLimitExceeded" } },
+					},
+				});
+			} else if (method === "account/rateLimits/read") {
+				await sleep(10_000);
+				send({ id, result: {} });
+			} else send({ id, result: {} });
+		`,
+		);
+		const { events } = collect(session);
+		session.send("work");
+		await waitUntil(() => events.some(event => event.type === "prompt-accepted"));
+		await new Promise(resolve => setTimeout(resolve, 100));
+		assert.equal(session.busy, true);
+		await within(session.close(), "close during refresh");
+		await new Promise(resolve => setTimeout(resolve, 100));
+		assert.equal(events.filter(event => event.type === "idle").length, 0, "no stale idle emitted after close");
+	}
+
+	// 3. send() while refreshing queues the follow-up in the same busy period instead of ending failed.
+	{
+		const cwd = fs.mkdtempSync(path.join(tmp, "codex-refresh-send-"));
+		const session = await scriptedCodex(
+			cwd,
+			`
+			globalThis.turns = (globalThis.turns ?? 0) + 1;
+			if (method === "turn/start") {
+				const n = globalThis.turns;
+				const turn = { id: "t" + n };
+				send({ id, result: { turn } });
+				send({ method: "turn/started", params: { threadId: "thread", turn } });
+				if (n === 1) {
+					send({
+						method: "turn/completed",
+						params: {
+							threadId: "thread",
+							turn: { ...turn, status: "failed", error: { message: "usage limit reached", codexErrorInfo: "usageLimitExceeded" } },
+						},
+					});
+				} else {
+					send({ method: "item/completed", params: { threadId: "thread", item: { id: "m2", type: "agentMessage", text: "queued ok" } } });
+					send({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status: "completed" } } });
+				}
+			} else if (method === "account/rateLimits/read") {
+				await sleep(250);
+				send({ id, result: {} });
+			} else send({ id, result: {} });
+		`,
+		);
+		try {
+			const { events, idle } = collect(session);
+			const done = idle();
+			session.send("first");
+			await waitUntil(() => events.some(event => event.type === "prompt-accepted"));
+			await new Promise(resolve => setTimeout(resolve, 100));
+			assert.equal(session.busy, true);
+			session.send("queued during refresh");
+			const outcome = await within(done, "queued turn after refresh");
+			assert.equal(outcome.status, "completed");
+			assert.equal(outcome.text, "queued ok");
+			assert.equal(events.filter(event => event.type === "busy").length, 1, "one busy period");
+		} finally {
+			await session.close();
+		}
+	}
+});
+
 test("the parent is told a failed child's failure kind and what to do about it", () => {
 	const base = {
 		childId: "c-0123456789",

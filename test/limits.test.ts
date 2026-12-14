@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { accountLimits } from "../src/agents/limits.js";
+import { accountLimits, codexLimits, exhaustedReset } from "../src/agents/limits.js";
 
 test("Claude unified windows map to labelled percentages in a fixed order", () => {
 	const info = {
@@ -92,4 +92,38 @@ test("resets are kept only when they are finite numbers", () => {
 	assert.deepEqual(accountLimits("codex", { primary: { usedPercent: 0, windowDurationMins: 1440, resetsAt: 0 } }), [
 		{ window: "1d", used: 0, reset: 0 },
 	]);
+});
+
+test("codexLimits reads both rateLimits and rateLimitsByLimitId without duplicating codex", () => {
+	const main = { primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: 1_000 } };
+	const modelBucket = { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 2_000 } };
+	assert.deepEqual(codexLimits({ rateLimits: main }), [{ window: "5h", used: 40, reset: 1_000 }]);
+	assert.deepEqual(codexLimits({ rateLimits: main, rateLimitsByLimitId: { codex: main, codex_spark: modelBucket } }), [
+		{ window: "5h", used: 40, reset: 1_000 },
+		{ window: "codex_spark · 5h", used: 100, reset: 2_000 },
+	]);
+	assert.equal(
+		exhaustedReset(
+			codexLimits({ rateLimits: main, rateLimitsByLimitId: { codex: main, codex_spark: modelBucket } }),
+			500 * 1000,
+		),
+		2_000,
+	);
+	// A custom limitId on top-level rateLimits is kept alongside rateLimitsByLimitId.codex, with codex ordered first.
+	assert.deepEqual(
+		codexLimits({
+			rateLimits: { limitId: "codex_spark", ...modelBucket },
+			rateLimitsByLimitId: { codex: main },
+		}),
+		[
+			{ window: "5h", used: 40, reset: 1_000 },
+			{ window: "codex_spark · 5h", used: 100, reset: 2_000 },
+		],
+	);
+	// Null rateLimits falls through to rateLimitsByLimitId, and direct snapshots still work.
+	assert.deepEqual(codexLimits({ rateLimits: null, rateLimitsByLimitId: { codex_spark: modelBucket } }), [
+		{ window: "codex_spark · 5h", used: 100, reset: 2_000 },
+	]);
+	assert.deepEqual(codexLimits(main), [{ window: "5h", used: 40, reset: 1_000 }]);
+	assert.deepEqual(codexLimits(null), []);
 });

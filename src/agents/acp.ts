@@ -149,7 +149,7 @@ export function acpFailure(error: unknown): Failure {
 	const status = [data["status"], data["httpStatus"], data["statusCode"]].find(value => typeof value === "number");
 	const code =
 		error.code === AUTH_REQUIRED ? "auth_required" : [data["code"], data["type"], data["kind"]].map(str).find(Boolean);
-	const reset = [data["resetsAt"], data["resets_at"]].find(
+	const reset = [data["resetsAt"], data["resets_at"], data["resetAt"], data["reset_at"]].find(
 		value => typeof value === "number" || typeof value === "string",
 	);
 	return classifyFailure({

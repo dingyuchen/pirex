@@ -37,6 +37,38 @@ export function accountLimits(agent: "claude" | "codex", info: unknown): Limit[]
 }
 
 /**
+ * Parse Codex rate-limit payloads (`account/rateLimits/updated` or `account/rateLimits/read`), reading both
+ * `rateLimits` and `rateLimitsByLimitId` buckets (or a direct snapshot).
+ */
+export function codexLimits(info: unknown): Limit[] {
+	const raw = fields(info);
+	const byId = fields(raw["rateLimitsByLimitId"]);
+	const buckets = new Map<string, Limit[]>();
+	const add = (id: string, bucket: unknown): void => {
+		if (buckets.has(id)) return;
+		const parsed = accountLimits("codex", bucket);
+		if (parsed.length) buckets.set(id, parsed);
+	};
+	if ("codex" in byId) add("codex", byId["codex"]);
+	if (raw["rateLimits"] && typeof raw["rateLimits"] === "object") {
+		const top = fields(raw["rateLimits"]);
+		const id = typeof top["limitId"] === "string" && top["limitId"] ? top["limitId"] : "codex";
+		add(id, raw["rateLimits"]);
+	}
+	for (const [id, bucket] of Object.entries(byId)) add(id, bucket);
+	if (!buckets.size) return accountLimits("codex", info);
+	const ordered = buckets.has("codex")
+		? ([["codex", buckets.get("codex")!] as const, ...[...buckets.entries()].filter(([id]) => id !== "codex")] as const)
+		: [...buckets.entries()];
+	return ordered.flatMap(([id, limits]) =>
+		limits.map(limit => ({
+			...limit,
+			window: id === "codex" ? limit.window : `${id} · ${limit.window}`,
+		})),
+	);
+}
+
+/**
  * When the exhausted usage windows reset (Unix seconds): the latest future reset among windows at 100%. Undefined when
  * no window is exhausted or none says when it resets, so a limit that is not the account's is never waited out.
  */

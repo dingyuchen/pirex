@@ -6,11 +6,11 @@
 // a small text file as a text item holding its content, anything else by the path in the attachment note. Images the
 // agent looks at (`imageView` items) or generates (`imageGeneration`) come back as media.
 import { type Obj, obj, str } from "./json.js";
-import { classifyFailure } from "./failures.js";
-import { accountLimits } from "./limits.js";
+import { classifyFailure, type FailureSignals } from "./failures.js";
+import { codexLimits, exhaustedReset } from "./limits.js";
 import { decodeBase64, inlineText, textWithNotes } from "../attachments.js";
 import { asyncQuestions, type Attachment } from "../domain.js";
-import { JsonRpcProcess } from "./jsonrpc.js";
+import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.js";
 import {
 	type Failure,
 	type McpServerSpec,
@@ -22,6 +22,7 @@ import {
 import { VERSION } from "../version.js";
 
 const CLIENT = { name: "pirex", title: "Pirex", version: VERSION };
+const RATE_LIMIT_READ_TIMEOUT_MS = 5_000;
 
 /** The binary Pirex runs as Codex: `$PIREX_CODEX_BIN`, else `codex` on PATH. */
 export const codexBin = (): string => process.env["PIREX_CODEX_BIN"] || "codex";
@@ -122,12 +123,15 @@ export class CodexSession extends SessionBase {
 	/** The last turn `turn/completed` reported, so a late `turn/start` response cannot bring it back. */
 	#endedTurnId: string | undefined;
 	#starting: Promise<void> | undefined;
+	#refreshing: Promise<void> | undefined;
+	#refreshAbort: AbortController | undefined;
 	/** Input items waiting for the next turn of this busy period. */
 	#queue: Obj[] = [];
 	#interrupted = false;
 	#lastStatus: "completed" | "interrupted" | "failed" = "completed";
 	#lastError: string | undefined;
 	#lastFailure: Failure | undefined;
+	#lastFailureSignals: FailureSignals | undefined;
 	#lastNotice: string | undefined;
 	#options: StartOptions;
 
@@ -143,6 +147,7 @@ export class CodexSession extends SessionBase {
 				request: (method, params) => this.#request(method, obj(params)),
 				exit: reason => {
 					if (this.closed) return;
+					this.#refreshAbort?.abort();
 					this.emit({ type: "notice", level: "error", text: `Codex app-server stopped: ${reason}` });
 					this.#turnId = undefined;
 					this.finish("failed", reason);
@@ -237,7 +242,7 @@ export class CodexSession extends SessionBase {
 	send(text: string, attachments: readonly Attachment[] = []): void {
 		if (this.closed) throw new Error("the Codex session is closed");
 		const items = codexInput(text, attachments);
-		if (this.#turnId === undefined && this.#starting === undefined) {
+		if (this.#turnId === undefined && this.#starting === undefined && this.#refreshing === undefined) {
 			this.#interrupted = false;
 			this.begin();
 			this.#startTurn(items);
@@ -252,13 +257,16 @@ export class CodexSession extends SessionBase {
 				this.#drain();
 			});
 		} else {
-			this.#queue.push(...items); // a turn is starting; it goes next
+			this.#queue.push(...items); // a turn is starting or limits are refreshing; it goes next
 		}
 	}
 
 	#startTurn(items: Obj[]): void {
 		// Notifications can overtake turn/start's response: the turn may have started, and even completed, already.
 		let turnId: string | undefined;
+		let startFailed = false;
+		this.#lastFailure = undefined;
+		this.#lastFailureSignals = undefined;
 		this.#starting = this.#rpc
 			.request("turn/start", { threadId: this.#threadId, input: items, model: this.#model, effort: this.#effort })
 			.then(response => {
@@ -266,41 +274,89 @@ export class CodexSession extends SessionBase {
 				if (turnId !== undefined && turnId !== this.#endedTurnId) this.#turnId = turnId;
 			})
 			.catch((error: unknown) => {
+				if (this.closed) return;
+				const message = error instanceof Error ? error.message : String(error);
 				this.emit({
 					type: "notice",
 					level: "error",
-					text: `Codex refused the turn: ${error instanceof Error ? error.message : String(error)}`,
+					text: `Codex refused the turn: ${message}`,
 				});
+				const info = error instanceof JsonRpcError ? codexErrorInfo(obj(error.data)["codexErrorInfo"]) : {};
 				this.#lastStatus = "failed";
-				this.#lastError = error instanceof Error ? error.message : String(error);
-				this.#lastFailure = classifyFailure({ message: this.#lastError, limits: this.limits });
+				this.#lastError = message;
+				this.#lastFailureSignals = { message, ...info };
+				this.#lastFailure = classifyFailure({ ...this.#lastFailureSignals, limits: this.limits });
 				this.#turnId = undefined;
 				this.#queue = [];
-				this.finish("failed", this.#lastError, this.#lastFailure);
+				startFailed = true;
 			})
 			.finally(() => {
 				this.#starting = undefined;
-				// turn/completed came before turn/start settled and could not drain while the turn was starting.
-				if (turnId !== undefined && turnId === this.#endedTurnId) this.#drain();
+				// turn/completed came before turn/start settled, or turn/start itself failed.
+				if (startFailed || (turnId !== undefined && turnId === this.#endedTurnId)) this.#drain();
 			});
 	}
 
 	/** After a turn ends: run queued input as the next turn, or end the busy period. */
-	#drain(): void {
-		if (this.#turnId !== undefined || this.#starting !== undefined) return;
+	#drain(allowRefresh = true): void {
+		if (this.closed || this.#turnId !== undefined || this.#starting !== undefined || this.#refreshing !== undefined)
+			return;
 		if (this.#queue.length && !this.#interrupted) {
 			this.#startTurn(this.#queue.splice(0));
 			return;
 		}
 		this.#queue = [];
+		if (
+			allowRefresh &&
+			!this.#interrupted &&
+			this.#lastStatus === "failed" &&
+			this.#lastFailure?.kind === "usage_limit" &&
+			this.#lastFailureSignals &&
+			exhaustedReset(this.limits) === undefined
+		) {
+			this.#refreshLimits();
+			return;
+		}
 		this.finish(this.#interrupted ? "interrupted" : this.#lastStatus, this.#lastError, this.#lastFailure);
+	}
+
+	/**
+	 * Refresh live account rate limits before ending a usage-limit failure whose cached limits have no exhausted window
+	 * (e.g. another process exhausted the quota while this thread was idle).
+	 */
+	#refreshLimits(): void {
+		const signals = this.#lastFailureSignals;
+		if (!signals || this.closed) return;
+		const abort = new AbortController();
+		this.#refreshAbort = abort;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const read = this.#rpc.request("account/rateLimits/read", {});
+		void read.catch(() => {});
+		const stop = new Promise<undefined>(resolve => {
+			timer = setTimeout(() => resolve(undefined), RATE_LIMIT_READ_TIMEOUT_MS);
+			timer.unref?.();
+			abort.signal.addEventListener("abort", () => resolve(undefined), { once: true });
+		});
+		this.#refreshing = Promise.race([read.catch(() => undefined), stop])
+			.then(response => {
+				if (this.closed || abort.signal.aborted) return;
+				const limits = codexLimits(response);
+				if (limits.length) this.limits = limits;
+				this.#lastFailure = classifyFailure({ ...signals, limits: this.limits });
+			})
+			.finally(() => {
+				clearTimeout(timer);
+				if (this.#refreshAbort === abort) this.#refreshAbort = undefined;
+				this.#refreshing = undefined;
+				if (!this.closed && this.busy) this.#drain(false);
+			});
 	}
 
 	#notification(method: string, params: Obj): void {
 		if (str(params["threadId"]) !== undefined && params["threadId"] !== this.#threadId) return;
 		switch (method) {
 			case "account/rateLimits/updated": {
-				const limits = accountLimits("codex", params["rateLimits"]);
+				const limits = codexLimits(params);
 				if (limits.length) this.limits = limits;
 				break;
 			}
@@ -321,14 +377,16 @@ export class CodexSession extends SessionBase {
 				if (this.#lastStatus === "failed" && error && error !== this.#lastNotice)
 					this.emit({ type: "notice", level: "error", text: error });
 				this.#lastError = error;
-				this.#lastFailure =
-					this.#lastStatus === "failed"
-						? classifyFailure({
-								message: error ?? "the turn failed",
-								...codexErrorInfo(turnError["codexErrorInfo"]),
-								limits: this.limits,
-							})
-						: undefined;
+				if (this.#lastStatus === "failed") {
+					this.#lastFailureSignals = {
+						message: error ?? "the turn failed",
+						...codexErrorInfo(turnError["codexErrorInfo"]),
+					};
+					this.#lastFailure = classifyFailure({ ...this.#lastFailureSignals, limits: this.limits });
+				} else {
+					this.#lastFailureSignals = undefined;
+					this.#lastFailure = undefined;
+				}
 				this.#endedTurnId = str(turn["id"]);
 				this.#turnId = undefined;
 				this.#drain();
@@ -438,7 +496,9 @@ export class CodexSession extends SessionBase {
 	async interrupt(): Promise<void> {
 		this.#interrupted = true;
 		this.#queue = [];
+		this.#refreshAbort?.abort();
 		await this.#starting?.catch(() => {});
+		await this.#refreshing?.catch(() => {});
 		const turnId = this.#turnId;
 		if (turnId !== undefined)
 			await this.#rpc.request("turn/interrupt", { threadId: this.#threadId, turnId }).catch(() => {});
@@ -446,6 +506,7 @@ export class CodexSession extends SessionBase {
 
 	async close(): Promise<void> {
 		this.closed = true;
+		this.#refreshAbort?.abort();
 		await this.#rpc.close();
 	}
 }

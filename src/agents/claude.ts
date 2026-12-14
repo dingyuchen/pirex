@@ -261,6 +261,7 @@ export class ClaudeSession extends SessionBase {
 			this.#failure = undefined;
 			this.#failureKind = undefined;
 			this.#errorCode = undefined;
+			this.#rejectedUntil = undefined;
 			this.begin();
 		}
 		this.#sent++;
@@ -383,6 +384,7 @@ export class ClaudeSession extends SessionBase {
 					});
 				}
 				this.#errorCode = undefined;
+				this.#rejectedUntil = undefined;
 				if (this.#failure && !this.#interrupted) this.emit({ type: "notice", level: "error", text: this.#failure });
 				// The work is over once every input sent has been taken up; otherwise a late one starts the next turn.
 				if (this.#consumed >= this.#sent || this.#interrupted) this.#end();
