@@ -30,6 +30,8 @@ export type ModelSource = {
 	usage?: (signal: AbortSignal) => Promise<UsageReport[]>;
 	providers: () => ModelChoice[];
 	open: (provider: string, signal: AbortSignal, options?: { fresh?: boolean }) => Promise<Catalog>;
+	/** Discover models for `provider` without keeping a temporary preview session open. */
+	listModels?: (provider: string, signal: AbortSignal) => Promise<ModelChoice[]>;
 	/** Whether a switch to another provider is queued (chosen while the pane works): the next prompt goes there. */
 	hasQueuedProvider?: () => boolean;
 };
@@ -442,12 +444,44 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		}
 	}
 
+	async function listModels(provider: string, signal: AbortSignal): Promise<ModelChoice[]> {
+		const option = providers().find(p => p.id === provider);
+		if (!option) throw new Error(`Provider "${provider}" is unavailable. See pirex agents`);
+		if (option.current) {
+			signal.throwIfAborted();
+			const models = (await conversation.session.listModels?.()) ?? [];
+			signal.throwIfAborted();
+			return models;
+		}
+		const candidate = await startAgent(provider, {
+			...pane.options,
+			model: undefined,
+			resume: undefined,
+			signal,
+		});
+		let closedCandidate = false;
+		const cleanup = () => {
+			if (closedCandidate) return;
+			closedCandidate = true;
+			void candidate.close().catch(() => {});
+		};
+		signal.addEventListener("abort", cleanup, { once: true });
+		try {
+			signal.throwIfAborted();
+			return (await candidate.listModels?.()) ?? [];
+		} finally {
+			signal.removeEventListener("abort", cleanup);
+			cleanup();
+		}
+	}
+
 	const hasQueuedProvider = (): boolean =>
 		queued !== undefined && queued.provider !== providerOf(conversation.session.agent);
 
 	return {
 		providers,
 		open,
+		listModels,
 		hasQueuedProvider,
 		newSession: () => change(reset),
 		usage: signal => queryUsage(providers(), pane.options.cwd, signal),

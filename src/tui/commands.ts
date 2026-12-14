@@ -120,6 +120,7 @@ const KEYS = [
 	["Ctrl+Enter", "steer immediately (interrupts the active turn and sends now)"],
 	["Shift+Enter", "insert a new line"],
 	["/", "suggest commands (↑↓ move, Tab complete, Enter run, Esc close)"],
+	["@", "mention project files or delegate models (↑↓ move, Tab/Enter insert, Esc close)"],
 	["↑↓", "recall sent messages, including after reopening"],
 	["Backspace", "remove the last attachment on an empty line, or click ×"],
 	[
@@ -181,6 +182,11 @@ export function fuzzyMatch(query: string, target: string): Match | undefined {
 	const n = q.length;
 	const m = t.length;
 	if (n > m) return undefined;
+	let qi = 0;
+	for (let j = 0; j < m && qi < n; j++) {
+		if (t[j] === q[qi]) qi++;
+	}
+	if (qi < n) return undefined;
 	const NONE = -Infinity;
 	// best[i][j]: the best score with q[i] matched at t[j]; from[i][j]: where q[i-1] was matched.
 	const best: number[][] = [];
@@ -254,12 +260,16 @@ export type Suggestion = {
 };
 
 export type Suggestions = {
-	kind: "command" | "argument";
+	kind: "command" | "argument" | "mention";
 	/** Where the completed part of the line starts. */
 	start: number;
+	/** Where the completed part of the line ends (defaults to the end of the line). */
+	end?: number;
 	/** The word being completed (unquoted). */
 	word: string;
 	items: Suggestion[];
+	/** Optional status shown in the footer (e.g. while discovering models). */
+	loading?: string;
 };
 
 export type SuggestionSources = {
@@ -422,6 +432,10 @@ export function suggest(line: string, sources: SuggestionSources): Suggestions |
 /** `line` with `suggestion` completed in place (a command gains a space when it takes arguments). */
 export function complete(line: string, found: Suggestions, suggestion: Suggestion): string {
 	if (found.kind === "command") return suggestion.insert + (suggestion.command?.args ? " " : "");
+	if (found.kind === "mention") {
+		const end = found.end ?? line.length;
+		return line.slice(0, found.start) + suggestion.insert + " " + line.slice(end);
+	}
 	return line.slice(0, found.start) + suggestion.insert + (suggestion.partial ? "" : " ");
 }
 
@@ -464,17 +478,19 @@ export class SuggestionList {
 
 	/** Show `found` (or hide when undefined). The highlight stays put while the typed word is unchanged. */
 	show(found: Suggestions | undefined): void {
-		const same =
-			found &&
-			this.#found &&
-			found.kind === this.#found.kind &&
-			found.word === this.#found.word &&
-			found.start === this.#found.start;
+		const prev = this.#found;
+		const prevSelected = prev?.items[this.#index];
+		const same = found && prev && found.kind === prev.kind && found.word === prev.word && found.start === prev.start;
 		this.#found = found;
 		if (!same) {
 			// What was typed changed: the best match leads again.
 			this.moved = false;
 			this.#index = 0;
+		} else if (this.moved && prevSelected) {
+			const kept = found.items.findIndex(
+				item => item.insert === prevSelected.insert && item.label === prevSelected.label,
+			);
+			if (kept >= 0) this.#index = kept;
 		}
 		this.#index = Math.min(this.#index, Math.max(0, (found?.items.length ?? 1) - 1));
 		this.panel.visible = found !== undefined;
@@ -498,8 +514,12 @@ export class SuggestionList {
 		const count = Math.min(8, rows.length, Math.max(2, (panel.ctx.terminalHeight ?? 24) - 14));
 		const first = Math.max(0, Math.min(rows.length - count, this.#index - Math.floor(count / 2)));
 		const shown = rows.slice(first, first + count);
-		const width = Math.min(30, Math.max(...shown.map(r => r.label.length + (r.hint ? r.hint.length + 1 : 0))));
 		const room = Math.max(10, (panel.ctx.terminalWidth ?? 80) - 4);
+		const maxLabelWidth = found.kind === "mention" ? Math.max(30, Math.floor(room * 0.6)) : 30;
+		const width = Math.min(
+			maxLabelWidth,
+			Math.max(...shown.map(r => r.label.length + (r.hint ? r.hint.length + 1 : 0))),
+		);
 		shown.forEach((row, offset) => {
 			const selected = first + offset === this.#index;
 			const label = displaySafe(row.label, 200);
@@ -525,7 +545,7 @@ export class SuggestionList {
 			if (row.description) {
 				const text = displaySafe(row.description, 300);
 				const left = room - used - pad.length;
-				parts.push(span(pad + (text.length > left ? text.slice(0, Math.max(0, left - 1)) + "…" : text), "dim"));
+				if (left > 1) parts.push(span(pad + (text.length > left ? text.slice(0, left - 1) + "…" : text), "dim"));
 			}
 			panel.add(
 				new TextRenderable(panel.ctx, {
@@ -537,6 +557,17 @@ export class SuggestionList {
 			);
 		});
 		const more = rows.length > count ? `${this.#index + 1}/${rows.length} · ` : "";
+		if (found.kind === "mention") {
+			const loading = found.loading ? `${found.loading} · ` : "";
+			panel.add(
+				new TextRenderable(panel.ctx, {
+					content: styled([span(`${more}${loading}↑↓ move · Tab/Enter insert · Esc close`, "faint")]),
+					height: 1,
+					wrapMode: "none",
+				}),
+			);
+			return;
+		}
 		const enter =
 			found.kind === "command" && this.selected?.command?.required
 				? "Enter complete"

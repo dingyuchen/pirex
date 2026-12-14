@@ -50,6 +50,7 @@ import { TranscriptLink, openLink } from "./links.js";
 import { TranscriptView } from "./groups.js";
 import { COMPOSER_MAX_LENGTH, ComposerInput, composerInnerWidth, composerMaxLines } from "./composer.js";
 import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./commands.js";
+import { findMention, MentionModelCache, suggestMentions } from "./mentions.js";
 import { COLORS, type ColorName, span, type Span, styled } from "./style.js";
 export { COLORS, type ColorName, span, type Span, styled };
 
@@ -146,6 +147,7 @@ export class ChatUI {
 	/** The opening thread was given up on (Esc): it is released when it arrives. */
 	#abandoned = false;
 	#suggestions: SuggestionList;
+	#mentions: MentionModelCache;
 	#questions: QuestionList;
 	#approvalDraft: string | undefined;
 	/** The line the suggestion list was closed for (Esc, history recall): it stays closed until the line changes. */
@@ -277,6 +279,7 @@ export class ChatUI {
 		this.#questions = new QuestionList(r);
 		root.add(this.#questions.panel);
 		this.#suggestions = new SuggestionList(r, index => this.#acceptSuggestion(index, "click"));
+		this.#mentions = new MentionModelCache(options.models);
 		root.add(this.#suggestions.panel);
 		if (options.models) {
 			this.#picker = new ModelPicker(r, options.models, error => {
@@ -318,6 +321,7 @@ export class ChatUI {
 		renderer.root.add(root);
 		renderer.once("destroy", () => {
 			this.#usage?.abort();
+			this.#mentions.close();
 			this.#closeReviews();
 		});
 		this.#closed = new Promise<void>(resolve => renderer.once("destroy", () => resolve()));
@@ -389,6 +393,9 @@ export class ChatUI {
 				if (!this.#input.value && !this.#pending.length && !this.#approvals.length) this.#questions.deferred = false;
 				this.refresh();
 			}
+		};
+		this.#input.onCursorChange = () => {
+			if (!this.#renderer.isDestroyed) this.#suggest();
 		};
 		this.#input.onSubmit = () => this.#submitComposer(false);
 		this.#renderer.keyInput.on("keypress", (key: KeyEvent) => {
@@ -633,15 +640,28 @@ export class ChatUI {
 			this.#overlay ||
 			this.#renderer.isDestroyed;
 		const was = this.#suggestions.open;
-		this.#suggestions.show(
-			closed
-				? undefined
-				: suggest(value, {
-						cwd: this.#options.cwd ?? process.cwd(),
-						transcript: () => this.views.map(v => ({ number: v.number, name: v.attachment.name })),
-						tray: () => this.#pending.map((a, i) => ({ number: this.#trayNumbers[i] ?? i + 1, name: a.name })),
-					}),
-		);
+		const cwd = this.#options.cwd ?? process.cwd();
+		let found = closed
+			? undefined
+			: suggest(value, {
+					cwd,
+					transcript: () => this.views.map(v => ({ number: v.number, name: v.attachment.name })),
+					tray: () => this.#pending.map((a, i) => ({ number: this.#trayNumbers[i] ?? i + 1, name: a.name })),
+				});
+		if (!closed && !found && !(value.startsWith("/") && !value.includes("\n"))) {
+			const cursor = this.#input.cursorIndex;
+			if (findMention(value, cursor)) {
+				this.#mentions.ensureLoaded(() => {
+					if (!this.#renderer.isDestroyed) this.#suggest();
+				});
+				found = suggestMentions(value, cursor, {
+					cwd,
+					delegates: this.#mentions.delegates(),
+					loading: this.#mentions.loading(),
+				});
+			}
+		}
+		this.#suggestions.show(found);
 		if (was !== this.#suggestions.open) this.refresh();
 	}
 
@@ -651,7 +671,7 @@ export class ChatUI {
 		const { name } = key;
 		if ((name === "up" || name === "down") && !key.ctrl) this.#suggestions.move(name === "up" ? -1 : 1);
 		else if (name === "tab" && !key.ctrl) this.#acceptSuggestion(this.#suggestions.index, "tab");
-		else if ((name === "return" || name === "enter") && !key.ctrl)
+		else if ((name === "return" || name === "enter" || name === "kpenter") && !key.ctrl)
 			return this.#acceptSuggestion(this.#suggestions.index, "enter");
 		else if (name === "escape") {
 			this.#dismissed = this.#input.value;
@@ -661,14 +681,21 @@ export class ChatUI {
 	}
 
 	/**
-	 * Use suggestion `index`. Tab and clicks open /model directly or complete other suggestions in the line. Enter runs a highlighted command, or completes
-	 * one that needs an argument; on an argument it takes the highlighted value and sends the line, unless nothing was
-	 * typed or chosen for it (then the line goes as typed). Returns false when Enter should send the line as typed.
+	 * Use suggestion `index`. Mentions always insert at the cursor with a trailing space without sending. For commands,
+	 * Tab and clicks open /model directly or complete other suggestions in the line; Enter runs a highlighted command or
+	 * completes one that needs an argument; on an argument it takes the highlighted value and sends the line, unless
+	 * nothing was typed or chosen for it (then the line goes as typed). Returns false when Enter should send as typed.
 	 */
 	#acceptSuggestion(index: number, how: "tab" | "enter" | "click"): boolean {
 		const found = this.#suggestions.found;
 		const item = found?.items[index];
 		if (!found || !item) return false;
+		if (found.kind === "mention") {
+			const end = found.end ?? this.#input.cursorIndex;
+			this.#input.replaceRange(found.start, end, item.insert + " ");
+			this.#input.focus();
+			return true;
+		}
 		const line = this.#input.value;
 		if (how === "enter" && found.kind === "argument" && !found.word && !this.#suggestions.moved) return false;
 		const next = complete(line, found, item);
@@ -1492,6 +1519,7 @@ export class ChatUI {
 
 	/** Give the terminal back. Idempotent. */
 	close(): void {
+		this.#mentions.close();
 		clearTimeout(this.#copyTimer);
 		this.#closeReviews();
 		clearInterval(this.#timer);

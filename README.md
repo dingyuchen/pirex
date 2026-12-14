@@ -127,6 +127,7 @@ The header shows child progress and the percentage used in each account window w
 | In any pane | What you get |
 | --- | --- |
 | `/` | Suggestions above the composer, fuzzy-matched as you type (`/chg` finds `/changes`). ↑ / ↓ or Ctrl-p / Ctrl-n move, Tab completes, Enter runs the highlighted command, Esc closes. Arguments complete too: `/tools` levels, `/diff --staged`, attachment numbers and `/attach` file paths |
+| `@` | Picker above the composer for project files and available delegate providers/models, fuzzy-matched as you type anywhere in a prompt. ↑ / ↓ move, Tab or Enter inserts `@path` or `@provider:model`, Esc closes |
 | `/model` | Search models across providers. Add `--fresh` to switch provider without a handoff |
 | `/new` or `/clear` | Start a fresh session and clear scrollback |
 | `/resume [SEARCH]` | Pick a saved thread of this workspace, most recent first, and continue it in this pane. Type to search, ↑ / ↓ to move, Enter to open, Esc to stay |

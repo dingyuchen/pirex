@@ -60,6 +60,10 @@ test("one table drives help, usage and lookup", () => {
 	assert.ok(help.some(line => line.includes("/diff [--staged]") && line.includes("staged edits")));
 	assert.ok(help.some(line => line.startsWith("↑↓")));
 	assert.ok(
+		help.some(line => line.startsWith("@") && line.includes("mention project files or delegate models")),
+		"/help documents @ mentions",
+	);
+	assert.ok(
 		help.some(line => line.includes("/quit")),
 		"aliases are listed",
 	);

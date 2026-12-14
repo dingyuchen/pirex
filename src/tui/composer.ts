@@ -94,6 +94,31 @@ export class ComposerInput extends TextareaRenderable {
 		this.#notify();
 	}
 
+	/** UTF-16 index of the cursor within `value`. */
+	get cursorIndex(): number {
+		return this.editBuffer.cellOffsetToStringIndex(this.cursorOffset);
+	}
+
+	/** Replace `[start, end)` (UTF-16 indices in `value`) with `text`, placing the cursor right after the inserted text. */
+	replaceRange(start: number, end: number, text: string): void {
+		const full = this.plainText;
+		const from = Math.max(0, Math.min(start, full.length));
+		const to = Math.max(from, Math.min(end, full.length));
+		const normalized = text.replace(/\r\n?/g, "\n");
+		const budget = Math.max(0, this.#maxLength - (full.length - (to - from)));
+		const inserted = fit(normalized, budget);
+		const fromOffset = this.editBuffer.stringIndexToCellOffset(from);
+		const toOffset = this.editBuffer.stringIndexToCellOffset(to);
+		const fromPos = this.editBuffer.offsetToPosition(fromOffset);
+		const toPos = this.editBuffer.offsetToPosition(toOffset);
+		if (!fromPos || !toPos) return;
+		this.clearSelection();
+		if (toOffset > fromOffset) this.deleteRange(fromPos.row, fromPos.col, toPos.row, toPos.col);
+		this.editBuffer.setCursor(fromPos.row, fromPos.col);
+		if (inserted) super.insertText(inserted);
+		this.#notify();
+	}
+
 	/** Wrapped visual rows needed to display the current draft at `width` columns (empty composer stays 1 row). */
 	visualLines(width: number): number {
 		if (!this.plainText) return 1;
