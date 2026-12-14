@@ -31,7 +31,7 @@ import { errorMessage } from "../fsutil.js";
 import type { HistoryThread, OpenedThread, ThreadHistory } from "../history.js";
 import type { LineageSource } from "../lineage.js";
 import { type ClipboardImage, readClipboardImage, Thumbnails } from "../images.js";
-import { registerResume, type ResumeTarget } from "../resume.js";
+import { reportResume, type ResumeTarget } from "../resume.js";
 import type { ModelSource } from "../models.js";
 import { configureSelection, copyText, includeCrossedRows } from "./selection.js";
 import { shortcut, type Shortcut } from "./keys.js";
@@ -321,8 +321,13 @@ export class ChatUI {
 			options,
 		);
 		if (!renderer && options.resume) {
-			const clear = registerResume(options.resume);
-			if (clear) ui.#renderer.once("destroy", clear);
+			const target = options.resume;
+			const refresh = () => {
+				if (!ui.#exitReason) reportResume(target);
+			};
+			refresh();
+			ui.#renderer.on("focus", refresh);
+			ui.#renderer.once("destroy", () => ui.#renderer.off("focus", refresh));
 		}
 		ui.#start();
 		return ui;
@@ -1430,6 +1435,9 @@ export class ChatUI {
 		this.#offConversation();
 		// Unanswered questions are withdrawn when the conversation closes, right after its UI.
 		this.#approvals = [];
+		// OpenTUI destroys the renderer itself on hangup. Keep the record for Rex's shutdown
+		// snapshot in that case, and leave a committed /resume replacement intact.
+		if (this.#options.resume && !this.#renderer.isDestroyed && this.#exitReason !== "switch") reportResume();
 		this.#renderer.destroy();
 		this.#thumbnails.dispose();
 	}

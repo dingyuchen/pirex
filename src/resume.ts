@@ -26,21 +26,14 @@ export function resumeSequence(secret: string, pid: number, time: number, target
 	return `\x1b]7577;${body}:mac=${mac}\x1b\\`;
 }
 
-export function registerResume(target: ResumeTarget): (() => void) | undefined {
+/** Replace this process's report, or clear it when leaving the pane intentionally. */
+export function reportResume(target?: ResumeTarget): void {
 	if (!token || !process.stdout.isTTY) return;
-	const secret = token;
-	const report = (value?: ResumeTarget) => {
-		const sequence = resumeSequence(secret, process.pid, Math.floor(Date.now() / 1000), value);
-		if (!sequence) return false;
-		try {
-			return writeSync(1, sequence) === sequence.length;
-		} catch {
-			return false; // A disappearing terminal must not prevent cleanup.
-		}
-	};
-	return report(target)
-		? () => {
-				report();
-			}
-		: undefined;
+	const sequence = resumeSequence(token, process.pid, Math.floor(Date.now() / 1000), target);
+	if (!sequence) return;
+	try {
+		writeSync(1, sequence);
+	} catch {
+		// A disappearing terminal must not prevent cleanup.
+	}
 }

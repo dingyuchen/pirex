@@ -29,6 +29,7 @@ import { acquireStoreLock, type StoreLock } from "./lock.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
 import { agentFiles, awaitingReplies, InboxPump, PARENT, postMessage, readInbox, resultMessageId } from "./messages.js";
 import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
+import { reportResume } from "./resume.js";
 import * as rex from "./rex.js";
 import { testHooks } from "./testhooks.js";
 import { type SupervisorOptions, superviseChild } from "./supervise.js";
@@ -769,6 +770,8 @@ async function parentPane(
 				runDir: thread.runDir,
 				commit: () => {
 					chosen = { parent: opened, log: nextLog };
+					// Closing the old session can take time. Publish the new target before teardown.
+					reportResume({ runDir: opened.runDir, cwd: opened.run.workspace });
 					// Nothing more is delivered here: pending messages wait for this thread to be opened again.
 					parent.supervisor.stop();
 				},

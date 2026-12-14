@@ -169,7 +169,18 @@ Numbers stay stable within a pane. Reattaching uses the saved copy even after th
 
 ## Resume with OSC 7577
 
-Interactive parent and child panes publish a signed [OSC 7577 program resume report](https://control-codes.page/proposals/osc-7577/) when the terminal supplies a token. Rex can use that report after a restart to reopen the exact run and child in its workspace. Your terminal’s resume rules decide whether it launches automatically. Leaving normally clears the report.
+Interactive parent and child panes publish a signed [OSC 7577 program resume report](https://control-codes.page/proposals/osc-7577/) when the terminal supplies a token. Each pane reports its conversation on open and on terminal focus. A committed `/resume` switch replaces the target immediately. Terminal loss preserves the report for restart. Leaving normally with `/exit` or Ctrl-D clears it.
+
+**Automatic launch in Rex requires a matching trust rule.** Rex 1.0.1 and 1.0.2-preview.2 both ship without a Pirex rule. Inspect the pane from another terminal with `rex block call -s SESSION -b BLOCK program_resume_records`. Look for `chosen: true` and `trusted: true`. If you see `no_rule`, you can opt in for a trusted workspace in Rex’s `init.lua` with a rule like this one.
+
+```lua
+rex.set("resume.trust.pirex", {
+  dir = "/absolute/workspace",
+  command = { "/absolute/path/to/pirex", "attach", rex.match.under("/absolute/workspace/.pirex/runs") },
+})
+```
+
+Use the exact command prefix through `"attach"` from the pane’s record. The example shows a compiled binary. For a source install, include the absolute Bun path, Bun flags and `bin/pirex.ts` path exactly as reported. Set `dir` to the reported `cwd` and the matcher to the trusted runs directory (`<state-dir>/runs` with `--state-dir`). A child needs a separate rule with `"--child"` and its exact child ID after the matcher. Only trust commands and run files you control. Run `rex config check`, then `rex config reload` and verify the record again.
 
 You can also pick up a conversation by hand. Use a run ID from `pirex list` or the path to a run directory.
 
