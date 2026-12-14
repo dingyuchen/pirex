@@ -14,7 +14,6 @@ import type { HandoffStrategy, PendingHandoff, SessionRecord } from "./domain.js
 import { errorMessage, writeJsonAtomic } from "./fsutil.js";
 import { buildHandoff, transitionPolicy } from "./handoff.js";
 import { queryUsage, type UsageReport } from "./usage.js";
-import { currentVersion, VERSIONED } from "./migrate.js";
 
 export type Catalog = {
 	provider: string;
@@ -160,7 +159,6 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			if (candidate.sessionId === active.sessionId) throw new Error("The provider reused the current session");
 			const now = new Date().toISOString();
 			const next: SessionRecord = {
-				version: currentVersion(VERSIONED.session),
 				agent: candidate.agent,
 				sessionId: candidate.sessionId,
 				model: candidate.model ?? null,
@@ -379,7 +377,6 @@ export function paneModels(pane: PaneOptions): ModelSource {
 											}
 										: undefined;
 							const next: SessionRecord = {
-								version: currentVersion(VERSIONED.session),
 								...(effort ? { effort } : {}),
 								agent: candidate.agent,
 								sessionId: candidate.sessionId,

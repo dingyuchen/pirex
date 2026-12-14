@@ -19,11 +19,10 @@ import {
 	type RunManifest,
 	type WorkerMissing,
 } from "./domain.js";
-import { appendEvent, errorMessage, readRecord, sleep, writeJsonAtomic } from "./fsutil.js";
+import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { type ChildPaths, childPaths, runPaths } from "./layout.js";
 import { acquireStoreLock, probeStoreLock, StoreLockedError } from "./lock.js";
 import { forwardedEnv, OWNED_PANE_ENV, REX_SESSION_ENV } from "./lineage.js";
-import { readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import { workerPaneArgv } from "./pane.js";
 import * as rex from "./rex.js";
 import { testHooks } from "./testhooks.js";
@@ -121,12 +120,12 @@ export async function superviseChild({
 		}
 	};
 	const event = (value: ChildEvent): void => appendEvent(events, { at: new Date().toISOString(), childId, ...value });
-	const readManifest = (): ChildManifest => requireVersioned(VERSIONED.child, paths.manifest);
+	const readManifest = (): ChildManifest => requireRecord(Records.child, paths.manifest);
 
 	/** Under the lock: end launch `n` with `reason` unless it already ended. */
 	const endLaunch = (n: number, reason: string, extra: Pick<Partial<Launch>, "placement"> = {}) =>
 		underChildLock(paths, async () => {
-			if (readVersioned(VERSIONED.childResult, paths.result)) return;
+			if (readRecord(Records.childResult, paths.result)) return;
 			const manifest = readManifest();
 			const launch = manifest.launches.find(entry => entry.n === n);
 			if (!launch || launch.ended) return;
@@ -160,7 +159,7 @@ export async function superviseChild({
 
 	for (;;) {
 		if (signal?.aborted) throw abortError(signal);
-		const result = readVersioned(VERSIONED.childResult, paths.result);
+		const result = readRecord(Records.childResult, paths.result);
 		if (result) return result;
 
 		const probe = probeStoreLock(paths.lock);
@@ -219,7 +218,7 @@ export async function superviseChild({
 			paths,
 			async (): Promise<{ missing: WorkerMissing } | { launch: Launch } | undefined> => {
 				if (signal?.aborted) throw abortError(signal);
-				if (readVersioned(VERSIONED.childResult, paths.result)) return undefined;
+				if (readRecord(Records.childResult, paths.result)) return undefined;
 				const current = readManifest();
 				if (current.launches.some(launch => launch.ended === undefined)) return undefined; // look again
 				const placed = countedLaunches(current);

@@ -16,7 +16,6 @@ import { Records, type StoreOwner } from "./domain.js";
 import { readRecordLenient, writeJsonAtomic } from "./fsutil.js";
 import { childPaths } from "./layout.js";
 import { readInbox } from "./messages.js";
-import { readVersionedLenient, VERSIONED } from "./migrate.js";
 
 /** Per-launch marker consumed by `pane.ts` so the wrapper exits cleanly (closing its Rex pane) instead of exec'ing `$SHELL`. */
 export const launchCloseMarkerPath = (childDir: string, launch: number): string =>
@@ -161,7 +160,7 @@ export class SubagentAutoCloser {
 		this.#settleTicks = Math.max(1, options.settleTicks ?? 2);
 		this.#interactionGraceMs = Math.max(0, options.interactionGraceMs ?? 1500);
 		this.#now = options.now ?? Date.now;
-		this.#contextStart = readVersionedLenient(VERSIONED.session, this.#paths.session)?.contextStart;
+		this.#contextStart = readRecordLenient(Records.session, this.#paths.session)?.contextStart;
 	}
 
 	get disarmed(): boolean {
@@ -196,7 +195,7 @@ export class SubagentAutoCloser {
 				if (event.entry.kind === "busy") this.#cleanTicks = 0;
 			} else if (event.type === "session") {
 				// `/new` advances `contextStart` on session.json; treat a post-task reset as operator takeover.
-				const nextStart = readVersionedLenient(VERSIONED.session, this.#paths.session)?.contextStart;
+				const nextStart = readRecordLenient(Records.session, this.#paths.session)?.contextStart;
 				if (!this.#options.isTaskPending() && nextStart !== this.#contextStart) {
 					this.#contextStart = nextStart;
 					this.disarm("new session started");
@@ -225,7 +224,7 @@ export class SubagentAutoCloser {
 
 	/** Snapshot the current autoclose safety evaluation (useful for tests and diagnostics). */
 	evaluate(): AutoCloseDecision {
-		const result = readVersionedLenient(VERSIONED.childResult, this.#paths.result);
+		const result = readRecordLenient(Records.childResult, this.#paths.result);
 		const delivered = readRecordLenient(Records.delivered, this.#paths.delivered);
 		const inbox = inspectChildInbox(this.#paths.inbox);
 		return evaluateAutoClose({

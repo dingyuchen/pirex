@@ -167,10 +167,9 @@ export class HistoryPicker {
 			tag(status, status === "done" ? "green" : status === "failed" ? "red" : status === "waiting" ? "yellow" : "dim");
 			if (thread.current) tag("this pane", "cyan");
 			else if (thread.locked) tag("open elsewhere", "yellow");
-			else if (thread.newer) tag("newer Pirex", "yellow");
 			const tail = tags.reduce((n, part) => n + stringWidth(part.text), 0);
 			const title = clip(thread.title, Math.max(10, width - 2 - tail));
-			const muted = thread.current || thread.locked || thread.newer;
+			const muted = thread.current || thread.locked;
 			line(
 				[
 					span(selected ? "› " : "  ", "blue"),

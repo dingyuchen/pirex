@@ -36,7 +36,6 @@ function makeRun(name: string): { runDir: string; run: RunManifest } {
 	const runDir = path.join(tmp, name);
 	fs.mkdirSync(path.join(runDir, "children"), { recursive: true });
 	const run: RunManifest = {
-		version: 2,
 		runId: name,
 		createdAt: new Date().toISOString(),
 		workspace: tmp,
@@ -318,7 +317,6 @@ test("child listings show the agent and effort a child runs on now, not those it
 	const state = () => listChildren(runDir).find(s => s.child.childId === child.childId)!;
 	assert.match(describeChild(state(), currentChoice(runDir, child)), /\[codex:gpt-6-luna · low\]/);
 	writeJsonAtomic(childPaths(runDir, child.childId).session, {
-		version: 2,
 		agent: "claude:claude-opus-5-5",
 		sessionId: "s1",
 		model: "claude-opus-5-5",

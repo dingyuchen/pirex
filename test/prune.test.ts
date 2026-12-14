@@ -42,7 +42,6 @@ function makeRun(
 	const runDir = path.join(stateDir, "runs", runId);
 	const paths = runPaths(runDir);
 	const run: RunManifest = {
-		version: 2,
 		runId,
 		createdAt: new Date(Date.now() - ageDays * DAY).toISOString(),
 		workspace: stateDir,

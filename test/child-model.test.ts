@@ -10,14 +10,13 @@ import type { ModelChoice } from "../src/agents/types.js";
 import { serveChildModels, switchChildModel } from "../src/child-model.js";
 import { createChild, listChildren } from "../src/children.js";
 import { readTranscript } from "../src/transcript.js";
-import type { RunManifest } from "../src/domain.js";
-import { sleep, writeJsonAtomic } from "../src/fsutil.js";
+import { Records, type RunManifest } from "../src/domain.js";
+import { requireRecord, sleep, writeJsonAtomic } from "../src/fsutil.js";
 import { childPaths, runPaths } from "../src/layout.js";
 import { acquireStoreLock } from "../src/lock.js";
 import { paneMcpServer } from "../src/mcp.js";
 import { readInbox } from "../src/messages.js";
 import type { Catalog } from "../src/models.js";
-import { requireVersioned, VERSIONED } from "../src/migrate.js";
 import { ChatUI } from "../src/tui/index.js";
 import { runWorker } from "../src/worker.js";
 
@@ -63,7 +62,6 @@ test("only a parent can switch its own live child, during work and after deliver
 				env: { FAKE_ACP_EFFORT: "1" },
 			});
 		const run: RunManifest = {
-			version: 2,
 			runId: "r1",
 			createdAt: new Date().toISOString(),
 			workspace: dir,
@@ -79,7 +77,7 @@ test("only a parent can switch its own live child, during work and after deliver
 		const manifest = createChild(dir, run, { task: "work [slow:1200]", effort: "low" });
 		const { childId } = manifest;
 		const paths = childPaths(dir, childId);
-		const session = () => requireVersioned(VERSIONED.session, paths.session);
+		const session = () => requireRecord(Records.session, paths.session);
 		parent = await connect(dir);
 		child = await connect(dir, childId);
 		const tools = (await parent.listTools()).tools;
@@ -194,7 +192,6 @@ test("only a parent can switch its own live child, during work and after deliver
 test("an effort-only switch never picks a model for the active provider", async () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-switch-effort-"));
 	const run: RunManifest = {
-		version: 2,
 		runId: "r1",
 		createdAt: new Date().toISOString(),
 		workspace: dir,

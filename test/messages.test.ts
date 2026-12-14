@@ -13,8 +13,8 @@ import { SessionBase } from "../src/agents/types.js";
 import { cancelChildren, createChild, listChildren } from "../src/children.js";
 import { Conversation } from "../src/conversation.js";
 import { readTranscript } from "../src/transcript.js";
-import { type ChildManifest, type ChildResult, MESSAGE_LIMIT, type RunManifest } from "../src/domain.js";
-import { readEvents, writeJsonAtomic } from "../src/fsutil.js";
+import { type ChildManifest, type ChildResult, MESSAGE_LIMIT, Records, type RunManifest } from "../src/domain.js";
+import { readEvents, readRecord, writeJsonAtomic } from "../src/fsutil.js";
 import { childPaths, inboxFiles, runPaths } from "../src/layout.js";
 import { acquireStoreLock } from "../src/lock.js";
 import { paneMcpServer } from "../src/mcp.js";
@@ -30,7 +30,6 @@ import {
 	readInbox,
 	sendMessage,
 } from "../src/messages.js";
-import { readVersioned, VERSIONED } from "../src/migrate.js";
 import { ChildSupervisor, openParent, parentOutstanding } from "../src/parent.js";
 import { speakerOf } from "../src/tui/layout.js";
 import { runWorker } from "../src/worker.js";
@@ -58,7 +57,6 @@ function makeRun(
 	const workspace = fs.mkdtempSync(path.join(tmp, "ws-"));
 	const runDir = path.join(workspace, ".pirex", "runs", "r1");
 	const run: RunManifest = {
-		version: 2,
 		runId: "r1",
 		createdAt: new Date().toISOString(),
 		workspace,
@@ -91,7 +89,6 @@ function makeRun(
 }
 
 const result = (childId: string, answer: string): ChildResult => ({
-	version: 2,
 	childId,
 	agent: "fake",
 	model: null,
@@ -177,7 +174,7 @@ test("addresses: only `parent` and child IDs, which are safe as paths; unknown a
 	assert.throws(() => postMessage(runDir, { from: "nobody", to: CHILD, kind: "reply", text: "x" }), MessageError);
 	assert.equal(fs.existsSync(childPaths(runDir, CHILD).inbox), false, "nothing was written");
 
-	// A good one: a versioned record in the recipient's inbox, and a message_sent event.
+	// A good one: a record in the recipient's inbox, and a message_sent event.
 	const message = sendMessage(runDir, run, { from: CHILD, to: PARENT, text: "which database?" });
 	assert.match(message.id, /^m-/);
 	const items = readInbox(runPaths(runDir).inbox);
@@ -185,7 +182,7 @@ test("addresses: only `parent` and child IDs, which are safe as paths; unknown a
 		items.map(item => [item.message.id, item.message.from, item.message.kind, item.message.agent, item.delivered]),
 		[[message.id, CHILD, "message", "fake", false]],
 	);
-	assert.equal(readVersioned(VERSIONED.message, inboxFiles(runPaths(runDir).inbox, message.id).message)?.version, 1);
+	assert.deepEqual(readRecord(Records.message, inboxFiles(runPaths(runDir).inbox, message.id).message), message);
 	assert.ok(
 		readEvents(runPaths(runDir).events).some(
 			event => event.type === "message_sent" && event["id"] === message.id && event["to"] === PARENT,
@@ -344,10 +341,10 @@ test("messages that share a turn each get a reply linked to the original", async
 test("a child's message reaches the parent mid-task (through the child's MCP server), and waits while the parent is closed", async () => {
 	const { runDir } = makeRun();
 	const paths = childPaths(runDir, CHILD);
-	const manifest = readVersioned(VERSIONED.child, paths.manifest)!;
+	const manifest = readRecord(Records.child, paths.manifest)!;
 	writeJsonAtomic(paths.manifest, { ...manifest, task: "send[to=parent]: which database should I use?" });
 	assert.equal(await runWorker({ runDir, childId: CHILD, launch: 1, interactive: false }), 0);
-	const recorded = readVersioned(VERSIONED.childResult, paths.result)!;
+	const recorded = readRecord(Records.childResult, paths.result)!;
 	assert.equal(recorded.status, "done");
 	assert.match(
 		recorded.answer,
@@ -415,14 +412,14 @@ test("a message to a closed parent waits, is delivered when the parent reopens, 
 test("a parent's message to a working child waits until its worker starts, and steers the task", async () => {
 	const { runDir, run } = makeRun();
 	const paths = childPaths(runDir, CHILD);
-	const manifest = readVersioned(VERSIONED.child, paths.manifest)!;
+	const manifest = readRecord(Records.child, paths.manifest)!;
 	writeJsonAtomic(paths.manifest, { ...manifest, task: "build it [slow:800]" });
 	const message = sendMessage(runDir, run, { from: PARENT, to: CHILD, text: "use postgres" });
 	assert.equal(await runWorker({ runDir, childId: CHILD, launch: 1, interactive: false }), 0);
 	const files = inboxFiles(paths.inbox, message.id);
 	assert.ok(fs.existsSync(files.delivered) && fs.existsSync(files.answered));
 	// ACP queues input sent while the agent works: the message is the last prompt of the task's work.
-	assert.equal(readVersioned(VERSIONED.childResult, paths.result)?.answer, "answered: use postgres");
+	assert.equal(readRecord(Records.childResult, paths.result)?.answer, "answered: use postgres");
 	const [reply] = readInbox(runPaths(runDir).inbox);
 	assert.deepEqual(
 		[reply?.message.kind, reply?.message.inReplyTo, reply?.message.text],
@@ -465,7 +462,7 @@ test("a child's result goes through the parent's inbox, delivered exactly once p
 			),
 		);
 		assert.equal(
-			readVersioned(VERSIONED.message, inboxFiles(runPaths(runDir).inbox, `r-${childId}`).message)?.status,
+			readRecord(Records.message, inboxFiles(runPaths(runDir).inbox, `r-${childId}`).message)?.status,
 			"done",
 		);
 	}
@@ -545,7 +542,7 @@ test("a worker delivers a nested result once to its own conversation without rep
 		lock.release();
 	}
 	assert.equal(await worker, 0);
-	assert.equal(readVersioned(VERSIONED.childResult, owner.result)?.answer, "parent saw: nested answer");
+	assert.equal(readRecord(Records.childResult, owner.result)?.answer, "parent saw: nested answer");
 	assert.equal(fs.existsSync(cp.delivered), true);
 	assert.equal(fs.existsSync(childPaths(runDir, SIBLING).delivered), false);
 	assert.deepEqual(
@@ -563,7 +560,7 @@ test("a worker delivers a nested result once to its own conversation without rep
 test("cancelling a worker cancels the work it delegated, and its result waits for those children", async () => {
 	const { runDir, run } = makeRun([CHILD]);
 	const owner = childPaths(runDir, CHILD);
-	const manifest = readVersioned(VERSIONED.child, owner.manifest)!;
+	const manifest = readRecord(Records.child, owner.manifest)!;
 	writeJsonAtomic(owner.manifest, { ...manifest, task: "work [slow:20000]" });
 	const nested = createChild(runDir, run, { task: "nested", parentId: CHILD });
 	const cp = childPaths(runDir, nested.childId);
@@ -576,7 +573,7 @@ test("cancelling a worker cancels the work it delegated, and its result waits fo
 		assert.deepEqual(cancelChildren(runDir, CHILD, "parent", PARENT), [CHILD]);
 		await until(() => fs.existsSync(cp.cancel));
 		await until(() => fs.existsSync(owner.result));
-		assert.equal(readVersioned(VERSIONED.childResult, owner.result)?.status, "cancelled");
+		assert.equal(readRecord(Records.childResult, owner.result)?.status, "cancelled");
 	} finally {
 		writeJsonAtomic(cp.result, { ...result(nested.childId, ""), status: "cancelled", reason: "cancelled" });
 		lock.release();
@@ -589,10 +586,10 @@ test("a worker keeps the effort a normalized legacy model ID carried, for a reop
 	registerAgent("fake-agy", { command: process.execPath, args: [FAKE_ACP], env: { FAKE_ACP_ANTIGRAVITY: "1" } });
 	const { runDir } = makeRun([CHILD]);
 	const paths = childPaths(runDir, CHILD);
-	const manifest = readVersioned(VERSIONED.child, paths.manifest)!;
+	const manifest = readRecord(Records.child, paths.manifest)!;
 	writeJsonAtomic(paths.manifest, { ...manifest, agent: "fake-agy:fake-smart-high", task: "hello" });
 	assert.equal(await runWorker({ runDir, childId: CHILD, launch: 1, interactive: false }), 0);
-	const session = readVersioned(VERSIONED.session, paths.session)!;
+	const session = readRecord(Records.session, paths.session)!;
 	assert.equal(session.agent, "fake-agy:fake-smart");
 	assert.equal(session.effort, "high");
 });

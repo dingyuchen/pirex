@@ -11,11 +11,17 @@ import { describeChild, listChildren } from "../src/children.js";
 import { Conversation } from "../src/conversation.js";
 import { endsBusy, readTranscript } from "../src/transcript.js";
 import { type ModelChoice, SessionBase } from "../src/agents/types.js";
-import type { ChildManifest, ChildResult, RunManifest, SessionRecord, UsageWait } from "../src/domain.js";
-import { appendJsonl, readEvents, writeJsonAtomic } from "../src/fsutil.js";
+import {
+	type ChildManifest,
+	type ChildResult,
+	Records,
+	type RunManifest,
+	type SessionRecord,
+	type UsageWait,
+} from "../src/domain.js";
+import { appendJsonl, readEvents, readRecord, writeJsonAtomic } from "../src/fsutil.js";
 import { childPaths, runPaths } from "../src/layout.js";
 import { probeStoreLock } from "../src/lock.js";
-import { currentVersion, readVersioned, VERSIONED } from "../src/migrate.js";
 import { paneModels } from "../src/models.js";
 import { ChildSupervisor, driveParent, openParent } from "../src/parent.js";
 import { runWorker } from "../src/worker.js";
@@ -39,7 +45,6 @@ function fakeRun({ autoResume }: { autoResume?: boolean } = {}): { runDir: strin
 	const workspace = fs.mkdtempSync(path.join(tmp, "ws-"));
 	const runDir = path.join(workspace, ".pirex", "runs", "r1");
 	const run: RunManifest = {
-		version: 2,
 		runId: "r1",
 		createdAt: new Date().toISOString(),
 		workspace,
@@ -96,7 +101,7 @@ test("worker: recover the delegated outcome before later interactive turns", asy
 		appendJsonl(paths.transcript, { at, ...entry });
 
 	assert.equal(await runWorker({ runDir, childId, interactive: false }), 0);
-	const result = readVersioned(VERSIONED.childResult, paths.result);
+	const result = readRecord(Records.childResult, paths.result);
 	assert.equal(result?.status, "failed");
 	assert.equal(result?.answer, "partial answer");
 	assert.equal(result?.reason, "access denied");
@@ -138,7 +143,7 @@ test("worker: a usage limit leaves the child working until the reset, then it fi
 	assert.match(describeChild(state), /working, paused by a usage limit: resumes by itself at \d{4}-/);
 
 	assert.equal(await worker, 0);
-	const result = readVersioned(VERSIONED.childResult, paths.result);
+	const result = readRecord(Records.childResult, paths.result);
 	assert.equal(result?.status, "done");
 	assert.equal(fs.existsSync(paths.usageWait), false);
 	const sessions = readPromptLog(workspace).map(prompt => prompt.sessionId);
@@ -179,7 +184,7 @@ test("worker: a relaunched worker picks up the recorded wait instead of sending 
 	writeJsonAtomic(paths.usageWait, wait);
 
 	assert.equal(await runWorker({ runDir, childId, launch: 1, interactive: false }), 0);
-	assert.equal(readVersioned(VERSIONED.childResult, paths.result)?.status, "done");
+	assert.equal(readRecord(Records.childResult, paths.result)?.status, "done");
 	const prompts = readPromptLog(workspace);
 	assert.equal(prompts.length, 1, "only the resume was sent");
 	assert.equal(prompts[0]?.sessionId, "s-earlier", "on the reopened session");
@@ -190,7 +195,7 @@ test("worker: a relaunched worker picks up the recorded wait instead of sending 
 test("worker: with --no-auto-resume a usage limit fails the child, and its result says so", async () => {
 	const { runDir, childId } = childRun("build it [fail:usage_limit:60]", { autoResume: false });
 	assert.equal(await runWorker({ runDir, childId, launch: 1, interactive: false }), 0);
-	const result = readVersioned(VERSIONED.childResult, childPaths(runDir, childId).result);
+	const result = readRecord(Records.childResult, childPaths(runDir, childId).result);
 	assert.equal(result?.status, "failed");
 	assert.equal(result?.failure?.kind, "usage_limit");
 	assert.ok(result?.failure?.resetsAt);
@@ -269,7 +274,7 @@ test("parent: reopening after /new preserves the boundary and only restarts post
 		contextStart: 3,
 	});
 	await driveParent(runDir, { log: () => {} });
-	const session = readVersioned(VERSIONED.session, paths.session);
+	const session = readRecord(Records.session, paths.session);
 	assert.equal(session?.contextStart, 3);
 	assert.equal(session?.model, "fake-smart");
 	const prompts = readPromptLog(workspace);
@@ -293,7 +298,7 @@ test("worker: an error after the worker takes its lock releases the lock and clo
 	{
 		const { runDir, childId } = childRun("build it");
 		const paths = childPaths(runDir, childId);
-		const child = readVersioned(VERSIONED.child, paths.manifest)!;
+		const child = readRecord(Records.child, paths.manifest)!;
 		const missing = path.join(runDir, "gone.png");
 		writeJsonAtomic(paths.manifest, {
 			...child,
@@ -304,7 +309,7 @@ test("worker: an error after the worker takes its lock releases the lock and clo
 		await assert.rejects(runWorker({ runDir, childId, launch: 1, interactive: false }));
 		assert.equal(probeStoreLock(paths.lock).held, false, "the lock is released");
 		assert.equal(fs.existsSync(paths.approval), false, "no approvals record is left");
-		assert.equal(readVersioned(VERSIONED.childResult, paths.result), undefined);
+		assert.equal(readRecord(Records.childResult, paths.result), undefined);
 	}
 });
 
@@ -482,7 +487,6 @@ test("models: the pane is busy while its model changes, and a change that ends a
 	const sessionFile = path.join(dir, "session.json");
 	const at = new Date().toISOString();
 	const record: SessionRecord = {
-		version: currentVersion(VERSIONED.session),
 		agent: "fake",
 		sessionId: session.sessionId,
 		model: "a",
@@ -518,7 +522,6 @@ test("parent: a thread opened but not started (an abandoned /resume) is left as 
 	const paths = runPaths(runDir);
 	const at = new Date().toISOString();
 	const result: ChildResult = {
-		version: 2,
 		childId,
 		agent: "fake",
 		model: null,
@@ -645,7 +648,6 @@ test("parent: a child's result held back for a model change is recorded delivere
 		const { runDir, childId } = childRun("build it");
 		const at = new Date().toISOString();
 		const result: ChildResult = {
-			version: 2,
 			childId,
 			agent: "fake",
 			model: null,
@@ -662,7 +664,7 @@ test("parent: a child's result held back for a model change is recorded delivere
 		const conversation = new Conversation(session, runPaths(runDir).transcript);
 		const change = modelChange();
 		void conversation.hold(change.promise);
-		const run = readVersioned(VERSIONED.run, runPaths(runDir).manifest)!;
+		const run = readRecord(Records.run, runPaths(runDir).manifest)!;
 		const supervisor = new ChildSupervisor(runDir, run, conversation, () => {}, { pollMs: 10 });
 		supervisor.start();
 		await pause(150);

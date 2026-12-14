@@ -426,16 +426,6 @@ In both parent and child panes, `/lineage` opens a filetree picker scoped to the
 
 The default `<state-dir>` is `<workspace>/.pirex`. When a run is created in a git work tree and the state directory is inside it, Pirex adds the directory, anchored at the repository root (for example `/.pirex/`), to the repository's `info/exclude`, shared by linked worktrees. It skips this when git already ignores the directory or the line is already there, and it never edits `.gitignore`. Each agent runtime also keeps its own copy of the conversation: Codex under `~/.codex`, Claude Code under `~/.claude`, and an ACP agent wherever it keeps sessions.
 
-### Record versions
-
-`run.json`, `session.json`, `child.json` and both `result.json` files carry a `version` (currently 2 for each; a
-`session.json`, `child.json` or `result.json` without one was written before records carried it, and is version 2).
-Pirex reads them all through one path (`src/migrate.ts`): it upgrades an older record step by step to the current
-version and validates it. The process that holds the conversation's lock (`parent.lock` for the run's files, the
-child's `worker.lock` for a child's) also rewrites the upgraded file atomically; everyone else, including `inspect`
-and `list`, upgrades it in memory only, so a file another Pirex process holds is never rewritten. A record with a
-higher version than this Pirex knows is refused with `this run was written by a newer Pirex`; upgrade Pirex to open it. Inbox records use the same versioning mechanism and currently start at version 1. The pump skips records from newer versions.
-
 ## Guarantees
 
 ### One driver per conversation
@@ -496,7 +486,6 @@ All agents of a run share one workspace directory. Pirex doesn't isolate, lock o
   - Handoff: a pane moves from the fake ACP agent to Codex, which runs against the fake Responses API. Pirex restarts before the next prompt. The handoff reaches Codex exactly once, and the next turn does not repeat it.
 - `test/attachments.test.ts` covers the boundaries: type sniffing, header sizes, the stored copies, size limits, non-regular files, unsafe names, and pasted paths.
 - `test/tui/index.test.ts` runs the interface in OpenTUI's headless renderer and checks pictures cell by cell: half-block glyphs, their truecolor, and aspect-correct sizes. It covers approval questions answered or withdrawn, slash-command suggestions (ranking, highlights, keyboard navigation, Tab and Enter, Esc, and leaving history recall, the model picker and approvals alone), composer chips and their removal, Ctrl-V and pasted paths, pictures in the transcript (sent, from the agent, from a tool), reopening, and resizing.
-- `test/migrate.test.ts` opens real run directories written by an earlier Pirex (`test/fixtures/runs/`, the workspace path replaced by `@WORKSPACE@`) with `inspect`, `list` and `resume`, also with a hypothetical v3 upgrade added, and checks that a record from a newer Pirex is refused and that only a lock holder rewrites upgraded files.
 - `test/approvals.test.ts` covers approval escalation: each question settled once (answered, or withdrawn when its work ends), `approval.json` and its events following the pending questions, stale files, the supervisor's notes, and `pirex inspect`.
 - `test/cli.test.ts` covers the entry point: large output reaching a slow reader whole, and the `agents` and `list` commands. `doctor` runs against stand-in `rex`, `codex` and `claude` scripts: everything in place (with the fake ACP agent), a missing `rex`, an unreachable Rex server, ACP agents that exit, hang or are missing, and sign-in failures that fail only for the default agent.
 - `test/doctor.test.ts` checks version parsing, tested ranges and the text report.

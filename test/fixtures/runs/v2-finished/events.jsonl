@@ -1,8 +1,0 @@
-{"at":"2026-12-12T03:04:52.804Z","type":"run_created","runId":"r20261212030452-3b18","agent":"fake","childAgent":null,"rexSessionId":"session:01a26835-e4fe-7743-a993-c8139e2791b7"}
-{"at":"2026-12-12T03:04:52.982Z","type":"parent_opened","pid":89454,"agent":"fake","sessionId":"70ebdf05-6c7c-4616-889d-513bb5551e69","resumed":false}
-{"at":"2026-12-12T03:04:53.191Z","type":"child_created","childId":"c-2d629a1be6","agent":"fake"}
-{"at":"2026-12-12T03:04:53.312Z","childId":"c-2d629a1be6","type":"worker_launched","launch":1,"windowId":"window:01a26835-e931-7562-b3ab-22c98a279fe2","blockId":"block:01a26835-e921-7979-9250-ee884f2045be"}
-{"at":"2026-12-12T03:04:53.730Z","type":"worker_started","childId":"c-2d629a1be6","pid":89547,"launch":1,"interactive":true,"sessionId":"7a0c2119-48b1-4103-ad0c-f1c53d308deb","resumed":false}
-{"at":"2026-12-12T03:04:53.748Z","type":"child_result","childId":"c-2d629a1be6","status":"done"}
-{"at":"2026-12-12T03:04:53.919Z","type":"result_delivered","childId":"c-2d629a1be6","status":"done"}
-{"at":"2026-12-12T03:04:54.261Z","type":"parent_settled","status":"done"}

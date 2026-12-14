@@ -10,7 +10,6 @@ import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testin
 import { registerAgent, startAgent } from "../../src/agents/registry.js";
 import { Conversation } from "../../src/conversation.js";
 import { readTranscript } from "../../src/transcript.js";
-import { currentVersion, VERSIONED } from "../../src/migrate.js";
 import type { SessionRecord } from "../../src/domain.js";
 import { writeJsonAtomic } from "../../src/fsutil.js";
 import { paneModels } from "../../src/models.js";
@@ -50,7 +49,6 @@ async function waitingPane(name: string) {
 	const session = await startAgent("fake", options);
 	const now = new Date().toISOString();
 	const record: SessionRecord = {
-		version: currentVersion(VERSIONED.session),
 		agent: "fake",
 		sessionId: session.sessionId,
 		model: session.model ?? null,

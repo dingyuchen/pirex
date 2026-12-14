@@ -26,11 +26,10 @@ import {
 	describeChildUsage,
 	listChildren,
 } from "./children.js";
-import { appendEvent, errorMessage } from "./fsutil.js";
+import { appendEvent, errorMessage, requireRecord } from "./fsutil.js";
 import { childPaths, isChildId, runPaths } from "./layout.js";
-import { requireVersioned, VERSIONED } from "./migrate.js";
 import { agentOf, deliveryNote, isOpen, MessageError, PARENT, sendMessage } from "./messages.js";
-import { MESSAGE_LIMIT } from "./domain.js";
+import { MESSAGE_LIMIT, Records } from "./domain.js";
 import { VERSION } from "./version.js";
 
 export const MCP_SERVER_NAME = "pirex";
@@ -192,7 +191,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 		const args = request.params.arguments ?? {};
 		if (request.params.name === "display") {
 			try {
-				postDisplay(transcript, runDir, requireVersioned(VERSIONED.run, manifest), args);
+				postDisplay(transcript, runDir, requireRecord(Records.run, manifest), args);
 				return text("Displayed in the conversation.");
 			} catch (error) {
 				return text("Display failed: " + errorMessage(error), true);
@@ -206,7 +205,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 			if (!attachments) return text("send_message's `attachments` is a list of file paths. Nothing was sent.", true);
 			let id: string;
 			try {
-				id = sendMessage(runDir, requireVersioned(VERSIONED.run, manifest), { from, to, text: body, attachments }).id;
+				id = sendMessage(runDir, requireRecord(Records.run, manifest), { from, to, text: body, attachments }).id;
 			} catch (error) {
 				appendEvent(runPaths(runDir).events, {
 					at: new Date().toISOString(),
@@ -292,7 +291,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 					);
 				}
 				try {
-					const child = createChild(runDir, requireVersioned(VERSIONED.run, manifest), {
+					const child = createChild(runDir, requireRecord(Records.run, manifest), {
 						parentId: from,
 						name: typeof args["name"] === "string" ? args["name"] : undefined,
 						task,

@@ -18,11 +18,25 @@ import fs from "node:fs";
 import { attachmentsDir, checkToolPath, importFile, LIMITS } from "./attachments.js";
 import type { TurnOutcome } from "./agents/types.js";
 import type { Conversation } from "./conversation.js";
-import { type AgentMessage, type Attachment, MESSAGE_LIMIT, type MessageKind, type RunManifest } from "./domain.js";
-import { appendEvent, createJsonExclusive, errorMessage, randomHex, readJson, writeJsonAtomic } from "./fsutil.js";
+import {
+	type AgentMessage,
+	type Attachment,
+	MESSAGE_LIMIT,
+	type MessageKind,
+	Records,
+	type RunManifest,
+} from "./domain.js";
+import {
+	appendEvent,
+	createJsonExclusive,
+	errorMessage,
+	randomHex,
+	readRecordLenient,
+	requireRecord,
+	writeJsonAtomic,
+} from "./fsutil.js";
 import { childPaths, inboxFiles, isChildId, isMessageId, runPaths } from "./layout.js";
 import { acquireStoreLock, probeStoreLock } from "./lock.js";
-import { currentVersion, NewerRecordError, readVersionedLenient, upgradeRecord, VERSIONED } from "./migrate.js";
 
 /** The parent's address. */
 export const PARENT = "parent";
@@ -81,10 +95,10 @@ export function agentExists(runDir: string, address: string): boolean {
 /** The agent reference `address` runs on now (its session's, else its manifest's), when it can be read. */
 export function agentOf(runDir: string, address: string): string | undefined {
 	const files = agentFiles(runDir, address);
-	const session = readVersionedLenient(VERSIONED.session, files.session);
+	const session = readRecordLenient(Records.session, files.session);
 	if (session) return session.agent;
-	if (address === PARENT) return readVersionedLenient(VERSIONED.run, files.manifest)?.agent;
-	return readVersionedLenient(VERSIONED.child, files.manifest)?.agent;
+	if (address === PARENT) return readRecordLenient(Records.run, files.manifest)?.agent;
+	return readRecordLenient(Records.child, files.manifest)?.agent;
 }
 
 /**
@@ -99,7 +113,7 @@ export function isOpen(runDir: string, address: string): boolean {
 /** A message in an inbox, with what happened to it. */
 export type InboxItem = { readonly message: AgentMessage; readonly delivered: boolean; readonly answered: boolean };
 
-/** Every readable message in `inbox`, oldest first (`sentAt`, then ID). A message from a newer Pirex is left alone. */
+/** Every readable message in `inbox`, oldest first (`sentAt`, then ID). */
 export function readInbox(inbox: string): InboxItem[] {
 	let names: string[];
 	try {
@@ -114,13 +128,7 @@ export function readInbox(inbox: string): InboxItem[] {
 		const id = name.slice(0, -".json".length);
 		if (!isMessageId(id)) continue;
 		const files = inboxFiles(inbox, id);
-		let message: AgentMessage | undefined;
-		try {
-			message = readVersionedLenient(VERSIONED.message, files.message);
-		} catch (error) {
-			if (error instanceof NewerRecordError) continue;
-			throw error;
-		}
+		const message = readRecordLenient(Records.message, files.message);
 		if (!message || message.id !== id) continue;
 		items.push({ message, delivered: fs.existsSync(files.delivered), answered: fs.existsSync(files.answered) });
 	}
@@ -193,7 +201,6 @@ export function postMessage(runDir: string, outgoing: Outgoing): { message: Agen
 	for (;;) {
 		const id = fixed ?? newMessageId();
 		const message: AgentMessage = {
-			version: currentVersion(VERSIONED.message),
 			id,
 			from,
 			to,
@@ -218,11 +225,7 @@ export function postMessage(runDir: string, outgoing: Outgoing): { message: Agen
 			return { message, created: true };
 		}
 		if (fixed !== undefined) {
-			const existing = upgradeRecord(
-				VERSIONED.message,
-				readJson(inboxFiles(inbox, id).message),
-				inboxFiles(inbox, id).message,
-			).value;
+			const existing = requireRecord(Records.message, inboxFiles(inbox, id).message);
 			return { message: existing, created: false };
 		}
 	}

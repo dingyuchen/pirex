@@ -3,11 +3,7 @@
 // Each record read back from disk is a pi-schema schema, the static type it validates to, and a compiled check, so
 // one definition gives both the type and the narrowing of the parsed JSON. Records are checked where they are read
 // (`readRecord` in fsutil.ts); a record that does not match is an error naming the file and the offending fields.
-// Schemas are open: unknown extra fields are kept, as a newer Pirex may add some.
-//
-// `run.json`, `session.json`, `child.json` and `result.json` carry a `version` and are read through migrate.ts, which
-// upgrades older versions to the schemas here and refuses newer ones. Changing one of those schemas needs an upgrade
-// there.
+// Schemas are open: unknown extra fields are kept.
 import {
 	arr,
 	bool,
@@ -79,8 +75,7 @@ export const FailureSchema = obj({ kind: oneOf(FAILURE_KINDS), message: str(), r
 
 export const RunManifestSchema = obj(
 	{
-		/** The record's version (migrate.ts); this schema is the current one. */
-		version: int(),
+		version: opt(int()),
 		runId: str(),
 		createdAt: str(),
 		workspace: str(),
@@ -132,7 +127,6 @@ export type PendingHandoff = Static<typeof PendingHandoffSchema>;
 /** The agent runtime's own conversation: what `resume`, `attach`, and a relaunched worker reopen. */
 export const SessionRecordSchema = obj(
 	{
-		/** The record's version (migrate.ts); absent in records written before records carried one. */
 		version: opt(int()),
 		agent: str(),
 		sessionId: str(),
@@ -176,7 +170,6 @@ export type Launch = Static<typeof LaunchSchema>;
 
 export const ChildManifestSchema = obj(
 	{
-		/** The record's version (migrate.ts); absent in records written before records carried one. */
 		version: opt(int()),
 		childId: str(),
 		parentId: opt(str()),
@@ -204,7 +197,6 @@ export const CHILD_STATUSES = ["done", "failed", "cancelled"] as const;
 /** What a child's worker records once the delegated task's work ends; the parent delivers it as a message. */
 export const ChildResultSchema = obj(
 	{
-		/** The record's version (migrate.ts); absent in records written before records carried one. */
 		version: opt(int()),
 		childId: str(),
 		agent: str(),
@@ -284,7 +276,6 @@ export type ApprovalState = Static<typeof ApprovalStateSchema>;
 
 export const ParentResultSchema = obj(
 	{
-		/** The record's version (migrate.ts); absent in records written before records carried one. */
 		version: opt(int()),
 		runId: str(),
 		finishedAt: str(),
@@ -314,7 +305,6 @@ export const MESSAGE_LIMIT = 50;
  */
 export const AgentMessageSchema = obj(
 	{
-		/** The record's version (migrate.ts). */
 		version: opt(int()),
 		id: str(),
 		from: str(),

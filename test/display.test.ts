@@ -36,7 +36,6 @@ test("stdio display posts to the correct conversation, survives reopening and re
 	const childId = "c-0123456789";
 	fs.mkdirSync(runDir, { recursive: true });
 	const manifest: RunManifest = {
-		version: 2,
 		runId: "test",
 		workspace,
 		agent: "fake",

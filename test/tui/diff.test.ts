@@ -299,7 +299,6 @@ test("/resume cleans up originating diff launches and never routes reviews to th
 		activeAt: now,
 		current: false,
 		locked: false,
-		newer: false,
 	};
 
 	const history: ThreadHistory = {
@@ -368,7 +367,6 @@ test("review arriving while /resume is opening cancels the switch and stays in t
 		activeAt: now,
 		current: false,
 		locked: false,
-		newer: false,
 	};
 
 	const history: ThreadHistory = {

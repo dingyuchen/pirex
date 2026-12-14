@@ -159,7 +159,6 @@ test("delegate: files are copied into the child; under supervised access only wo
 	const workspace = fs.mkdtempSync(path.join(tmp, "ws-"));
 	const runDir = path.join(workspace, ".pirex", "runs", "r1");
 	const run = (access: RunManifest["access"]): RunManifest => ({
-		version: 2,
 		runId: "r1",
 		createdAt: new Date().toISOString(),
 		workspace,
@@ -211,7 +210,6 @@ test("supervised delegate: a name starting with .. is inside the workspace; a mi
 	const workspace = fs.mkdtempSync(path.join(tmp, "ws-dots-"));
 	const runDir = path.join(workspace, ".pirex", "runs", "r1");
 	const run: RunManifest = {
-		version: 2,
 		runId: "r1",
 		createdAt: new Date().toISOString(),
 		workspace,

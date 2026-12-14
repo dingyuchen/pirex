@@ -19,7 +19,6 @@ import { readTranscript } from "../src/transcript.js";
 import { type ChildResult, type ParentResult, Records } from "../src/domain.js";
 import { errorMessage, readEvents, readRecord, sleep } from "../src/fsutil.js";
 import { childPaths, runPaths } from "../src/layout.js";
-import { readVersioned, VERSIONED } from "../src/migrate.js";
 import { PIREX_COMMAND } from "../src/pane.js";
 import * as rex from "../src/rex.js";
 import { encodePng, redOverBlue } from "./fixtures/png.js";
@@ -773,7 +772,7 @@ async function main(): Promise<void> {
 			};
 			await see("Describe the work");
 			const dir = runDirOf(ws);
-			const saved = () => readVersioned(VERSIONED.session, runPaths(dir).session);
+			const saved = () => readRecord(Records.session, runPaths(dir).session);
 			const first = saved()?.sessionId;
 			await enter("/model fake");
 			await see("Fake Smart");
@@ -817,7 +816,7 @@ async function main(): Promise<void> {
 			await see("resumed provider session");
 			check("attach preserves the model and the original provider can be resumed", () => {
 				assert.equal(saved()?.sessionId, first);
-				assert.equal(readVersioned(VERSIONED.run, runPaths(dir).manifest)?.agent, "fake:fake-smart");
+				assert.equal(readRecord(Records.run, runPaths(dir).manifest)?.agent, "fake:fake-smart");
 				assert.equal(parentResult(dir)?.answer, "done: second [model: fake-smart] [handoff]");
 			});
 			await enter("third");

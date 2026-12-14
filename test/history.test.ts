@@ -21,7 +21,6 @@ function writeRun(
 	activeAt?: Date,
 ): string {
 	const run: RunManifest = {
-		version: 2,
 		runId: id,
 		createdAt: "2026-01-01T00:00:00.000Z",
 		task: `Task ${id}`,
@@ -57,7 +56,6 @@ test("threads: this workspace only, most recently active first, empty runs left 
 	const current = writeRun(state, "here", { workspace, task: null, createdAt: "2025-01-01T00:00:00.000Z" });
 	writeRun(state, "elsewhere", { workspace: path.join(tmp, "other") });
 	writeJsonAtomic(runPaths(path.join(state, "runs", "old")).result, {
-		version: 2,
 		runId: "old",
 		finishedAt: "2026-01-02T00:00:00.000Z",
 		status: "done",
@@ -88,7 +86,6 @@ test("threads: a later turn waiting for a usage reset shows as waiting, though a
 	const state = path.join(workspace, ".pirex");
 	const dir = writeRun(state, "later", { workspace });
 	writeJsonAtomic(runPaths(dir).result, {
-		version: 2,
 		runId: "later",
 		finishedAt: "2026-01-02T00:00:00.000Z",
 		status: "done",
@@ -118,17 +115,17 @@ test("threads: a thread another process holds is marked locked and cannot be ope
 	assert.equal(workspaceThreads(state, workspace).find(t => t.runId === "held")?.locked, false, "released");
 });
 
-test("threads: a run from a newer Pirex is listed but refused", () => {
+test("threads: a saved version field does not affect availability", () => {
 	const workspace = fs.mkdtempSync(path.join(tmp, "ws-"));
 	const state = path.join(workspace, ".pirex");
-	writeRun(state, "future", { workspace, version: 99 as 2 });
-	const [future] = workspaceThreads(state, workspace, { probe: () => assert.fail("not probed") });
-	assert.equal(future?.newer, true);
-	assert.match(unavailable(future!) ?? "", /newer Pirex/);
+	writeRun(state, "legacy", { workspace, version: 2 });
+	const [thread] = workspaceThreads(state, workspace);
+	assert.equal(thread?.runId, "legacy");
+	assert.equal(unavailable(thread!), undefined);
 });
 
 test("filterThreads keeps recency order and matches every word in task, ID, agent or status", () => {
-	const base = { runDir: "", createdAt: "", activeAt: "", current: false, locked: false, newer: false };
+	const base = { runDir: "", createdAt: "", activeAt: "", current: false, locked: false };
 	const threads = [
 		{ ...base, runId: "r1", title: "Fix the login form", agent: "claude", status: "open" },
 		{ ...base, runId: "r2", title: "Refactor login service", agent: "codex", status: "done" },

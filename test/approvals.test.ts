@@ -52,7 +52,6 @@ let runs = 0;
 function makeRun(): { runDir: string; childId: string } {
 	const runDir = path.join(tmp, `run-${++runs}`);
 	const run: RunManifest = {
-		version: 2,
 		runId: `r${runs}`,
 		createdAt: new Date().toISOString(),
 		workspace: tmp,

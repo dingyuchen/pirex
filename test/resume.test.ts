@@ -96,7 +96,6 @@ test.skipIf(process.platform === "win32")(
 				fs.writeFileSync(
 					path.join(run(id), "run.json"),
 					JSON.stringify({
-						version: 2,
 						runId: id,
 						createdAt: new Date().toISOString(),
 						workspace: cwd,

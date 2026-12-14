@@ -23,8 +23,6 @@ export type HistoryThread = {
 	readonly current: boolean;
 	/** Another Pirex process drives it (another pane, or `pirex run`/`resume`). */
 	readonly locked: boolean;
-	/** Written by a newer Pirex: this one cannot open it. */
-	readonly newer: boolean;
 };
 
 /** A thread opened for this pane but not yet shown: its lock is held and its agent started. */
@@ -73,12 +71,12 @@ export function workspaceThreads(
 			const runDir = path.join(root, listing.runId);
 			const isCurrent = path.join(realRoot, listing.runId) === self;
 			if (listing.workspace && real(listing.workspace) !== here) return [];
-			if (!listing.task && !isCurrent && listing.status !== "newer") return [];
+			if (!listing.task && !isCurrent) return [];
 			const paths = runPaths(runDir);
 			const changed = Math.max(mtime(paths.transcript), mtime(paths.session));
 			const created = Date.parse(listing.createdAt) || 0;
 			// An interactive run keeps the result of its last finished turn while a later turn waits for a usage reset.
-			const waiting = listing.status !== "newer" && fs.existsSync(paths.usageWait);
+			const waiting = fs.existsSync(paths.usageWait);
 			return [
 				{
 					runId: listing.runId,
@@ -90,14 +88,13 @@ export function workspaceThreads(
 					activeAt: new Date(Math.max(changed, created)).toISOString(),
 					current: isCurrent,
 					locked: false,
-					newer: listing.status === "newer",
 				},
 			];
 		})
 		.sort((a, b) => b.activeAt.localeCompare(a.activeAt) || b.createdAt.localeCompare(a.createdAt))
 		.slice(0, limit)
 		.map(thread => {
-			if (thread.current || thread.newer) return thread;
+			if (thread.current) return thread;
 			let locked = false;
 			try {
 				locked = probe(thread.runDir);
@@ -118,7 +115,6 @@ export function filterThreads(threads: readonly HistoryThread[], query: string):
 /** Why `thread` cannot be opened in this pane, if it cannot. */
 export function unavailable(thread: HistoryThread): string | undefined {
 	if (thread.current) return "This pane already shows that thread";
-	if (thread.newer) return "That thread was written by a newer Pirex; upgrade to open it";
 	if (thread.locked) return "That thread is open in another Pirex process; leave it there first";
 	return undefined;
 }

@@ -10,10 +10,10 @@ import { afterAll, beforeAll, test } from "bun:test";
 import { registerAgent, startAgent, unregisterAgent } from "../src/agents/registry.js";
 import { Conversation } from "../src/conversation.js";
 import { readTranscript } from "../src/transcript.js";
-import type { RunManifest, SessionRecord, TranscriptEntry } from "../src/domain.js";
+import { Records, type RunManifest, type SessionRecord, type TranscriptEntry } from "../src/domain.js";
 import { runPaths } from "../src/layout.js";
 import { openParent } from "../src/parent.js";
-import { writeJsonAtomic } from "../src/fsutil.js";
+import { readRecord, writeJsonAtomic } from "../src/fsutil.js";
 import {
 	buildHandoff,
 	capOutput,
@@ -25,7 +25,6 @@ import {
 	withHandoff,
 } from "../src/handoff.js";
 import { paneModels } from "../src/models.js";
-import { currentVersion, readVersioned, VERSIONED } from "../src/migrate.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
@@ -274,7 +273,6 @@ async function pane(dir: string, agent = "fake", hasOutstandingChildren?: () => 
 	const options = { cwd: dir, access: "full" as const };
 	const session = await startAgent(agent, options);
 	const record: SessionRecord = {
-		version: currentVersion(VERSIONED.session),
 		agent,
 		sessionId: session.sessionId,
 		model: session.model ?? null,
@@ -308,7 +306,7 @@ async function pane(dir: string, agent = "fake", hasOutstandingChildren?: () => 
 		sessionFile,
 		turn,
 		switchTo,
-		saved: () => readVersioned(VERSIONED.session, sessionFile),
+		saved: () => readRecord(Records.session, sessionFile),
 	};
 }
 
@@ -630,7 +628,6 @@ test("a reopened thread whose handed-off session cannot be reloaded hands the wh
 	const workspace = fs.mkdtempSync(path.join(tmp, "reopen-"));
 	const runDir = path.join(workspace, ".pirex", "runs", "r1");
 	const run: RunManifest = {
-		version: 2,
 		runId: "r1",
 		createdAt: new Date().toISOString(),
 		workspace,
@@ -656,7 +653,7 @@ test("a reopened thread whose handed-off session cannot be reloaded hands the wh
 		await catalog.select(catalog.models[0]!);
 		await send(parent, "BETA after the switch");
 		assert.match(promptText(readPromptLog(workspace).at(-1)!), /ALPHA before the switch[\s\S]*User message:\nBETA/);
-		assert.equal(readVersioned(VERSIONED.session, runPaths(runDir).session)?.handoff?.state, "injected");
+		assert.equal(readRecord(Records.session, runPaths(runDir).session)?.handoff?.state, "injected");
 	} finally {
 		await parent.close();
 	}

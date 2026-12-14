@@ -77,7 +77,6 @@ function makeRun(name: string, rexSessionId = "session:test-run"): { runDir: str
 	const runDir = path.join(tmp, name);
 	fs.mkdirSync(path.join(runDir, "children"), { recursive: true });
 	const run: RunManifest = {
-		version: 2,
 		runId: name,
 		createdAt: new Date().toISOString(),
 		workspace: tmp,
@@ -95,7 +94,6 @@ function makeRun(name: string, rexSessionId = "session:test-run"): { runDir: str
 
 function recordResult(runDir: string, childId: string, status: ChildResult["status"] = "done"): void {
 	const result: ChildResult = {
-		version: 2,
 		childId,
 		agent: "claude",
 		model: null,
@@ -581,7 +579,6 @@ test("ChatUI.exitReason distinguishes explicit /exit, /resume switch, and extern
 			activeAt: new Date().toISOString(),
 			current: false,
 			locked: false,
-			newer: false,
 		};
 		const opened: OpenedThread = { runDir: target.runDir, commit: () => {}, cancel: async () => {} };
 		const history: ThreadHistory = { threads: () => [target], open: async () => opened };

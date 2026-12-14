@@ -21,11 +21,18 @@ import {
 	type StopRequest,
 	type StoreOwnerInfo,
 } from "./domain.js";
-import { appendEvent, errorCode, readRecord, readRecordLenient, sleep, writeJsonAtomic } from "./fsutil.js";
+import {
+	appendEvent,
+	errorCode,
+	readRecord,
+	readRecordLenient,
+	requireRecord,
+	sleep,
+	writeJsonAtomic,
+} from "./fsutil.js";
 import { type ChildPaths, childPaths, isChildId, runPaths } from "./layout.js";
 import { acquireStoreLock, probeStoreLock, StoreLockedError } from "./lock.js";
 import { PARENT } from "./messages.js";
-import { currentVersion, readVersionedLenient, requireVersioned, VERSIONED } from "./migrate.js";
 import { PIREX_COMMAND } from "./pane.js";
 import * as rex from "./rex.js";
 import { HOOKS_ENV } from "./testhooks.js";
@@ -134,8 +141,8 @@ type VerifiedBlocks = ReadonlyMap<string, string>; // blockId -> sessionId
 function parentNode(runDir: string, run: RunManifest, currentAddress: string, verified?: VerifiedBlocks): LineageNode {
 	const paths = runPaths(runDir);
 	const current = currentAddress === PARENT;
-	const session = readVersionedLenient(VERSIONED.session, paths.session);
-	const result = readVersionedLenient(VERSIONED.parentResult, paths.result);
+	const session = readRecordLenient(Records.session, paths.session);
+	const result = readRecordLenient(Records.parentResult, paths.result);
 	const waiting = fs.existsSync(paths.usageWait);
 	const probe = probeStoreLock(paths.lock);
 	const liveParent = probe.held && probe.owner?.role === "parent";
@@ -211,7 +218,7 @@ function childNode(
 	const id = child.childId;
 	const cp = childPaths(runDir, id);
 	const current = currentAddress === id;
-	const session = readVersionedLenient(VERSIONED.session, cp.session);
+	const session = readRecordLenient(Records.session, cp.session);
 	const probe = probeStoreLock(cp.lock);
 	const liveWorker = probe.held && probe.owner?.role === "worker";
 	const approvals = pendingApprovals(runDir, id);
@@ -306,7 +313,7 @@ function childNode(
 
 /** Build the run's lineage nodes synchronously from disk and writer locks (or with pre-verified Rex blocks). */
 export function buildLineageNodes(runDir: string, currentAddress: string, verified?: VerifiedBlocks): LineageNode[] {
-	const run = requireVersioned(VERSIONED.run, runPaths(runDir).manifest);
+	const run = requireRecord(Records.run, runPaths(runDir).manifest);
 	const root = parentNode(runDir, run, currentAddress, verified);
 	const children = listChildren(runDir).map(state => childNode(runDir, run, state, currentAddress, verified));
 	return [root, ...children];
@@ -415,9 +422,9 @@ async function resolveLivePane(
 
 	if (!isChildId(address)) return { kind: "locked", reason: `unknown instance ${address}` };
 	const cp = childPaths(runDir, address);
-	const child = readVersionedLenient(VERSIONED.child, cp.manifest);
+	const child = readRecordLenient(Records.child, cp.manifest);
 	if (!child) return { kind: "locked", reason: `child ${address} is missing` };
-	const result = readVersionedLenient(VERSIONED.childResult, cp.result);
+	const result = readRecordLenient(Records.childResult, cp.result);
 	const delivered = fs.existsSync(cp.delivered);
 	const probe = probeStoreLock(cp.lock);
 
@@ -473,7 +480,7 @@ export async function activateLineageNode(
 ): Promise<LineageActionResult> {
 	if (node.address === currentAddress) return { action: "current" };
 	const deps: LineageRex = { ...defaultRex, ...rexDeps };
-	const run = requireVersioned(VERSIONED.run, runPaths(runDir).manifest);
+	const run = requireRecord(Records.run, runPaths(runDir).manifest);
 	const resolved = await resolveLivePane(runDir, run, node.address, deps);
 
 	if (resolved.kind === "live") {
@@ -511,13 +518,13 @@ export async function activateLineageNode(
 /** Create a `/lineage` source bound to `runDir` and the pane's address (`"parent"` or a child ID). */
 export function runLineage(runDir: string, currentAddress: string, rexDeps: Partial<LineageRex> = {}): LineageSource {
 	const deps: LineageRex = { ...defaultRex, ...rexDeps };
-	const run = requireVersioned(VERSIONED.run, runPaths(runDir).manifest);
+	const run = requireRecord(Records.run, runPaths(runDir).manifest);
 	return {
 		runId: run.runId,
 		current: currentAddress,
 		snapshot: () => buildLineageNodes(runDir, currentAddress),
 		refresh: async () => {
-			const freshRun = requireVersioned(VERSIONED.run, runPaths(runDir).manifest);
+			const freshRun = requireRecord(Records.run, runPaths(runDir).manifest);
 			const initial = buildLineageNodes(runDir, currentAddress);
 			const verified = await verifyCandidateBlocks(freshRun, initial, deps);
 			return buildLineageNodes(runDir, currentAddress, verified);
@@ -570,11 +577,10 @@ function writeCancelIfMissing(runDir: string, cp: ChildPaths, childId: string): 
 }
 
 function writeCancelledResultIfMissing(runDir: string, cp: ChildPaths, child: ChildManifest, launch: number): void {
-	if (readVersionedLenient(VERSIONED.childResult, cp.result)) return;
+	if (readRecordLenient(Records.childResult, cp.result)) return;
 	const started = Boolean(readRecord(Records.started, cp.started));
-	const session = readVersionedLenient(VERSIONED.session, cp.session);
+	const session = readRecordLenient(Records.session, cp.session);
 	const result: ChildResult = {
-		version: currentVersion(VERSIONED.childResult),
 		childId: child.childId,
 		agent: session?.agent ?? child.agent,
 		model: session?.model ?? null,
@@ -648,7 +654,7 @@ export async function stopDescendants(runDir: string, options: StopDescendantsOp
 	const graceMs = options.graceMs ?? 2500;
 	const killMs = options.killMs ?? 1500;
 	const pollMs = options.pollMs ?? 50;
-	const run = requireVersioned(VERSIONED.run, runPaths(runDir).manifest);
+	const run = requireRecord(Records.run, runPaths(runDir).manifest);
 	const localHost = os.hostname();
 	const now = new Date().toISOString();
 
@@ -723,8 +729,8 @@ export async function stopDescendants(runDir: string, options: StopDescendantsOp
 			throw error;
 		}
 		try {
-			if (readVersionedLenient(VERSIONED.childResult, cp.result) || fs.existsSync(cp.delivered)) continue;
-			const manifest = requireVersioned(VERSIONED.child, cp.manifest, { lock });
+			if (readRecordLenient(Records.childResult, cp.result) || fs.existsSync(cp.delivered)) continue;
+			const manifest = requireRecord(Records.child, cp.manifest);
 			const last = manifest.launches.at(-1);
 			if (last && last.ended === undefined) {
 				last.ended = { at: now, reason: "parent exited" };
@@ -771,7 +777,7 @@ export async function stopDescendants(runDir: string, options: StopDescendantsOp
 			// Ensure every unfinished worker that was forced down has a clean cancelled result and no stale approvals.
 			for (const worker of pendingWorkers) {
 				if (worker.hadResult) continue;
-				if (readVersionedLenient(VERSIONED.childResult, worker.cp.result)) continue;
+				if (readRecordLenient(Records.childResult, worker.cp.result)) continue;
 				try {
 					const lock = acquireStoreLock(worker.cp.lock, { role: "supervisor", waitMs: 100 });
 					try {

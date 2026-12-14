@@ -31,8 +31,7 @@ import { endsBusy, readTranscript } from "../src/transcript.js";
 import type { Attachment, SessionRecord, TranscriptEntry } from "../src/domain.js";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { parseRecord, recordKind, Records } from "../src/domain.js";
-import { writeJsonAtomic } from "../src/fsutil.js";
-import { currentVersion, readVersioned, VERSIONED } from "../src/migrate.js";
+import { readRecord, writeJsonAtomic } from "../src/fsutil.js";
 import { paneModels } from "../src/models.js";
 import { lastUserBlocks, startFakeMessagesServer } from "./fixtures/fake-messages-server.js";
 import { readPromptLog } from "./fixtures/prompt-log.js";
@@ -1456,7 +1455,6 @@ test.skipIf(!hasCodex)(
 			// The pane starts on the fake ACP agent and does some work there.
 			const acp = await startAgent("fake", options);
 			let record: SessionRecord = {
-				version: currentVersion(VERSIONED.session),
 				agent: "fake",
 				sessionId: acp.sessionId,
 				model: acp.model ?? null,
@@ -1474,13 +1472,13 @@ test.skipIf(!hasCodex)(
 			assert.equal(catalog.handoff, "full_thread_summary");
 			assert.equal(await catalog.select(catalog.models.find(m => m.current) ?? catalog.models[0]!), "applied");
 			assert.equal(conversation.session.agent.split(":")[0], "codex");
-			assert.equal(readVersioned(VERSIONED.session, sessionFile)?.handoff?.state, "pending");
+			assert.equal(readRecord(Records.session, sessionFile)?.handoff?.state, "pending");
 			assert.equal(upstream.requests.length, 0, "switching sends nothing");
 
 			// Pirex stops before the next prompt, and reopens the pane as parent.ts and worker.ts do.
 			await conversation.close();
 			conversation = undefined;
-			const earlier = readVersioned(VERSIONED.session, sessionFile);
+			const earlier = readRecord(Records.session, sessionFile);
 			assert.ok(earlier?.unused && earlier.handoff?.state === "pending");
 			const codex = await startAgent(earlier.agent, options);
 			record = {
@@ -1509,7 +1507,7 @@ test.skipIf(!hasCodex)(
 			assert.match(sent, /HANDOFF-ONE create notes\.txt/);
 			assert.match(sent, /done: HANDOFF-ONE create notes\.txt/);
 			assert.match(sent, /User message:\nHANDOFF-TWO carry on/);
-			assert.equal(readVersioned(VERSIONED.session, sessionFile)?.handoff?.state, "injected");
+			assert.equal(readRecord(Records.session, sessionFile)?.handoff?.state, "injected");
 
 			// The next turn carries no new handoff; the one in Codex's own history is not repeated.
 			outcome = await turn(conversation, "HANDOFF-THREE and finish");

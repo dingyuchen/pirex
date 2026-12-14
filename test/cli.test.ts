@@ -22,7 +22,6 @@ test("a multi-megabyte `inspect --json` reaches a slow reader whole, and the exi
 	const runDir = path.join(tmp, "big-run");
 	fs.mkdirSync(runDir, { recursive: true });
 	const run: RunManifest = {
-		version: 2,
 		runId: "rbig",
 		createdAt: new Date().toISOString(),
 		workspace: tmp,
@@ -147,7 +146,6 @@ test("list searches saved tasks newest first without starting Rex or an agent", 
 	assert.deepEqual(JSON.parse(list("--json")), []);
 	for (const id of ["a", "b"]) {
 		const run: RunManifest = {
-			version: 2,
 			runId: id,
 			createdAt: id === "a" ? "2025-01-01" : "2026-01-01",
 			workspace: tmp,

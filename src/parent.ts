@@ -18,8 +18,15 @@ import { importFile } from "./attachments.js";
 import { childUsage, describeChildUsage, hasOutstandingChildren, listChildren } from "./children.js";
 import { attachmentsDir, Conversation, resumeLabel } from "./conversation.js";
 import { endsBusy, outcomeFromIdle, readTranscript } from "./transcript.js";
-import { type Attachment, type Delivery, type ParentResult, type RunManifest, type SessionRecord } from "./domain.js";
-import { appendEvent, appendLog, errorMessage, sleep, writeJsonAtomic } from "./fsutil.js";
+import {
+	type Attachment,
+	type Delivery,
+	type ParentResult,
+	Records,
+	type RunManifest,
+	type SessionRecord,
+} from "./domain.js";
+import { appendEvent, appendLog, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { excludeStateDir } from "./git-exclude.js";
 import { hunkDiffLauncher } from "./hunk/launch.js";
 import { type ThreadHistory, workspaceThreads } from "./history.js";
@@ -28,7 +35,6 @@ import { currentPaneOwnerInfo, runLineage, stopDescendants, type StopDescendants
 import { acquireStoreLock, type StoreLock } from "./lock.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
 import { agentFiles, awaitingReplies, InboxPump, PARENT, postMessage, readInbox, resultMessageId } from "./messages.js";
-import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import { reportResume } from "./resume.js";
 import * as rex from "./rex.js";
 import { testHooks } from "./testhooks.js";
@@ -124,7 +130,6 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 	}
 
 	const manifest: RunManifest = {
-		version: currentVersion(VERSIONED.run),
 		runId,
 		createdAt: new Date().toISOString(),
 		workspace,
@@ -240,7 +245,7 @@ export class ChildSupervisor {
 				if (message.kind !== "result" || !isChildId(message.from)) return;
 				const { manifest, delivered } = childPaths(runDir, message.from);
 				if (fs.existsSync(delivered)) return;
-				const child = readVersioned(VERSIONED.child, manifest);
+				const child = readRecord(Records.child, manifest);
 				if (!child || (child.parentId ?? PARENT) !== this.#owner) return;
 				const at = new Date().toISOString();
 				const status = (message.status ?? "done") as Delivery["status"];
@@ -335,7 +340,7 @@ function postResult(
 	const paths = agentFiles(runDir, owner);
 	const id = resultMessageId(childId);
 	const files = inboxFiles(paths.inbox, id);
-	const existing = readVersioned(VERSIONED.message, files.message);
+	const existing = readRecord(Records.message, files.message);
 	if (existing) {
 		// A restart can find the inbox marker even if the child's delivery marker is missing.
 		const delivered = childPaths(runDir, childId).delivered;
@@ -404,7 +409,7 @@ export async function openParent(
 	}: { log: Log; interactive?: boolean; supervisorOptions?: SupervisorOptions | undefined },
 ): Promise<OpenParent> {
 	const paths = runPaths(runDir);
-	const { runId } = requireVersioned(VERSIONED.run, paths.manifest);
+	const { runId } = requireRecord(Records.run, paths.manifest);
 	const lock: StoreLock = acquireStoreLock(paths.lock, {
 		role: "parent",
 		info: { runId, ...currentPaneOwnerInfo(interactive) },
@@ -413,8 +418,8 @@ export async function openParent(
 	let run: RunManifest;
 	let earlier: SessionRecord | undefined;
 	try {
-		run = requireVersioned(VERSIONED.run, paths.manifest, { lock });
-		earlier = readVersioned(VERSIONED.session, paths.session, { lock });
+		run = requireRecord(Records.run, paths.manifest);
+		earlier = readRecord(Records.session, paths.session);
 	} catch (error) {
 		lock.release();
 		throw error;
@@ -453,7 +458,6 @@ export async function openParent(
 		const now = new Date().toISOString();
 		const handoff = handoffAfterReopen(earlier, resumed);
 		const record: SessionRecord = {
-			version: currentVersion(VERSIONED.session),
 			agent,
 			sessionId: session.sessionId,
 			model: session.model ?? null,
@@ -570,7 +574,6 @@ async function quiescent(parent: OpenParent): Promise<boolean> {
 function writeParentResult(runDir: string, run: RunManifest, outcome: TurnOutcome | undefined): ParentResult {
 	const status = !outcome || outcome.status === "completed" ? "done" : outcome.status;
 	const result: ParentResult = {
-		version: currentVersion(VERSIONED.parentResult),
 		runId: run.runId,
 		finishedAt: new Date().toISOString(),
 		status,
@@ -623,9 +626,9 @@ export async function driveParent(
 	}: { continueRun?: boolean; log?: Log; supervisorOptions?: SupervisorOptions } = {},
 ): Promise<ParentResult> {
 	const paths = runPaths(runDir);
-	const run = requireVersioned(VERSIONED.run, paths.manifest);
+	const run = requireRecord(Records.run, paths.manifest);
 	if (!run.task) throw new Error(`Run ${run.runId} has no task yet; open it with: pirex attach ${runDir}`);
-	const recorded = readVersioned(VERSIONED.parentResult, paths.result);
+	const recorded = readRecord(Records.parentResult, paths.result);
 	if (
 		recorded &&
 		!parentOutstanding(runDir) &&
@@ -787,7 +790,7 @@ async function parentPane(
 	try {
 		const record = (typed: string, attachments: readonly Attachment[]): void => {
 			const text = typed || "(see the attached files)";
-			const manifest = requireVersioned(VERSIONED.run, paths.manifest);
+			const manifest = requireRecord(Records.run, paths.manifest);
 			manifest.task = text;
 			if (attachments.length) manifest.taskAttachments = [...attachments];
 			writeJsonAtomic(paths.manifest, manifest);

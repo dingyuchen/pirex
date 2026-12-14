@@ -1,3 +1,0 @@
-{"at":"2026-12-12T03:04:59.266Z","kind":"task","text":"write the release notes [slow:30000]"}
-{"at":"2026-12-12T03:04:59.267Z","kind":"busy"}
-{"at":"2026-12-12T03:04:59.274Z","agent":"fake","kind":"tool","id":"write","name":"write pirex-fixture/write-the-release-notes.txt","text":"(edit)"}

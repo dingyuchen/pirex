@@ -67,7 +67,6 @@ const thread = (runId: string, title: string, extra: Partial<HistoryThread> = {}
 	activeAt: new Date(Date.now() - 3_600_000).toISOString(),
 	current: false,
 	locked: false,
-	newer: false,
 	...extra,
 });
 

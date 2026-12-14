@@ -28,12 +28,11 @@ import {
 	type Started,
 	type TranscriptEntry,
 } from "./domain.js";
-import { appendEvent, appendLog, errorMessage, readRecord, sleep, writeJsonAtomic } from "./fsutil.js";
+import { appendEvent, appendLog, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
 import { hunkDiffLauncher } from "./hunk/launch.js";
 import { childPaths, runPaths } from "./layout.js";
 import { currentPaneOwnerInfo, isStopRequested, runLineage, stopDescendants } from "./lineage.js";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
-import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "./migrate.js";
 import { testHooks } from "./testhooks.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
 import { ChildSupervisor } from "./parent.js";
@@ -136,11 +135,11 @@ export async function runWorker({
 		if (ui && show) ui.note(line);
 		else if (show) console.log(stamped);
 	};
-	let child = requireVersioned(VERSIONED.child, paths.manifest);
-	const run = requireVersioned(VERSIONED.run, runPaths(runDir).manifest);
+	let child = requireRecord(Records.child, paths.manifest);
+	const run = requireRecord(Records.run, runPaths(runDir).manifest);
 	const launch = launchArg ?? child.launches.at(-1)?.n ?? 0;
 
-	if (readVersioned(VERSIONED.childResult, paths.result) && !interactive) {
+	if (readRecord(Records.childResult, paths.result) && !interactive) {
 		log(`child ${childId} already has a recorded result; nothing to do`);
 		return 0;
 	}
@@ -183,9 +182,9 @@ export async function runWorker({
 	let earlier: SessionRecord | undefined;
 	let started: Started | undefined;
 	try {
-		child = requireVersioned(VERSIONED.child, paths.manifest, { lock });
-		recorded = readVersioned(VERSIONED.childResult, paths.result, { lock });
-		earlier = readVersioned(VERSIONED.session, paths.session, { lock });
+		child = requireRecord(Records.child, paths.manifest);
+		recorded = readRecord(Records.childResult, paths.result);
+		earlier = readRecord(Records.session, paths.session);
 		started = readRecord(Records.started, paths.started);
 	} catch (error) {
 		lock.release();
@@ -217,7 +216,6 @@ export async function runWorker({
 		agent = agentRef,
 	): void => {
 		const result: ChildResult = {
-			version: currentVersion(VERSIONED.childResult),
 			childId,
 			agent,
 			model,
@@ -334,7 +332,6 @@ export async function runWorker({
 	const now = new Date().toISOString();
 	const handoff = handoffAfterReopen(earlier, resumed);
 	const sessionRecord: SessionRecord = {
-		version: currentVersion(VERSIONED.session),
 		agent: session.agent,
 		sessionId: session.sessionId,
 		model: session.model ?? null,
@@ -459,7 +456,7 @@ export async function runWorker({
 		if (pending) {
 			await Promise.race([conversation.interrupt().catch(() => {}), sleep(1500)]);
 			await Promise.race([initial.catch(() => {}), sleep(500)]);
-			if (pending && !readVersioned(VERSIONED.childResult, paths.result)) {
+			if (pending && !readRecord(Records.childResult, paths.result)) {
 				writeResult(
 					{ status: "cancelled", answer: "", reason: "parent_exited", interrupted: Boolean(started) },
 					conversation.session.model ?? null,
@@ -639,7 +636,7 @@ export async function runWorker({
 				}
 			},
 			status: () => {
-				const result = readVersioned(VERSIONED.childResult, paths.result);
+				const result = readRecord(Records.childResult, paths.result);
 				return [
 					`child ${childId} on ${conversation.session.agent}, launch ${launch}`,
 					`session ${conversation.session.sessionId}`,

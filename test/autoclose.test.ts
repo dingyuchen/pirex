@@ -23,12 +23,11 @@ import { createChild } from "../src/children.js";
 import { Conversation } from "../src/conversation.js";
 import { readTranscript } from "../src/transcript.js";
 import { type ChildManifest, type ChildResult, Records, type RunManifest, type StoreOwner } from "../src/domain.js";
-import { readRecord, sleep, writeJsonAtomic } from "../src/fsutil.js";
+import { readRecord, requireRecord, sleep, writeJsonAtomic } from "../src/fsutil.js";
 import { childPaths, inboxFiles, runPaths } from "../src/layout.js";
 import { activateLineageNode, buildLineageNodes, OWNED_PANE_ENV, REX_SESSION_ENV } from "../src/lineage.js";
 import { probeStoreLock } from "../src/lock.js";
 import { PARENT, postMessage, readInbox } from "../src/messages.js";
-import { currentVersion, readVersioned, requireVersioned, VERSIONED } from "../src/migrate.js";
 import { workerPaneArgv } from "../src/pane.js";
 import { ChildSupervisor } from "../src/parent.js";
 import { ChatUI } from "../src/tui/index.js";
@@ -58,7 +57,6 @@ function makeRun(
 	const workspace = fs.mkdtempSync(path.join(tmp, `${name}-`));
 	const runDir = path.join(workspace, ".pirex", "runs", `r-${name}`);
 	const run: RunManifest = {
-		version: currentVersion(VERSIONED.run),
 		runId: `r-${name}`,
 		createdAt: new Date().toISOString(),
 		workspace,
@@ -248,7 +246,6 @@ test("SubagentAutoCloser defers on UI draft/interaction, respects grace period, 
 
 	// Result written, but not yet delivered -> stays open.
 	writeJsonAtomic(cp.result, {
-		version: currentVersion(VERSIONED.childResult),
 		childId: child.childId,
 		agent: "fake",
 		model: "fake-fast",
@@ -346,7 +343,6 @@ test("SubagentAutoCloser defers on UI draft/interaction, respects grace period, 
 	// Separate closer instance: `/new` session reset (`contextStart` changed) disarms autoclose permanently.
 	let closed3 = 0;
 	writeJsonAtomic(cp.session, {
-		version: currentVersion(VERSIONED.session),
 		agent: "fake",
 		sessionId: "s-fake",
 		model: "fake-fast",
@@ -370,7 +366,6 @@ test("SubagentAutoCloser defers on UI draft/interaction, respects grace period, 
 	onTestFinished(() => closer3.stop());
 	closer3.start();
 	writeJsonAtomic(cp.session, {
-		version: currentVersion(VERSIONED.session),
 		agent: "fake",
 		sessionId: "s-fresh",
 		model: "fake-fast",
@@ -406,8 +401,8 @@ test("original delegated worker auto-closes once delivered, preserves state, and
 	assert.equal(exitCode, 0);
 	assert.equal(probeStoreLock(cp.lock).held, false, "worker lock released cleanly");
 	assert.equal(fs.existsSync(launchCloseMarkerPath(cp.dir, 1)), true, "pane close marker written for owned pane");
-	assert.equal(readVersioned(VERSIONED.childResult, cp.result)?.status, "done");
-	assert.ok(readVersioned(VERSIONED.session, cp.session)?.sessionId, "saved session preserved");
+	assert.equal(readRecord(Records.childResult, cp.result)?.status, "done");
+	assert.ok(readRecord(Records.session, cp.session)?.sessionId, "saved session preserved");
 	assert.ok(readTranscript(cp.transcript).length > 0, "saved transcript preserved");
 
 	// `/lineage` reports the auto-closed child as done + closed and reopens it via `pirex attach`.
@@ -495,7 +490,6 @@ test("pending and unanswered inbox messages block autoclose until the reply fini
 			interactive: true,
 		};
 		writeJsonAtomic(cp.result, {
-			version: currentVersion(VERSIONED.childResult),
 			childId: child.childId,
 			agent: "fake",
 			model: "fake-fast",
@@ -714,10 +708,10 @@ test("supervisor delivers result and never relaunches an auto-closed worker", as
 	supervisor.scan();
 	await sleep(100);
 
-	const manifest = requireVersioned(VERSIONED.child, cp.manifest);
+	const manifest = requireRecord(Records.child, cp.manifest);
 	assert.equal(manifest.launches.length, 1, "supervisor must not create a relaunch after autoclose");
 	assert.equal(manifest.launches[0]?.ended, undefined, "completed launch must not be marked missing/ended");
-	assert.equal(readVersioned(VERSIONED.childResult, cp.result)?.status, "done");
+	assert.equal(readRecord(Records.childResult, cp.result)?.status, "done");
 	assert.equal(
 		parentConversation.recorded.some(entry => entry.kind === "pirex" && entry.from === child.childId),
 		true,
@@ -796,6 +790,6 @@ test("cancelled_before_start closes owned delegated pane cleanly without leaving
 
 	const code = await runWorker({ runDir, childId: child.childId, launch: 1, interactive: true });
 	assert.equal(code, 0);
-	assert.equal(readVersioned(VERSIONED.childResult, cp.result)?.reason, "cancelled_before_start");
+	assert.equal(readRecord(Records.childResult, cp.result)?.reason, "cancelled_before_start");
 	assert.equal(fs.existsSync(launchCloseMarkerPath(cp.dir, 1)), true);
 });

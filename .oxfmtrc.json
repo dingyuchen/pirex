@@ -4,7 +4,7 @@
   "printWidth": 120,
   "arrowParens": "avoid",
   "sortPackageJson": false,
-  "ignorePatterns": ["*.md", "test/fixtures/runs/**", "bun.lock"],
+  "ignorePatterns": ["*.md", "bun.lock"],
   "overrides": [
     {
       "files": ["*.json", "*.yml", "*.yaml", "*.toml"],

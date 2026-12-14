@@ -105,15 +105,17 @@ const isAccess = (value: string): value is Access => (ACCESS_MODES as readonly s
 
 async function initialParentTitle(runDir: string): Promise<string | undefined> {
 	const { runPaths } = await import("./layout.js");
-	const { readVersionedLenient, VERSIONED } = await import("./migrate.js");
-	const run = readVersionedLenient(VERSIONED.run, runPaths(runDir).manifest);
+	const { Records } = await import("./domain.js");
+	const { readRecordLenient } = await import("./fsutil.js");
+	const run = readRecordLenient(Records.run, runPaths(runDir).manifest);
 	return run ? parentTerminalTitle(run.workspace) : undefined;
 }
 
 async function initialChildTitle(runDir: string, childId: string): Promise<string> {
 	const { childPaths } = await import("./layout.js");
-	const { readVersionedLenient, VERSIONED } = await import("./migrate.js");
-	const child = readVersionedLenient(VERSIONED.child, childPaths(runDir, childId).manifest);
+	const { Records } = await import("./domain.js");
+	const { readRecordLenient } = await import("./fsutil.js");
+	const child = readRecordLenient(Records.child, childPaths(runDir, childId).manifest);
 	return childTerminalTitle(childId, child?.name);
 }
 

@@ -14,10 +14,9 @@ import {
 	type RunManifest,
 	type UsageWait,
 } from "./domain.js";
-import { appendEvent, createJsonExclusive, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
+import { appendEvent, createJsonExclusive, readRecord, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
 import { childPaths, isChildId, newChildId, runPaths } from "./layout.js";
 import { PARENT } from "./messages.js";
-import { currentVersion, readVersioned, readVersionedLenient, VERSIONED } from "./migrate.js";
 
 /** Keep the unique ID and attempt in the label so recovery can find the right Rex block. */
 export function childPaneLabel(childId: string, name?: string, launch = 1): string {
@@ -99,7 +98,6 @@ export function createChild(
 			throw error;
 		}
 		const child: ChildManifest = {
-			version: currentVersion(VERSIONED.child),
 			childId,
 			parentId,
 			...(paneName ? { name: paneName } : {}),
@@ -149,9 +147,9 @@ export function listChildren(runDir: string, parentId?: string): ChildState[] {
 	const states: ChildState[] = [];
 	for (const id of ids) {
 		const paths = childPaths(runDir, id);
-		const child = readVersionedLenient(VERSIONED.child, paths.manifest);
+		const child = readRecordLenient(Records.child, paths.manifest);
 		if (!child || (parentId !== undefined && (child.parentId ?? PARENT) !== parentId)) continue;
-		const result = readVersionedLenient(VERSIONED.childResult, paths.result);
+		const result = readRecordLenient(Records.childResult, paths.result);
 		const usageWait = result ? undefined : readRecordLenient(Records.usageWait, paths.usageWait);
 		states.push({
 			child,
@@ -180,13 +178,13 @@ export function cancelChildren(
 	for (const id of ids) {
 		const paths = childPaths(runDir, id);
 		if (childId !== undefined && parentId !== undefined) {
-			const child = readVersionedLenient(VERSIONED.child, paths.manifest);
+			const child = readRecordLenient(Records.child, paths.manifest);
 			if (child?.childId !== id || (child.parentId ?? PARENT) !== parentId) continue;
 		}
 		if (
 			!fs.existsSync(paths.manifest) ||
 			fs.existsSync(paths.delivered) ||
-			readVersioned(VERSIONED.childResult, paths.result)
+			readRecord(Records.childResult, paths.result)
 		)
 			continue;
 		const request: CancelRequest = { requestedAt: new Date().toISOString(), by, pid: process.pid };
@@ -204,7 +202,7 @@ export function cancelChildren(
 
 /** What a child runs on now: its session's agent and effort once its worker started (a switch changes them). */
 export function currentChoice(runDir: string, child: ChildManifest): { agent: string; effort?: string | undefined } {
-	const session = readVersionedLenient(VERSIONED.session, childPaths(runDir, child.childId).session);
+	const session = readRecordLenient(Records.session, childPaths(runDir, child.childId).session);
 	return session ? { agent: session.agent, effort: session.effort } : { agent: child.agent, effort: child.effort };
 }
 

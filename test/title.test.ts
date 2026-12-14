@@ -13,7 +13,6 @@ import { Conversation } from "../src/conversation.js";
 import type { RunManifest } from "../src/domain.js";
 import { writeJsonAtomic } from "../src/fsutil.js";
 import { runPaths } from "../src/layout.js";
-import { currentVersion, VERSIONED } from "../src/migrate.js";
 import { interactiveParent } from "../src/parent.js";
 import {
 	childTerminalTitle,
@@ -179,7 +178,6 @@ test("ChatUI sets and clears the terminal title via OpenTUI renderer", async () 
 test("runWorker passes child terminal title to ChatUI for named and unnamed children", async () => {
 	const runDir = path.join(tmp, "worker-run");
 	const run: RunManifest = {
-		version: currentVersion(VERSIONED.run),
 		runId: "r-title",
 		createdAt: new Date().toISOString(),
 		workspace: tmp,
@@ -215,7 +213,6 @@ test("runWorker passes child terminal title to ChatUI for named and unnamed chil
 test("interactiveParent passes parent terminal title to ChatUI", async () => {
 	const runDir = path.join(tmp, "parent-run");
 	const run: RunManifest = {
-		version: currentVersion(VERSIONED.run),
 		runId: "r-parent-title",
 		createdAt: new Date().toISOString(),
 		workspace: tmp,

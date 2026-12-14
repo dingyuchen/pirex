@@ -3,12 +3,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import { canonicalProvider } from "./agents/registry.js";
-import type { StoreOwner } from "./domain.js";
-import { errorCode, errorMessage, readJson, sleep, writeJsonAtomic } from "./fsutil.js";
+import { Records, type StoreOwner } from "./domain.js";
+import {
+	errorCode,
+	errorMessage,
+	readJson,
+	readRecordLenient,
+	requireRecord,
+	sleep,
+	writeJsonAtomic,
+} from "./fsutil.js";
 import { childPaths, isChildId, runPaths } from "./layout.js";
 import { PARENT } from "./messages.js";
 import { probeStoreLock } from "./lock.js";
-import { readVersionedLenient, requireVersioned, VERSIONED } from "./migrate.js";
 import { directModel, modelEffort } from "./model-choice.js";
 import type { ModelSource } from "./models.js";
 
@@ -78,8 +85,8 @@ export async function switchChildModel(
 	if (!isChildId(id)) throw new Error("Expected child_id such as c-1a2b3c4d5e");
 	const spec = parseTarget(args);
 	const paths = childPaths(runDir, id);
-	const run = requireVersioned(VERSIONED.run, runPaths(runDir).manifest);
-	const child = readVersionedLenient(VERSIONED.child, paths.manifest);
+	const run = requireRecord(Records.run, runPaths(runDir).manifest);
+	const child = readRecordLenient(Records.child, paths.manifest);
 	if (child?.childId !== id || child.runId !== run.runId) throw new Error(`${id} is not a child of this run`);
 	if (id === parentId || (child.parentId ?? PARENT) !== parentId) throw new Error(`${id} is not your direct child`);
 	const current = () => {
