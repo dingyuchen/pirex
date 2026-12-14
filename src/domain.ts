@@ -3,7 +3,8 @@
 // Each record read back from disk is a pi-schema schema, the static type it validates to, and a compiled check, so
 // one definition gives both the type and the narrowing of the parsed JSON. Records are checked where they are read
 // (`readRecord` in fsutil.ts); a record that does not match is an error naming the file and the offending fields.
-// Schemas are open: unknown extra fields are kept.
+// Schemas are open: unknown extra fields are kept, as a newer Pirex may add some.
+// Older records may include an integer version field.
 import {
 	arr,
 	bool,
@@ -168,6 +169,9 @@ export const LaunchSchema = obj(
 );
 export type Launch = Static<typeof LaunchSchema>;
 
+export const WorktreeSchema = obj({ path: str(), branch: str(), baseCommit: str(), repoRoot: str() }, open);
+export type ChildWorktree = Static<typeof WorktreeSchema>;
+
 export const ChildManifestSchema = obj(
 	{
 		version: opt(int()),
@@ -176,6 +180,7 @@ export const ChildManifestSchema = obj(
 		name: opt(str()),
 		runId: str(),
 		workspace: str(),
+		worktree: opt(WorktreeSchema),
 		/** The child's agent reference. */
 		agent: str(),
 		/** Optional reasoning/thinking effort level requested for the child. */
@@ -413,7 +418,7 @@ export type TranscriptEntry = Static<typeof TranscriptEntrySchema>;
 
 // ── small records ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** `launch-<n>.exit.json`: how the worker of launch n ended, written by its pane wrapper (pane.ts). */
+/** `launch-<n>.exit.json`: how the worker of launch n ended, written by the worker. */
 export const LaunchExitSchema = obj({ code: int(), at: str(), pid: int() }, open);
 export type LaunchExit = Static<typeof LaunchExitSchema>;
 

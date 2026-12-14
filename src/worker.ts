@@ -37,7 +37,7 @@ import { testHooks } from "./testhooks.js";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
 import { ChildSupervisor } from "./parent.js";
 import { PARENT } from "./messages.js";
-import { cancelChildren, hasOutstandingChildren } from "./children.js";
+import { cancelChildren, childWorkspace, hasOutstandingChildren } from "./children.js";
 import { handoffAfterReopen, paneModels, sessionModel } from "./models.js";
 import { childTerminalTitle } from "./title.js";
 import { ChatUI, chatTitle, type Span, span } from "./tui/index.js";
@@ -276,11 +276,18 @@ export async function runWorker({
 	let session: AgentSession;
 	let resumed = false;
 	const initialEffort = earlier ? earlier.effort : child.effort;
+	const workspace = childWorkspace(run, child);
+	const checkout = child.worktree && `${child.worktree.branch} at ${child.worktree.path}`;
+	const note = !checkout
+		? ""
+		: workspace === child.workspace
+			? ` Your Git worktree is on branch ${checkout}. Commit completed changes on that branch so the coordinator can review and merge them.`
+			: ` Your Git worktree (${checkout}) is unavailable. You are in the shared workspace ${workspace}.`;
 	const startOptions = {
 		effort: initialEffort,
-		cwd: child.workspace,
+		cwd: workspace,
 		model: sessionModel(earlier),
-		instructions: WORKER_INSTRUCTIONS,
+		instructions: WORKER_INSTRUCTIONS + note,
 		mcpServers: [paneMcpServer(runDir, childId)],
 		access: run.access,
 		log: (line: string) => log(line, { show: false }),
@@ -588,10 +595,10 @@ export async function runWorker({
 	try {
 		ui = await ChatUI.open({
 			title: childTerminalTitle(childId, child.name),
-			resume: { runDir, cwd: child.workspace, childId },
+			resume: { runDir, cwd: workspace, childId },
 			models,
 			header: {
-				left: chatTitle(agentRef, session.model, child.workspace),
+				left: chatTitle(agentRef, session.model, workspace),
 				right: () => [span(`${child.name || "child"} ${childId} · launch ${launch}`, "dim")],
 			},
 			details: () => [
@@ -611,14 +618,15 @@ export async function runWorker({
 					),
 				],
 				[span("parent    ", "dim"), span(`run ${child.runId}`)],
-				[span("workspace ", "dim"), span(child.workspace)],
+				[span("workspace ", "dim"), span(workspace)],
+				...(checkout ? [[span("worktree  ", "dim"), span(checkout)]] : []),
 				[span("task      ", "dim"), span((task.split("\n")[0] ?? "").slice(0, 200))],
 			],
 			conversation,
 			replay,
 			lineage: runLineage(runDir, childId),
-			cwd: child.workspace,
-			diff: hunkDiffLauncher({ rexSessionId: run.rex.sessionId, cwd: child.workspace, inbox: paths.inbox }),
+			cwd: workspace,
+			diff: hunkDiffLauncher({ rexSessionId: run.rex.sessionId, cwd: workspace, inbox: paths.inbox }),
 			taskLabel: "task (from parent)",
 			intro: recorded
 				? `The delegated task already has its result (${recorded.status}). Type to keep talking to this agent; /exit for a shell.`
@@ -640,6 +648,7 @@ export async function runWorker({
 				return [
 					`child ${childId} on ${conversation.session.agent}, launch ${launch}`,
 					`session ${conversation.session.sessionId}`,
+					...(checkout ? [`worktree ${checkout}`] : []),
 					`delegated task: ${result ? `${result.status}, delivered via ${paths.result}` : conversation.usageWait ? `waiting for usage reset, resumes ${resumeLabel(conversation.usageWait.resumeAt)}; the parent is waiting` : "working; the parent is waiting"}`,
 					...conversation.approvals.map(request => `waiting for your approval (y / n): ${approvalSummary(request)}`),
 				];

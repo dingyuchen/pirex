@@ -11,7 +11,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import { pendingApprovals } from "./approvals.js";
-import { childPaneLabel, type ChildState, listChildren } from "./children.js";
+import { callerWorkspace, childPaneLabel, type ChildState, listChildren } from "./children.js";
 import { endsBusy, readTranscript } from "./transcript.js";
 import {
 	type ChildManifest,
@@ -37,9 +37,9 @@ import { PIREX_COMMAND } from "./pane.js";
 import * as rex from "./rex.js";
 import { HOOKS_ENV } from "./testhooks.js";
 
-/** Set on Rex panes Pirex creates for children (supervisor launches and `/lineage` reopens). Unset before `exec $SHELL`. */
+/** Set on Rex panes Pirex creates for children (supervisor launches and `/lineage` reopens). */
 export const OWNED_PANE_ENV = "PIREX_OWNED_PANE";
-/** The explicit Rex session ID for a pane Pirex created. Unset before `exec $SHELL`. */
+/** The explicit Rex session ID for a pane Pirex created. */
 export const REX_SESSION_ENV = "PIREX_REX_SESSION";
 
 /**
@@ -502,7 +502,7 @@ export async function activateLineageNode(
 		...(isParent ? {} : { [OWNED_PANE_ENV]: "1" }),
 	};
 	const placed = await deps.runInSession(run.rex.sessionId, argv, {
-		cwd: run.workspace,
+		cwd: callerWorkspace(runDir, run, node.address),
 		label,
 		focus: true,
 		env,

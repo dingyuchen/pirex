@@ -2,7 +2,7 @@
 // child by its ID (`c-1a2b3c4d5e`). Any of them can message any other with the `send_message` tool (mcp.ts), and the
 // parent's supervisor posts each child's result the same way (parent.ts).
 //
-// Transport: a mailbox per conversation, `inbox/` in its directory (layout.ts). A message is a versioned record
+// Transport: a mailbox per conversation, `inbox/` in its directory (layout.ts). A message is a record
 // (`AgentMessage` in domain.ts), created exclusively and atomically as `<id>.json` and never changed. The recipient's
 // process (the one driving the parent, or the child's worker) runs an `InboxPump` while the conversation is open: it
 // sends each message to the agent with `Conversation.deliver`, in `sentAt` order, steering it if it is busy and
@@ -239,7 +239,13 @@ export function postMessage(runDir: string, outgoing: Outgoing): { message: Agen
 export function sendMessage(
 	runDir: string,
 	run: RunManifest,
-	{ from, to, text, attachments = [] }: { from: string; to: string; text: string; attachments?: readonly string[] },
+	{
+		from,
+		to,
+		text,
+		attachments = [],
+		workspace = run.workspace,
+	}: { workspace?: string; from: string; to: string; text: string; attachments?: readonly string[] },
 ): AgentMessage {
 	if (!isAddress(from)) throw new MessageError(`${JSON.stringify(from)} is not an agent of this run`);
 	if (!isAddress(to))
@@ -252,7 +258,7 @@ export function sendMessage(
 	if (!text.trim() && !attachments.length) throw new MessageError("the message is empty");
 	if (attachments.length > LIMITS.maxPerMessage)
 		throw new MessageError(`at most ${LIMITS.maxPerMessage} attachments per message`);
-	for (const spec of attachments) checkToolPath(spec, runDir, run);
+	for (const spec of attachments) checkToolPath(spec, runDir, run, workspace);
 	const lock = acquireStoreLock(runPaths(runDir).messageLock, { role: "mailbox", waitMs: 5000 });
 	try {
 		const sent = countMessages(runDir);
@@ -264,7 +270,7 @@ export function sendMessage(
 			);
 		}
 		const stored = attachments.map(spec =>
-			importFile(spec, attachmentsDir(agentFiles(runDir, to).transcript), { cwd: run.workspace }),
+			importFile(spec, attachmentsDir(agentFiles(runDir, to).transcript), { cwd: workspace }),
 		);
 		return postMessage(runDir, { from, to, kind: "message", text, agent: agentOf(runDir, from), attachments: stored })
 			.message;

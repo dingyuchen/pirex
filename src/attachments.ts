@@ -190,10 +190,10 @@ export function resolveAttachmentPath(spec: string, cwd: string): string {
 }
 
 /** Pirex tools that import attachments run without a permission prompt. */
-export function checkToolPath(spec: string, runDir: string, run: RunManifest): void {
+export function checkToolPath(spec: string, runDir: string, run: RunManifest, workspace = run.workspace): void {
 	if (run.access !== "supervised") return;
-	const file = resolveAttachmentPath(spec, run.workspace);
-	if (!isWithin(file, run.workspace) && !isWithin(file, runDir)) {
+	const file = resolveAttachmentPath(spec, workspace);
+	if (!isWithin(file, workspace) && !isWithin(file, run.workspace) && !isWithin(file, runDir)) {
 		throw new Error(
 			`${path.basename(file)} is outside the workspace; under supervised access only workspace files and the user's attachments can be passed on`,
 		);

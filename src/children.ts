@@ -6,7 +6,6 @@ import { checkToolPath, displaySafe, importFile, LIMITS } from "./attachments.js
 import { canonicalProvider, formatAgentRef, parseAgentRef, resolveAgentRef } from "./agents/registry.js";
 import { attachmentsDir } from "./conversation.js";
 import {
-	type Attachment,
 	type CancelRequest,
 	type ChildManifest,
 	type ChildResult,
@@ -14,9 +13,30 @@ import {
 	type RunManifest,
 	type UsageWait,
 } from "./domain.js";
-import { appendEvent, createJsonExclusive, readRecord, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
+import { createWorktree, removeWorktree } from "./worktree.js";
+import {
+	appendEvent,
+	createJsonExclusive,
+	errorCode,
+	readRecord,
+	readRecordLenient,
+	writeJsonAtomic,
+} from "./fsutil.js";
 import { childPaths, isChildId, newChildId, runPaths } from "./layout.js";
 import { PARENT } from "./messages.js";
+
+/** Reopened panes may have lost their checkout since the original delegation. */
+export function childWorkspace(run: RunManifest, child?: ChildManifest): string {
+	return child && fs.statSync(child.workspace, { throwIfNoEntry: false })?.isDirectory()
+		? child.workspace
+		: run.workspace;
+}
+
+export function callerWorkspace(runDir: string, run: RunManifest, address: string): string {
+	return isChildId(address)
+		? childWorkspace(run, readRecordLenient(Records.child, childPaths(runDir, address).manifest))
+		: run.workspace;
+}
 
 /** Keep the unique ID and attempt in the label so recovery can find the right Rex block. */
 export function childPaneLabel(childId: string, name?: string, launch = 1): string {
@@ -60,6 +80,8 @@ export function createChild(
 		model,
 		effort,
 		attachments = [],
+		worktree = false,
+		workspace: parentWorkspace = callerWorkspace(runDir, run, parentId),
 	}: {
 		task: string;
 		name?: string | undefined;
@@ -69,6 +91,8 @@ export function createChild(
 		model?: string | undefined;
 		effort?: string | undefined;
 		attachments?: readonly string[];
+		worktree?: boolean;
+		workspace?: string;
 	},
 ): ChildManifest {
 	const paneName = name && displaySafe(name.replace(/\s+/g, " ").trim(), 32);
@@ -86,40 +110,52 @@ export function createChild(
 	const ref = resolveAgentRef(targetRef);
 	if (attachments.length > LIMITS.maxPerMessage)
 		throw new Error(`at most ${LIMITS.maxPerMessage} attachments per task`);
-	for (const spec of attachments) checkToolPath(spec, runDir, run);
+	for (const spec of attachments) checkToolPath(spec, runDir, run, parentWorkspace);
+	fs.mkdirSync(runPaths(runDir).children, { recursive: true });
 	for (;;) {
 		const childId = newChildId();
 		const paths = childPaths(runDir, childId);
-		let stored: Attachment[];
 		try {
-			stored = attachments.map(spec => importFile(spec, attachmentsDir(paths.transcript), { cwd: run.workspace }));
+			fs.mkdirSync(paths.dir);
 		} catch (error) {
-			fs.rmSync(paths.dir, { recursive: true, force: true });
+			if (errorCode(error) === "EEXIST") continue;
 			throw error;
 		}
-		const child: ChildManifest = {
-			childId,
-			parentId,
-			...(paneName ? { name: paneName } : {}),
-			runId: run.runId,
-			workspace: run.workspace,
-			agent: ref,
-			...(rawEffort ? { effort: rawEffort } : {}),
-			task,
-			...(stored.length ? { attachments: stored } : {}),
-			createdAt: new Date().toISOString(),
-			launches: [],
-		};
-		if (createJsonExclusive(paths.manifest, child)) {
-			appendEvent(runPaths(runDir).events, {
-				at: child.createdAt,
-				type: "child_created",
-				parentId,
+		let checkout: ReturnType<typeof createWorktree> | undefined;
+		try {
+			if (worktree) checkout = createWorktree(parentWorkspace, paths.worktree, `pirex/${childId}`);
+			const stored = attachments.map(spec =>
+				importFile(spec, attachmentsDir(paths.transcript), { cwd: parentWorkspace }),
+			);
+			const child: ChildManifest = {
 				childId,
+				parentId,
+				...(paneName ? { name: paneName } : {}),
+				runId: run.runId,
+				...(checkout ?? { workspace: parentWorkspace }),
 				agent: ref,
 				...(rawEffort ? { effort: rawEffort } : {}),
-			});
-			return child;
+				task,
+				...(stored.length ? { attachments: stored } : {}),
+				createdAt: new Date().toISOString(),
+				launches: [],
+			};
+			if (createJsonExclusive(paths.manifest, child)) {
+				appendEvent(runPaths(runDir).events, {
+					at: child.createdAt,
+					type: "child_created",
+					parentId,
+					childId,
+					agent: ref,
+					...(rawEffort ? { effort: rawEffort } : {}),
+				});
+				return child;
+			}
+			if (checkout) removeWorktree(checkout.worktree, { deleteBranchIfMerged: true });
+		} catch (error) {
+			if (checkout) removeWorktree(checkout.worktree, { deleteBranchIfMerged: true });
+			fs.rmSync(paths.dir, { recursive: true, force: true });
+			throw error;
 		}
 	}
 }
@@ -213,7 +249,8 @@ export function describeChild(
 ): string {
 	const task = child.task.replace(/\s+/g, " ").trim();
 	const files = child.attachments?.length ? ` (+${child.attachments.length} attached)` : "";
-	const head = `${child.name ? child.name + " " : ""}${child.childId} [${now.agent}${now.effort ? ` · ${now.effort}` : ""}] ${task.length > 120 ? `${task.slice(0, 120)}…` : task}${files}`;
+	const branch = child.worktree ? ` [worktree ${child.worktree.branch}]` : "";
+	const head = `${child.name ? child.name + " " : ""}${child.childId} [${now.agent}${now.effort ? ` · ${now.effort}` : ""}] ${task.length > 120 ? `${task.slice(0, 120)}…` : task}${files}${branch}`;
 	if (result) {
 		const kind = result.status === "failed" && result.failure ? ` [${result.failure.kind}]` : "";
 		return `${head} — ${result.status}${kind}${delivered ? "" : " (result not yet delivered)"}`;

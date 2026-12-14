@@ -9,6 +9,7 @@
 // interrupted prune is swept by the next one.
 import fs from "node:fs";
 import path from "node:path";
+import { removeWorktree } from "./worktree.js";
 import { listChildren } from "./children.js";
 import { endsBusy, readTranscript } from "./transcript.js";
 import { Records, type StoreOwner } from "./domain.js";
@@ -169,8 +170,10 @@ function pruneRun(
 	{ stateDir, olderThan, dryRun }: PruneReport,
 	beforeLocks?: (runDir: string) => void,
 ): KeptRun | PrunedRun {
+	const manifest = readRecordLenient(Records.run, runPaths(runDir).manifest);
 	const name = path.basename(runDir);
-	const runId = readRecordLenient(Records.run, runPaths(runDir).manifest)?.runId ?? name;
+	const runId = manifest?.runId ?? name;
+	const workspace = manifest?.workspace;
 	let latest: number;
 	try {
 		latest = lastActivity(runDir);
@@ -206,6 +209,14 @@ function pruneRun(
 		const bytes = diskBytes(runDir);
 		const moved = path.join(pruningDir(stateDir), name);
 		fs.mkdirSync(pruningDir(stateDir), { recursive: true });
+		// A nested checkout uses its parent's checkout as its Git root.
+		for (const { child } of listChildren(runDir).reverse()) {
+			const { worktree } = child;
+			if (!worktree || worktree.path !== childPaths(runDir, child.childId).worktree) continue;
+			// The parent checkout may already have been removed manually.
+			const repoRoot = workspace && !fs.existsSync(worktree.repoRoot) ? workspace : worktree.repoRoot;
+			removeWorktree({ ...worktree, repoRoot }, { deleteBranchIfMerged: true });
+		}
 		fs.renameSync(runDir, moved);
 		fs.rmSync(moved, { recursive: true, force: true });
 		return { ...run, bytes };

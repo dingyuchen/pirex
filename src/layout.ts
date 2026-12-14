@@ -51,6 +51,7 @@ export type RunPaths = {
 
 export type ChildPaths = {
 	readonly dir: string;
+	readonly worktree: string;
 	readonly manifest: string;
 	readonly session: string;
 	readonly transcript: string;
@@ -87,6 +88,7 @@ export const childPaths = (runDir: string, childId: string): ChildPaths => {
 	const dir = path.join(runDir, "children", childId);
 	return {
 		dir,
+		worktree: path.join(dir, "worktree"),
 		manifest: path.join(dir, "child.json"),
 		session: path.join(dir, "session.json"),
 		transcript: path.join(dir, "transcript.jsonl"),

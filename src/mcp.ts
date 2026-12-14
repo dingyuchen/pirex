@@ -18,6 +18,7 @@ import { postDisplay } from "./display.js";
 import { PIREX_COMMAND } from "./pane.js";
 import { listAgents } from "./agents/registry.js";
 import {
+	callerWorkspace,
 	cancelChildren,
 	childUsage,
 	createChild,
@@ -128,15 +129,20 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 					"Use name and task to start a child, or child_id with provider, model, and/or effort alone to switch an open " +
 					"child's model or effort even after result delivery. A switch reports applied or queued until work ends, " +
 					"without sending a prompt. " +
-					"A new child works on a self-contained task, in its own terminal pane in the shared workspace, where a person can " +
+					"A new child works on a self-contained task, in its own terminal pane in your workspace by default, where a person can " +
 					"watch and steer it. Returns at once with the child's ID; the child's result arrives later as a message from Pirex. " +
-					"Delegate independent tasks together so they run in parallel; don't delegate conflicting edits at the same time.",
+					"Delegate independent tasks together. Use worktree: true for parallel edits that need isolation.",
 				inputSchema: {
 					type: "object",
 					properties: {
 						name: {
 							type: "string",
 							description: "Give each new pane a distinct 2–4 word task name, e.g. Login tests (up to 32 characters).",
+						},
+						worktree: {
+							type: "boolean",
+							description:
+								"Start a new child in an isolated Git worktree on its own branch from your current HEAD. Uncommitted changes are excluded.",
 						},
 						task: { type: "string", description: "Required for a new child. Complete, self-contained instruction" },
 						child_id: {
@@ -189,15 +195,17 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 
 	server.setRequestHandler(CallToolRequestSchema, async request => {
 		const args = request.params.arguments ?? {};
+		const from = childId ?? PARENT;
+		const run = requireRecord(Records.run, manifest);
+		const workspace = callerWorkspace(runDir, run, from);
 		if (request.params.name === "display") {
 			try {
-				postDisplay(transcript, runDir, requireRecord(Records.run, manifest), args);
+				postDisplay(transcript, runDir, run, args, workspace);
 				return text("Displayed in the conversation.");
 			} catch (error) {
 				return text("Display failed: " + errorMessage(error), true);
 			}
 		}
-		const from = childId ?? PARENT;
 		if (request.params.name === "send_message") {
 			const to = typeof args["to"] === "string" ? args["to"].trim() : "";
 			const body = typeof args["text"] === "string" ? args["text"] : "";
@@ -205,7 +213,7 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 			if (!attachments) return text("send_message's `attachments` is a list of file paths. Nothing was sent.", true);
 			let id: string;
 			try {
-				id = sendMessage(runDir, requireRecord(Records.run, manifest), { from, to, text: body, attachments }).id;
+				id = sendMessage(runDir, run, { workspace, from, to, text: body, attachments }).id;
 			} catch (error) {
 				appendEvent(runPaths(runDir).events, {
 					at: new Date().toISOString(),
@@ -255,7 +263,11 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 		switch (request.params.name) {
 			case "delegate": {
 				// Presence selects the existing-child form even for malformed IDs. Never fall through to createChild.
+				const worktree = args["worktree"];
+				if (worktree !== undefined && typeof worktree !== "boolean")
+					return text("delegate's `worktree` must be a boolean. Nothing was started.", true);
 				if ("child_id" in args) {
+					if (worktree !== undefined) return text("Cannot use `worktree` with `child_id`.", true);
 					try {
 						return text(await switchChildModel(runDir, args, from));
 					} catch (error) {
@@ -291,7 +303,9 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 					);
 				}
 				try {
-					const child = createChild(runDir, requireRecord(Records.run, manifest), {
+					const child = createChild(runDir, run, {
+						workspace,
+						worktree: worktree ?? false,
 						parentId: from,
 						name: typeof args["name"] === "string" ? args["name"] : undefined,
 						task,
@@ -303,9 +317,10 @@ export async function serveMcp(runDir: string, childId?: string): Promise<number
 					const files = child.attachments?.length
 						? ` with ${child.attachments.length} attachment${child.attachments.length === 1 ? "" : "s"}`
 						: "";
+					const checkout = child.worktree ? ` Worktree ${child.worktree.path} on branch ${child.worktree.branch}.` : "";
 					const chosen = `${child.agent}${child.effort ? ` · ${child.effort}` : ""}`;
 					return text(
-						`Delegated to ${child.childId}${child.name ? ` · ${child.name}` : ""} (${chosen})${files}. It opens in its own pane and works there; its result will ` +
+						`Delegated to ${child.childId}${child.name ? ` · ${child.name}` : ""} (${chosen})${files}.${checkout} It opens in its own pane and works there; its result will ` +
 							"arrive as a message from Pirex when it finishes. Don't wait or poll for it: carry on, or end your turn.",
 					);
 				} catch (error) {

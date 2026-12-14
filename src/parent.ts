@@ -20,6 +20,8 @@ import { attachmentsDir, Conversation, resumeLabel } from "./conversation.js";
 import { endsBusy, outcomeFromIdle, readTranscript } from "./transcript.js";
 import {
 	type Attachment,
+	type ChildManifest,
+	type ChildWorktree,
 	type Delivery,
 	type ParentResult,
 	Records,
@@ -27,6 +29,7 @@ import {
 	type SessionRecord,
 } from "./domain.js";
 import { appendEvent, appendLog, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
+import { inspectWorktree } from "./worktree.js";
 import { excludeStateDir } from "./git-exclude.js";
 import { hunkDiffLauncher } from "./hunk/launch.js";
 import { type ThreadHistory, workspaceThreads } from "./history.js";
@@ -56,8 +59,9 @@ export function parentInstructions(run: RunManifest): string {
 		`${run.workspace}, and returns at once. Each child's result arrives later as a message that starts with [Pirex]. ` +
 		"For each new child, pass a distinct, short task-based `name` to `delegate` for its pane (e.g. Login tests). " +
 		"Split larger requests into independent tasks and delegate them together so they run in parallel; give each task " +
-		"everything the child needs, since it cannot see this conversation. Don't delegate conflicting edits at the same " +
-		"time. Do small things yourself when delegating would be slower. After delegating, end your turn rather than " +
+		"everything the child needs, since it cannot see this conversation. For isolated parallel edits, pass `worktree: true` " +
+		"to `delegate`. Each checkout starts at your committed HEAD. Results report the path, branch and Git status for review and merging. " +
+		"Do small things yourself when delegating would be slower. After delegating, end your turn rather than " +
 		"waiting or polling. Files the user attaches arrive with a note giving the path where Pirex saved each; to give a " +
 		"child an attached file, pass those paths in `delegate`'s `attachments`. When results arrive (with any images a " +
 		"child sent back attached), check them, delegate follow-ups if needed, and finally summarize for the " +
@@ -169,14 +173,30 @@ const FAILURE_ADVICE: Record<FailureKind, string> = {
 };
 
 /** The text Pirex sends the parent when a child's work ends. */
-export function deliveryText(task: string, agent: string, childId: string, result: Delivery): string {
+export function deliveryText(
+	task: string,
+	agent: string,
+	childId: string,
+	result: Delivery,
+	worktree?: ChildWorktree,
+): string {
+	let checkout = "";
+	if (worktree) {
+		const status = inspectWorktree(worktree);
+		const changes = status.exists
+			? `${status.commitsAhead} commit${status.commitsAhead === 1 ? "" : "s"} ahead, ${status.dirty} uncommitted change${status.dirty === 1 ? "" : "s"}`
+			: "checkout unavailable";
+		const current =
+			status.exists && status.branch !== worktree.branch ? `, now on ${status.branch ?? "detached HEAD"}` : "";
+		checkout = `Worktree ${worktree.path} (branch ${worktree.branch}${current}, base ${worktree.baseCommit}): ${changes}`;
+	}
 	const summary = task.replace(/\s+/g, " ").trim();
 	const lines = [
 		`[Pirex] Child ${childId} (${agent}), task: ${summary.length > 200 ? `${summary.slice(0, 200)}…` : summary}`,
 	];
 	if (result.status === "worker_missing") {
 		lines.push(
-			`Its worker went missing and was not relaunched again: ${result.reason}. Nothing more will come from it.`,
+			`Its worker went missing and was not relaunched again: ${result.reason}${checkout ? ". " + checkout : ""}. Nothing more will come from it.`,
 		);
 		return lines.join("\n");
 	}
@@ -196,7 +216,8 @@ export function deliveryText(task: string, agent: string, childId: string, resul
 	}
 	const images = result.attachments?.length ?? 0;
 	if (images) lines.push(`It sent back ${images} image${images === 1 ? "" : "s"}, attached to this message.`);
-	lines.push(result.answer ? `Its final message:\n${result.answer}` : "It gave no final message.");
+	if (checkout) lines.push(`Its final message:\n${checkout}.\n${result.answer || "It gave no final message."}`);
+	else lines.push(result.answer ? `Its final message:\n${result.answer}` : "It gave no final message.");
 	return lines.join("\n");
 }
 
@@ -283,14 +304,15 @@ export class ChildSupervisor {
 			const id = state.child.childId;
 			if (this.#active.has(id) || this.#posted.has(id)) continue;
 			this.#active.add(id);
-			const task = this.#supervise(id, state.child.task, state.child.agent);
+			const task = this.#supervise(state.child);
 			this.#tasks.add(task);
 			void task.finally(() => this.#tasks.delete(task));
 		}
 		return outstanding + this.#inbox.pending() + awaitingReplies(this.#runDir, this.#owner);
 	}
 
-	async #supervise(childId: string, task: string, agent: string): Promise<void> {
+	async #supervise(child: ChildManifest): Promise<void> {
+		const { childId } = child;
 		try {
 			const result = await superviseChild({
 				run: this.#run,
@@ -301,7 +323,7 @@ export class ChildSupervisor {
 				options: this.#options,
 			});
 			if (this.#abort.signal.aborted) return;
-			postResult(this.#runDir, this.#owner, childId, task, agent, result);
+			postResult(this.#runDir, this.#owner, child, result);
 			this.#posted.add(childId);
 			void this.#inbox.pass();
 		} catch (error) {
@@ -332,9 +354,7 @@ export class ChildSupervisor {
 function postResult(
 	runDir: string,
 	owner: string,
-	childId: string,
-	task: string,
-	agent: string,
+	{ childId, task, agent, worktree }: ChildManifest,
 	result: Delivery,
 ): void {
 	const paths = agentFiles(runDir, owner);
@@ -357,7 +377,7 @@ function postResult(
 		to: owner,
 		kind: "result",
 		agent,
-		text: deliveryText(task, agent, childId, result),
+		text: deliveryText(task, agent, childId, result, worktree),
 		attachments,
 		status: result.status,
 	});
@@ -414,7 +434,6 @@ export async function openParent(
 		role: "parent",
 		info: { runId, ...currentPaneOwnerInfo(interactive) },
 	});
-	// Under the lock, older records are upgraded on disk too.
 	let run: RunManifest;
 	let earlier: SessionRecord | undefined;
 	try {

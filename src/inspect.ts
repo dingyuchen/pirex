@@ -7,6 +7,7 @@ import { endsBusy, readTranscript } from "./transcript.js";
 import {
 	type ApprovalState,
 	type ChildResult,
+	type ChildWorktree,
 	type LaunchExit,
 	type LoggedEvent,
 	type ParentResult,
@@ -27,6 +28,7 @@ type LockView = { held: boolean; owner: StoreOwner | null };
 export type ChildView = {
 	childId: string;
 	parentId: string;
+	worktree?: ChildWorktree;
 	agent: string;
 	/** The effort requested at delegation; the session's own (`session.effort`) is what it runs on now. */
 	effort?: string;
@@ -117,6 +119,7 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 			childId: state.child.childId,
 			parentId: state.child.parentId ?? PARENT,
 			agent: state.child.agent,
+			...(state.child.worktree ? { worktree: state.child.worktree } : {}),
 			...(state.child.effort ? { effort: state.child.effort } : {}),
 			task: state.child.task,
 			createdAt: state.child.createdAt,
@@ -179,6 +182,7 @@ export function formatInspection(view: RunView): string {
 			`  session    ${child.session ? `${child.session.sessionId}${child.session.model ? ` (${child.session.model}${child.session.effort ? ` · ${child.session.effort}` : ""})` : ""}` : "(not started)"}`,
 			`  lock       ${holder(child.lock)}`,
 		);
+		if (child.worktree) lines.push(`  worktree   ${child.worktree.path} (branch ${child.worktree.branch})`);
 		for (const launch of child.launches) {
 			const exit = launch.exit ? `, worker exited ${launch.exit.code}` : "";
 			const ended = launch.ended ? `, ended: ${launch.ended.reason}` : "";
@@ -226,7 +230,7 @@ export function listRuns(stateDir: string, query: string): RunListing[] {
 			if (!run) return [];
 			const { runId, createdAt, agent, task, workspace } = run;
 			const status = readRecordLenient(Records.parentResult, paths.result)?.status ?? "open";
-			const listing: RunListing = { runId, createdAt, agent, task, workspace, status };
+			const listing = { runId, createdAt, agent, task, workspace, status };
 			return [runId, agent, task ?? ""].some(value => value.toLowerCase().includes(needle)) ? [listing] : [];
 		})
 		.sort((a, b) => b.createdAt.localeCompare(a.createdAt));

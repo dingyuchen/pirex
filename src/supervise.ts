@@ -8,7 +8,7 @@
 //
 // While it waits, the supervisor watches the child's `approval.json`: a child that waits for a `y`/`n` in a pane nobody
 // looks at is reported to the parent (its log: a note in the parent's pane, or stderr) once per request.
-import { childPaneLabel } from "./children.js";
+import { childPaneLabel, childWorkspace } from "./children.js";
 import { readApprovalState } from "./approvals.js";
 import {
 	type ChildManifest,
@@ -254,18 +254,19 @@ export async function superviseChild({
 		if (signal?.aborted) throw abortError(signal);
 
 		const { n, label } = next.launch;
+		const workspace = childWorkspace(run, manifest);
 		const argv = workerPaneArgv({
 			runDir,
 			childId,
 			n,
 			exitRecord: paths.launchExit(n),
-			workspace: run.workspace,
+			workspace,
 			closeOnExit: run.keepWorkerPanes === false,
 		});
 		let placed: rex.Placement;
 		try {
 			placed = await rex.runInSession(run.rex.sessionId, argv, {
-				cwd: run.workspace,
+				cwd: workspace,
 				label,
 				env: {
 					...forwardedEnv(),

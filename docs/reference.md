@@ -463,9 +463,9 @@ Pirex publishes each message atomically as an immutable record. The recipient's 
 
 A worker writes `result.json` when the delegated task ends. The supervisor posts one result message per child, including when the worker is missing. The direct delegator records `delivered.json` after sending the result to its agent. A run settles when the parent is idle, all direct child results and parent inbox messages have been delivered, and open children have finished turns prompted by the parent's messages. Messages waiting in closed child panes remain queued for attach.
 
-### Workspace sharing
+### Workspace sharing and Git worktrees
 
-All agents of a run share one workspace directory. Pirex doesn't isolate, lock or merge their edits, and the parent's instructions ask it not to delegate conflicting edits at once. Pirex's own state lives under `<workspace>/.pirex` unless you set `--state-dir`. To isolate children, use separate runs with separate workspaces, or ask the agent to work in a git worktree.
+By default, agents of a run share one workspace directory (and nested children inherit their parent child's workspace). Pass `worktree: true` to `delegate` to create an isolated Git worktree for that child under `<runDir>/children/<childId>/worktree` on branch `pirex/<childId>` from `HEAD`, preserving any relative subdirectory inside the repository. When a worktree child finishes, its delivery message reports the worktree path, branch, base commit, commits ahead, and uncommitted-change count for review or merging. `pirex prune` removes a pruned run's child worktrees while preserving unmerged branches (`git branch -d`). Pirex's own state lives under `<workspace>/.pirex` unless you set `--state-dir`.
 
 ## Testing
 

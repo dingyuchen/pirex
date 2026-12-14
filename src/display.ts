@@ -9,7 +9,13 @@ import { readRecordLenient, writeJsonAtomic } from "./fsutil.js";
 const inbox = (transcript: string) => path.join(path.dirname(transcript), "display");
 let sequence = 0;
 
-export function postDisplay(transcript: string, runDir: string, run: RunManifest, args: Record<string, unknown>): void {
+export function postDisplay(
+	transcript: string,
+	runDir: string,
+	run: RunManifest,
+	args: Record<string, unknown>,
+	workspace = run.workspace,
+): void {
 	const file = args["path"];
 	const text = args["markdown"];
 	if ((file !== undefined && typeof file !== "string") || (text !== undefined && typeof text !== "string")) {
@@ -19,8 +25,8 @@ export function postDisplay(transcript: string, runDir: string, run: RunManifest
 	if (text && Buffer.byteLength(text) > LIMITS.maxInlineText) throw new Error("markdown exceeds 256 KiB");
 	const entry: TranscriptEntry = { at: new Date().toISOString(), kind: "media", ...(text?.trim() ? { text } : {}) };
 	if (file?.trim()) {
-		checkToolPath(file, runDir, run);
-		entry.attachments = [importFile(file, attachmentsDir(transcript), { cwd: run.workspace, imageOnly: true })];
+		checkToolPath(file, runDir, run, workspace);
+		entry.attachments = [importFile(file, attachmentsDir(transcript), { cwd: workspace, imageOnly: true })];
 	}
 	const name = Date.now() + "-" + process.pid + "-" + String(sequence++).padStart(8, "0") + ".json";
 	writeJsonAtomic(path.join(inbox(transcript), name), entry);
