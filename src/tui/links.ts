@@ -11,8 +11,9 @@ export function fileHref(filePath: string): string {
 
 // Only verified image paths should be transferred to the Rex client, never arbitrary link targets.
 export async function openImage(href: string): Promise<void> {
-	if (!process.env["REX_BLOCK"] || !Bun.which("rex")) return openLink(href);
-	const child = Bun.spawn(["rex", "open", "--", fileURLToPath(href)], {
+	const rex = process.env["REX_BLOCK"]?.trim() && Bun.which("rex");
+	if (!rex) return openLink(href);
+	const child = Bun.spawn([rex, "open", "--", fileURLToPath(href)], {
 		stdin: "ignore",
 		stdout: "ignore",
 		stderr: "ignore",
