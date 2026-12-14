@@ -75,7 +75,7 @@ export async function switchChildModel(
 	runDir: string,
 	args: Record<string, unknown>,
 	parentId: string = PARENT,
-): Promise<string> {
+): Promise<{ status: "applied" | "queued"; message: string }> {
 	if (Object.keys(args).some(key => !SWITCH_KEYS.has(key))) {
 		throw new Error(
 			"For an existing child, supply only child_id with provider, model, and/or effort. Use send_message for follow-ups.",
@@ -115,7 +115,8 @@ export async function switchChildModel(
 		while (Date.now() < deadline) {
 			await sleep(50);
 			const reply = readJson(file + ".reply");
-			if (reply === "queued" || reply === "applied") return `${id}: switch to ${targetLabel(spec)} ${reply}.`;
+			if (reply === "queued" || reply === "applied")
+				return { status: reply, message: `${id}: switch to ${targetLabel(spec)} ${reply}.` };
 			if (typeof reply === "string") throw new Error(reply);
 			if (current() !== dir || !fs.existsSync(dir))
 				throw new Error(`${id}'s worker closed before confirming the switch`);

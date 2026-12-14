@@ -29,7 +29,7 @@ export type CodeModeSpec = {
 	readonly execute: (code: string) => Promise<{ text: string; isError: boolean }>;
 };
 
-/** A stdio MCP server that Pirex hands to an agent (the parent's `delegate` tool lives in one). */
+/** ACP uses the stdio command. Native adapters bind codeMode directly when supplied. */
 export type McpServerSpec = {
 	readonly codeMode?: CodeModeSpec;
 	readonly name: string;

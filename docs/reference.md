@@ -7,7 +7,7 @@
 - The `pirex` binary from a release, which embeds Bun and OpenTUI's native library. Or, to run from source, [Bun](https://bun.sh) 1.4.5 or later (tested with 1.4.5).
 - A running Rex server (tested with Rex 1.0.1). The `rex` CLI must be on `PATH`, or set in `PIREX_REX_BIN`.
 - At least one signed-in agent:
-  - Codex CLI (tested with `codex-cli 0.175.0`). Sign in with `codex login`.
+  - Codex CLI (tested with `codex-cli 0.177.4`). Sign in with `codex login`.
   - Claude Code (tested with 2.1.341). Sign in with `claude`, then `/login`. The `pirex` binary needs `claude` on `PATH`, or its path in `PIREX_CLAUDE_BIN`. From source, without a `claude` on `PATH`, the SDK uses the Claude Code it bundles.
   - Any ACP agent you register (see [Agents](#agents)).
 
@@ -26,7 +26,7 @@ bun run acceptance     # offline end-to-end runs in real Rex panes (~90 s)
 bun link               # optional: puts `pirex` on PATH; otherwise use `bun start` or `bun bin/pirex.ts`
 ```
 
-Pirex is written in strict TypeScript, which Bun runs directly: edits take effect the next time `pirex` starts. Pirex re-launches itself for worker panes and its MCP server: the binary runs itself (`process.execPath`), and a checkout runs `bun bin/pirex.ts`. Neither reads a `.env` or `bunfig.toml` from the workspace.
+Pirex is written in strict TypeScript, which Bun runs directly: edits take effect the next time `pirex` starts. Pirex re-launches itself for worker panes and the ACP stdio adapter: the binary runs itself (`process.execPath`), and a checkout runs `bun bin/pirex.ts`. Neither reads a `.env` or `bunfig.toml` from the workspace.
 
 | Script | What it does |
 | --- | --- |
@@ -67,7 +67,7 @@ What `--access` maps to:
 | Claude | `permissionMode: bypassPermissions` | `permissionMode: default`; Pirex answers `canUseTool` |
 | ACP | Every `session/request_permission` is allowed | Each request is put to you |
 
-Pirex's own MCP tools never need approval.
+Pirex operations inside Code Mode need no separate approval. The usual workspace and child access rules still apply.
 
 ### Child counts
 
@@ -87,6 +87,29 @@ Child panes open without focus, so a child that asks for approval would otherwis
 A question still unanswered when its work ends (the turn is interrupted or cancelled, or the pane closes) is withdrawn: Pirex declines it and records `cancelled`.
 
 
+## Code Mode
+
+Each pane exposes one Pirex tool, `pirex_execute`. Its `code` argument contains a JavaScript program body. The harness may prefix the name with the server name. Pirex runs each program in a fresh [Psychoscript](https://github.com/anomalyco/psychoscript) interpreter. It exposes six functions under `tools.pirex` and returns the program's result to the model.
+
+For example, a coordinator can start two independent reviews in one call.
+
+```js
+const reviews = []
+for (const area of ["login", "checkout"]) {
+  reviews.push(await tools.pirex.delegate({
+    name: area + " review",
+    task: "Review the " + area + " flow and report regressions. Do not edit files."
+  }))
+}
+return reviews
+```
+
+Each delegation returns immediately. Child results arrive later as messages in the delegating pane. Calls that already ran still take effect if a later operation fails. Check `return await tools.pirex.children()` before retrying a partial batch.
+
+A program can make up to 32 tool calls. Source and interpreter output each have a 32 KiB limit. The interpreter checks a 30-second timeout during execution. This is a cooperative limit, with no separate process or memory isolation. The script sees 120-character task previews in `agents().agents` and `children().children`. Use `return (await tools.pirex.children()).children.filter(c => c.working).map(c => c.child_id)` to return only active child IDs.
+
+Codex registers the tool when it creates a thread using the experimental App Server dynamic tools API. Start a fresh thread for Code Mode if you resume a Codex thread created before this change. Claude Code uses an in-process SDK server. ACP agents receive a stdio MCP server with the same single tool. Pirex scripts have no direct shell, filesystem or network API.
+
 ## Agent messages
 
 Every conversation in a run has an address. The coordinator uses `parent`, and each child uses its ID, such as `c-1a2b3c4d5e`.
@@ -102,7 +125,7 @@ Every conversation in a run has an address. The coordinator uses `parent`, and e
 
 ## Inline display
 
-Pirex registers `display` on its stdio MCP server for Codex, Claude Code and ACP clients with MCP support. See [Agent messages](#agent-messages) for the other tools available in each pane.
+Call `await tools.pirex.display({ path, markdown })` in [Code Mode](#code-mode). See [Agent messages](#agent-messages) for the other tools available in each pane.
 
 A model can supply either field or both in one call.
 
@@ -296,7 +319,7 @@ How each runtime is driven:
 | --- | --- | --- | --- |
 | Process | `codex app-server` (`$PIREX_CODEX_BIN`) | Claude Agent SDK `query()`, streaming input, running `claude` on `PATH` (`$PIREX_CLAUDE_BIN`) | The registered command |
 | Conversation | A Codex thread (`thread/start`, `thread/resume`) | A Claude Code session (`sessionId`, `resume`) | `session/new`, `session/load` when the agent supports it |
-| Pirex's MCP server | `mcp_servers` in `thread/start`'s config | `mcpServers` | `mcpServers` in `session/new` |
+| Code Mode | `dynamicTools` on `thread/start` | In-process SDK MCP server | Stdio MCP in `session/new` and `session/load` |
 | Instructions | `developerInstructions` | appended to Claude Code's system prompt | prepended to the first prompt |
 | Runtime steering (agent messages and explicit replies) | `turn/steer` (Ctrl+Enter: `turn/interrupt` + new turn) | input with `priority: "next"` (Ctrl+Enter: `interrupt()` + new input) | queued as the next prompt (Ctrl+Enter: `session/cancel` + next prompt) |
 | Stop | `turn/interrupt` | `interrupt()` | `session/cancel` |

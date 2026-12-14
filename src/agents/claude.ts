@@ -215,8 +215,6 @@ export class ClaudeSession extends SessionBase {
 			...(options.resume ? { resume: options.resume } : { sessionId: this.sessionId }),
 			...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
 			mcpServers,
-			// Pirex's own tools never need a prompt.
-			allowedTools: (options.mcpServers ?? []).map(server => `mcp__${server.name}`),
 			systemPrompt: options.instructions
 				? { type: "preset", preset: "claude_code", append: options.instructions }
 				: { type: "preset", preset: "claude_code" },
@@ -226,7 +224,14 @@ export class ClaudeSession extends SessionBase {
 			extraArgs: { "replay-user-messages": null },
 			...(options.access === "full"
 				? { permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true }
-				: { permissionMode: "default", canUseTool: this.#canUseTool }),
+				: {
+						permissionMode: "default",
+						canUseTool: (name, input, context) => {
+							if (options.mcpServers?.some(server => server.codeMode && name === `mcp__${server.name}__pirex_execute`))
+								return Promise.resolve({ behavior: "allow" as const, updatedInput: input });
+							return this.#canUseTool(name, input, context);
+						},
+					}),
 		};
 		this.#query = query({ prompt: this.#input, options: sdkOptions });
 		void this.#consume();

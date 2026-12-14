@@ -1,4 +1,4 @@
-// The harness starts MCP in another process. Pass the display to the owning pane on disk:
+// ACP can run Code Mode in a separate process. Pass the display to the owning pane on disk:
 // ACP clients may omit the tool result, and image bytes shouldn't make a round trip through the model.
 import fs from "node:fs";
 import path from "node:path";
@@ -49,7 +49,3 @@ export function drainDisplays(transcript: string, show: (entry: TranscriptEntry)
 		fs.unlinkSync(file);
 	}
 }
-
-// Claude Code, Codex and ACP use different spellings for MCP tools.
-export const isDisplay = (name: string): boolean =>
-	/^(?:display$|(?:mcp__)?pirex(?:__|[.:/ ]\s*)display(?:$|[ (]))/i.test(name.trim());

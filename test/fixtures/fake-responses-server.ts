@@ -148,15 +148,29 @@ export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
 			const send = (event: { type: string; [field: string]: unknown }) =>
 				chunks.push(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
 			send({ type: "response.created", response: { id } });
-			send({
-				type: "response.output_item.done",
-				item: {
-					type: "message",
-					role: "assistant",
-					id: `msg_${requests.length}`,
-					content: [{ type: "output_text", text: `real codex (offline upstream) handled: ${quoted}` }],
-				},
-			});
+			const codeRequest =
+				last.includes("[pirex-execute]") && field(list(field(body, "input")).at(-1), "type") !== "function_call_output";
+			if (codeRequest && requests.length <= 8) {
+				send({
+					type: "response.output_item.done",
+					item: {
+						type: "function_call",
+						name: "pirex_execute",
+						call_id: `call_${requests.length}`,
+						id: `fc_${requests.length}`,
+						arguments: JSON.stringify({ code: "return 42" }),
+					},
+				});
+			} else
+				send({
+					type: "response.output_item.done",
+					item: {
+						type: "message",
+						role: "assistant",
+						id: `msg_${requests.length}`,
+						content: [{ type: "output_text", text: `real codex (offline upstream) handled: ${quoted}` }],
+					},
+				});
 			send({
 				type: "response.completed",
 				response: {

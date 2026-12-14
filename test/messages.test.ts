@@ -1,6 +1,7 @@
 // Messages between the agents of a run (messages.ts): addresses, the mailbox records, the inbox pump that delivers
 // them (steering a busy recipient, starting a turn in an idle one), automatic replies, the per-run limit, messages
 // that wait for a closed recipient, and children's results delivered through the parent's inbox.
+import { executePirex } from "./fixtures/execute.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -244,23 +245,25 @@ test(`the run's limit: ${MESSAGE_LIMIT} messages in all, then send_message refus
 	const client = new Client({ name: "test", version: "1" });
 	await client.connect(new StdioClientTransport({ command: spec.command, args: [...spec.args], stderr: "ignore" }));
 	onTestFinished(() => client.close());
-	const textOf = (value: Awaited<ReturnType<Client["callTool"]>>): string =>
-		(value.content as { text: string }[]).map(part => part.text).join("");
+	const textOf = (value: Awaited<ReturnType<Client["callTool"]>>): string => {
+		const payload = JSON.parse((value.content as { text: string }[])[0]!.text);
+		return payload.ok ? payload.value.text : payload.error.message;
+	};
 	assert.deepEqual(
 		(await client.listTools()).tools.map(tool => tool.name),
-		["display", "send_message", "agents", "delegate", "children", "cancel_child"],
+		["pirex_execute"],
 	);
-	const refused = await client.callTool({ name: "send_message", arguments: { to: PARENT, text: "one more" } });
+	const refused = await executePirex(client, { name: "send_message", arguments: { to: PARENT, text: "one more" } });
 	assert.equal(refused.isError, true);
 	assert.match(
 		textOf(refused),
-		/^Message refused: this run has already sent 50 of its 50 allowed agent-to-agent messages\..*Nothing was sent\.$/,
+		/Message refused: this run has already sent 50 of its 50 allowed agent-to-agent messages\..*Nothing was sent\./,
 	);
-	const bad = await client.callTool({ name: "send_message", arguments: { to: "../parent", text: "hi" } });
-	assert.match(textOf(bad), /^Message refused: "\.\.\/parent" is not an agent of this run/);
+	const bad = await executePirex(client, { name: "send_message", arguments: { to: "../parent", text: "hi" } });
+	assert.match(textOf(bad), /Message refused: "\.\.\/parent" is not an agent of this run/);
 	assert.equal(
 		(
-			await client.callTool({
+			await executePirex(client, {
 				name: "delegate",
 				arguments: { task: "x", provider: "codex", model: "sample", effort: "low" },
 			})
@@ -272,14 +275,14 @@ test(`the run's limit: ${MESSAGE_LIMIT} messages in all, then send_message refus
 	assert.equal(nested.agent, "codex:sample");
 	assert.equal(nested.effort, "low");
 	assert.equal(readEvents(runPaths(runDir).events).find(e => e.type === "child_created")?.["parentId"], SIBLING);
-	const mine = textOf(await client.callTool({ name: "children", arguments: {} }));
+	const mine = textOf(await executePirex(client, { name: "children", arguments: {} }));
 	assert.ok(mine.includes(nested.childId) && !mine.includes(CHILD));
-	const cancel = (id: string) => client.callTool({ name: "cancel_child", arguments: { child_id: id } });
+	const cancel = (id: string) => executePirex(client, { name: "cancel_child", arguments: { child_id: id } });
 	assert.equal((await cancel(CHILD)).isError, true);
 	assert.equal((await cancel(nested.childId)).isError, false);
 	assert.equal(listChildren(runDir, PARENT).length, 2);
 	assert.ok(!fs.existsSync(childPaths(runDir, CHILD).cancel));
-	const agents = textOf(await client.callTool({ name: "agents", arguments: {} }));
+	const agents = textOf(await executePirex(client, { name: "agents", arguments: {} }));
 	assert.match(agents, /^parent \[fake\] — the coordinator that delegated your task \(pane closed\)$/m);
 	assert.match(agents, new RegExp(`^${CHILD} \\[fake\\] task of ${CHILD} — working \\(pane closed\\) — sibling$`, "m"));
 	assert.ok(!agents.includes(SIBLING));

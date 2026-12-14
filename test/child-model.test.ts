@@ -1,3 +1,4 @@
+import { executePirex } from "./fixtures/execute.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -81,17 +82,14 @@ test("only a parent can switch its own live child, during work and after deliver
 		parent = await connect(dir);
 		child = await connect(dir, childId);
 		const tools = (await parent.listTools()).tools;
-		assert.ok(!tools.some(t => t.name === "switch_child_model"));
-		const schema = tools.find(t => t.name === name)?.inputSchema;
-		assert.ok(schema?.properties?.["child_id"]);
-		assert.ok(schema?.properties?.["provider"]);
-		assert.ok(schema?.properties?.["model"]);
-		assert.ok(schema?.properties?.["effort"]);
-		assert.equal(schema?.properties?.["agent"], undefined);
-		assert.ok(!schema.required?.includes("task"));
-		assert.ok((await child.listTools()).tools.some(t => t.name === name));
+		assert.deepEqual(
+			tools.map(t => t.name),
+			["pirex_execute"],
+		);
+		assert.deepEqual(tools[0]?.inputSchema.required, ["code"]);
+		assert.ok((await child.listTools()).tools.some(t => t.name === "pirex_execute"));
 		const call = async (targetArgs: Record<string, unknown>, id = childId, client = parent!, error = true) => {
-			const reply = await client.callTool({ name, arguments: { child_id: id, ...targetArgs } });
+			const reply = await executePirex(client, { name, arguments: { child_id: id, ...targetArgs } });
 			assert.equal(reply.isError, error, JSON.stringify(reply));
 			return JSON.stringify(reply.content);
 		};
@@ -114,7 +112,7 @@ test("only a parent can switch its own live child, during work and after deliver
 			{ agent: "fake:fake-smart" },
 			{ child_id: null, task: "new" },
 		]) {
-			const reply = await parent.callTool({
+			const reply = await executePirex(parent, {
 				name,
 				arguments: { child_id: childId, provider: "fake", model: "fake-smart", ...extra },
 			});
@@ -241,9 +239,9 @@ test("an effort-only switch never picks a model for the active provider", async 
 		await assert.rejects(switchChildModel(dir, { child_id: childId, effort: "high" }), /no current model/);
 		assert.deepEqual(selected, []);
 		// Another provider without a current model starts on its first.
-		assert.match(await switchChildModel(dir, { child_id: childId, provider: "claude" }), /applied/);
+		assert.equal((await switchChildModel(dir, { child_id: childId, provider: "claude" })).status, "applied");
 		current = true;
-		assert.match(await switchChildModel(dir, { child_id: childId, effort: "high" }), /applied/);
+		assert.equal((await switchChildModel(dir, { child_id: childId, effort: "high" })).status, "applied");
 		assert.deepEqual(selected, [
 			{ provider: "claude", id: "a", effort: undefined },
 			{ provider: "codex", id: "b", effort: "high" },

@@ -1,3 +1,4 @@
+import { executePirex } from "./fixtures/execute.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -61,8 +62,8 @@ test("stdio display posts to the correct conversation, survives reopening and re
 		return client;
 	};
 	const client = await connect();
-	assert.ok((await client.listTools()).tools.some(tool => tool.name === "display"));
-	const display = (args: Record<string, unknown>) => client.callTool({ name: "display", arguments: args });
+	assert.ok((await client.listTools()).tools.some(tool => tool.name === "pirex_execute"));
+	const display = (args: Record<string, unknown>) => executePirex(client, { name: "display", arguments: args });
 	for (const args of [{}, { markdown: " " }, { path: "link.png" }, { path: "run/run.json" }, { path: 1 }]) {
 		assert.ok((await display(args)).isError);
 	}
@@ -72,31 +73,30 @@ test("stdio display posts to the correct conversation, survives reopening and re
 	const result = await display({ path: "plot.png", markdown: "**Plot**" });
 	assert.equal(result.isError, false);
 	fs.unlinkSync(path.join(workspace, "plot.png"));
-	session.call("mcp__pirex__display");
+	session.call("pirex_execute");
 	assert.equal((await display({ markdown: "caption only" })).isError, false);
-	session.call("pirex.display");
-	session.call("display", false);
-	session.call("another.display");
+	session.call("mcp__pirex__pirex_execute");
 	assert.deepEqual(
 		chat.recorded.map(e => [e.kind, e.text]),
 		[
-			["media", "**Plot**"],
-			["media", "caption only"],
-			["notice", "bad image"],
 			["tool", "args"],
+			["media", "**Plot**"],
+			["tool-done", undefined],
+			["tool", "args"],
+			["media", "caption only"],
 			["tool-done", undefined],
 		],
 	);
-	assert.equal(chat.recorded[0]!.display, true);
-	assert.deepEqual(fs.readFileSync(chat.recorded[0]!.attachments![0]!.path), png);
+	assert.equal(chat.recorded[1]!.display, true);
+	assert.deepEqual(fs.readFileSync(chat.recorded[1]!.attachments![0]!.path), png);
 	assert.deepEqual(readTranscript(paths.transcript), chat.recorded);
 	const child = await connect(childId);
 	assert.deepEqual(
 		(await child.listTools()).tools.map(tool => tool.name),
-		["display", "send_message", "agents", "delegate", "children", "cancel_child"],
+		["pirex_execute"],
 	);
-	assert.equal((await child.callTool({ name: "children", arguments: {} })).isError, false);
-	await child.callTool({ name: "display", arguments: { markdown: "child only" } });
+	assert.equal((await executePirex(child, { name: "children", arguments: {} })).isError, false);
+	await executePirex(child, { name: "display", arguments: { markdown: "child only" } });
 	assert.equal(new Conversation(new Session(), paths.transcript).recorded.length, 0);
 	const file = childPaths(runDir, childId).transcript;
 	assert.equal(new Conversation(new Session(), file).recorded[0]?.text, "child only");

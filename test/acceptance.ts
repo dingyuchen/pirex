@@ -293,7 +293,8 @@ async function main(): Promise<void> {
 			check("display in a delegated pane renders Markdown and an inline image and delivers it to the parent", () => {
 				assert.equal(exit.code, 0, exit.stderr);
 				assert.equal(entries.find(e => e.kind === "media")?.text, "**Build** succeeded");
-				assert.ok(!entries.some(e => e.kind === "tool" || e.kind === "tool-done"));
+				assert.equal(entries.find(e => e.kind === "tool")?.name, "pirex_execute");
+				assert.equal(entries.find(e => e.kind === "tool-done")?.ok, true);
 				assert.match(screen, /Build succeeded[\s\S]*Here is the result/);
 				assert.ok(showsRedOverBlue(vt));
 				assert.doesNotMatch(screen, /pirex.display|Displayed in|\*Build|\*result|plot\.png|▣ #|\[z\] fold/);

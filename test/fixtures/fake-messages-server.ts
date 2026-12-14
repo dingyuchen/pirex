@@ -99,14 +99,23 @@ export async function startFakeMessagesServer(): Promise<FakeMessagesServer> {
 					usage: { input_tokens: 1, output_tokens: 1 },
 				},
 			});
-			if (readImage && !hasToolResult) {
+			const execute = newest.includes("[pirex-execute]");
+			if ((readImage || execute) && !hasToolResult) {
 				send("content_block_start", {
 					index: 0,
-					content_block: { type: "tool_use", id: `toolu_${n}`, name: "Read", input: {} },
+					content_block: {
+						type: "tool_use",
+						id: `toolu_${n}`,
+						name: execute ? "mcp__pirex__pirex_execute" : "Read",
+						input: {},
+					},
 				});
 				send("content_block_delta", {
 					index: 0,
-					delta: { type: "input_json_delta", partial_json: JSON.stringify({ file_path: readImage }) },
+					delta: {
+						type: "input_json_delta",
+						partial_json: JSON.stringify(execute ? { code: "return 42" } : { file_path: readImage }),
+					},
 				});
 				send("content_block_stop", { index: 0 });
 				send("message_delta", {

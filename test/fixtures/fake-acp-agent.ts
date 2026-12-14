@@ -33,6 +33,7 @@
 //   - A Pirex handoff before the prompt (`[Pirex handoff ...]` ... `User message:`) is read as context: the agent acts
 //     on the user message after it, and its answer ends ` [handoff]`.
 // Sessions can be loaded (any ID): the agent keeps no history of its own.
+import { executePirex } from "./execute.js";
 import fs from "node:fs";
 import path from "node:path";
 import { agent, type ContentBlock, methods, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
@@ -192,9 +193,10 @@ async function callTool(session: Session, name: string, args: Record<string, unk
 	const client = new Client({ name: "fake-acp-agent", version: "1.0.0" });
 	await client.connect(transport);
 	try {
-		const result = await client.callTool({ name, arguments: args });
+		const result = await executePirex(client, { name, arguments: args });
 		const content = Array.isArray(result.content) ? result.content : [];
-		return content.map((block: { text?: unknown }) => (typeof block.text === "string" ? block.text : "")).join("");
+		const payload = JSON.parse(content[0].text);
+		return payload.ok ? payload.value.message : payload.error.message;
 	} finally {
 		await client.close();
 	}
@@ -426,7 +428,7 @@ const app = agent({ name: "fake-acp-agent" })
 				update: {
 					sessionUpdate: "tool_call",
 					toolCallId: "show",
-					title: "pirex.display",
+					title: "pirex_execute",
 					kind: "other",
 					status: "in_progress",
 				},

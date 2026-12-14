@@ -30,7 +30,7 @@ const RATE_LIMIT_READ_TIMEOUT_MS = 5_000;
 /** The binary Pirex runs as Codex: `$PIREX_CODEX_BIN`, else `codex` on PATH. */
 export const codexBin = (): string => process.env["PIREX_CODEX_BIN"] || "codex";
 
-/** thread/start's `config`: Pirex's MCP servers, as config.toml's `mcp_servers` table would hold them. */
+/** thread/start's `config`: additional MCP servers, as config.toml's `mcp_servers` table would hold them. */
 function mcpConfig(servers: readonly McpServerSpec[]): Obj {
 	const table: Obj = {};
 	for (const server of servers) {
@@ -38,7 +38,6 @@ function mcpConfig(servers: readonly McpServerSpec[]): Obj {
 			command: server.command,
 			args: [...server.args],
 			...(Object.keys(server.env).length ? { env: { ...server.env } } : {}),
-			// Delegation returns at once, but give it room on a slow machine.
 			tool_timeout_sec: 120,
 		};
 	}
@@ -227,7 +226,7 @@ export class CodexSession extends SessionBase {
 		this.#native = native;
 		await this.#rpc.request("initialize", {
 			clientInfo: CLIENT,
-			capabilities: native ? { experimentalApi: true, requestAttestation: false } : null,
+			capabilities: native ? { experimentalApi: true } : null,
 		});
 		this.#rpc.notify("initialized");
 		const policy =

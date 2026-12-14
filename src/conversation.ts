@@ -18,7 +18,7 @@
 // continue. `/continue` (resumeNow) ends the wait early, `/cancel` (interrupt) ends it with the usage-limit failure, and a
 // message sent meanwhile goes at once. Only the outcome after recovery ends the busy period for listeners.
 import fs from "node:fs";
-import { drainDisplays, isDisplay } from "./display.js";
+import { drainDisplays } from "./display.js";
 export { attachmentsDir } from "./attachments.js";
 import { attachmentsDir, displaySafe, importBytes, importFile, LIMITS } from "./attachments.js";
 import type {
@@ -227,7 +227,6 @@ export class Conversation {
 	}
 
 	#listen(session: AgentSession): () => void {
-		const displays = new Map<string, string>();
 		const outputs = new Map<string, string>();
 		return session.on(event => {
 			// Drain before completion so a worker includes displayed images in its result.
@@ -256,11 +255,6 @@ export class Conversation {
 					this.record({ kind: "reasoning", text: event.text });
 					break;
 				case "tool":
-					if (isDisplay(event.name)) {
-						displays.set(event.id, "");
-						break;
-					}
-					displays.delete(event.id);
 					this.record({
 						kind: "tool",
 						id: event.id,
@@ -270,12 +264,6 @@ export class Conversation {
 					});
 					break;
 				case "tool-done":
-					if (displays.has(event.id)) {
-						const detail = event.detail || displays.get(event.id) || "Display failed";
-						displays.delete(event.id);
-						if (!event.ok) this.record({ kind: "notice", level: "warn", text: displaySafe(detail, 300) });
-						break;
-					}
 					{
 						const output = event.output === undefined ? outputs.get(event.id) : capOutput(event.output);
 						outputs.delete(event.id);
@@ -293,10 +281,6 @@ export class Conversation {
 					this.record({ kind: "notice", level: event.level, text: event.text });
 					break;
 				case "tool-output":
-					if (displays.has(event.id)) {
-						displays.set(event.id, event.text.slice(0, 300));
-						break;
-					}
 					outputs.set(event.id, capOutput((outputs.get(event.id) ?? "") + event.text, OUTPUT_CAP));
 					this.#emit({ type: "tool-output", id: event.id, text: event.text });
 					break;
@@ -304,12 +288,10 @@ export class Conversation {
 					this.#ask(event.request);
 					break;
 				case "media":
-					if (event.toolId !== undefined && displays.has(event.toolId)) break;
 					this.#media(event.media, event.toolId);
 					break;
 				case "idle": {
 					this.#pendingPrelude = undefined;
-					displays.clear();
 					// Nothing is left to do, so nothing still waits for an answer.
 					this.#withdrawApprovals();
 					outputs.clear();

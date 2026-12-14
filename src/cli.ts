@@ -29,7 +29,7 @@ Usage:
   pirex agents remove NAME             unregister an ACP agent
   pirex doctor [--json] [--timeout S]  check the runtime, Rex, agent CLIs and sign-ins, and registered ACP agents
   pirex worker --run-dir DIR --child ID [--launch N]   (internal) one child's worker; its Rex pane runs it
-  pirex mcp --run-dir DIR [--child ID] (internal) the pane’s MCP tools
+  pirex mcp --run-dir DIR [--child ID] (internal) stdio Code Mode for ACP
 
 <run> is a run directory or a run ID under <state-dir>/runs.
 

@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
+import { paneMcpServer } from "../src/mcp.js";
 import { AcpSession } from "../src/agents/acp.js";
 import { ClaudeSession, claudeBin } from "../src/agents/claude.js";
 import { CodexSession, codexErrorInfo } from "../src/agents/codex.js";
@@ -544,6 +545,22 @@ test("Codex: a file change's paths given only when it completes reach its tool-d
 	}
 });
 
+function scriptRecorder(scripts: string[]) {
+	const server = paneMcpServer(tmp);
+	const mode = server.codeMode!;
+	return {
+		...server,
+		codeMode: {
+			description: mode.description,
+			execute: async (code: string) => {
+				const result = await mode.execute(code);
+				if (!result.isError && JSON.parse(result.text).value === 42) scripts.push(code);
+				return result;
+			},
+		},
+	};
+}
+
 test.skipIf(!hasCodex)(
 	"Codex app-server (the installed CLI, offline upstream): turns, and reopening the thread",
 	async () => {
@@ -551,7 +568,9 @@ test.skipIf(!hasCodex)(
 		setEnv(upstream.codexHome(path.join(tmp, "codex-home")));
 		const cwd = fs.mkdtempSync(path.join(tmp, "codex-"));
 		try {
-			let session = await CodexSession.start("codex", { cwd, access: "full", instructions: "be brief" });
+			const scripts: string[] = [];
+			const mcpServers = [scriptRecorder(scripts)];
+			let session = await CodexSession.start("codex", { cwd, access: "full", instructions: "be brief", mcpServers });
 			const threadId = session.sessionId;
 			try {
 				assert.ok(threadId);
@@ -563,10 +582,11 @@ test.skipIf(!hasCodex)(
 				await session.setModel(choice.id, "high");
 				const { idle } = collect(session);
 				const done = idle();
-				session.send("Say hello from the app-server test");
+				session.send("Say hello from the app-server test [pirex-execute]");
 				const outcome = await done;
 				assert.equal(outcome.status, "completed", outcome.error);
 				assert.match(outcome.text, /handled: Say hello from the app-server test/);
+				assert.deepEqual(scripts, ["return 42"]);
 				assert.equal(upstream.requests.at(-1)?.model, choice.id);
 				assert.equal(upstream.requests.at(-1)?.effort, "high");
 				await session.setModel(choice.id);
@@ -577,13 +597,14 @@ test.skipIf(!hasCodex)(
 			} finally {
 				await session.close();
 			}
-			session = await CodexSession.start("codex", { cwd, access: "full", resume: threadId });
+			session = await CodexSession.start("codex", { cwd, access: "full", resume: threadId, mcpServers });
 			try {
 				assert.equal(session.sessionId, threadId);
 				const { idle } = collect(session);
 				const done = idle();
-				session.send("And again");
+				session.send("And again [pirex-execute]");
 				assert.match((await done).text, /handled: And again/);
+				assert.deepEqual(scripts, ["return 42", "return 42"]);
 			} finally {
 				await session.close();
 			}
@@ -804,6 +825,33 @@ test.skipIf(!hasCodex)(
 );
 
 const hasClaude = claudeBin() !== undefined;
+
+test.skipIf(!hasClaude)(
+	"Claude runs Pirex scripts in process with a local upstream",
+	async () => {
+		const upstream = await startFakeMessagesServer();
+		onTestFinished(() => upstream.close());
+		setEnv({ ANTHROPIC_AUTH_TOKEN: undefined, ...upstream.env(fs.mkdtempSync(path.join(tmp, "claude-config-"))) });
+		const scripts: string[] = [];
+		const session = await ClaudeSession.start("claude", {
+			cwd: fs.mkdtempSync(path.join(tmp, "claude-native-")),
+			access: "supervised",
+			model: "claude-haiku-5-5",
+			mcpServers: [scriptRecorder(scripts)],
+		});
+		try {
+			const done = collect(session).idle();
+			session.send("[pirex-execute]");
+			const outcome = await done;
+			assert.equal(outcome.status, "completed", outcome.error);
+			assert.deepEqual(scripts, ["return 42"]);
+			assert.match(outcome.text, /tool_result/);
+		} finally {
+			await session.close();
+		}
+	},
+	30_000,
+);
 
 test.skipIf(!hasClaude)(
 	"Claude wire (the installed Claude Code, offline upstream): image and document blocks, a steer with an image, a tool's image back",

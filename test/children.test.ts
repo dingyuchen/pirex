@@ -1,3 +1,4 @@
+import { executePirex } from "./fixtures/execute.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -95,18 +96,18 @@ test("delegate ignores both limits in a legacy manifest", async () => {
 	await client.connect(new StdioClientTransport({ command: spec.command, args: [...spec.args], stderr: "ignore" }));
 	onTestFinished(() => client.close());
 
-	const delegateTool = (await client.listTools()).tools.find(tool => tool.name === "delegate");
-	assert.doesNotMatch(delegateTool?.description ?? "", /working at once|children in all/);
+	const executeTool = (await client.listTools()).tools.find(tool => tool.name === "pirex_execute");
+	assert.doesNotMatch(executeTool?.description ?? "", /working at once|children in all/);
 	const textOf = (result: Awaited<ReturnType<Client["callTool"]>>): string =>
 		(result.content as { type: string; text: string }[]).map(part => part.text).join("");
-	const delegate = (task: string) => client.callTool({ name: "delegate", arguments: { task } });
+	const delegate = (task: string) => executePirex(client, { name: "delegate", arguments: { task } });
 
 	for (let i = 0; i < 10; i++) {
 		const result = await delegate(`task ${i}`);
 		assert.equal(result.isError, false, textOf(result));
 	}
-	const children = textOf(await client.callTool({ name: "children", arguments: {} }));
-	assert.match(children, /Usage: 10 started, 10 working\.$/);
+	const children = textOf(await executePirex(client, { name: "children", arguments: {} }));
+	assert.deepEqual(JSON.parse(children).value.usage, { started: 10, working: 10 });
 	assert.equal(
 		readEvents(runPaths(runDir).events).some(event => event.type === "delegation_refused"),
 		false,
@@ -121,17 +122,13 @@ test("delegate accepts provider, model, and effort and rejects legacy agent", as
 	await client.connect(new StdioClientTransport({ command: spec.command, args: [...spec.args], stderr: "ignore" }));
 	onTestFinished(() => client.close());
 
-	const delegateTool = (await client.listTools()).tools.find(tool => tool.name === "delegate");
-	const props = delegateTool?.inputSchema?.properties as Record<string, unknown> | undefined;
-	assert.ok(props?.["name"]);
-	assert.ok(props?.["provider"]);
-	assert.ok(props?.["model"]);
-	assert.ok(props?.["effort"]);
-	assert.equal(props?.["agent"], undefined);
+	const executeTool = (await client.listTools()).tools.find(tool => tool.name === "pirex_execute");
+	assert.deepEqual(executeTool?.inputSchema.required, ["code"]);
+	assert.deepEqual(Object.keys(executeTool?.inputSchema.properties ?? {}), ["code"]);
 
 	const textOf = (result: Awaited<ReturnType<Client["callTool"]>>): string =>
 		(result.content as { type: string; text: string }[]).map(part => part.text).join("");
-	const call = (args: Record<string, unknown>) => client.callTool({ name: "delegate", arguments: args });
+	const call = (args: Record<string, unknown>) => executePirex(client, { name: "delegate", arguments: args });
 
 	// Reject legacy `agent` and bad field shapes.
 	assert.equal((await call({ task: "x", agent: "claude:opus" })).isError, true);
@@ -235,7 +232,7 @@ test("cancel_child stops only the named working child: no ID, a bad ID, or a fin
 	const client = new Client({ name: "test", version: "1" });
 	await client.connect(new StdioClientTransport({ command: spec.command, args: [...spec.args], stderr: "ignore" }));
 	onTestFinished(() => client.close());
-	const cancel = (args: Record<string, unknown>) => client.callTool({ name: "cancel_child", arguments: args });
+	const cancel = (args: Record<string, unknown>) => executePirex(client, { name: "cancel_child", arguments: args });
 	const cancelled = () =>
 		listChildren(runDir)
 			.filter(state => state.cancelRequested)

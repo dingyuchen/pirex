@@ -242,15 +242,20 @@ export function currentChoice(runDir: string, child: ChildManifest): { agent: st
 	return session ? { agent: session.agent, effort: session.effort } : { agent: child.agent, effort: child.effort };
 }
 
+export function taskPreview(value: string): string {
+	const task = value.replace(/\s+/g, " ").trim();
+	return task.length > 120 ? task.slice(0, 120) + "…" : task;
+}
+
 /** One line about a child, for the agent and for people; `now` is what it runs on now (`currentChoice`). */
 export function describeChild(
 	{ child, result, delivered, cancelRequested, usageWait }: ChildState,
 	now: { agent: string; effort?: string | undefined } = child,
 ): string {
-	const task = child.task.replace(/\s+/g, " ").trim();
+	const task = taskPreview(child.task);
 	const files = child.attachments?.length ? ` (+${child.attachments.length} attached)` : "";
 	const branch = child.worktree ? ` [worktree ${child.worktree.branch}]` : "";
-	const head = `${child.name ? child.name + " " : ""}${child.childId} [${now.agent}${now.effort ? ` · ${now.effort}` : ""}] ${task.length > 120 ? `${task.slice(0, 120)}…` : task}${files}${branch}`;
+	const head = `${child.name ? child.name + " " : ""}${child.childId} [${now.agent}${now.effort ? ` · ${now.effort}` : ""}] ${task}${files}${branch}`;
 	if (result) {
 		const kind = result.status === "failed" && result.failure ? ` [${result.failure.kind}]` : "";
 		return `${head} — ${result.status}${kind}${delivered ? "" : " (result not yet delivered)"}`;

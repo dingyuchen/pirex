@@ -1,3 +1,4 @@
+import { executePirex } from "./fixtures/execute.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -235,7 +236,7 @@ test("MCP validates worktree requests and reports a newly isolated child", async
 	const client = new Client({ name: "test", version: "1" });
 	await client.connect(new StdioClientTransport({ command: spec.command, args: [...spec.args] }));
 	onTestFinished(() => client.close());
-	const delegate = (args: Record<string, unknown>) => client.callTool({ name: "delegate", arguments: args });
+	const delegate = (args: Record<string, unknown>) => executePirex(client, { name: "delegate", arguments: args });
 	assert.equal((await delegate({ task: "bad", worktree: "true" })).isError, true);
 	assert.equal((await delegate({ child_id: "c-0123456789", effort: "high", worktree: false })).isError, true);
 	assert.equal(listChildren(runDir).length, 0);
@@ -279,7 +280,7 @@ test("a child MCP server resolves relative attachment paths in its own worktree"
 		["send_message", { to: PARENT, text: "plot", attachments: ["child.png"] }],
 		["delegate", { task: "review", attachments: ["child.png"] }],
 	] as const) {
-		const result = await client.callTool({ name, arguments: args });
+		const result = await executePirex(client, { name, arguments: args });
 		assert.equal(result.isError, false, JSON.stringify(result.content));
 	}
 	assert.equal(listChildren(runDir, child.childId)[0]!.child.workspace, child.workspace);

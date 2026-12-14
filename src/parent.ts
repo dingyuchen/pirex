@@ -1,7 +1,7 @@
 // The parent agent: the coordinator you talk to. `pirex run` creates a run and drives it to an answer; plain `pirex`
 // talks to it in this terminal; `pirex resume` and `pirex attach` reopen it.
 //
-// The parent is an agent session like any other (Codex, Claude, or an ACP agent), started with Pirex's MCP server
+// The parent is an agent session like any other (Codex, Claude, or an ACP agent), started with Pirex Code Mode
 // (mcp.ts), which gives it `delegate` and `send_message`. A delegation only records the child; the process driving the
 // delegating agent supervises its direct children (supervise.ts): it launches the child's worker in a Rex pane, relaunches it
 // if it goes missing, and when the child's result is recorded, posts it to the parent's inbox as a `result` message.
@@ -71,7 +71,10 @@ export function parentInstructions(run: RunManifest): string {
 		.map(agent => agent.name)
 		.join(", ");
 	return (
-		"You are Pirex, a coordinator of coding agents. You have Pirex's `delegate` tool (from the `pirex` MCP server): it " +
+		"You are Pirex, a coordinator of coding agents. " +
+		"Use the `pirex_execute` tool for Pirex operations. Its `code` argument is a JavaScript program body. " +
+		"Call functions under `tools.pirex`, e.g. `return await tools.pirex.agents()`. " +
+		"The `delegate` function " +
 		"starts a child coding agent on a self-contained task in its own terminal pane, in the shared workspace " +
 		`${run.workspace}, and returns at once. Each child's result arrives later as a message that starts with [Pirex]. ` +
 		"For each new child, pass a distinct, short task-based `name` to `delegate` for its pane (e.g. Login tests). " +
