@@ -1,3 +1,4 @@
+import { MAX_LINK_URL_BYTES } from "@opentui/core";
 import stringWidth from "string-width";
 import { lexer, type Token, type Tokens } from "marked";
 import { type ColorName, span, type Span } from "./style.js";
@@ -25,20 +26,59 @@ export type MarkdownTableBlock = {
 	readonly rows: number;
 	readonly gapBefore: number;
 };
-export type MarkdownBlock = MarkdownProseBlock | MarkdownTableBlock;
+export type MarkdownImageBlock<T = unknown> = {
+	readonly kind: "image";
+	readonly alt: string;
+	readonly href: string;
+	readonly image: T;
+	readonly indent: number;
+	readonly gapBefore: number;
+};
+export type MarkdownBlock<T = never> = [T] extends [never]
+	? MarkdownProseBlock | MarkdownTableBlock
+	: MarkdownProseBlock | MarkdownTableBlock | MarkdownImageBlock<T>;
+export type MarkdownBlocksOptions<T> = {
+	/** Resolve a Markdown image token for inline rendering; returning undefined keeps the inline fallback link/text. */
+	readonly resolveImage?: (image: { readonly alt: string; readonly href: string }) => T | undefined;
+};
+
+type Part<T> =
+	| { readonly kind: "line"; readonly spans: Line }
+	| { readonly kind: "image"; readonly alt: string; readonly href: string; readonly image: T; readonly indent: number };
 
 const joinLines = (lines: readonly Line[]): Span[] => lines.flatMap((line, i) => (i ? [span("\n"), ...line] : line));
 
-// Let the terminal open links on demand. Never pass arbitrary application schemes through.
+// Keep the destination available for keyboard focus and terminal hyperlinks without printing it inline.
 function linked(spans: Span[], href: string): Span[] {
-	if (href.startsWith("//") || /[\t\n\\]/.test(href)) return spans;
+	const shown = spans.map(s => s.text).join("");
+	const plain = () => (shown === href ? spans : [...spans, span(` (${href})`, "faint")]);
+	if (href.startsWith("//") || /[\t\n\\]/.test(href)) return plain();
 	const url = URL.parse(href, href.startsWith("/") ? "file:///" : undefined);
-	if (!url || !["https:", "http:", "mailto:", "file:"].includes(url.protocol)) return spans;
-	if (url.protocol === "file:" && url.host) return spans;
-	return spans.map(s => ({ ...s, href: url.href }));
+	if (!url || !["https:", "http:", "mailto:", "file:"].includes(url.protocol)) return plain();
+	if ((url.protocol === "file:" && url.host) || Buffer.byteLength(url.href) > MAX_LINK_URL_BYTES) return plain();
+
+	const destination = { raw: href };
+	if (
+		!shown.trim() ||
+		shown === href ||
+		URL.parse(shown)?.href === url.href ||
+		`mailto:${shown}` === href ||
+		`http://${shown}` === href
+	) {
+		const leaf = url.pathname.split("/").filter(Boolean).at(-1);
+		const label =
+			url.protocol === "mailto:"
+				? `email · ${url.pathname.split("@").at(-1)}`
+				: url.host
+					? url.host.replace(/^www\./i, "") + (leaf ? "/" + leaf : "")
+					: leaf || "file";
+		const chars = [...label];
+		spans = [{ ...spans[0], color: "blue", text: chars.length > 44 ? chars.slice(0, 43).join("") + "…" : label }];
+	}
+	return spans.map(s => ({ ...s, href: url.href, destination }));
 }
 
-/** Render GFM markdown as styled spans; text is kept literal and URLs are shown, never loaded. */
+/** Render GFM markdown as styled spans without loading remote content. */
 export function markdown(text: string): Span[] {
 	const source = clean(text);
 	try {
@@ -49,8 +89,8 @@ export function markdown(text: string): Span[] {
 	}
 }
 
-/** Render GFM markdown split at top-level tables so prose wraps while tables scroll horizontally. */
-export function markdownBlocks(text: string): MarkdownBlock[] {
+/** Render GFM markdown split at top-level tables and resolved inline images so prose wraps around them. */
+export function markdownBlocks<T = never>(text: string, options?: MarkdownBlocksOptions<T>): MarkdownBlock<T>[] {
 	const source = clean(text);
 	let tokens: readonly Token[];
 	try {
@@ -58,7 +98,8 @@ export function markdownBlocks(text: string): MarkdownBlock[] {
 	} catch {
 		return [{ kind: "prose", spans: [span(source)], gapBefore: 0 }];
 	}
-	const result: MarkdownBlock[] = [];
+	const resolveImage = options?.resolveImage;
+	const result: (MarkdownProseBlock | MarkdownTableBlock | MarkdownImageBlock<T>)[] = [];
 	let prose: Line[] = [];
 	let proseGap = 0;
 	let gap = 0;
@@ -89,16 +130,52 @@ export function markdownBlocks(text: string): MarkdownBlock[] {
 			gap = trailingNewlines(token.raw);
 			continue;
 		}
-		if (prose.length) {
-			for (let i = 1; i < gap; i++) prose.push([]);
-		} else {
-			proseGap = result.length ? Math.max(0, gap - 1) : 0;
+		if (!resolveImage) {
+			if (prose.length) {
+				for (let i = 1; i < gap; i++) prose.push([]);
+			} else {
+				proseGap = result.length ? Math.max(0, gap - 1) : 0;
+			}
+			prose.push(...block(token));
+			gap = trailingNewlines(token.raw);
+			continue;
 		}
-		prose.push(...block(token));
+		const parts = blockParts(token, resolveImage);
+		let pendingGap = result.length || prose.length ? Math.max(0, gap - 1) : 0;
+		for (const part of parts) {
+			if (part.kind === "line") {
+				if (!prose.length && !part.spans.length) {
+					if (result.length) pendingGap++;
+					continue;
+				}
+				if (prose.length) {
+					for (let i = 0; i < pendingGap; i++) prose.push([]);
+				} else {
+					proseGap = result.length ? pendingGap : 0;
+				}
+				prose.push(part.spans);
+				pendingGap = 0;
+			} else {
+				while (prose.length && !prose.at(-1)!.length) {
+					prose.pop();
+					pendingGap++;
+				}
+				flushProse();
+				result.push({
+					kind: "image",
+					alt: part.alt,
+					href: part.href,
+					image: part.image,
+					indent: part.indent,
+					gapBefore: result.length ? pendingGap : 0,
+				});
+				pendingGap = 0;
+			}
+		}
 		gap = trailingNewlines(token.raw);
 	}
 	flushProse();
-	return result;
+	return result as MarkdownBlock<T>[];
 }
 
 function split(spans: readonly Span[]): Line[] {
@@ -109,6 +186,188 @@ function split(spans: readonly Span[]): Line[] {
 			if (part) lines.at(-1)!.push({ ...s, text: part });
 		});
 	return lines;
+}
+
+const isBlankLine = (line: Line): boolean => line.every(s => /^[ \t]*$/.test(s.text));
+
+function trimLineStart(line: Line): Line {
+	const out = [...line];
+	while (out.length) {
+		const first = out[0]!;
+		const trimmed = first.text.replace(/^[ \t]+/, "");
+		if (trimmed) {
+			out[0] = trimmed === first.text ? first : { ...first, text: trimmed };
+			break;
+		}
+		out.shift();
+	}
+	return out;
+}
+
+function trimLineEnd(line: Line): Line {
+	const out = [...line];
+	while (out.length) {
+		const last = out.at(-1)!;
+		const trimmed = last.text.replace(/[ \t]+$/, "");
+		if (trimmed) {
+			out[out.length - 1] = trimmed === last.text ? last : { ...last, text: trimmed };
+			break;
+		}
+		out.pop();
+	}
+	return out;
+}
+
+function linesToParts<T>(lines: readonly Line[]): Part<T>[] {
+	return lines.map(spans => ({ kind: "line", spans }));
+}
+
+function blocksParts<T>(
+	tokens: readonly Token[],
+	resolveImage: NonNullable<MarkdownBlocksOptions<T>["resolveImage"]>,
+): Part<T>[] {
+	const out: Part<T>[] = [];
+	let gap = 0;
+	for (const token of tokens) {
+		if (token.type === "space") {
+			gap += trailingNewlines(token.raw);
+			continue;
+		}
+		if (token.type === "checkbox" || token.type === "def") continue;
+		if (out.length) for (let i = 1; i < gap; i++) out.push({ kind: "line", spans: [] });
+		out.push(...blockParts(token, resolveImage));
+		gap = trailingNewlines(token.raw);
+	}
+	return out;
+}
+
+function blockParts<T>(token: Token, resolveImage: NonNullable<MarkdownBlocksOptions<T>["resolveImage"]>): Part<T>[] {
+	switch (token.type) {
+		case "paragraph":
+		case "text":
+			return "tokens" in token && token.tokens
+				? inlineParts(token.tokens, {}, resolveImage)
+				: linesToParts(split([span(token.text)]));
+		case "heading": {
+			const t = token as Tokens.Heading;
+			const style: Style = { color: t.depth <= 2 ? "blue" : "cyan", bold: true };
+			return inlineParts(t.tokens, style, resolveImage);
+		}
+		case "blockquote":
+			return blocksParts((token as Tokens.Blockquote).tokens, resolveImage).map((part): Part<T> =>
+				part.kind === "line"
+					? {
+							kind: "line",
+							spans: [span("│ ", "faint"), ...part.spans.map(s => (s.color ? s : { ...s, color: "dim" as const }))],
+						}
+					: { ...part, indent: part.indent + 2 },
+			);
+		case "list": {
+			const t = token as Tokens.List;
+			const start = typeof t.start === "number" ? t.start : 1;
+			return t.items.flatMap((item, i): Part<T>[] => {
+				const marker = (t.ordered ? `${start + i}. ` : "• ") + (item.task ? (item.checked ? "[x] " : "[ ] ") : "");
+				const markerWidth = [...marker].length;
+				const pad = span(" ".repeat(markerWidth));
+				const raw = blocksParts(item.tokens, resolveImage);
+				const out: Part<T>[] = [];
+				let marked = false;
+				for (const part of raw) {
+					if (part.kind === "line") {
+						out.push({ kind: "line", spans: [marked ? pad : span(marker, "cyan"), ...part.spans] });
+						marked = true;
+					} else {
+						if (!marked) {
+							out.push({ kind: "line", spans: [span(marker.trimEnd(), "cyan")] });
+							marked = true;
+						}
+						out.push({ ...part, indent: part.indent + markerWidth });
+					}
+				}
+				return t.loose && i ? [{ kind: "line", spans: [] }, ...out] : out;
+			});
+		}
+		default:
+			return linesToParts(block(token));
+	}
+}
+
+function inlineParts<T>(
+	tokens: readonly Token[],
+	style: Style,
+	resolveImage: NonNullable<MarkdownBlocksOptions<T>["resolveImage"]>,
+): Part<T>[] {
+	const out: Part<T>[] = [];
+	let spans: Span[] = [];
+	let afterImage = false;
+	const flush = (beforeImage: boolean): void => {
+		if (!spans.length) return;
+		const lines = split(spans);
+		spans = [];
+		if (afterImage) {
+			while (lines.length && isBlankLine(lines[0]!)) lines.shift();
+			if (lines.length) lines[0] = trimLineStart(lines[0]!);
+		}
+		if (beforeImage) {
+			while (lines.length && isBlankLine(lines.at(-1)!)) lines.pop();
+			if (lines.length) lines[lines.length - 1] = trimLineEnd(lines.at(-1)!);
+		}
+		for (const line of lines) out.push({ kind: "line", spans: line });
+	};
+	const visit = (list: readonly Token[], current: Style): void => {
+		for (const token of list) {
+			switch (token.type) {
+				case "text":
+					if ("tokens" in token && token.tokens) visit(token.tokens, current);
+					else spans.push({ text: token.text, ...current });
+					break;
+				case "escape":
+					spans.push({ text: token.text, ...current });
+					break;
+				case "strong":
+					visit((token as Tokens.Strong).tokens, { ...current, bold: true });
+					break;
+				case "em":
+					visit((token as Tokens.Em).tokens, { ...current, italic: true });
+					break;
+				case "del":
+					visit((token as Tokens.Del).tokens, { ...current, strike: true });
+					break;
+				case "codespan":
+					spans.push({ text: token.text, ...current, color: "cyan" });
+					break;
+				case "br":
+					spans.push(span("\n"));
+					break;
+				case "link": {
+					const t = token as Tokens.Link;
+					spans.push(...linked(inline(t.tokens, { ...current, color: "blue" }), t.href));
+					break;
+				}
+				case "image": {
+					const t = token as Tokens.Image;
+					const resolved = resolveImage({ alt: t.text, href: t.href });
+					if (resolved !== undefined) {
+						flush(true);
+						out.push({ kind: "image", alt: t.text, href: t.href, image: resolved, indent: 0 });
+						afterImage = true;
+					} else {
+						spans.push(...linked([span(`[image: ${t.text || "untitled"}]`, "magenta")], t.href));
+					}
+					break;
+				}
+				case "html":
+					spans.push(span(token.raw, "dim"));
+					break;
+				default:
+					spans.push({ text: token.raw, ...current });
+					break;
+			}
+		}
+	};
+	visit(tokens, style);
+	flush(false);
+	return out;
 }
 
 function blocks(tokens: readonly Token[]): Line[] {
@@ -205,16 +464,11 @@ function inline(tokens: readonly Token[], style: Style = {}): Span[] {
 				return [span("\n")];
 			case "link": {
 				const t = token as Tokens.Link;
-				const label = linked(inline(t.tokens, { ...style, color: "blue" }), t.href);
-				const shown = label.map(s => s.text).join("");
-				return shown === t.href || `mailto:${shown}` === t.href ? label : [...label, span(` (${t.href})`, "faint")];
+				return linked(inline(t.tokens, { ...style, color: "blue" }), t.href);
 			}
 			case "image": {
 				const t = token as Tokens.Image;
-				return [
-					...linked([span(`[image: ${t.text || "untitled"}]`, "magenta")], t.href),
-					span(` (${t.href})`, "faint"),
-				];
+				return linked([span(`[image: ${t.text || "untitled"}]`, "magenta")], t.href);
 			}
 			case "html":
 				return [span(token.raw, "dim")];

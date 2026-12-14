@@ -44,8 +44,9 @@ import { LineagePicker } from "./lineage.js";
 import { findEntries, gitReview } from "../review.js";
 import type { DiffLauncher } from "../hunk/launch.js";
 import { agentLabel, attachmentKey } from "./layout.js";
-import { trayItem, TranscriptAttachment } from "./attachments.js";
+import { MarkdownImage, trayItem, TranscriptAttachment } from "./attachments.js";
 import { ScrollableTable, TABLE_PAN_STEP } from "./tables.js";
+import { TranscriptLink, openLink } from "./links.js";
 import { TranscriptView } from "./groups.js";
 import { COMPOSER_MAX_LENGTH, ComposerInput, composerInnerWidth, composerMaxLines } from "./composer.js";
 import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./commands.js";
@@ -107,6 +108,7 @@ export type ChatOptions = {
 	clipboard?: () => Promise<ClipboardImage | string>;
 	/** Puts copied transcript text on the clipboard (default: system clipboard and OSC 52 in Rex). */
 	copy?: (text: string) => Promise<void>;
+	openLink?: (href: string) => Promise<void>;
 	/** `/diff`: launch an interactive diff viewer (Hunk) that feeds review prompts back to this conversation. */
 	diff?: DiffLauncher;
 };
@@ -119,6 +121,7 @@ export class ChatUI {
 	#options: ChatOptions;
 	#log: ScrollBoxRenderable;
 	#status: TextRenderable;
+	#destination: TextRenderable;
 	#copyNotice: TextRenderable;
 	#copyTimer?: ReturnType<typeof setTimeout>;
 	#inputBox: BoxRenderable;
@@ -207,6 +210,7 @@ export class ChatUI {
 			agent: options.conversation.session.agent,
 			child: options.taskLabel !== undefined,
 			width: renderer.width - 2,
+			cwd: options.cwd ?? process.cwd(),
 			thumbnails: this.#thumbnails,
 			attach: a => this.#addPending(a),
 			onSelectionChange: () => {
@@ -259,6 +263,15 @@ export class ChatUI {
 		root.add(header);
 		root.add(this.#rule);
 		root.add(this.#log);
+		this.#destination = new TextRenderable(r, {
+			visible: false,
+			wrapMode: "char",
+			paddingLeft: 1,
+			flexShrink: 0,
+			maxHeight: "30%",
+			fg: COLORS.cyan,
+		});
+		root.add(this.#destination);
 		root.add(status);
 		root.add(this.#tray);
 		this.#questions = new QuestionList(r);
@@ -562,7 +575,17 @@ export class ChatUI {
 			item.scrollTo(0);
 		} else if (item instanceof ScrollableTable && !key.ctrl && !key.meta && name === "end") {
 			item.scrollTo(Infinity);
-		} else if (!key.ctrl && !key.meta && (name === "z" || name === "space")) {
+		} else if (
+			item instanceof TranscriptLink &&
+			!key.ctrl &&
+			!key.meta &&
+			["return", "enter", "z", "space"].includes(name)
+		) {
+			void (this.#options.openLink ?? openLink)(item.href).catch(() => {
+				if (!this.#renderer.isDestroyed) this.note("Could not open link", "yellow");
+			});
+			return true;
+		} else if (!(item instanceof TranscriptLink) && !key.ctrl && !key.meta && (name === "z" || name === "space")) {
 			item.toggle();
 			next = this.#transcript.selected;
 		} else if (!key.ctrl && !key.meta && name === "a") {
@@ -932,6 +955,8 @@ export class ChatUI {
 		}
 		const selected = this.#transcript.selected;
 		const picked = selected?.name;
+		this.#destination.visible = selected instanceof TranscriptLink;
+		if (selected instanceof TranscriptLink) this.#destination.content = selected.raw;
 		const action = this.#answering
 			? "Answer pending"
 			: busy
@@ -942,15 +967,27 @@ export class ChatUI {
 		const compact = this.#renderer.width < 65;
 		const wide = this.#renderer.width >= 90;
 		const itemAction =
-			selected instanceof TranscriptAttachment
-				? "z fold · a attach"
-				: selected instanceof ScrollableTable
-					? this.#renderer.width >= 84
-						? "←/→ or ^B/^F pan"
-						: "←/→ pan"
-					: "z open/close";
+			selected instanceof TranscriptLink
+				? "Enter open"
+				: selected instanceof TranscriptAttachment
+					? "z fold · a attach"
+					: selected instanceof MarkdownImage
+						? "z fold"
+						: selected instanceof ScrollableTable
+							? this.#renderer.width >= 84
+								? "←/→ or ^B/^F pan"
+								: "←/→ pan"
+							: "z open/close";
 		const compactAction =
-			selected instanceof TranscriptAttachment ? "z/a" : selected instanceof ScrollableTable ? "←/→" : "z";
+			selected instanceof TranscriptLink
+				? "Enter open"
+				: selected instanceof TranscriptAttachment
+					? "z/a"
+					: selected instanceof MarkdownImage
+						? "z"
+						: selected instanceof ScrollableTable
+							? "←/→"
+							: "z";
 		const hint = compact
 			? selected
 				? `${picked} selected · ${compactAction} · Esc`

@@ -1,6 +1,7 @@
 // Horizontally scrollable Markdown table: prose wraps around it while the table keeps true column alignment.
 // Uses a native horizontal ScrollBox (so vertical wheel bubbles up to the transcript and horizontal wheel / Shift+wheel
 // pans only the table) paired with a thin 1-row draggable scrollbar (`─` track, `━` thumb) shown only when overflowing.
+import { linksIn, type TranscriptLink } from "./links.js";
 import { BoxRenderable, type MouseEvent, type RenderContext, ScrollBoxRenderable, TextRenderable } from "@opentui/core";
 import stringWidth from "string-width";
 import type { MarkdownTableBlock } from "./markdown.js";
@@ -17,6 +18,7 @@ export type ScrollableTableOptions = {
 /** One rendered Markdown table that scrolls horizontally when wider than its container. */
 export class ScrollableTable extends BoxRenderable implements Selectable {
 	readonly name = "table";
+	readonly links: TranscriptLink[];
 	readonly scrollTarget: ScrollBoxRenderable;
 	readonly #header: TextRenderable;
 	readonly #body: TextRenderable;
@@ -74,6 +76,13 @@ export class ScrollableTable extends BoxRenderable implements Selectable {
 			height: Math.max(0, table.rows - 1),
 			flexShrink: 0,
 		});
+		const reveal = (x: number, width: number) => {
+			if (x < this.scrollLeft || x + width > this.scrollLeft + this.#viewportWidth) this.scrollTo(x);
+		};
+		this.links = [
+			...linksIn(this.#header, table.header, this.#defaultColor, reveal),
+			...linksIn(this.#body, table.body, this.#defaultColor, reveal),
+		];
 		this.scrollTarget.content.add(this.#header);
 		if (table.rows > 1) this.scrollTarget.content.add(this.#body);
 

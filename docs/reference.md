@@ -114,8 +114,8 @@ A model can supply either field or both in one call.
 ```
 
 - `path` selects a local PNG, JPEG, GIF or WebP under the [attachment limits](#attachments-and-images). Relative paths start at the workspace. Supervised runs accept files inside the workspace or the run directory, including previously attached files.
-- `markdown` accepts up to 256 KiB. It appears above the image or on its own. Markdown image links show their alt text and destination. Pirex only loads a picture from the explicit `path` field.
-- A successful call returns a short acknowledgement to the model. The pane records the content as `media`, with its own copy of the image. The caption stays in the originating pane. Images sent during a delegated task travel back with its result. The agent still gives a final answer separately.
+- `markdown` accepts up to 256 KiB. It appears above the image or on its own. Markdown image links show their alt text and reveal the destination on focus. Pirex only loads a picture from the explicit `path` field.
+- A successful call returns a short acknowledgement to the model. The pane records the content as `media`, with its own copy of the image. The preview sits directly in the reply without an attachment header. The caption stays in the originating pane. Images sent during a delegated task travel back with its result. The agent still gives a final answer separately.
 
 ## Attachments and images
 
@@ -128,6 +128,8 @@ Images come back too. Pirex keeps and shows them:
 - Codex `imageView` items (an image the agent looked at) and `imageGeneration` items
 
 A child's result carries the images its agent sent back while it worked on the task (up to 4) to the parent. They arrive attached to the result's message.
+
+Markdown image syntax (`![alt](path)` or local `file://` URLs) in agent replies and child reports also renders inline when the target resolves to a valid local PNG, JPEG, GIF or WebP inside the workspace (excluding `.pirex` run data and symlink escapes). Previews are ephemeral and view-only: up to 8 local images and load attempts per message, never copied to `attachments/`, never persisted on transcript entries, and never shared automatically with models. Remote URLs, missing or invalid files, and images inside code spans, code blocks, links, tables or `display` captions stay inline as text or selectable `[image: alt]` links. Click an inline Markdown preview, or select it with Ctrl-p / Ctrl-n and press **z** or Space, to fold or expand it.
 
 ### Folded work in agent panes
 
@@ -157,7 +159,7 @@ The parent pane folds each child result to one row under the child's header (its
 
 - **Status.** `✓ finished` (green), `✗ cancelled` (yellow), or `✗ failed`, `✗ worker missing` and other endings (red). `⚠` marks a worker that stopped mid-task. The row ends with the final message's line count (or `no final message`) and `▣ N` for attached images.
 - **Opening.** Click the row to show the task, the full status line with any failure detail and advice, the warning, the final message as Markdown and the images. Click again to fold it. Rows open and close independently.
-- **Keyboard.** Ctrl-p selects the newest transcript item and Ctrl-n the oldest. Items are attachments, work logs, tool calls and tool groups, wide Markdown tables, handoffs, and child results, in transcript order. Ctrl-p / Ctrl-n, or ↑ / ↓, then step through them. On a selected tool, group, handoff or child result, **z** or Space opens or closes it. On a wide table, **←** / **→** (or **Ctrl-B** / **Ctrl-F**), Home / End, horizontal scroll, or dragging its thin scrollbar pans sideways without wrapping columns. On an attachment, **z** folds it and **a** attaches it again. Esc or Enter returns to the composer, and any other key returns and is typed. Hidden items inside a closed work log, closed tool group, collapsed tool call or closed result are skipped until you open it.
+- **Keyboard.** Ctrl-p selects the newest transcript item and Ctrl-n the oldest. Items are links, attachments, inline Markdown images, work logs, tool calls and tool groups, wide Markdown tables, handoffs, and child results, in transcript order. Ctrl-p / Ctrl-n, or ↑ / ↓, then step through them. A focused link shows its full destination. Press **Enter** to open it. On a selected tool, group, handoff or child result, **z** or Space opens or closes it. On a wide table, **←** / **→** (or **Ctrl-B** / **Ctrl-F**), Home / End, horizontal scroll, or dragging its thin scrollbar pans sideways without wrapping columns. On an attachment, **z** folds it and **a** attaches it again; on an inline Markdown image, **z** folds it. Esc returns to the composer. Enter also returns unless a link is selected. Other unbound keys return to the composer and are typed. Hidden items inside a closed work log, closed tool group, collapsed tool call or closed result are skipped until you open it.
 - **Your choice sticks.** A result stays as you left it while later results, messages, tool calls, `/tools` changes and resizes arrive. Pirex never folds one you opened. `/unfold N` on one of its images opens the result, as you went there.
 - **Replay.** A reopened pane shows every earlier result folded, and the open/closed state is not saved. Older transcripts whose deliveries Pirex cannot parse fold to `● report` with their first line.
 - **Delivery and history.** Folding is display only. The parent agent receives the full text and images, `transcript.jsonl` stores them unchanged, and `/find` searches them.

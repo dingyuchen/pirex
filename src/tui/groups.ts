@@ -2,6 +2,7 @@
  * The transcript as message groups with edge bars: your groups on the right (magenta `▕` bar on the right edge),
  * everyone else on the left (coloured `▏` bar on the left edge), system lines full width.
  */
+import { linksIn, TranscriptLink } from "./links.js";
 import {
 	BoxRenderable,
 	type BorderCharacters,
@@ -17,7 +18,7 @@ import { markdown, markdownBlocks } from "./markdown.js";
 import { ScrollableTable } from "./tables.js";
 import { WorkGroup } from "./work.js";
 import { ToolGroup, ToolCall } from "./tools.js";
-import { TranscriptAttachment } from "./attachments.js";
+import { MarkdownImage, markdownImageResolver, TranscriptAttachment } from "./attachments.js";
 import { ChildReply } from "./replies.js";
 import {
 	agentLabel,
@@ -36,6 +37,7 @@ import { COLORS, highlight, isVisible, type Selectable, span, type Span, styled 
 type Color = keyof typeof COLORS;
 
 export type { Selectable };
+type Item = Selectable | TranscriptLink;
 
 const bar = (glyph: string): BorderCharacters => ({
 	topLeft: glyph,
@@ -164,6 +166,7 @@ export type TranscriptOptions = {
 	agent: string;
 	child: boolean;
 	width: number;
+	cwd: string;
 	thumbnails: Thumbnails;
 	attach: (attachment: Attachment) => void;
 	onSelectionChange?: () => void;
@@ -175,8 +178,8 @@ export class TranscriptView {
 	readonly handoffs: Disclosure[] = [];
 	/** Child results, in order; each collapsed until the person opens it. */
 	readonly replies: ChildReply[] = [];
-	/** What Ctrl-n/p walk through, in transcript order: attachments, work, tool groups/calls, handoffs, and child results. */
-	readonly items: Selectable[] = [];
+	/** Ctrl-n/p walk these items in transcript order, including links within each block. */
+	readonly items: Item[] = [];
 	readonly numbers = new Map<string, number>();
 	readonly #ctx: RenderContext;
 	readonly #log: ScrollBoxRenderable;
@@ -185,9 +188,10 @@ export class TranscriptView {
 	readonly #singleLines = new Map<TextRenderable, number>();
 	readonly #tools: ToolGroup[] = [];
 	readonly #tables: ScrollableTable[] = [];
+	readonly #images: MarkdownImage[] = [];
 	#batch: ToolGroup | undefined;
 	// Only infer progress from later tools when the message has no recognized phase.
-	readonly #pendingMessages: { nodes: Renderable[]; tables: ScrollableTable[]; spans: Span[]; index: number }[] = [];
+	readonly #pendingMessages: { nodes: Renderable[]; items: Item[]; spans: Span[]; index: number }[] = [];
 	#divider: TextRenderable | undefined;
 	readonly #workGroups: WorkGroup[] = [];
 	#active: WorkGroup | undefined;
@@ -197,7 +201,7 @@ export class TranscriptView {
 	#toolMode: "collapse" | "list" | "expand" = "collapse";
 	#current: MessageGroup | undefined;
 	#width: number;
-	#selected: Selectable | undefined;
+	#selected: Item | undefined;
 	#empty = true;
 
 	constructor(ctx: RenderContext, log: ScrollBoxRenderable, opts: TranscriptOptions) {
@@ -275,41 +279,58 @@ export class TranscriptView {
 		return work;
 	}
 
-	#markdown(group: MessageGroup, text: string): { nodes: Renderable[]; tables: ScrollableTable[] } {
+	#markdown(group: MessageGroup, text: string, inlineImages = false): { nodes: Renderable[]; items: Item[] } {
 		const nodes: Renderable[] = [];
-		const tables: ScrollableTable[] = [];
-		for (const part of markdownBlocks(text)) {
+		const start = this.items.length;
+		const blocks = inlineImages
+			? markdownBlocks(text, { resolveImage: markdownImageResolver(this.#opts.cwd, this.#opts.thumbnails) })
+			: markdownBlocks(text);
+		for (const part of blocks) {
 			if (part.kind === "prose") {
-				nodes.push(group.text(part.spans, { marginTop: part.gapBefore }));
-			} else {
+				const line = group.text(part.spans, { marginTop: part.gapBefore });
+				nodes.push(line);
+				this.items.push(...linksIn(line, part.spans));
+			} else if (part.kind === "table") {
 				const table = new ScrollableTable(this.#ctx, part, this.#inner, { onChange: () => this.#reconcileSelection() });
 				group.add(table);
 				nodes.push(table);
-				tables.push(table);
 				this.#tables.push(table);
-				this.items.push(table);
+				this.items.push(table, ...table.links);
+			} else {
+				const image = new MarkdownImage(this.#ctx, {
+					thumbnail: part.image.thumbnail,
+					source: part.image.source,
+					label: part.image.label,
+					indent: part.indent,
+					marginTop: part.gapBefore,
+					width: this.#inner,
+				});
+				group.add(image);
+				nodes.push(image);
+				this.#images.push(image);
+				this.items.push(image);
 			}
 		}
-		return { nodes, tables };
+		return { nodes, items: this.items.slice(start) };
 	}
 
 	#message(group: MessageGroup, entry: TranscriptEntry, text: string): void {
 		if (entry.questions?.length) {
 			this.#endWork();
-			this.#markdown(group, text || entry.questions.map(q => q.title).join("\n"));
+			this.#markdown(group, text || entry.questions.map(q => q.title).join("\n"), true);
 		} else if (entry.phase === "commentary") {
-			this.#work(group).update(markdown(text));
+			this.items.push(...this.#work(group).update(markdown(text)));
 		} else {
 			if (this.#active) {
 				this.#active.setLive(false);
 				this.#divider ??= group.text([span("────────────", "faint")]);
 			}
-			const { nodes, tables } = this.#markdown(group, text);
+			const { nodes, items } = this.#markdown(group, text, true);
 			if (entry.phase === "final_answer") this.#endWork();
 			else
 				this.#pendingMessages.push({
 					nodes,
-					tables,
+					items,
 					spans: markdown(text),
 					index: this.#active?.body.getChildrenCount() ?? 0,
 				});
@@ -322,19 +343,29 @@ export class TranscriptView {
 		this.#divider = undefined;
 		let inserted = 0;
 		let removedSelected = false;
-		for (const { nodes, tables, spans, index } of this.#pendingMessages) {
-			for (const table of tables) {
-				if (this.#selected === table) removedSelected = true;
-				const tIdx = this.#tables.indexOf(table);
-				if (tIdx >= 0) this.#tables.splice(tIdx, 1);
-				const iIdx = this.items.indexOf(table);
-				if (iIdx >= 0) this.items.splice(iIdx, 1);
+		for (const { nodes, items, spans, index } of this.#pendingMessages) {
+			for (const item of items) {
+				if (this.#selected === item) removedSelected = true;
+				if (item instanceof ScrollableTable) this.#tables.splice(this.#tables.indexOf(item), 1);
+				if (item instanceof MarkdownImage) this.#images.splice(this.#images.indexOf(item), 1);
+				this.items.splice(this.items.indexOf(item), 1);
 			}
-			for (const node of nodes) node.destroy();
-			work.update(spans, index + inserted++);
+			for (const node of nodes) node.destroyRecursively();
+			const position = index + inserted++;
+			const links = work.update(spans, position);
+			if (links.length) {
+				// Explicit commentary may already follow this inferred update inside the work body.
+				const later = new Set(work.body.getChildren().slice(position + 1));
+				const before = this.items.findIndex(item => later.has(item instanceof TranscriptLink ? item.parent : item));
+				this.items.splice(before < 0 ? this.items.length : before, 0, ...links);
+			}
 		}
 		this.#pendingMessages.length = 0;
-		if (removedSelected) this.select(work.canSelect() ? work : undefined);
+		if (removedSelected) {
+			this.#selected = undefined;
+			this.select(work.canSelect() ? work : undefined);
+			this.#opts.onSelectionChange?.();
+		}
 	}
 
 	#finish(id: string, ok: boolean, detail: string): ToolCall | undefined {
@@ -437,11 +468,14 @@ export class TranscriptView {
 					span(` · ${time}`, "dim"),
 				]);
 				// Collapsed to one row; the person's open/closed choice stays with the reply.
-				const reply = new ChildReply(this.#ctx, from, parsed, text, this.#inner, () => this.#reconcileSelection());
+				const reply = new ChildReply(this.#ctx, from, parsed, text, this.#inner, () => this.#reconcileSelection(), {
+					cwd: this.#opts.cwd,
+					thumbnails: this.#opts.thumbnails,
+				});
 				group.add(reply);
 				this.replies.push(reply);
 				this.items.push(reply);
-				for (const table of reply.tables) this.items.push(table);
+				this.items.push(...reply.items);
 				for (const attachment of entry.attachments ?? []) this.#attachment(reply, attachment, entry, 2);
 				return;
 			}
@@ -509,6 +543,7 @@ export class TranscriptView {
 			right: group instanceof MessageGroup && group.rightAligned,
 			indent,
 			folded: foldedByDefault(entry),
+			inline: entry.kind === "media" && entry.id === undefined && (entry.display === true || !!entry.text),
 			width: this.#widthFor(group),
 			thumbnails: this.#opts.thumbnails,
 			attach: () => this.#opts.attach(attachment),
@@ -537,7 +572,9 @@ export class TranscriptView {
 	/** A full-width line with no bar; it ends the current group. */
 	system(spans: readonly Span[]): void {
 		this.#endWork();
-		this.#add(new TextRenderable(this.#ctx, { content: styled(spans), wrapMode: "word", flexShrink: 0 }));
+		const line = new TextRenderable(this.#ctx, { content: styled(spans), wrapMode: "word", flexShrink: 0 });
+		this.#add(line);
+		this.items.push(...linksIn(line, spans));
 		this.#current = undefined;
 	}
 
@@ -555,7 +592,8 @@ export class TranscriptView {
 	/** An approval question, in the agent's group. */
 	approval(spans: readonly Span[]): void {
 		this.#endWork();
-		this.#agentGroup(new Date().toISOString()).text(spans);
+		const line = this.#agentGroup(new Date().toISOString()).text(spans);
+		this.items.push(...linksIn(line, spans));
 	}
 
 	/** Join chunks per call. Stop processing output after the first omitted line. */
@@ -629,6 +667,7 @@ export class TranscriptView {
 		for (const [line, cells] of this.#singleLines) line.textAlign = cells <= this.#inner ? "right" : "left";
 		for (const work of this.#workGroups) work.refit(this.#inner);
 		for (const table of this.#tables) table.refit(this.#inner);
+		for (const image of this.#images) image.refit(this.#inner);
 		for (const reply of this.replies) reply.refit(this.#inner);
 		for (const view of this.views) view.refit(this.#widthFor(view.parent));
 	}
@@ -642,7 +681,7 @@ export class TranscriptView {
 		if (view.parent instanceof ChildReply && !view.parent.expanded) view.parent.expand(true);
 	}
 
-	/** Fold or expand attachment number n (undefined: all). False when no view has that number. */
+	/** Fold or expand attachment number n (undefined: all, including inline Markdown previews). False when no view has that number. */
 	fold(n: number | undefined, folded: boolean): boolean {
 		let found = false;
 		for (const view of this.views) {
@@ -651,11 +690,23 @@ export class TranscriptView {
 			view.setFolded(folded);
 			found = true;
 		}
+		if (n === undefined) {
+			for (const image of this.#images) {
+				image.setFolded(folded);
+				found = true;
+			}
+			for (const reply of this.replies) {
+				for (const image of reply.images) {
+					image.setFolded(folded);
+					found = true;
+				}
+			}
+		}
 		return found;
 	}
 
 	/** The currently selected item, if any. */
-	get selected(): Selectable | undefined {
+	get selected(): Item | undefined {
 		return this.#selected;
 	}
 
@@ -669,7 +720,7 @@ export class TranscriptView {
 		for (const view of this.views) if (view.parent instanceof ToolCall) view.refit(this.#widthFor(view.parent));
 		if (!this.#selected) return;
 		if (!this.#selected.canSelect()) {
-			let fallback: Selectable | undefined;
+			let fallback: Item | undefined;
 			for (let node = this.#selected.parent; node; node = node.parent) {
 				const item = this.items.find(candidate => candidate === node);
 				if (item?.canSelect()) {
@@ -686,7 +737,7 @@ export class TranscriptView {
 	 * The item one step from `from` (+1 down, -1 up); from the composer (undefined), +1 starts at the first item and -1
 	 * at the last. Stays on `from` at either end. Hidden items (inside a closed group, call or child result) are skipped.
 	 */
-	step(from: Selectable | undefined, direction: 1 | -1): Selectable | undefined {
+	step(from: Item | undefined, direction: 1 | -1): Item | undefined {
 		let i = from ? this.items.indexOf(from) : direction > 0 ? -1 : this.items.length;
 		for (i += direction; i >= 0 && i < this.items.length; i += direction) {
 			const item = this.items[i]!;
@@ -696,10 +747,17 @@ export class TranscriptView {
 	}
 
 	/** Highlight `item` (undefined clears) and scroll it into view; a picture hidden in a closed list or reply shows. */
-	select(item: Selectable | undefined): void {
+	select(item: Item | undefined): void {
 		this.#selected?.setSelected(false);
 		this.#selected = item;
 		if (!item) return;
+		if (item instanceof TranscriptLink) {
+			item.setSelected(true);
+			this.#log.afterLayout(() => {
+				if (this.#selected === item) item.reveal(this.#log);
+			});
+			return;
+		}
 		const target = item.scrollTarget ?? item;
 		if (item instanceof TranscriptAttachment) this.#reveal(item);
 		item.setSelected(true);

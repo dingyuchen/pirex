@@ -1,3 +1,4 @@
+import { linksIn, type TranscriptLink } from "./links.js";
 import { BoxRenderable, type RenderContext, TextRenderable } from "@opentui/core";
 import stringWidth from "string-width";
 import { clean } from "./markdown.js";
@@ -102,21 +103,17 @@ export class WorkGroup extends BoxRenderable implements Selectable {
 	}
 
 	/** Inferred updates can arrive retroactively, before more recent thoughts or explicit commentary. */
-	update(spans: readonly Span[], index = this.body.getChildrenCount()): void {
+	update(spans: readonly Span[], index = this.body.getChildrenCount()): TranscriptLink[] {
 		this.#updates++;
 		if (index > this.#latestIndex) {
 			this.#latestIndex = index;
 			this.#update = oneLine(spans.map(s => s.text).join(""));
 		} else this.#latestIndex++;
-		this.body.add(
-			new TextRenderable(this.ctx, {
-				content: styled(spans.map(s => ({ ...s, color: "dim" }))),
-				wrapMode: "word",
-				flexShrink: 0,
-			}),
-			index,
-		);
+		const dim = spans.map(s => ({ ...s, color: "dim" as const }));
+		const line = new TextRenderable(this.ctx, { content: styled(dim), wrapMode: "word", flexShrink: 0 });
+		this.body.add(line, index);
 		this.#draw();
+		return linksIn(line, dim);
 	}
 
 	start(showTools: boolean): void {

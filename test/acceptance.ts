@@ -288,13 +288,16 @@ async function main(): Promise<void> {
 			const runDir = runDirOf(ws);
 			const id = children(runDir)[0]!;
 			const entries = readTranscript(childPaths(runDir, id).transcript);
-			const screen = await rex.capture(session, await reopen(runDir, id));
-			check("display in a delegated pane renders Markdown and an expanded image and delivers it to the parent", () => {
+			const block = await reopen(runDir, id);
+			const screen = await rex.capture(session, block);
+			const vt = await rex.capture(session, block, { format: "vt" });
+			check("display in a delegated pane renders Markdown and an inline image and delivers it to the parent", () => {
 				assert.equal(exit.code, 0, exit.stderr);
 				assert.equal(entries.find(e => e.kind === "media")?.text, "**Build** succeeded");
 				assert.ok(!entries.some(e => e.kind === "tool" || e.kind === "tool-done"));
-				assert.match(screen, /Build succeeded[\s\S]*▣ #1 plot.png[\s\S]*Here is the result/);
-				assert.doesNotMatch(screen, /pirex.display|Displayed in|\*Build|\*result/);
+				assert.match(screen, /Build succeeded[\s\S]*Here is the result/);
+				assert.ok(showsRedOverBlue(vt));
+				assert.doesNotMatch(screen, /pirex.display|Displayed in|\*Build|\*result|plot\.png|▣ #|\[z\] fold/);
 				assert.equal(childResult(runDir, id)?.attachments?.[0]?.name, "plot.png");
 				assert.match(exit.stdout, /got: image image\/png/);
 			});

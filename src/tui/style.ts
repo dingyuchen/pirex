@@ -37,6 +37,8 @@ export type Span = {
 	readonly italic?: boolean;
 	readonly strike?: boolean;
 	readonly href?: string;
+	/** Shared by every styled fragment of one Markdown link occurrence. */
+	readonly destination?: { readonly raw: string };
 };
 export const span = (text: string, color?: ColorName, style: Pick<Span, "bold" | "italic" | "strike"> = {}): Span => ({
 	text,
@@ -44,13 +46,18 @@ export const span = (text: string, color?: ColorName, style: Pick<Span, "bold" |
 	...style,
 });
 
-export function styled(spans: readonly Span[], defaultColor: ColorName = "text"): StyledText {
+export function styled(
+	spans: readonly Span[],
+	defaultColor: ColorName = "text",
+	focus?: Span["destination"],
+): StyledText {
 	const chunks: TextChunk[] = spans.map(part => {
 		let chunk = fg(COLORS[part.color ?? defaultColor])(part.text);
 		if (part.bold) chunk = boldChunk(chunk);
 		if (part.italic) chunk = italic(chunk);
 		if (part.strike) chunk = strikethrough(chunk);
 		if (part.href && Buffer.byteLength(part.href) <= MAX_LINK_URL_BYTES) chunk = link(part.href)(underline(chunk));
+		if (focus && part.destination === focus) chunk = bg(COLORS.blue)(fg(COLORS.bg)(chunk));
 		return chunk;
 	});
 	return new StyledText(chunks);

@@ -212,7 +212,12 @@ export class Conversation {
 	#displays(): void {
 		try {
 			drainDisplays(this.transcript, ({ text, attachments }) => {
-				this.record({ kind: "media", ...(text ? { text } : {}), ...(attachments ? { attachments } : {}) });
+				this.record({
+					kind: "media",
+					display: true,
+					...(text ? { text } : {}),
+					...(attachments ? { attachments } : {}),
+				});
 			});
 		} catch (error) {
 			this.record({ kind: "notice", level: "warn", text: displaySafe(errorMessage(error), 200) });

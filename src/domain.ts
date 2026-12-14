@@ -398,6 +398,8 @@ export const TranscriptEntrySchema = obj(
 		kind: oneOf(TRANSCRIPT_KINDS),
 		// Keep messages readable when a provider adds a new phase or leaves it null.
 		phase: opt(nullable(str())),
+		/** Media posted by Pirex display, with optional Markdown in text. */
+		display: opt(bool()),
 		questions: opt(AsyncQuestionsSchema),
 		from: opt(str()),
 		agent: opt(str()),

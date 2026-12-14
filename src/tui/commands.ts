@@ -124,7 +124,7 @@ const KEYS = [
 	["Backspace", "remove the last attachment on an empty line, or click ×"],
 	[
 		"Ctrl-n/p",
-		"select transcript items: work, tools, results, tables, handoffs, attachments (Ctrl-p/n or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)",
+		"select transcript items: work, tools, results, links, tables, handoffs, attachments (Enter opens links, Ctrl-p/n or ↑↓ move, ←/→ or ^B/^F pan tables, z open/fold, a attach, Esc back)",
 	],
 	["Ctrl-c", "clear the line"],
 	["scroll", "mouse wheel, or PageUp/PageDown"],

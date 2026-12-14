@@ -15,6 +15,7 @@ import {
 import { displaySafe, formatBytes } from "../attachments.js";
 import type { Attachment } from "../domain.js";
 import { cellAspect, cellPixels, effectiveProtocol, fitCells, imageProtocol, type Thumbnails } from "../images.js";
+import { loadLocalImage } from "./local-images.js";
 import { COLORS, highlight, isVisible, type Selectable, span, styled } from "./style.js";
 
 /** Tray thumbnail, in cells. */
@@ -140,6 +141,8 @@ export type TranscriptAttachmentOptions = {
 	right: boolean;
 	/** Cells before the view (for a tool's media). */
 	indent: number;
+	/** Display images are part of the reply. Their Markdown is already in the group. */
+	inline: boolean;
 	folded: boolean;
 	/** The group's inner width, in cells. */
 	width: number;
@@ -259,6 +262,7 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 		this.#caption.add(meta);
 		this.#caption.add(actions);
 		this.#expanded.add(this.#image);
+		this.#caption.visible = !options.inline;
 		this.#expanded.add(this.#caption);
 
 		this.#foldedText = `[▣ #${number} ${joined(name, dims(attachment))} ▸]`;
@@ -325,6 +329,178 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 		if (this.#foldedLine && this.#foldedContent)
 			this.#foldedLine.content = this.#selected && this.#folded ? highlight(this.#foldedText) : this.#foldedContent;
 	}
+}
+
+export type MarkdownImageOptions = {
+	/** Decoded thumbnail from Thumbnails.get. Ephemeral Attachments are discarded by the caller immediately. */
+	thumbnail: NativeImage;
+	/** Natural image dimensions in pixels. */
+	source: { readonly width: number; readonly height: number };
+	/** Display-safe label for the folded chip (alt text or file name). */
+	label: string;
+	/** Indentation in cells (e.g. inside lists or blockquotes). */
+	indent?: number;
+	/** Blank rows before the image. */
+	marginTop?: number;
+	/** Container inner width in cells. */
+	width: number;
+};
+
+/** One ephemeral local image rendered inline from Markdown (no attachment number, persistence or reattach). */
+export class MarkdownImage extends BoxRenderable implements Selectable {
+	readonly name = "image";
+	readonly #indent: number;
+	readonly #source: { readonly width: number; readonly height: number };
+	readonly #image: InlineImage;
+	readonly #foldedLine: TextRenderable;
+	readonly #foldedContent: StyledText;
+	readonly #foldedText: string;
+	#folded = false;
+	#selected = false;
+
+	constructor(ctx: RenderContext, options: MarkdownImageOptions) {
+		const indent = options.indent ?? 0;
+		super(ctx, {
+			flexDirection: "column",
+			flexShrink: 0,
+			maxWidth: options.width,
+			alignSelf: "flex-start",
+			...(indent ? { paddingLeft: indent } : {}),
+			...(options.marginTop ? { marginTop: options.marginTop } : {}),
+		});
+		this.#indent = indent;
+		this.#source = options.source;
+		this.#image = new InlineImage(
+			ctx,
+			{
+				source: options.thumbnail,
+				width: 1,
+				height: 1,
+				protocol: imageProtocol(),
+				fit: "fill",
+				flexShrink: 0,
+				onMouseDown: () => this.setFolded(true),
+			},
+			false,
+		);
+		const label = displaySafe(options.label, 48) || "image";
+		this.#foldedText = `[▣ ${joined(label, `${options.source.width}×${options.source.height}`)} ▸]`;
+		this.#foldedContent = styled([span(this.#foldedText, "cyan")]);
+		this.#foldedLine = new TextRenderable(ctx, {
+			content: this.#foldedContent,
+			maxWidth: "100%",
+			wrapMode: "none",
+			flexShrink: 0,
+			onMouseDown: () => this.setFolded(false),
+		});
+		this.add(this.#image);
+		this.add(this.#foldedLine);
+		this.refit(options.width);
+		this.#show();
+	}
+
+	get folded(): boolean {
+		return this.#folded;
+	}
+
+	canSelect(): boolean {
+		return isVisible(this);
+	}
+
+	refit(width: number): void {
+		this.maxWidth = width;
+		this.#image.refit(this.#source, Math.max(1, width - this.#indent));
+	}
+
+	setFolded(value: boolean): void {
+		if (value === this.#folded) return;
+		this.#folded = value;
+		this.#show();
+	}
+
+	toggle(): void {
+		this.setFolded(!this.#folded);
+	}
+
+	setSelected(value: boolean): void {
+		this.#selected = value;
+		this.#paintSelection();
+	}
+
+	#show(): void {
+		this.#image.visible = !this.#folded;
+		this.#foldedLine.visible = this.#folded;
+		this.#paintSelection();
+	}
+
+	#paintSelection(): void {
+		this.#foldedLine.content = this.#selected && this.#folded ? highlight(this.#foldedText) : this.#foldedContent;
+	}
+}
+
+/** Maximum distinct local image loads and rendered inline Markdown previews per message. */
+export const MAX_MARKDOWN_IMAGES = 8;
+
+export type ResolvedMarkdownImage = {
+	readonly thumbnail: NativeImage;
+	readonly source: { readonly width: number; readonly height: number };
+	readonly label: string;
+};
+
+/**
+ * Create a per-message Markdown image resolver bound to `cwd` and `thumbnails`.
+ * Caps load attempts and rendered previews per message, deduplicates repeated hrefs within the message,
+ * passes each ephemeral Attachment straight to Thumbnails.get without cloning, and discards it immediately.
+ */
+export function markdownImageResolver(
+	cwd: string,
+	thumbnails: Thumbnails,
+	loader: (href: string, cwd: string) => Attachment | undefined = loadLocalImage,
+): (image: { readonly alt: string; readonly href: string }) => ResolvedMarkdownImage | undefined {
+	const cache = new Map<
+		string,
+		{
+			readonly thumbnail: NativeImage;
+			readonly source: { readonly width: number; readonly height: number };
+			readonly name: string;
+		} | null
+	>();
+	let attempts = 0;
+	let previews = 0;
+	return ({ alt, href }) => {
+		if (previews >= MAX_MARKDOWN_IMAGES) return undefined;
+		const key = href.trim();
+		if (!key || /^(?:https?|mailto|data):/i.test(key)) return undefined;
+		const cached = cache.get(key);
+		if (cached !== undefined) {
+			if (!cached) return undefined;
+			previews++;
+			return { thumbnail: cached.thumbnail, source: cached.source, label: alt || cached.name };
+		}
+		if (attempts >= MAX_MARKDOWN_IMAGES) return undefined;
+		attempts++;
+		const attachment = loader(href, cwd);
+		if (!attachment) {
+			cache.set(key, null);
+			return undefined;
+		}
+		const thumbnail = thumbnails.get(attachment);
+		const width = attachment.width;
+		const height = attachment.height;
+		const name = attachment.name;
+		if (!(thumbnail instanceof NativeImage)) {
+			cache.set(key, null);
+			return undefined;
+		}
+		const resolved = {
+			thumbnail,
+			source: { width: width ?? thumbnail.width, height: height ?? thumbnail.height },
+			name,
+		};
+		cache.set(key, resolved);
+		previews++;
+		return { thumbnail: resolved.thumbnail, source: resolved.source, label: alt || resolved.name };
+	};
 }
 
 /** Where a pending attachment came from, for the tray: `pasted`, or the source's file name. */

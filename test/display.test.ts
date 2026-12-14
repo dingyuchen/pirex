@@ -88,6 +88,7 @@ test("stdio display posts to the correct conversation, survives reopening and re
 			["tool-done", undefined],
 		],
 	);
+	assert.equal(chat.recorded[0]!.display, true);
 	assert.deepEqual(fs.readFileSync(chat.recorded[0]!.attachments![0]!.path), png);
 	assert.deepEqual(readTranscript(paths.transcript), chat.recorded);
 	const child = await connect(childId);

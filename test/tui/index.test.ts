@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, spyOn, test } from "bun:test";
 import {
 	ImageRenderable,
@@ -21,6 +22,7 @@ import { readTranscript } from "../../src/transcript.js";
 import type { Attachment } from "../../src/domain.js";
 import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "../../src/images.js";
 import type { ModelSource } from "../../src/models.js";
+import { MAX_MARKDOWN_IMAGES, markdownImageResolver } from "../../src/tui/attachments.js";
 import { ChatUI, COLORS, span } from "../../src/tui/index.js";
 import { encodePng, redOverBlue } from "../fixtures/png.js";
 
@@ -503,6 +505,38 @@ test("an image the agent sends back is shown; reopening shows every picture agai
 	t.resize(50, 60);
 	screen = await frame(f => picture(f, 0, sent.y + 12)?.cols === 44, "refitted picture");
 	assert.equal(picture(screen, 0, sent.y + 12)?.rows, 11);
+});
+
+test("display without Markdown stays inline on replay and supports folding, reuse and missing files", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "display-"));
+	const chat = new Conversation(new FakeSession(), path.join(dir, "transcript.jsonl"));
+	const image = chat.attachBytes(redOverBlue(8, 4), "plot.png", "agent");
+	chat.record({ kind: "message", text: "Before" });
+	chat.record({ kind: "media", display: true, attachments: [image] });
+	chat.record({ kind: "message", text: "After" });
+	chat.record({ kind: "idle", status: "completed" });
+
+	const { t, conversation, ui, frame, text } = await open(dir, { replay: true, width: 100 });
+	const screen = await frame(f => !!picture(f) && text().includes("After"), "inline display");
+	const pic = picture(screen)!;
+	const lines = text().split("\n");
+	assert.match(lines[pic.y - 1]!, /Before/);
+	assert.match(lines[pic.y + pic.rows]!, /After/);
+	assert.doesNotMatch(text(), /plot\.png|#1|8×4|from agent|\[a\]ttach|\[z\] fold/);
+
+	await t.mockMouse.click(pic.x, pic.y);
+	await frame(f => !picture(f) && text().includes("[▣ #1"), "explicitly folded display");
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => text().includes("#1 selected"), "selected display");
+	t.mockInput.pressKey("z");
+	await frame(f => !!picture(f) && !text().includes("plot.png"), "unfolded display");
+	t.mockInput.pressKey("a");
+	await frame(() => ui.pending[0]?.path === image.path, "reused display");
+
+	const missing = conversation.attachBytes(redOverBlue(16, 8), "missing.png", "agent");
+	fs.unlinkSync(missing.path);
+	conversation.record({ kind: "media", display: true, attachments: [missing] });
+	await frame(() => /missing\.png.*no preview/.test(text()), "missing display fallback");
 });
 
 test("inline transcript images fit the group width and preserve their aspect ratio", async () => {
@@ -1595,12 +1629,17 @@ test("tool images stay in their group while displays and Markdown replies split 
 	conversation.record({ kind: "media", id: "a", attachments: [image] });
 	conversation.record({ kind: "tool-done", id: "a", ok: true });
 	conversation.record({ kind: "tool", id: "b", name: "Build" });
-	conversation.record({ kind: "media", text: "**Preview**" });
+	// Older display entries carried the Markdown and image without an explicit display flag.
+	conversation.record({ kind: "media", text: "**Preview**", attachments: [image] });
 	conversation.record({ kind: "tool", id: "c", name: "Test" });
 	conversation.record({ kind: "message", text: "## Report\n\n- *Passed* with `npm test`" });
-	await frame(() => text().includes("• Passed with npm test"), "formatted reply");
+	const screen = await frame(f => !!picture(f) && text().includes("• Passed with npm test"), "formatted reply");
+	const preview = text()
+		.split("\n")
+		.findIndex(line => line.includes("Preview"));
+	assert.equal(picture(screen)?.y, preview + 1);
 	assert.match(text(), /Work · 2 calls.*Preview.*Work · 1 call/s);
-	assert.doesNotMatch(text(), /plot.png|Read|Build|\*\*|## Report/);
+	assert.doesNotMatch(text(), /plot.png|Read|Build|\*\*|## Report|▣ #|from agent|\[a\]ttach|\[z\] fold/);
 	await type("/unfold 1");
 	await frame(f => !!picture(f) && text().includes("plot.png"), "unfold reveals the containing group and call");
 	assert.match(text(), /▾ ✓ Read/);
@@ -2419,6 +2458,349 @@ test("horizontal wheel pans only the table while vertical wheel bubbles to the t
 	await frame(() => text().includes("table selected"), "stepped into child reply's wide table");
 	t.mockInput.pressKey("\x1b[F");
 	await frame(() => text().includes("z-end"), "panned child reply's wide table to end");
+});
+
+test("Ctrl-n/p focuses individual display and assistant links, showing only the selected destination", async () => {
+	const { t, conversation, frame, text, session } = await open(fs.mkdtempSync(path.join(tmp, "links-")));
+	conversation.record({
+		kind: "media",
+		display: true,
+		text: "[**One** part](https://example.org/1) [Two](https://example.org/1)",
+		attachments: [conversation.attachBytes(redOverBlue(8, 4), "inline.png", "agent")],
+	});
+	conversation.record({
+		kind: "message",
+		phase: "final_answer",
+		text: "https://example.org/docs/page?q=hidden and ![shot](/tmp/a.png)",
+	});
+	await frame(() => text().includes("[image: shot]"), "link labels");
+	assert.match(text(), /example.org\/page/);
+	assert.doesNotMatch(text(), /https:|hidden|\/tmp/);
+	const move = async (key: string, url: string) => {
+		t.mockInput.pressKey(key, { ctrl: true });
+		return frame(() => text().includes(url) && text().includes("link selected"), url);
+	};
+	const focused = (f: CapturedFrame) =>
+		f.lines
+			.flatMap(l => l.spans)
+			.filter(s => s.bg.toInts().join() === COLORS.blue.toInts().join())
+			.map(s => s.text)
+			.join("");
+	assert.match(focused(await move("n", "https://example.org/1")), /One part/);
+	assert.match(focused(await move("n", "https://example.org/1")), /Two/);
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(f => !!picture(f) && text().includes("#1 selected"), "inline image after caption links");
+	assert.doesNotMatch(text(), /https:|inline\.png/);
+	await move("n", "https://example.org/docs/page?q=hidden");
+	assert.doesNotMatch(text(), /example.org\/1/);
+	await move("n", "/tmp/a.png");
+	assert.doesNotMatch(text(), /https:/);
+	await move("p", "https://example.org/docs/page?q=hidden");
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("hidden"), "Esc hides destination");
+	assert.equal(session.sent.length, 0);
+});
+
+test("link focus follows work and child visibility and pans to table links in transcript order", async () => {
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "nested-links-")), {
+		width: 68,
+		height: 16,
+	});
+	conversation.record({ kind: "message", phase: "commentary", text: "[Working](https://example.org/work)" });
+	conversation.send(await delivery("c-1", "[Answer](https://example.org/answer)"), "pirex", [], {
+		from: "c-1",
+		agent: "codex",
+	});
+	conversation.record({
+		kind: "message",
+		phase: "final_answer",
+		text: `| ${"A".repeat(72)} | [Header](https://example.org/head) |\n|---|---|\n| row | [Cell](https://example.org/cell) |`,
+	});
+	await frame(() => text().includes("▸"), "folded replies");
+	const step = async (key: string, label: string) => {
+		t.mockInput.pressKey(key, { ctrl: key !== "z" });
+		await frame(() => text().includes(label), label);
+	};
+	await step("n", "work selected");
+	await step("n", "c-1 result selected");
+	await step("n", "table selected");
+	await step("n", "https://example.org/head");
+	assert.match(text(), /Header/);
+	await step("n", "https://example.org/cell");
+	await step("p", "https://example.org/head");
+	await step("p", "table selected");
+	await step("p", "c-1 result selected");
+	await step("z", "Answer");
+	await step("n", "https://example.org/answer");
+	await step("p", "c-1 result selected");
+	await step("p", "work selected");
+	await step("z", "▾ ✓ Work");
+	await step("n", "https://example.org/work");
+});
+
+test("Enter opens the focused link without sending the draft", async () => {
+	setup = await createTestRenderer({ width: 80, height: 14 });
+	const session = new FakeSession();
+	const conversation = new Conversation(
+		session,
+		path.join(fs.mkdtempSync(path.join(tmp, "open-link-")), "transcript.jsonl"),
+	);
+	const opened: string[] = [];
+	ui = await ChatUI.open(
+		{
+			conversation,
+			header: { left: [] },
+			openLink: async href => {
+				opened.push(href);
+			},
+		},
+		setup.renderer,
+	);
+	conversation.record({
+		kind: "message",
+		phase: "final_answer",
+		text: "before\n".repeat(30) + "[Middle](https://example.org)\n" + "after\n".repeat(30),
+	});
+	await setup.mockInput.typeText("draft");
+	await setup.renderOnce();
+	setup.mockInput.pressKey("p", { ctrl: true });
+	await setup.renderOnce();
+	assert.match(setup.captureCharFrame(), /Middle/);
+	setup.mockInput.pressEnter();
+	await setup.renderOnce();
+	assert.deepEqual(opened, ["https://example.org/"]);
+	assert.equal(session.sent.length, 0);
+	assert.match(setup.captureCharFrame(), /draft/);
+});
+
+test("a selected provisional link moves into work when a tool confirms progress", async () => {
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "inferred-link-")));
+	conversation.record({ kind: "message", text: "[Earlier](https://example.org/early)" });
+	await frame(() => text().includes("Earlier"), "provisional message");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("https://example.org/early"), "provisional link");
+	conversation.record({ kind: "message", phase: "commentary", text: "[Later](https://example.org/late)" });
+	conversation.record({ kind: "tool", name: "Check", id: "c" });
+	await frame(() => text().includes("work selected") && !text().includes("https:"), "selection falls back to work");
+	t.mockInput.pressKey("z");
+	await frame(() => text().includes("Earlier"), "expanded work");
+	for (const label of ["https://example.org/early", "https://example.org/late", "Check selected"]) {
+		t.mockInput.pressKey("n", { ctrl: true });
+		await frame(() => text().includes(label), label);
+	}
+});
+
+test("agent replies render local Markdown images inline in order without persisting or attaching", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "md-images-reply-"));
+	fs.writeFileSync(path.join(dir, "one.png"), redOverBlue(16, 8));
+	fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
+	const secondPath = path.join(dir, "sub", "two.png");
+	fs.writeFileSync(secondPath, redOverBlue(32, 16));
+	const { t, conversation, transcript, ui, frame, text } = await open(dir, { width: 80, height: 40 });
+
+	conversation.record({
+		kind: "message",
+		phase: "final_answer",
+		text: `Before\n\n![first](one.png)\n\nMiddle\n\n![second](${pathToFileURL(secondPath).href})\n\nAfter`,
+	});
+	const screen = await frame(f => !!picture(f) && text().includes("After"), "inline Markdown images");
+	const lines = text().split("\n");
+	const beforeY = lines.findIndex(line => line.includes("Before"));
+	const middleY = lines.findIndex(line => line.includes("Middle"));
+	const afterY = lines.findIndex(line => line.includes("After"));
+	assert.ok(beforeY >= 0 && middleY > beforeY && afterY > middleY, "text stays in order");
+
+	const firstPic = picture(screen, beforeY + 1, middleY);
+	const secondPic = picture(screen, middleY + 1, afterY);
+	assert.ok(firstPic && secondPic, "both local Markdown images render between their surrounding paragraphs");
+	assertRedOverBlue(firstPic);
+	assertRedOverBlue(secondPic);
+	assert.deepEqual({ cols: firstPic.cols, rows: firstPic.rows }, { cols: 16, rows: 4 });
+	assert.deepEqual({ cols: secondPic.cols, rows: secondPic.rows }, { cols: 32, rows: 8 });
+
+	// Ephemeral only: no attachment numbers, no reattach, no disk copies, no transcript attachments.
+	assert.equal(ui.views.length, 0);
+	assert.equal(ui.pending.length, 0);
+	assert.ok(!fs.existsSync(path.join(dir, "attachments")));
+	assert.equal(readTranscript(transcript)[0]?.attachments, undefined);
+	assert.doesNotMatch(text(), /#1|\[a\]ttach|from agent/);
+
+	// Select and fold with keyboard; `a` does not attach an ephemeral Markdown image.
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("image selected") && text().includes("z fold"), "selected inline image");
+	t.mockInput.pressKey("a");
+	await t.renderOnce();
+	assert.equal(ui.pending.length, 0, "ephemeral Markdown images cannot be reattached");
+	const rowOf = (needle: string) =>
+		text()
+			.split("\n")
+			.findIndex(line => line.includes(needle));
+	t.mockInput.pressKey("z");
+	await frame(
+		f => !picture(f, rowOf("Before") + 1, rowOf("Middle")) && text().includes("[▣ first · 16×8 ▸]"),
+		"folded first Markdown image",
+	);
+	t.mockInput.pressKey("z");
+	await frame(f => !!picture(f, rowOf("Before") + 1, rowOf("Middle")), "unfolded first Markdown image");
+
+	// Resizing refits without re-opening image files on disk.
+	const openSpy = spyOn(fs, "openSync");
+	try {
+		t.resize(30, 40);
+		await frame(f => (picture(f, rowOf("Middle") + 1, rowOf("After"))?.cols ?? 99) < 32, "resized Markdown image");
+		assert.equal(openSpy.mock.calls.length, 0, "resize refits without reloading from disk");
+	} finally {
+		openSpy.mockRestore();
+	}
+});
+
+test("child reports render local Markdown images inside the foldable body without reloading on toggle", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "md-images-child-"));
+	fs.writeFileSync(path.join(dir, "report.png"), redOverBlue(16, 8));
+	const { t, conversation, ui, frame, text } = await open(dir, { width: 80, height: 30 });
+
+	conversation.send(await delivery("c-1", "Report top\n\n![child shot](report.png)\n\nReport bottom"), "pirex", [], {
+		from: "c-1",
+		agent: "codex",
+	});
+	await frame(() => text().includes("▸ ✓ finished"), "collapsed child report");
+	assert.equal(picture(t.captureSpans()), undefined, "collapsed child report hides Markdown images");
+	assert.doesNotMatch(text(), /▣/, "ephemeral Markdown images are not counted as carried attachments");
+	assert.equal(ui.views.length, 0);
+
+	// Collapsed child report's image is skipped by Ctrl-n until expanded.
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("c-1 result selected"), "selected child report");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await t.renderOnce();
+	assert.match(text(), /c-1 result selected/, "hidden child image is skipped while collapsed");
+
+	// Expand and collapse without touching disk again.
+	const openSpy = spyOn(fs, "openSync");
+	try {
+		t.mockInput.pressKey("z");
+		const screen = await frame(f => !!picture(f) && text().includes("Report bottom"), "expanded child report image");
+		const lines = text().split("\n");
+		const topY = lines.findIndex(line => line.includes("Report top"));
+		const bottomY = lines.findIndex(line => line.includes("Report bottom"));
+		const pic = picture(screen, topY + 1, bottomY);
+		assert.ok(pic, "child report image renders between Report top and Report bottom");
+		assertRedOverBlue(pic);
+
+		t.mockInput.pressKey("n", { ctrl: true });
+		await frame(() => text().includes("image selected"), "selected image inside expanded child report");
+		t.mockInput.pressKey("z");
+		await frame(f => !picture(f) && text().includes("[▣ child shot · 16×8 ▸]"), "folded child report image");
+		t.mockInput.pressKey("p", { ctrl: true });
+		await frame(() => text().includes("c-1 result selected"), "back on child report");
+		t.mockInput.pressKey("z");
+		await frame(() => !text().includes("Report top"), "re-collapsed child report");
+		assert.equal(openSpy.mock.calls.length, 0, "toggling child report never reloads from disk");
+	} finally {
+		openSpy.mockRestore();
+	}
+	assert.ok(!fs.existsSync(path.join(dir, "attachments")));
+});
+
+test("rejected, missing, remote, invalid, display-caption, code and user-prompt image syntax never renders previews", async () => {
+	const parentDir = fs.mkdtempSync(path.join(tmp, "md-images-guard-"));
+	const dir = path.join(parentDir, "ws");
+	fs.mkdirSync(dir, { recursive: true });
+	const png = redOverBlue(16, 8);
+	fs.writeFileSync(path.join(dir, "real.png"), png);
+	fs.writeFileSync(path.join(dir, "corrupt.png"), "not a valid png");
+	fs.writeFileSync(path.join(parentDir, "outside.png"), png);
+	fs.symlinkSync(path.join(parentDir, "outside.png"), path.join(dir, "escape.png"));
+
+	const { t, conversation, frame, type, text } = await open(dir, { width: 90, height: 40 });
+	await type("![prompt](real.png)");
+	await frame(() => text().includes("![prompt](real.png)"), "literal user prompt");
+
+	conversation.record({
+		kind: "media",
+		display: true,
+		text: "Display caption ![caption](real.png)",
+	});
+	conversation.record({
+		kind: "message",
+		phase: "final_answer",
+		text: [
+			"Inline `![code](real.png)` stays literal.",
+			"",
+			"```md",
+			"![fenced](real.png)",
+			"```",
+			"",
+			"Remote ![remote](https://example.org/pic.png) and missing ![missing](/tmp/pirex-missing-image.png).",
+			"Outside ![out](../outside.png), symlink ![esc](escape.png), corrupt ![bad](corrupt.png).",
+		].join("\n"),
+	});
+	await frame(() => text().includes("[image: bad]"), "fallback image labels");
+	assert.equal(picture(t.captureSpans()), undefined, "none of the guarded references render a preview");
+	assert.match(text(), /!\[prompt\]\(real\.png\)/);
+	assert.match(text(), /!\[code\]\(real\.png\)/);
+	assert.match(text(), /!\[fenced\]\(real\.png\)/);
+	assert.match(text(), /\[image: caption\] \(real\.png\)/);
+	assert.match(text(), /\[image: out\] \(\.\.\/outside\.png\)/);
+	assert.match(text(), /\[image: esc\] \(escape\.png\)/);
+	assert.match(text(), /\[image: bad\] \(corrupt\.png\)/);
+
+	// Remote and missing absolute image fallbacks remain selectable links with Ctrl-n.
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(() => text().includes("https://example.org/pic.png") && text().includes("link selected"), "remote link");
+	t.mockInput.pressKey("n", { ctrl: true });
+	await frame(
+		() => text().includes("/tmp/pirex-missing-image.png") && text().includes("link selected"),
+		"missing link",
+	);
+});
+
+test("inline Markdown images bound attempts and previews per message and clean up on provisional work promotion", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "md-images-bounds-"));
+	const png = redOverBlue(8, 4);
+	for (let i = 0; i < MAX_MARKDOWN_IMAGES + 3; i++) {
+		fs.writeFileSync(path.join(dir, `img-${i}.png`), png);
+	}
+
+	// Unit check of attempt bounding and per-message deduplication.
+	const thumbs = new Thumbnails();
+	try {
+		const calls: string[] = [];
+		const resolve = markdownImageResolver(dir, thumbs, href => {
+			calls.push(href);
+			return undefined;
+		});
+		// Remote URLs never invoke the local loader or consume local attempts.
+		assert.equal(resolve({ alt: "r", href: "https://example.org/a.png" }), undefined);
+		assert.equal(calls.length, 0);
+		// Duplicate hrefs only invoke the loader once.
+		assert.equal(resolve({ alt: "d1", href: "dup.png" }), undefined);
+		assert.equal(resolve({ alt: "d2", href: "dup.png" }), undefined);
+		assert.equal(calls.length, 1);
+		for (let i = 0; i < MAX_MARKDOWN_IMAGES + 5; i++) resolve({ alt: `m${i}`, href: `missing-${i}.png` });
+		assert.equal(calls.length, MAX_MARKDOWN_IMAGES, "distinct load attempts are capped per message");
+	} finally {
+		thumbs.dispose();
+	}
+
+	// UI check: message with more than MAX_MARKDOWN_IMAGES local images caps previews and falls back cleanly.
+	const { t, conversation, frame, text } = await open(dir, { width: 80, height: 60 });
+	const lines = Array.from({ length: MAX_MARKDOWN_IMAGES + 3 }, (_, i) => `![p${i}](img-${i}.png)`).join("\n");
+	conversation.record({ kind: "message", phase: "final_answer", text: lines });
+	await frame(() => text().includes(`[image: p${MAX_MARKDOWN_IMAGES}]`), "overflow images fall back");
+	const countImages = (node: Renderable): number =>
+		(node instanceof ImageRenderable ? 1 : 0) + node.getChildren().reduce((n, c) => n + countImages(c), 0);
+	assert.equal(countImages(t.renderer.root), MAX_MARKDOWN_IMAGES, "rendered inline previews are capped per message");
+	assert.match(text(), new RegExp(`\\[image: p${MAX_MARKDOWN_IMAGES + 2}\\]`));
+
+	// Provisional message with an inline Markdown image reconciles cleanly when a later tool promotes it to work.
+	conversation.record({ kind: "message", text: "Checking ![prov](img-0.png)" });
+	await frame(() => countImages(t.renderer.root) === MAX_MARKDOWN_IMAGES + 1, "provisional image rendered");
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => text().includes("image selected"), "selected provisional image");
+	conversation.record({ kind: "tool", name: "Inspect", id: "t1" });
+	await frame(() => text().includes("work selected"), "selection falls back to work on promotion");
+	assert.equal(countImages(t.renderer.root), MAX_MARKDOWN_IMAGES, "promoted provisional image is destroyed");
 });
 
 test("Ctrl+Enter sends an immediate steering message while busy, withdraws pending approvals, and sends normally when idle", async () => {

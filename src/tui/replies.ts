@@ -2,9 +2,12 @@
 // Click the row to open or close it. Each reply remembers whether the person opened it, and nothing but the person
 // (a click, or reaching one of its attachments) changes that. Only the view folds: the conversation, the model and the
 // saved transcript keep the whole delivery.
+import { linksIn, type TranscriptLink } from "./links.js";
 import { BoxRenderable, type RenderContext, TextRenderable } from "@opentui/core";
+import type { Thumbnails } from "../images.js";
+import { MarkdownImage, markdownImageResolver } from "./attachments.js";
 import type { parseDelivery } from "./layout.js";
-import { markdownBlocks } from "./markdown.js";
+import { markdown, markdownBlocks } from "./markdown.js";
 import { ScrollableTable } from "./tables.js";
 import { type ColorName, highlight, isVisible, type Selectable, span, type Span, styled } from "./style.js";
 
@@ -30,7 +33,11 @@ export class ChildReply extends BoxRenderable implements Selectable {
 	readonly #body: BoxRenderable;
 	readonly #label: readonly Span[];
 	readonly #media: BoxRenderable[] = [];
+	readonly items: (TranscriptLink | ScrollableTable | MarkdownImage)[] = [];
 	readonly tables: ScrollableTable[] = [];
+	readonly images: MarkdownImage[] = [];
+	readonly #cwd: string | undefined;
+	readonly #thumbnails: Thumbnails | undefined;
 	readonly #onChange: (() => void) | undefined;
 	#choice: boolean | undefined;
 	#selected = false;
@@ -42,9 +49,12 @@ export class ChildReply extends BoxRenderable implements Selectable {
 		text: string,
 		width = 80,
 		onChange?: () => void,
+		options?: { readonly cwd?: string; readonly thumbnails?: Thumbnails },
 	) {
 		super(ctx, { flexDirection: "column", flexShrink: 0 });
 		this.name = `${from} result`;
+		this.#cwd = options?.cwd;
+		this.#thumbnails = options?.thumbnails;
 		this.#onChange = onChange;
 		this.#summary = new TextRenderable(ctx, {
 			height: 1,
@@ -73,7 +83,13 @@ export class ChildReply extends BoxRenderable implements Selectable {
 			else this.#text([span("(no final message)", "faint")]);
 		} else {
 			// A delivery Pirex cannot read (an older format): its first line as the label, all of it in the body.
-			const first = oneLine(text.split("\n").find(line => line.trim()) ?? "");
+			const first = oneLine(
+				markdown(text)
+					.map(s => s.text)
+					.join("")
+					.trimStart()
+					.split("\n")[0] ?? "",
+			);
 			this.#label = [
 				span("● ", "green"),
 				span("report", "green", { bold: true }),
@@ -85,21 +101,23 @@ export class ChildReply extends BoxRenderable implements Selectable {
 	}
 
 	#text(spans: readonly Span[], marginTop = 0): void {
-		this.#body.add(
-			new TextRenderable(this.ctx, {
-				content: styled(spans),
-				wrapMode: "word",
-				flexShrink: 0,
-				...(marginTop ? { marginTop } : {}),
-			}),
-		);
+		const line = new TextRenderable(this.ctx, {
+			content: styled(spans),
+			wrapMode: "word",
+			flexShrink: 0,
+			...(marginTop ? { marginTop } : {}),
+		});
+		this.#body.add(line);
+		this.items.push(...linksIn(line, spans));
 	}
 
 	#markdown(source: string, bodyWidth: number): void {
-		for (const part of markdownBlocks(source)) {
+		const resolveImage = this.#cwd && this.#thumbnails ? markdownImageResolver(this.#cwd, this.#thumbnails) : undefined;
+		const blocks = resolveImage ? markdownBlocks(source, { resolveImage }) : markdownBlocks(source);
+		for (const part of blocks) {
 			if (part.kind === "prose") {
 				this.#text(part.spans, part.gapBefore);
-			} else {
+			} else if (part.kind === "table") {
 				const table = new ScrollableTable(
 					this.ctx,
 					part,
@@ -108,6 +126,19 @@ export class ChildReply extends BoxRenderable implements Selectable {
 				);
 				this.#body.add(table);
 				this.tables.push(table);
+				this.items.push(table, ...table.links);
+			} else {
+				const image = new MarkdownImage(this.ctx, {
+					thumbnail: part.image.thumbnail,
+					source: part.image.source,
+					label: part.image.label,
+					indent: part.indent,
+					marginTop: part.gapBefore,
+					width: bodyWidth,
+				});
+				this.#body.add(image);
+				this.images.push(image);
+				this.items.push(image);
 			}
 		}
 	}
@@ -115,6 +146,7 @@ export class ChildReply extends BoxRenderable implements Selectable {
 	refit(width: number): void {
 		const bodyWidth = Math.max(1, width - 2);
 		for (const table of this.tables) table.refit(bodyWidth);
+		for (const image of this.images) image.refit(bodyWidth);
 	}
 
 	get expanded(): boolean {
