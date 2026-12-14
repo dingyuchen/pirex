@@ -1,7 +1,7 @@
 // Pirex's interactive terminal UI, built on OpenTUI (https://opentui.com): one conversation, live, in a terminal.
 //
 // The header and child counts sit above a sticky transcript. Your groups align right, agents and children left.
-// Enter sends or steers. Ctrl-C clears, Ctrl-D leaves, y/n answers an approval. Up/Down recall sent messages.
+// Enter sends or steers; Shift+Enter inserts a new line. Ctrl-C clears, Ctrl-D leaves, y/n answers an approval. Up/Down recall sent messages.
 // Typing / opens fuzzy command suggestions above the composer (see tui/commands.ts for the table).
 // /attach, path drops and Ctrl-V add previews to the tray. Click × or use Backspace to remove one.
 // From the composer, Ctrl-p selects the newest transcript item and Ctrl-n selects the oldest. Ctrl-p / Ctrl-n
@@ -17,8 +17,6 @@ import {
 	type CliRenderer,
 	createCliRenderer,
 	decodePasteBytes,
-	InputRenderable,
-	InputRenderableEvents,
 	type KeyEvent,
 	type PasteEvent,
 	type RenderContext,
@@ -49,6 +47,7 @@ import { agentLabel, attachmentKey } from "./layout.js";
 import { trayItem, TranscriptAttachment } from "./attachments.js";
 import { ScrollableTable, TABLE_PAN_STEP } from "./tables.js";
 import { TranscriptView } from "./groups.js";
+import { COMPOSER_MAX_LENGTH, ComposerInput, composerInnerWidth, composerMaxLines } from "./composer.js";
 import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./commands.js";
 import { COLORS, type ColorName, span, type Span, styled } from "./style.js";
 export { COLORS, type ColorName, span, type Span, styled };
@@ -122,7 +121,8 @@ export class ChatUI {
 	#copyNotice: TextRenderable;
 	#copyTimer?: ReturnType<typeof setTimeout>;
 	#inputBox: BoxRenderable;
-	#input: InputRenderable;
+	#composerHeight = 3;
+	#input: ComposerInput;
 	#tray: BoxRenderable;
 	#thumbnails = new Thumbnails();
 	/** Attachments waiting in the composer, sent with the next line. */
@@ -187,6 +187,7 @@ export class ChatUI {
 		this.#rule = new TextRenderable(r, { height: 1, flexShrink: 0, wrapMode: "none", fg: COLORS.faint });
 		this.#log = new ScrollBoxRenderable(r, {
 			flexGrow: 1,
+			flexBasis: 0,
 			minHeight: 0,
 			stickyScroll: true,
 			scrollbarOptions: { visible: false },
@@ -218,6 +219,7 @@ export class ChatUI {
 		status.add(this.#copyNotice);
 		renderer.on("capabilities", () => {
 			this.#transcript.relayout(this.#renderer.width - 2);
+			this.#syncComposerHeight();
 			if (this.#pending.length) this.#renderTray();
 		});
 		// The pixel-size reply can arrive after the resize and capability events.
@@ -228,6 +230,7 @@ export class ChatUI {
 			this.#transcript.relayout(renderer.width - 2);
 		});
 		this.#tray = new BoxRenderable(r, {
+			onSizeChange: () => this.#syncComposerHeight(),
 			flexDirection: "row",
 			flexWrap: "wrap",
 			flexShrink: 0,
@@ -240,15 +243,16 @@ export class ChatUI {
 			borderColor: COLORS.green,
 			title: " message ",
 			height: 3,
-			flexShrink: 0,
+			minHeight: 3,
+			flexShrink: 1,
 			paddingLeft: 1,
+			paddingRight: 1,
 		});
-		this.#input = new InputRenderable(r, {
-			width: "100%",
+		this.#input = new ComposerInput(r, {
 			placeholder: messagePlaceholder,
 			textColor: COLORS.text,
 			cursorColor: COLORS.text,
-			maxLength: 100_000,
+			maxLength: COMPOSER_MAX_LENGTH,
 		});
 		this.#inputBox.add(this.#input);
 		root.add(header);
@@ -349,22 +353,24 @@ export class ChatUI {
 				if (event.type === "state") this.#scheduleReviewDrain();
 			}
 		});
-		this.#input.on(InputRenderableEvents.INPUT, () => {
+		this.#input.onInput = () => {
+			this.#syncComposerHeight();
 			this.#suggest();
 			if (this.#questions.pending) {
 				if (!this.#input.value && !this.#pending.length && !this.#approvals.length) this.#questions.deferred = false;
 				this.refresh();
 			}
-		});
-		this.#input.on(InputRenderableEvents.ENTER, (value: string) => {
+		};
+		this.#input.onSubmit = () => {
 			if (this.#startingSession || this.#opening) return;
-			const answering = this.#answering && !value.trimStart().startsWith("/");
+			const value = this.#input.value;
+			const answering = this.#answering && (!value.trimStart().startsWith("/") || value.includes("\n"));
 			const text = answering ? this.#questions.answer(value) : value.trim();
 			this.#input.value = "";
 			this.#historyIndex = this.#history.length;
 			if (text !== undefined) void this.#submit(text, answering);
 			else this.refresh();
-		});
+		};
 		this.#renderer.keyInput.on("keypress", (key: KeyEvent) => {
 			const binding = shortcut(key);
 			if (this.#picker?.active) {
@@ -410,6 +416,7 @@ export class ChatUI {
 			this.#threads?.draw();
 			this.#lineage?.draw();
 			this.#suggestions.draw();
+			this.#syncComposerHeight();
 			this.refresh();
 			this.#drawRule();
 		});
@@ -429,6 +436,17 @@ export class ChatUI {
 		this.#transcript.setAgent(session.agent);
 		this.#left.content = styled(chatTitle(session.agent, session.model, this.#options.cwd ?? process.cwd()));
 		this.refresh();
+	}
+
+	#syncComposerHeight(): void {
+		if (this.#renderer.isDestroyed) return;
+		const lines = this.#input.visualLines(composerInnerWidth(this.#renderer.width));
+		const trayHeight = this.#pending.length ? this.#tray.height : 0;
+		const height = Math.min(lines, composerMaxLines(this.#renderer.height - trayHeight)) + 2;
+		if (this.#composerHeight !== height) {
+			this.#composerHeight = height;
+			this.#inputBox.height = height;
+		}
 	}
 
 	#drawRule(): void {
@@ -491,7 +509,8 @@ export class ChatUI {
 		if (!this.#questions.pending || this.#approvals.length || key.ctrl || key.meta || key.shift) return false;
 		if (key.name === "escape") this.#questions.dismiss(!!this.#input.value || !!this.#pending.length);
 		else if (this.#answering && (key.name === "up" || key.name === "down")) {
-			if (this.#input.value || !this.#questions.move(key.name === "up" ? -1 : 1)) return true;
+			if (this.#input.value) return key.name === "up" ? this.#input.onFirstVisualLine : this.#input.onLastVisualLine;
+			if (!this.#questions.move(key.name === "up" ? -1 : 1)) return true;
 		} else return false;
 		this.refresh();
 		return true;
@@ -553,12 +572,14 @@ export class ChatUI {
 			(name !== "up" && name !== "down")
 		)
 			return false;
+		if (name === "up" && !this.#input.onFirstVisualLine) return false;
+		if (name === "down" && (!this.#input.onLastVisualLine || this.#historyIndex === this.#history.length)) return false;
 		if (this.#historyIndex === this.#history.length) this.#draft = this.#input.value;
 		this.#historyIndex = Math.max(0, Math.min(this.#history.length, this.#historyIndex + (name === "up" ? -1 : 1)));
 		// A recalled line is not being typed: it opens no suggestions.
 		this.#dismissed = this.#history[this.#historyIndex] ?? this.#draft;
 		this.#input.value = this.#dismissed;
-		this.#input.cursorOffset = this.#input.value.length;
+		this.#input.gotoBufferEnd();
 		return true;
 	}
 
@@ -622,7 +643,7 @@ export class ChatUI {
 			void this.#submit(next.trim());
 		} else {
 			this.#input.value = next;
-			this.#input.cursorOffset = next.length;
+			this.#input.gotoBufferEnd();
 			this.#input.focus();
 		}
 		return true;
@@ -774,6 +795,7 @@ export class ChatUI {
 				}),
 			);
 		}
+		this.#syncComposerHeight();
 		this.refresh();
 	}
 
@@ -834,7 +856,7 @@ export class ChatUI {
 		const first = this.#approvals[0];
 		if (!first && this.#approvalDraft !== undefined) {
 			this.#input.value = this.#approvalDraft;
-			this.#input.cursorOffset = this.#approvalDraft.length;
+			this.#input.gotoBufferEnd();
 			this.#approvalDraft = undefined;
 		}
 		if (!first && !this.#blockedReported) return;
@@ -900,6 +922,7 @@ export class ChatUI {
 				? "Enter steers"
 				: "Enter send";
 		const compact = this.#renderer.width < 65;
+		const wide = this.#renderer.width >= 90;
 		const itemAction =
 			selected instanceof TranscriptAttachment
 				? "z fold · a attach"
@@ -916,7 +939,7 @@ export class ChatUI {
 				: "Ctrl-p select · /help"
 			: selected
 				? `${picked} selected · Ctrl-n/p move · ${itemAction} · Esc back`
-				: action + " · Ctrl-p/n select · /help";
+				: action + (wide ? " · Shift+Enter newline" : "") + " · Ctrl-p/n select · /help";
 		const state = wait
 			? span(`◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`, "yellow")
 			: conversation.retrying
@@ -972,7 +995,7 @@ export class ChatUI {
 			this.refresh();
 			return;
 		}
-		if (!answering && text.startsWith("/")) return this.#command(text);
+		if (!answering && text.startsWith("/") && !text.includes("\n")) return this.#command(text);
 		const o = this.#options;
 		const attachments = [...this.#pending];
 		try {
