@@ -36,6 +36,7 @@ import { type SupervisorOptions, superviseChild } from "./supervise.js";
 export { parseDelivery } from "./tui/layout.js";
 import { clock } from "./tui/layout.js";
 import { handoffAfterReopen, paneModels, sessionModel, type ModelSource } from "./models.js";
+import { parentTerminalTitle } from "./title.js";
 import { ChatUI, chatTitle, span } from "./tui/index.js";
 
 export function parentInstructions(run: RunManifest): string {
@@ -795,6 +796,7 @@ async function parentPane(
 			conversation.send(text, "task", attachments);
 		};
 		ui = await ChatUI.open({
+			title: parentTerminalTitle(run.workspace),
 			resume: { runDir, cwd: run.workspace },
 			models: parent.models,
 			header: {

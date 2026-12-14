@@ -40,6 +40,7 @@ import { ChildSupervisor } from "./parent.js";
 import { PARENT } from "./messages.js";
 import { cancelChildren, hasOutstandingChildren } from "./children.js";
 import { handoffAfterReopen, paneModels, sessionModel } from "./models.js";
+import { childTerminalTitle } from "./title.js";
 import { ChatUI, chatTitle, type Span, span } from "./tui/index.js";
 
 export const WORKER_INSTRUCTIONS =
@@ -589,6 +590,7 @@ export async function runWorker({
 
 	try {
 		ui = await ChatUI.open({
+			title: childTerminalTitle(childId, child.name),
 			resume: { runDir, cwd: child.workspace, childId },
 			models,
 			header: {

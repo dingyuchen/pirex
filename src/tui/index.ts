@@ -32,6 +32,7 @@ import type { HistoryThread, OpenedThread, ThreadHistory } from "../history.js";
 import type { LineageSource } from "../lineage.js";
 import { type ClipboardImage, readClipboardImage, Thumbnails } from "../images.js";
 import { reportResume, type ResumeTarget } from "../resume.js";
+import { shortWorkspace, terminalTitle } from "../title.js";
 import type { ModelSource } from "../models.js";
 import { configureSelection, copyText, includeCrossedRows } from "./selection.js";
 import { shortcut, type Shortcut } from "./keys.js";
@@ -42,7 +43,6 @@ import { HistoryPicker } from "./history.js";
 import { LineagePicker } from "./lineage.js";
 import { findEntries, gitReview } from "../review.js";
 import type { DiffLauncher } from "../hunk/launch.js";
-import { homedir } from "node:os";
 import { agentLabel, attachmentKey } from "./layout.js";
 import { trayItem, TranscriptAttachment } from "./attachments.js";
 import { ScrollableTable, TABLE_PAN_STEP } from "./tables.js";
@@ -53,8 +53,7 @@ import { COLORS, type ColorName, span, type Span, styled } from "./style.js";
 export { COLORS, type ColorName, span, type Span, styled };
 
 export function chatTitle(ref: string, model: string | undefined | null, workspace: string): Span[] {
-	const home = homedir();
-	const dir = workspace === home || workspace.startsWith(home + "/") ? "~" + workspace.slice(home.length) : workspace;
+	const dir = shortWorkspace(workspace);
 	const name = model || ref.split(":").slice(1).join(":");
 	return [
 		span("pirex", "blue", { bold: true }),
@@ -78,6 +77,8 @@ export const attachmentCaption = (attachment: Attachment): Span[] => [
 
 export type ChatOptions = {
 	header: { left: readonly Span[]; right?: () => readonly Span[] };
+	/** Terminal window/tab title (OSC 0) set while this pane is open (cleared on exit). */
+	title?: string | undefined;
 	resume?: ResumeTarget;
 	models?: ModelSource;
 	details?: readonly (readonly Span[])[] | (() => readonly (readonly Span[])[]);
@@ -333,8 +334,18 @@ export class ChatUI {
 		return ui;
 	}
 
+	#setTerminalTitle(title: string | undefined): void {
+		if (!title || this.#renderer.isDestroyed) return;
+		const safe = terminalTitle(title);
+		if (!safe) return;
+		try {
+			this.#renderer.setTerminalTitle(safe);
+		} catch {}
+	}
+
 	#start(): void {
 		const o = this.#options;
+		this.#setTerminalTitle(o.title);
 		for (const entry of o.replay ?? []) this.#show(entry, true);
 		if (o.replay?.length) this.line([span("── reopened ──", "faint")]);
 		if (o.intro) this.line([span(o.intro, "dim")]);
@@ -1438,6 +1449,11 @@ export class ChatUI {
 		// OpenTUI destroys the renderer itself on hangup. Keep the record for Rex's shutdown
 		// snapshot in that case, and leave a committed /resume replacement intact.
 		if (this.#options.resume && !this.#renderer.isDestroyed && this.#exitReason !== "switch") reportResume();
+		if (this.#options.title && !this.#renderer.isDestroyed) {
+			try {
+				this.#renderer.setTerminalTitle("");
+			} catch {}
+		}
 		this.#renderer.destroy();
 		this.#thumbnails.dispose();
 	}

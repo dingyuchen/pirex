@@ -8,6 +8,7 @@ import { ACCESS_MODES, type Access } from "./agents/types.js";
 import type { ParentResult } from "./domain.js";
 import { errorCode, errorMessage } from "./fsutil.js";
 import { StoreLockedError } from "./lock.js";
+import { childTerminalTitle, parentTerminalTitle, withTerminalTitle } from "./title.js";
 
 const USAGE = `pirex — a coding agent that delegates to other coding agents, each in its own interactive Rex pane
 
@@ -102,6 +103,20 @@ const runOptions = {
 const isTerminal = (): boolean => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 const isAccess = (value: string): value is Access => (ACCESS_MODES as readonly string[]).includes(value);
 
+async function initialParentTitle(runDir: string): Promise<string | undefined> {
+	const { runPaths } = await import("./layout.js");
+	const { readVersionedLenient, VERSIONED } = await import("./migrate.js");
+	const run = readVersionedLenient(VERSIONED.run, runPaths(runDir).manifest);
+	return run ? parentTerminalTitle(run.workspace) : undefined;
+}
+
+async function initialChildTitle(runDir: string, childId: string): Promise<string> {
+	const { childPaths } = await import("./layout.js");
+	const { readVersionedLenient, VERSIONED } = await import("./migrate.js");
+	const child = readVersionedLenient(VERSIONED.child, childPaths(runDir, childId).manifest);
+	return childTerminalTitle(childId, child?.name);
+}
+
 /** A count option's value: undefined when absent, NaN when it is not a whole number of at least `min`. */
 function countOption(value: string | undefined, min: number): number | undefined {
 	if (value === undefined) return undefined;
@@ -141,7 +156,12 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 		// Interactive: the files go in the composer instead, with the first message.
 		attachments: interactive ? [] : values.attach,
 	});
-	if (interactive) return interactiveParent(runDir, { task: task.trim() || undefined, attach: values.attach });
+	if (interactive) {
+		const title = await initialParentTitle(runDir);
+		return withTerminalTitle(title, () =>
+			interactiveParent(runDir, { task: task.trim() || undefined, attach: values.attach }),
+		);
+	}
 	console.error(`pirex: run ${runDir}`);
 	return printResult(await driveParent(runDir), values.json);
 }
@@ -225,9 +245,13 @@ async function savedRunCommand({ command, values, positionals }: ReturnType<type
 		return 0;
 	}
 	if (command === "attach") {
-		if (!values.child) return interactiveParent(runDir);
+		if (!values.child) {
+			const title = await initialParentTitle(runDir);
+			return withTerminalTitle(title, () => interactiveParent(runDir));
+		}
 		const { runWorker } = await import("./worker.js");
-		return runWorker({ runDir, childId: values.child, interactive: true });
+		const title = await initialChildTitle(runDir, values.child);
+		return withTerminalTitle(title, () => runWorker({ runDir, childId: values.child!, interactive: true }));
 	}
 	const { cancelChildren } = await import("./children.js");
 	const requested = cancelChildren(runDir, values.child);
@@ -315,7 +339,9 @@ async function main(argv: string[]): Promise<number> {
 			if (launch !== undefined && !(Number.isInteger(launch) && launch > 0))
 				return usage("--launch takes a launch number");
 			const { runWorker } = await import("./worker.js");
-			return runWorker({ runDir, childId, launch });
+			if (!isTerminal()) return runWorker({ runDir, childId, launch });
+			const title = await initialChildTitle(runDir, childId);
+			return withTerminalTitle(title, () => runWorker({ runDir, childId, launch }));
 		}
 		case "mcp": {
 			const { values } = parseArgs({
