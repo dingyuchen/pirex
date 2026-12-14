@@ -579,8 +579,8 @@ test("display without Markdown stays inline on replay and supports folding, reus
 
 	await t.mockMouse.click(pic.x, pic.y);
 	await t.renderOnce();
-	assert.deepEqual(opened, [pathToFileURL(path.resolve(image.path)).href]);
-	assert.ok(picture(t.captureSpans()), "clicking inline display opens it without folding");
+	assert.deepEqual(opened, []);
+	assert.ok(picture(t.captureSpans()), "clicking the inline display leaves it expanded");
 	transcriptKey(t, "p");
 	await frame(() => text().includes("#1 selected"), "selected display");
 	const focused = text().split("\n");
@@ -589,7 +589,7 @@ test("display without Markdown stays inline on replay and supports folding, reus
 	assert.match(focused[pic.y + pic.rows + 1]!, /^ ▏.*After/);
 	t.mockInput.pressEnter();
 	await t.renderOnce();
-	assert.equal(opened.pop(), opened.at(-1), "Enter opens the same image as clicking");
+	assert.deepEqual(opened, imageLinks(t.renderer.root));
 	t.mockInput.pressKey("z");
 	await frame(f => !picture(f) && text().includes("[▣ #1"), "explicitly folded display");
 	assert.deepEqual(imageLinks(t.renderer.root), []);
@@ -1007,8 +1007,8 @@ test("mouse folding, numbered reuse and keyboard attachment selection", async ()
 	const pic = picture(expanded, cell.y)!;
 	await t.mockMouse.click(pic.x, pic.y);
 	await t.renderOnce();
-	assert.deepEqual(opened, [pathToFileURL(path.resolve(b.path)).href]);
-	assert.ok(!text().includes("[▣ #2"), "clicking attachment picture opens it without folding");
+	assert.deepEqual(opened, []);
+	assert.ok(!text().includes("[▣ #2"), "clicking the attachment leaves it expanded");
 	const foldRow = text()
 		.split("\n")
 		.findIndex((line, row) => row >= cell.y && line.includes("[z] fold"));
@@ -3744,7 +3744,7 @@ test("peer messages, display captions and opened child replies draw inline math"
 	}
 });
 
-test("clicking inline Markdown images and Mermaid diagrams opens them like Markdown links", async () => {
+test("image surfaces ignore clicks while full-resolution links and Enter remain available", async () => {
 	await initMermaidEngine();
 	const dir = fs.mkdtempSync(path.join(tmp, "click-open-images-"));
 	const localImg = path.join(dir, "diagram.png");
@@ -3755,21 +3755,21 @@ test("clicking inline Markdown images and Mermaid diagrams opens them like Markd
 	const opened: string[] = [];
 	const { t, conversation, frame, text } = await open(dir, { width: 80, height: 40, opened });
 
-	// 1. Local Markdown image in an agent reply opens on click without folding, while z / chip fold & unfold.
+	// 1. Markdown preview in an agent reply.
 	conversation.record({ kind: "message", phase: "final_answer", text: "See ![Local](diagram.png)" });
 	const mdScreen = await frame(f => !!picture(f) && text().includes("See"), "local Markdown image");
 	const mdPic = picture(mdScreen)!;
 	await t.mockMouse.click(mdPic.x, mdPic.y);
 	await t.renderOnce();
-	assert.deepEqual(opened, [pathToFileURL(fs.realpathSync(localImg)).href]);
-	assert.deepEqual(imageLinks(t.renderer.root), opened);
+	assert.deepEqual(opened, []);
+	assert.deepEqual(imageLinks(t.renderer.root), [pathToFileURL(fs.realpathSync(localImg)).href]);
 	assert.ok(picture(t.captureSpans()), "Markdown image stays expanded on click");
 
 	transcriptKey(t, "p");
 	await frame(() => text().includes("image selected"), "Markdown image selected");
 	t.mockInput.pressEnter();
 	await t.renderOnce();
-	assert.equal(opened.pop(), opened.at(-1), "Enter opens the same image as clicking");
+	assert.deepEqual(opened, imageLinks(t.renderer.root));
 	t.mockInput.pressKey("z");
 	const foldedMd = await frame(f => !picture(f) && text().includes("[▣ Local"), "Markdown image folded");
 	assert.deepEqual(imageLinks(t.renderer.root), []);
@@ -3778,7 +3778,7 @@ test("clicking inline Markdown images and Mermaid diagrams opens them like Markd
 	await frame(f => !!picture(f) && !text().includes("[▣ Local"), "Markdown image unfolded by clicking chip");
 	assert.deepEqual(imageLinks(t.renderer.root), [opened[0]]);
 
-	// 2. Local Markdown image inside an opened child report also opens on click.
+	// 2. Markdown preview inside an opened child report.
 	conversation.send(await delivery("c-1", "Child ![Shot](child.png)"), "pirex", [], { from: "c-1", agent: "codex" });
 	const replyRow = await frame(() => text().includes("▸ ✓ finished"), "child report");
 	const replyArrow = cells(replyRow).find(c => c.ch === "▸")!;
@@ -3787,9 +3787,9 @@ test("clicking inline Markdown images and Mermaid diagrams opens them like Markd
 	const childPic = picture(childScreen, replyArrow.y)!;
 	await t.mockMouse.click(childPic.x, childPic.y);
 	await t.renderOnce();
-	assert.equal(opened.length, 2);
-	assert.equal(opened[1], pathToFileURL(fs.realpathSync(childImg)).href);
-	assert.deepEqual(imageLinks(t.renderer.root), opened);
+	assert.equal(opened.length, 1);
+	const links = [opened[0], pathToFileURL(fs.realpathSync(childImg)).href];
+	assert.deepEqual(imageLinks(t.renderer.root), links);
 
 	t.mockInput.pressKey("ESCAPE");
 	await t.renderOnce();
@@ -3806,10 +3806,10 @@ test("clicking inline Markdown images and Mermaid diagrams opens them like Markd
 		const clickY = mermaidCall[2] as number;
 		await t.mockMouse.click(clickX + 1, clickY + 1);
 		await t.renderOnce();
-		assert.equal(opened.length, 3);
-		assert.match(opened[2]!, /^file:\/\/\/.*\.png$/);
-		assert.deepEqual(imageLinks(t.renderer.root), opened);
-		const exportedPath = Bun.fileURLToPath(opened[2]!);
+		assert.equal(opened.length, 1);
+		const diagram = imageLinks(t.renderer.root)[2]!;
+		assert.match(diagram, /^file:\/\/\/.*\.png$/);
+		const exportedPath = Bun.fileURLToPath(diagram);
 		assert.ok(fs.existsSync(exportedPath));
 		const info = imageInfo(fs.readFileSync(exportedPath));
 		assert.equal(info.format, "png");
@@ -3821,16 +3821,16 @@ test("clicking inline Markdown images and Mermaid diagrams opens them like Markd
 		await frame(() => text().includes("mermaid selected"), "Mermaid selected");
 		t.mockInput.pressEnter();
 		await t.renderOnce();
-		assert.equal(opened.pop(), opened.at(-1), "Enter opens the same image as clicking");
+		assert.deepEqual(opened, [links[0], diagram]);
 		t.mockInput.pressKey("z");
 		await frame(() => text().includes("[◇ flowchart") && text().includes("Start Process"), "Mermaid folded");
-		assert.deepEqual(imageLinks(t.renderer.root), opened.slice(0, 2));
+		assert.deepEqual(imageLinks(t.renderer.root), links);
 	} finally {
 		draw.mockRestore();
 	}
 });
 
-test("failing openLink on inline image click reports the same notice as Markdown links", async () => {
+test("failing openLink on Enter for a selected image reports the same notice as Markdown links", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "click-open-fail-"));
 	const { t, conversation, frame, text } = await open(dir, {
 		width: 80,
@@ -3841,9 +3841,9 @@ test("failing openLink on inline image click reports the same notice as Markdown
 	});
 	const image = conversation.attachBytes(redOverBlue(16, 8), "fail.png", "agent");
 	conversation.record({ kind: "media", display: true, attachments: [image] });
-	const screen = await frame(f => !!picture(f), "display image");
-	const pic = picture(screen)!;
-	await t.mockMouse.click(pic.x, pic.y);
+	await frame(f => !!picture(f), "display image");
+	transcriptKey(t, "p");
+	t.mockInput.pressEnter();
 	await frame(() => text().includes("Could not open link"), "open failure notice");
 	assert.ok(picture(t.captureSpans()), "image remains expanded when open fails");
 });

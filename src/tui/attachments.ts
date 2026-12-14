@@ -163,7 +163,7 @@ export type TranscriptAttachmentOptions = {
 	thumbnails: Thumbnails;
 	/** Put this attachment in the tray. */
 	attach: () => void;
-	/** Open the image in the default viewer (like Markdown links) when clicked. */
+	/** Open the image in the default viewer (like Markdown links) on Enter. */
 	openLink?: (href: string) => void;
 };
 
@@ -240,12 +240,6 @@ export class TranscriptAttachment extends BoxRenderable implements Selectable {
 				protocol: imageProtocol(),
 				fit: "fill",
 				flexShrink: 0,
-				onMouseDown: event => {
-					if (event.button !== 0 || event.modifiers.ctrl) return;
-					event.preventDefault();
-					event.stopPropagation();
-					this.openImage?.();
-				},
 			},
 			right,
 		);
@@ -364,9 +358,9 @@ export type MarkdownImageOptions = {
 	source: { readonly width: number; readonly height: number };
 	/** Display-safe label for the folded chip (alt text or file name). */
 	label: string;
-	/** Verified local file path to open when the image is clicked. */
+	/** Verified local file path for the full-resolution link. */
 	path?: string;
-	/** Open the image in the default viewer (like Markdown links) when clicked. */
+	/** Open the image in the default viewer (like Markdown links) on Enter. */
 	openLink?: (href: string) => void;
 	/** Indentation in cells (e.g. inside lists or blockquotes). */
 	indent?: number;
@@ -417,12 +411,6 @@ export class MarkdownImage extends BoxRenderable implements Selectable {
 				protocol: imageProtocol(),
 				fit: "fill",
 				flexShrink: 0,
-				onMouseDown: event => {
-					if (event.button !== 0 || event.modifiers.ctrl) return;
-					event.preventDefault();
-					event.stopPropagation();
-					this.openImage?.();
-				},
 			},
 			false,
 		);

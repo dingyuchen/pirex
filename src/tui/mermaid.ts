@@ -1015,14 +1015,14 @@ export type MarkdownMermaidOptions = {
 	readonly dim?: boolean;
 	/** Called when foldability/graphics state changes so transcript selection can reconcile. */
 	readonly onChange?: () => void;
-	/** Open the full-resolution rendered diagram (like Markdown links) when clicked. */
+	/** Open the full-resolution rendered diagram (like Markdown links) on Enter. */
 	readonly openLink?: (href: string) => void;
 };
 
 /**
  * Selectable Mermaid diagram block:
  * - Renders inline Kitty graphics via Pele + resvg when terminal pixel resolution and engine are ready.
- * - Clicking the graphic opens a full-resolution PNG via `openLink`.
+ * - Enter opens a full-resolution PNG via `openLink`.
  * - `z` / `Space` folds the graphic to a clickable header chip plus the selectable/copyable raw Mermaid source.
  * - Falls back seamlessly to a selectable/copyable `mermaid` code block on unsupported terminals, errors, or pending init.
  */
@@ -1231,12 +1231,6 @@ export class MarkdownMermaid extends BoxRenderable implements Selectable {
 						protocol: "kitty",
 						fit: "fill",
 						flexShrink: 0,
-						onMouseDown: event => {
-							if (event.button !== 0 || event.modifiers.ctrl) return;
-							event.preventDefault();
-							event.stopPropagation();
-							this.openImage();
-						},
 						onLoad: () => {
 							if (!this.isDestroyed && this.#image === img && this.#sourceDims) {
 								img.refit(this.#sourceDims, Math.max(1, this.#width - this.#indent));

@@ -355,7 +355,7 @@ describe("MarkdownMermaid renderable & Markdown integration", () => {
 		nested.root.destroyRecursively();
 	});
 
-	test("clicking a rendered MarkdownMermaid opens a full-resolution PNG while preserving fold interactions", async () => {
+	test("MarkdownMermaid ignores clicks on the graphic and retains explicit opening and folding", async () => {
 		const setup = await makeRenderer(80, 40, { width: 640, height: 640 });
 		const cache = makeCache();
 		const opened: string[] = [];
@@ -380,8 +380,11 @@ describe("MarkdownMermaid renderable & Markdown integration", () => {
 		assert.equal(opened.length, 0);
 		assert.equal(view.folded, false);
 
-		// Left-click opens the full-resolution PNG via openLink without folding the diagram.
+		// Only explicit activation opens the full-resolution PNG.
 		await setup.mockMouse.click(view.x + 1, view.y + 1);
+		assert.equal(opened.length, 0);
+		assert.equal(view.folded, false);
+		view.openImage();
 		assert.equal(opened.length, 1);
 		assert.equal(view.folded, false);
 		assert.match(opened[0]!, /^file:\/\/\/.*\.png$/);
