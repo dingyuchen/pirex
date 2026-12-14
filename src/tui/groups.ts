@@ -597,14 +597,28 @@ export class TranscriptView {
 		for (const work of this.#workGroups) work.expand(mode === "expand", false);
 	}
 
-	/** A drag can start in the margin on either side of a prompt. Keep the anchor outside the text
-	 * so a drag confined to the gutter selects nothing. */
-	startPromptSelection(x: number, y: number): void {
-		const group = this.#groups.findLast(g => g.rightAligned && y >= g.y && y < g.y + g.height);
-		const line = group
-			?.getChildren()
-			.find(child => child instanceof TextRenderable && y >= child.y && y < child.y + child.height);
-		if (line && (x < line.x || x >= line.x + line.width)) this.#ctx.startSelection(line, x, y);
+	/** Anchor a gutter drag to the adjacent text, keeping the pointer outside the text until
+	 * it crosses a character. Borders are decorations and never enter the copied string. */
+	startSelection(x: number, y: number): void {
+		const group = this.#groups.findLast(g => y >= g.y && y < g.y + g.height);
+		if (!group) return;
+		let nearest: TextRenderable | undefined;
+		let distance = Infinity;
+		function visit(parent: Renderable): void {
+			for (const child of parent.getChildren()) {
+				if (!child.visible || y < child.y || y >= child.y + child.height) continue;
+				if (child instanceof TextRenderable) {
+					if (!child.selectable) continue;
+					const gap = Math.max(child.x - x, x - (child.x + child.width - 1));
+					if (gap < distance) {
+						distance = gap;
+						nearest = child;
+					}
+				} else if (child.getChildrenCount()) visit(child);
+			}
+		}
+		visit(group);
+		if (nearest && distance > 0) this.#ctx.startSelection(nearest, x, y);
 	}
 
 	/** Apply a new transcript inner width: gutters on every group, pictures and tables refit. */

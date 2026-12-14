@@ -194,7 +194,7 @@ export class ChatUI {
 			onMouseDown: event => {
 				event.preventDefault();
 				if (event.button !== 0 || event.modifiers.ctrl) return;
-				if (!event.target?.selectable) this.#transcript.startPromptSelection(event.x, event.y);
+				if (!event.target?.selectable) this.#transcript.startSelection(event.x, event.y);
 				const selection = renderer.getSelection();
 				if (selection?.isDragging) includeCrossedRows(selection, renderer);
 			},

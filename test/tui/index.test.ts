@@ -368,7 +368,7 @@ test("transcript: dragging across a wrapped prompt preserves its original line b
 	assert.deepEqual(copied, [prompt]);
 });
 
-test("transcript: reverse video preserves Markdown colors and attributes", async () => {
+test("transcript: drag from the assistant bar into emphasized Markdown without copying the border", async () => {
 	const copied: string[] = [];
 	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "left-gutter-")), { copied });
 	conversation.record({ kind: "message", text: "Try *emphasis* and **bold** with `code` and ▏ literal" });
@@ -376,7 +376,10 @@ test("transcript: reverse video preserves Markdown colors and attributes", async
 	const lines = text().split("\n");
 	const y = lines.findIndex(line => line.includes("Try emphasis"));
 	const line = lines[y]!;
-	await t.mockMouse.drag(line.indexOf("Try"), y, line.indexOf("literal") + 6, y);
+	const bar = line.indexOf("▏");
+	await t.mockMouse.drag(bar, y, bar + 1, y);
+	assert.deepEqual(copied, []);
+	await t.mockMouse.drag(bar, y, line.indexOf("literal") + 6, y);
 	assert.deepEqual(copied, ["Try emphasis and bold with code and ▏ literal"]);
 	await t.renderOnce();
 	const selected = t.captureSpans().lines[y]!.spans;
@@ -613,7 +616,8 @@ test("an image from a tool call is shown under the tool; an undecodable image sa
 
 test("tool starts fold earlier assistant prose within a turn, live and on replay", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "progress-"));
-	const live = await open(dir);
+	const copied: string[] = [];
+	const live = await open(dir, { copied });
 	const { conversation } = live;
 	conversation.record({ kind: "message", text: "Previous answer" });
 	conversation.record({ kind: "idle", status: "completed" });
@@ -656,11 +660,15 @@ test("tool starts fold earlier assistant prose within a turn, live and on replay
 		for (const text of ["First update", "details", "Another update"]) assert.deepEqual(color(text), color("Checking"));
 		assert.notEqual(part("details").attributes, part("Checking").attributes);
 		assert.deepEqual(color("source.ts"), color("Checking"));
+		const lines = view.text().split("\n");
+		const y = lines.findIndex(line => line.includes("Checking details"));
+		await view.t.mockMouse.drag(lines[y]!.indexOf("▏"), y, lines[y]!.indexOf("details") + 6, y);
+		assert.equal(copied.pop(), "Checking details");
 	}
 	await check(live);
 	live.ui.close();
 	await live.t.dispose();
-	await check(await open(dir, { replay: true }));
+	await check(await open(dir, { replay: true, copied }));
 });
 
 test("explicit phases override tool inference live and on replay", async () => {
