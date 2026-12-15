@@ -163,7 +163,7 @@ Press Enter to send with or without a message. **Pictures appear inline** beside
 
 | Action | Mouse | Keyboard or command |
 | --- | --- | --- |
-| Select a link, picture, file or child result | | Alt-p selects the newest item and Alt-n the oldest. j / k (or ↓ / ↑) then step through them; Esc returns to the composer. Pictures in a folded child result are skipped until you open it |
+| Select a link, picture, file or child result | | Alt-p selects the newest item and Alt-n the oldest. Repeating either shortcut wraps around at the ends. j / k (or ↓ / ↑) then step through them; Esc returns to the composer. Pictures in a folded child result are skipped until you open it |
 | Open a picture or Mermaid diagram | Click **↗ Open full resolution** below the image | **Enter** on the selected image |
 | Fold or expand | Click **[z] fold** or the folded line | **z** or Space, `/fold 2`, `/unfold 2` |
 | Reuse an attachment | Click **[a]ttach** | **a** or `/attach #2` |

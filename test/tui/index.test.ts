@@ -1294,9 +1294,11 @@ test("j/k moves between child results; reaching a picture opens its reply; legac
 	await select("n", "c-9 result selected · j/k move · z open/close");
 	await select("n", "c-1 result selected");
 	await select("n", "c-2 result selected");
-	transcriptKey(t, "n");
+	t.mockInput.pressKey("j");
 	await t.renderOnce();
-	assert.match(text(), /c-2 result selected/, "pictures in closed results are skipped, and the last item stays");
+	assert.match(text(), /c-2 result selected/, "j stops at the last visible result");
+	await select("n", "c-9 result selected");
+	await select("p", "c-2 result selected");
 	assert.doesNotMatch(text(), /more pictures|from c-2/);
 	t.mockInput.pressKey("z");
 	await frame(
@@ -2789,8 +2791,9 @@ test("Alt-n/p selects a multi-call tool group, steps into its calls and media wh
 	let screen = await frame(() => text().includes("2 tool calls selected · j/k move · z open/close"), "group selected");
 	assert.ok(highlighted(screen, "▸ ✓ 2 tool calls"), "folded group highlighted");
 	transcriptKey(t, "n");
-	await t.renderOnce();
-	assert.match(text(), /2 tool calls selected/, "inner calls are skipped while folded");
+	await frame(() => text().includes("work selected"), "Alt-n skips folded calls and wraps to work");
+	transcriptKey(t, "p");
+	await frame(() => text().includes("2 tool calls selected"), "Alt-p wraps to the folded group");
 
 	// A 3rd call joining the batch updates the label and keeps the highlight.
 	conversation.record({ kind: "tool", id: "c", name: "Edit", text: "app.ts" });
@@ -2848,8 +2851,7 @@ test("Alt-n/p selects a multi-call tool group, steps into its calls and media wh
 	screen = await frame(() => text().includes("▸ ✓ 3 tool calls") && !text().includes("Bash"), "folded back with Space");
 	assert.ok(highlighted(screen, "▸ ✓ 3 tool calls"), "group stays selected and highlighted after folding");
 	transcriptKey(t, "n");
-	await t.renderOnce();
-	assert.match(text(), /3 tool calls selected/, "inner calls skipped again after folding");
+	await frame(() => text().includes("work selected"), "Alt-n skips calls and media after refolding");
 });
 
 test("Alt-n/p selects a handoff disclosure and toggles it with z and Space", async () => {
@@ -3276,6 +3278,9 @@ test("Alt-n/p focuses individual display and assistant links, showing only the s
 	assert.doesNotMatch(text(), /example.org\/1/);
 	await move("n", "/tmp/a.png");
 	assert.doesNotMatch(text(), /https:/);
+	// Alt-n wraps from the last link to the first, and Alt-p wraps back.
+	assert.match(focused(await move("n", "https://example.org/1")), /One part/);
+	await move("p", "/tmp/a.png");
 	await move("p", "https://example.org/docs/page?q=hidden");
 	t.mockInput.pressEscape();
 	await frame(() => !text().includes("hidden"), "Esc hides destination");

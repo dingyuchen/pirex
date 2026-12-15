@@ -1199,7 +1199,7 @@ export class ChatUI {
 				if (!this.#input.value && this.#questions.move(step)) this.refresh();
 				break;
 			case "transcript.move":
-				this.#transcript.select(this.#transcript.step(item, step));
+				this.#transcript.select(this.#transcript.step(item, step, name === "n" || name === "p"));
 				this.refresh();
 				break;
 			case "transcript.release":

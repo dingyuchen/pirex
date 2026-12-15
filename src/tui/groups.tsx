@@ -762,13 +762,14 @@ export class TranscriptView {
 	}
 
 	/** The item one step from `from`; hidden items are skipped. */
-	step(from: Item | undefined, direction: 1 | -1): Item | undefined {
+	step(from: Item | undefined, direction: 1 | -1, wrap: boolean): Item | undefined {
 		const items = this.items;
 		let i = from ? items.indexOf(from) : direction > 0 ? -1 : items.length;
 		for (i += direction; i >= 0 && i < items.length; i += direction) {
 			const item = items[i]!;
 			if (item.canSelect()) return item;
 		}
+		if (wrap && from) return this.step(undefined, direction, false);
 		return from?.canSelect() ? from : undefined;
 	}
 
