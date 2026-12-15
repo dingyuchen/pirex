@@ -8,16 +8,16 @@
 // only one of them. A registered ACP agent that does not start always fails, since someone registered it to use it.
 import fs from "node:fs";
 import path from "node:path";
-import { displaySafe } from "./attachments.js";
-import { PROTOCOL_VERSION, type AcpCommand } from "./agents/acp.js";
-import { claudeBin, claudeUnavailable } from "./agents/claude.js";
-import { codexBin } from "./agents/codex.js";
-import { JsonRpcError, JsonRpcProcess } from "./agents/jsonrpc.js";
-import { agentsFile, defaultAgentRef, findExecutable, parseAgentRef, registeredAgents } from "./agents/registry.js";
-import { errorCode, errorMessage, leavesDir, realish } from "./fsutil.js";
-import { COMPILED } from "./pane.js";
-import { REX_BIN } from "./rex.js";
-import { VERSION } from "./version.js";
+import { displaySafe } from "./attachments.ts";
+import { PROTOCOL_VERSION, type AcpCommand } from "./agents/acp.ts";
+import { claudeBin, claudeUnavailable } from "./agents/claude.ts";
+import { codexBin } from "./agents/codex.ts";
+import { JsonRpcError, JsonRpcProcess } from "./agents/jsonrpc.ts";
+import { agentsFile, defaultAgentRef, findExecutable, parseAgentRef, registeredAgents } from "./agents/registry.ts";
+import { commandOutput, errorCode, errorMessage, leavesDir, realish } from "./fsutil.ts";
+import { COMPILED } from "./pane.ts";
+import { REX_BIN } from "./rex.ts";
+import { VERSION } from "./version.ts";
 
 /**
  * The versions Pirex is tested with. Below `min` or at `below` and above, a tool still runs, so doctor only warns;
@@ -89,11 +89,7 @@ type Ran = {
 };
 
 /** Run a command without a shell, within `timeoutMs`; never rejects. */
-async function run(
-	command: string,
-	args: readonly string[],
-	{ timeoutMs, cwd }: { timeoutMs: number; cwd?: string },
-): Promise<Ran> {
+async function run(command: string, args: readonly string[], timeoutMs: number): Promise<Ran> {
 	let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
 	try {
 		proc = Bun.spawn([command, ...args], {
@@ -103,17 +99,12 @@ async function run(
 			timeout: timeoutMs,
 			killSignal: "SIGKILL",
 			maxBuffer: 4 * 1024 * 1024,
-			...(cwd ? { cwd } : {}),
 		});
 	} catch (error) {
 		return { ok: false, code: errorCode(error) ?? null, stdout: "", stderr: "", reason: errorMessage(error) };
 	}
-	const [stdout, stderr] = await Promise.all([
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-		proc.exited,
-	]);
-	if (proc.exitCode === 0 && proc.signalCode === null) return { ok: true, code: 0, stdout, stderr, reason: "" };
+	const { stdout, stderr, ok } = await commandOutput(proc);
+	if (ok) return { ok: true, code: 0, stdout, stderr, reason: "" };
 	const timedOut = proc.signalCode === "SIGKILL";
 	const code = proc.exitCode;
 	const reason = timedOut
@@ -139,12 +130,11 @@ const obj = (value: unknown): Obj =>
 	typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Obj) : {};
 const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 
-function parseJson(text: string): Obj | undefined {
+function parseJson(text: string): Obj {
 	try {
-		const value: unknown = JSON.parse(text);
-		return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Obj) : undefined;
+		return obj(JSON.parse(text));
 	} catch {
-		return undefined;
+		return {};
 	}
 }
 
@@ -178,17 +168,9 @@ async function runtimeChecks(): Promise<Check[]> {
 async function rexChecks(timeoutMs: number): Promise<Check[]> {
 	const bin = REX_BIN();
 	const where = findExecutable(bin);
-	const source = process.env["PIREX_REX_BIN"] ? "PIREX_REX_BIN" : "PATH";
 	if (!where)
-		return [
-			check(
-				"rex",
-				"fail",
-				`${displaySafe(bin, 200)} not found (${source})`,
-				"install Rex and put `rex` on PATH, or set PIREX_REX_BIN to its CLI",
-			),
-		];
-	const status = await run(where, ["server", "status", "--json"], { timeoutMs });
+		return [missingBinary("rex", bin, "fail", "install Rex and put `rex` on PATH, or set PIREX_REX_BIN to its CLI")];
+	const status = await run(where, ["server", "status", "--json"], timeoutMs);
 	if (!status.ok) {
 		return [
 			ok("rex", displaySafe(where, 160)),
@@ -201,8 +183,8 @@ async function rexChecks(timeoutMs: number): Promise<Check[]> {
 		];
 	}
 	const info = parseJson(status.stdout);
-	const version = str(info?.["rex_version"]);
-	const endpoint = str(info?.["endpoint"]);
+	const version = str(info["rex_version"]);
+	const endpoint = str(info["endpoint"]);
 	const at = endpoint ? ` at ${displaySafe(endpoint, 120)}` : "";
 	const outside = version ? outsideRange(version, TESTED_VERSIONS.rex) : undefined;
 	const server = !version
@@ -224,7 +206,7 @@ async function versionCheck(
 	timeoutMs: number,
 	label = "",
 ): Promise<Check> {
-	const ran = await run(bin, ["--version"], { timeoutMs });
+	const ran = await run(bin, ["--version"], timeoutMs);
 	const version = ran.ok ? parseVersion(ran.stdout) : undefined;
 	if (!version) {
 		return check(
@@ -239,23 +221,21 @@ async function versionCheck(
 	return outside ? check(name, "warn", `${detail}, ${outside}`, `install a tested ${name} version`) : ok(name, detail);
 }
 
+function missingBinary(name: string, bin: string, severity: CheckStatus, fix: string) {
+	const variable = "PIREX_" + name.toUpperCase() + "_BIN";
+	const source = process.env[variable] ? variable : "PATH";
+	return check(name, severity, `${displaySafe(bin, 200)} not found (${source})`, fix);
+}
+
 async function codexChecks(severity: CheckStatus, timeoutMs: number): Promise<Check[]> {
 	const bin = codexBin();
 	const where = findExecutable(bin);
 	const fixInstall =
 		"install the Codex CLI (`npm install -g @openai/codex`) and run `codex login`, or use another agent";
-	if (!where)
-		return [
-			check(
-				"codex",
-				severity,
-				`${displaySafe(bin, 200)} not found (${process.env["PIREX_CODEX_BIN"] ? "PIREX_CODEX_BIN" : "PATH"})`,
-				fixInstall,
-			),
-		];
+	if (!where) return [missingBinary("codex", bin, severity, fixInstall)];
 	const [version, login] = await Promise.all([
 		versionCheck("codex", where, TESTED_VERSIONS.codex, severity, timeoutMs),
-		run(where, ["login", "status"], { timeoutMs }),
+		run(where, ["login", "status"], timeoutMs),
 	]);
 	const signIn = login.ok
 		? ok("codex login", firstLine(login.stdout) || firstLine(login.stderr) || "signed in")
@@ -290,28 +270,18 @@ async function claudeChecks(severity: CheckStatus, timeoutMs: number): Promise<C
 			check("claude", severity, "no `claude` on PATH, and the Agent SDK's bundled Claude Code is missing", fixInstall),
 		];
 	const where = findExecutable(bin);
-	if (!where)
-		return [
-			check(
-				"claude",
-				severity,
-				`${displaySafe(bin, 200)} not found (${process.env["PIREX_CLAUDE_BIN"] ? "PIREX_CLAUDE_BIN" : "PATH"})`,
-				fixInstall,
-			),
-		];
+	if (!where) return [missingBinary("claude", bin, severity, fixInstall)];
 	const label = explicit ? "" : " (bundled with the Agent SDK)";
 	const [version, status] = await Promise.all([
 		versionCheck("claude", where, TESTED_VERSIONS.claude, severity, timeoutMs, label),
-		run(where, ["auth", "status", "--json"], { timeoutMs }),
+		run(where, ["auth", "status", "--json"], timeoutMs),
 	]);
 	// `claude auth status` exits non-zero when signed out, still printing its JSON.
 	const info = parseJson(status.stdout);
-	const loggedIn = info?.["loggedIn"];
+	const loggedIn = info["loggedIn"];
 	let signIn: Check;
 	if (loggedIn === true) {
-		const how = [str(info?.["authMethod"]), str(info?.["subscriptionType"])].flatMap(s =>
-			s ? [displaySafe(s, 40)] : [],
-		);
+		const how = [str(info["authMethod"]), str(info["subscriptionType"])].flatMap(s => (s ? [displaySafe(s, 40)] : []));
 		signIn = ok("claude login", `signed in${how.length ? ` (${how.join(", ")})` : ""}`);
 	} else if (loggedIn === false) signIn = check("claude login", severity, "not signed in", "run `claude`, then /login");
 	else
@@ -353,7 +323,6 @@ export async function probeAcpAgent(
 			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
 			clientInfo: { name: "pirex", title: "Pirex doctor", version: VERSION },
 		});
-		init.catch(() => {});
 		const deadline = new Promise<never>((_, reject) => {
 			timer = setTimeout(() => {
 				timedOut = true;
@@ -411,7 +380,7 @@ async function imageCheck(): Promise<Check> {
 	const wanted = process.env["PIREX_IMAGE_PROTOCOL"];
 	let protocol: string;
 	try {
-		protocol = (await import("./images.js")).imageProtocol();
+		protocol = (await import("./images.ts")).imageProtocol();
 	} catch (error) {
 		return check("images", "warn", `cannot tell: ${displaySafe(errorMessage(error), 120)}`, "see the opentui check");
 	}
@@ -433,13 +402,13 @@ async function imageCheck(): Promise<Check> {
 }
 
 async function gitCheck(workspace: string, stateDir: string, timeoutMs: number): Promise<Check> {
-	const top = await run("git", ["-C", workspace, "rev-parse", "--show-toplevel"], { timeoutMs });
+	const top = await run("git", ["-C", workspace, "rev-parse", "--show-toplevel"], timeoutMs);
 	if (!top.ok) return ok("git", "the workspace is not in a git repository");
 	const root = realish(top.stdout.trim());
 	const rel = path.relative(root, realish(stateDir));
 	if (!rel || leavesDir(rel)) return ok("git", `the state directory is outside the repository`);
 	const entry = `${rel.split(path.sep).join("/")}/`;
-	const ignored = await run("git", ["-C", root, "check-ignore", "-q", "--", entry], { timeoutMs });
+	const ignored = await run("git", ["-C", root, "check-ignore", "-q", "--", entry], timeoutMs);
 	if (ignored.ok) return ok("git", `${displaySafe(entry)} is ignored`);
 	if (ignored.code === 1) {
 		return check(
@@ -480,12 +449,12 @@ export async function doctor(options: DoctorOptions): Promise<DoctorReport> {
 	const groups = await Promise.all([
 		runtimeChecks(),
 		rexChecks(timeoutMs),
-		Promise.resolve([defaultCheck]),
+		defaultCheck,
 		codexChecks(severity("codex"), timeoutMs),
 		claudeChecks(severity("claude"), timeoutMs),
 		acpChecks(timeoutMs, options.workspace),
-		imageCheck().then(c => [c]),
-		gitCheck(options.workspace, options.stateDir, timeoutMs).then(c => [c]),
+		imageCheck(),
+		gitCheck(options.workspace, options.stateDir, timeoutMs),
 	]);
 	const checks = groups.flat();
 	return { ok: !checks.some(c => c.status === "fail"), checks };

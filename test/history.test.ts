@@ -5,11 +5,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, test } from "bun:test";
-import type { RunManifest } from "../src/domain.js";
-import { writeJsonAtomic } from "../src/fsutil.js";
-import { ago, filterThreads, unavailable, workspaceThreads } from "../src/history.js";
-import { runPaths } from "../src/layout.js";
-import { acquireStoreLock } from "../src/lock.js";
+import type { RunManifest } from "../src/domain.ts";
+import { writeJsonAtomic } from "../src/fsutil.ts";
+import { ago, filterThreads, unavailable, workspaceThreads } from "../src/history.ts";
+import { runPaths } from "../src/layout.ts";
+import { acquireStoreLock } from "../src/lock.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-history-"));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));

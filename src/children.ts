@@ -2,9 +2,9 @@
 // (mcp.ts) creates a child; the parent's supervisor (parent.ts) notices it, launches its worker, and delivers its
 // result. Nothing here needs the parent process, so the tool can run in the MCP server the agent starts.
 import fs from "node:fs";
-import { checkToolPath, displaySafe, importFile, LIMITS } from "./attachments.js";
-import { canonicalProvider, formatAgentRef, parseAgentRef, resolveAgentRef } from "./agents/registry.js";
-import { attachmentsDir } from "./conversation.js";
+import { checkToolPath, displaySafe, importFile, LIMITS } from "./attachments.ts";
+import { canonicalProvider, formatAgentRef, parseAgentRef, resolveAgentRef } from "./agents/registry.ts";
+import { attachmentsDir } from "./conversation.ts";
 import {
 	type CancelRequest,
 	type ChildManifest,
@@ -12,8 +12,8 @@ import {
 	Records,
 	type RunManifest,
 	type UsageWait,
-} from "./domain.js";
-import { createWorktree, removeWorktree } from "./worktree.js";
+} from "./domain.ts";
+import { createWorktree, removeWorktree } from "./worktree.ts";
 import {
 	appendEvent,
 	createJsonExclusive,
@@ -21,9 +21,9 @@ import {
 	readRecord,
 	readRecordLenient,
 	writeJsonAtomic,
-} from "./fsutil.js";
-import { childPaths, isChildId, newChildId, runPaths } from "./layout.js";
-import { PARENT } from "./messages.js";
+} from "./fsutil.ts";
+import { type ChildPaths, childPaths, isChildId, newChildId, runPaths } from "./layout.ts";
+import { PARENT } from "./messages.ts";
 
 /** Reopened panes may have lost their checkout since the original delegation. */
 export function childWorkspace(run: RunManifest, child?: ChildManifest): string {
@@ -174,7 +174,7 @@ export type ChildState = {
 };
 
 /** A child is working until its result is recorded, or the parent was told it has no worker. */
-const isWorking = (state: ChildState): boolean => !state.result && !state.delivered;
+export const isWorking = (state: ChildState): boolean => !state.result && !state.delivered;
 
 /** Every child of the run, optionally restricted to one direct parent, oldest first. */
 export function listChildren(runDir: string, parentId?: string): ChildState[] {
@@ -197,6 +197,50 @@ export function listChildren(runDir: string, parentId?: string): ChildState[] {
 	}
 	return states.sort((a, b) => a.child.createdAt.localeCompare(b.child.createdAt));
 }
+
+/** Publish the request and its matching event after the caller checks eligibility. */
+export function requestCancellation(
+	runDir: string,
+	paths: ChildPaths,
+	id: string,
+	by: NonNullable<CancelRequest["by"]>,
+) {
+	const request: CancelRequest = { requestedAt: new Date().toISOString(), by, pid: process.pid };
+	writeJsonAtomic(paths.cancel, request);
+	appendEvent(runPaths(runDir).events, {
+		at: request.requestedAt,
+		type: "cancel_requested",
+		childId: id,
+		...(by === "operator" || by === "parent" ? { by } : {}),
+	});
+}
+
+/** Both a worker and a supervisor fencing a stopped worker can finalize a child, under its lock. */
+export function recordChildResult(
+	runDir: string,
+	paths: ChildPaths,
+	fields: Omit<ChildResult, "finishedAt">,
+	fenced = false,
+) {
+	const finishedAt = new Date().toISOString();
+	writeJsonAtomic(paths.result, { ...fields, finishedAt });
+	fs.rmSync(paths.usageWait, { force: true });
+	if (fenced) fs.rmSync(paths.approval, { force: true });
+	appendEvent(runPaths(runDir).events, {
+		at: finishedAt,
+		type: "child_result",
+		childId: fields.childId,
+		status: fields.status,
+		...(fields.failure ? { failure: fields.failure.kind } : {}),
+	});
+}
+
+export const cancelledTask = (interrupted: boolean) => ({
+	status: "cancelled" as const,
+	answer: "",
+	reason: interrupted ? "parent_exited" : "cancelled_before_start",
+	interrupted,
+});
 
 /**
  * Ask one child (`childId`), or with no ID every child, to stop: those still working (`isWorking`). Returns the
@@ -223,14 +267,7 @@ export function cancelChildren(
 			readRecord(Records.childResult, paths.result)
 		)
 			continue;
-		const request: CancelRequest = { requestedAt: new Date().toISOString(), by, pid: process.pid };
-		writeJsonAtomic(paths.cancel, request);
-		appendEvent(runPaths(runDir).events, {
-			at: request.requestedAt,
-			type: "cancel_requested",
-			childId: id,
-			...(by === "operator" || by === "parent" ? { by } : {}),
-		});
+		requestCancellation(runDir, paths, id, by);
 		requested.push(id);
 	}
 	return requested;
@@ -239,7 +276,8 @@ export function cancelChildren(
 /** What a child runs on now: its session's agent and effort once its worker started (a switch changes them). */
 export function currentChoice(runDir: string, child: ChildManifest): { agent: string; effort?: string | undefined } {
 	const session = readRecordLenient(Records.session, childPaths(runDir, child.childId).session);
-	return session ? { agent: session.agent, effort: session.effort } : { agent: child.agent, effort: child.effort };
+	const { agent, effort } = session ?? child;
+	return { agent, effort };
 }
 
 export function taskPreview(value: string): string {

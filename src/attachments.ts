@@ -16,8 +16,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isWithin, randomHex } from "./fsutil.js";
-import type { Attachment, RunManifest } from "./domain.js";
+import { isWithin, randomHex } from "./fsutil.ts";
+import type { Attachment, RunManifest } from "./domain.ts";
 
 export const attachmentsDir = (transcript: string): string => path.join(path.dirname(transcript), "attachments");
 
@@ -38,7 +38,7 @@ export const LIMITS = {
 export const IMAGE_MIMES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 export type ImageMime = (typeof IMAGE_MIMES)[number];
 export const isImageMime = (mime: string): mime is ImageMime => (IMAGE_MIMES as readonly string[]).includes(mime);
-const IMAGE_EXTENSIONS: Record<ImageMime, string> = {
+export const IMAGE_EXTENSIONS: Record<ImageMime, string> = {
 	"image/png": ".png",
 	"image/jpeg": ".jpg",
 	"image/gif": ".gif",
@@ -66,7 +66,7 @@ export function displaySafe(text: string, max = 80): string {
 /** A name to store and show: the base name, display-safe, without separators; `fallback` when nothing is left. */
 export function safeName(name: string, fallback = "attachment"): string {
 	const base = path.basename(name.replace(/\\/g, "/")).replace(UNSAFE, "").replace(/[/:]/g, "_").trim();
-	const clipped = base.length > 120 ? base.slice(base.length - 120) : base;
+	const clipped = base.slice(-120);
 	return clipped && clipped !== "." && clipped !== ".." ? clipped : fallback;
 }
 
@@ -156,7 +156,7 @@ export function imageSize(bytes: Uint8Array, mime: ImageMime): { width: number; 
 					i++;
 					continue;
 				}
-				if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
+				if ((marker >= 0xd0 && marker <= 0xd8) || marker === 0x01) {
 					i += 2;
 					continue;
 				}
@@ -270,7 +270,7 @@ export function importBytes(
 		mime,
 		bytes: bytes.length,
 		sha256,
-		...(image && size ? { width: size.width, height: size.height } : {}),
+		...(image ? size : {}),
 		...(source ? { source } : {}),
 	};
 }
@@ -338,31 +338,25 @@ export const textWithNotes = (text: string, attachments: readonly Attachment[]):
 /** Words split as a shell would: whitespace separates, quotes group, a backslash escapes. Undefined when a quote is open. */
 export function shellWords(text: string): string[] | undefined {
 	const words: string[] = [];
-	let current = "";
+	let current: string | undefined;
 	let quote: "'" | '"' | undefined;
-	let started = false;
+
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i] ?? "";
 		if (quote) {
 			if (ch === quote) quote = undefined;
 			else current += ch;
-		} else if (ch === "'" || ch === '"') {
-			quote = ch;
-			started = true;
-		} else if (ch === "\\" && i + 1 < text.length) {
-			current += text[++i] ?? "";
-			started = true;
 		} else if (/\s/.test(ch)) {
-			if (started) words.push(current);
-			current = "";
-			started = false;
+			if (current !== undefined) words.push(current);
+			current = undefined;
 		} else {
-			current += ch;
-			started = true;
+			current ??= "";
+			if (ch === "'" || ch === '"') quote = ch;
+			else current += ch === "\\" && i + 1 < text.length ? text[++i] : ch;
 		}
 	}
 	if (quote) return undefined;
-	if (started) words.push(current);
+	if (current !== undefined) words.push(current);
 	return words;
 }
 

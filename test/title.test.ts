@@ -6,14 +6,14 @@ import { PassThrough } from "node:stream";
 import { afterAll, beforeAll, onTestFinished, spyOn, test } from "bun:test";
 import { createCliRenderer } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
-import { registerAgent } from "../src/agents/registry.js";
-import { SessionBase } from "../src/agents/types.js";
-import { createChild } from "../src/children.js";
-import { Conversation } from "../src/conversation.js";
-import type { RunManifest } from "../src/domain.js";
-import { writeJsonAtomic } from "../src/fsutil.js";
-import { runPaths } from "../src/layout.js";
-import { interactiveParent } from "../src/parent.js";
+import { registerAgent } from "../src/agents/registry.ts";
+import { SessionBase } from "../src/agents/types.ts";
+import { createChild } from "../src/children.ts";
+import { Conversation } from "../src/conversation.ts";
+import type { RunManifest } from "../src/domain.ts";
+import { writeJsonAtomic } from "../src/fsutil.ts";
+import { runPaths } from "../src/layout.ts";
+import { interactiveParent } from "../src/parent.ts";
 import {
 	childTerminalTitle,
 	parentTerminalTitle,
@@ -22,9 +22,9 @@ import {
 	terminalTitleSequence,
 	withTerminalTitle,
 	writeTerminalTitle,
-} from "../src/title.js";
-import { ChatUI, span } from "../src/tui/index.js";
-import { runWorker } from "../src/worker.js";
+} from "../src/title.ts";
+import { ChatUI, chatTitle } from "../src/tui/index.tsx";
+import { runWorker } from "../src/worker.ts";
 
 const FAKE_ACP = path.join(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";
@@ -129,7 +129,7 @@ test("ChatUI sets and clears the terminal title via OpenTUI renderer", async () 
 		const ui = await ChatUI.open(
 			{
 				title: "  Login\n tests  ",
-				header: { left: [span("pirex")] },
+				header: { left: chatTitle(conversation.session.agent, conversation.session.model, tmp) },
 				conversation,
 				cwd: tmp,
 			},
@@ -160,7 +160,7 @@ test("ChatUI sets and clears the terminal title via OpenTUI renderer", async () 
 		const ui = await ChatUI.open(
 			{
 				title: "Login tests",
-				header: { left: [span("pirex")] },
+				header: { left: chatTitle(conversation.session.agent, conversation.session.model, tmp) },
 				conversation,
 				cwd: tmp,
 			},

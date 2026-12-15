@@ -4,10 +4,10 @@
 // can display the local Git diff instead.
 import fs from "node:fs";
 import path from "node:path";
-import { errorMessage, findExecutable } from "../fsutil.js";
-import { hunkExtensionSource } from "./extension.js";
-import { createReviewInbox, reviewPrompt } from "./inbox.js";
-import * as rex from "../rex.js";
+import { errorMessage, findExecutable } from "../fsutil.ts";
+import { hunkExtensionSource } from "./extension.ts";
+import { createReviewInbox, reviewPrompt } from "./inbox.ts";
+import * as rex from "../rex.ts";
 
 /** The Hunk CLI Pirex runs: `$PIREX_HUNK_BIN`, else `hunk` on PATH. */
 export const HUNK_BIN = (): string => process.env["PIREX_HUNK_BIN"] || "hunk";

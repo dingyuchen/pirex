@@ -10,7 +10,8 @@ import {
 	type TextareaOptions,
 	TextareaRenderable,
 } from "@opentui/core";
-import { COLORS } from "./style.js";
+import { extend } from "@opentui/solid";
+import { COLORS } from "./style.ts";
 
 export const COMPOSER_MAX_LENGTH = 100_000;
 
@@ -70,8 +71,16 @@ export type ComposerPillRange = {
 
 export type ComposerDraft = {
 	readonly text: string;
-	readonly pills: readonly { readonly id: string; readonly start: number; readonly end: number }[];
+	readonly pills: readonly Omit<ComposerPill, "markId">[];
 };
+
+/** Include empty gaps so callers can distinguish leading, inner and trailing text, in either cells or UTF-16. */
+function gaps(pills: readonly Pick<ComposerPill, "start" | "end">[], length: number) {
+	return Array.from({ length: pills.length + 1 }, (_, i) => ({
+		start: pills[i - 1]?.end ?? 0,
+		end: pills[i]?.start ?? length,
+	}));
+}
 
 export type ComposerSlashCommand = {
 	/** Inclusive UTF-16 index where `/command` starts in `value`. */
@@ -91,6 +100,7 @@ export type ComposerOptions = Omit<
 	"width" | "height" | "wrapMode" | "keyBindings" | "onContentChange" | "syntaxStyle"
 > & {
 	maxLength?: number;
+	focused?: boolean;
 	onInput?: (value: string) => void;
 };
 
@@ -105,8 +115,8 @@ export class ComposerInput extends TextareaRenderable {
 	#lastNotifiedPills = "";
 	#suppressNotify = false;
 
-	constructor(ctx: RenderContext, options: ComposerOptions) {
-		const { maxLength = COMPOSER_MAX_LENGTH, onInput, ...rest } = options;
+	constructor(ctx: RenderContext, options: ComposerOptions = {}) {
+		const { maxLength = COMPOSER_MAX_LENGTH, focused, onInput, ...rest } = options;
 		const syntaxStyle = SyntaxStyle.fromStyles(
 			{
 				pill: { fg: COLORS.bg, bg: COLORS.cyan, bold: true },
@@ -134,6 +144,7 @@ export class ComposerInput extends TextareaRenderable {
 		this.#onInput = onInput;
 		this.#lastNotified = this.plainText;
 		this.#lastNotifiedPills = this.#pillSignature();
+		if (focused) this.focus();
 	}
 
 	protected override destroyOwnedResources(): void {
@@ -142,6 +153,10 @@ export class ComposerInput extends TextareaRenderable {
 		} finally {
 			this.#syntaxStyle.destroy();
 		}
+	}
+
+	set maxLength(value: number) {
+		this.#maxLength = value;
 	}
 
 	get onInput(): ((value: string) => void) | undefined {
@@ -159,18 +174,7 @@ export class ComposerInput extends TextareaRenderable {
 	set value(text: string) {
 		const next = fit(text.replace(/\r\n?/g, "\n"), this.#maxLength);
 		if (next === this.plainText && !this.pills().length) return;
-		this.#suppressNotify = true;
-		try {
-			if (next) {
-				this.setText(next);
-				this.gotoBufferEnd();
-			} else {
-				this.clear();
-			}
-		} finally {
-			this.#suppressNotify = false;
-		}
-		this.#notify();
+		this.#restore(next, []);
 	}
 
 	/** UTF-16 index of the cursor within `value`. */
@@ -203,113 +207,74 @@ export class ComposerInput extends TextareaRenderable {
 		if (!clean) return false;
 		const budget = this.#maxLength - this.plainText.length + this.getSelectedText().length;
 		if (clean.length > budget) return false;
-		this.#suppressNotify = true;
 		let created = false;
-		try {
+		this.#batchEdit(() => {
 			if (this.hasSelection()) super.deleteSelection();
 			const start = this.cursorOffset;
 			super.insertText(clean);
-			const end = this.cursorOffset;
-			if (end > start) {
-				const markId = this.extmarks.create({
-					start,
-					end,
-					virtual: true,
-					typeId: this.#pillTypeId,
-					styleId: this.#pillStyleId,
-					data: id,
-				});
-				created = markId > 0;
-			}
-		} finally {
-			this.#suppressNotify = false;
-		}
-		this.#notify();
+			if (this.cursorOffset > start) created = this.#markPill(id, start, this.cursorOffset);
+		});
 		return created;
+	}
+
+	#markPill(id: string, start: number, end: number): boolean {
+		const mark = this.extmarks.create({
+			start,
+			end,
+			virtual: true,
+			typeId: this.#pillTypeId,
+			styleId: this.#pillStyleId,
+			data: id,
+		});
+		return mark > 0;
 	}
 
 	/** Delete the pill identified by `id` while preserving surrounding text, other pills, and cursor placement. */
 	removePill(id: string): boolean {
 		const pill = this.pills().find(p => p.id === id);
 		if (!pill) return false;
-		return this.#deleteCellRange(pill.start, pill.end);
+		return this.#batchEdit(() => this.#deleteCellRangeRaw(pill.start, pill.end));
 	}
 
 	/** Delete every pill while leaving typed non-pill text intact. */
 	removeAllPills(): void {
 		const current = this.pills();
 		if (!current.length) return;
-		this.#suppressNotify = true;
-		try {
+		this.#batchEdit(() => {
 			for (let i = current.length - 1; i >= 0; i--) {
 				const pill = current[i]!;
 				this.#deleteCellRangeRaw(pill.start, pill.end);
 			}
-		} finally {
-			this.#suppressNotify = false;
-		}
-		this.#notify();
+		});
 	}
 
 	/** Remove all non-pill text while keeping existing pills intact. */
 	clearNonPillText(): void {
+		this.#replaceNonPillText();
+	}
+
+	/** History recall moves to the end even when recalling an empty line. */
+	setNonPillText(text: string): void {
+		this.#replaceNonPillText(text);
+	}
+
+	#replaceNonPillText(text?: string): void {
 		const current = this.pills();
 		if (!current.length) {
-			this.value = "";
+			this.value = text ?? "";
 			return;
 		}
 		const totalCells = this.editBuffer.stringIndexToCellOffset(this.plainText.length);
-		const gaps: { start: number; end: number }[] = [];
-		let cursor = 0;
-		for (const pill of current) {
-			if (pill.start > cursor) gaps.push({ start: cursor, end: pill.start });
-			cursor = pill.end;
-		}
-		if (totalCells > cursor) gaps.push({ start: cursor, end: totalCells });
-		if (!gaps.length) return;
-		this.#suppressNotify = true;
-		try {
-			for (let i = gaps.length - 1; i >= 0; i--) {
-				const gap = gaps[i]!;
-				this.#deleteCellRangeRaw(gap.start, gap.end);
-			}
-			this.gotoBufferEnd();
-		} finally {
-			this.#suppressNotify = false;
-		}
-		this.#notify();
-	}
-
-	/** Replace non-pill text while preserving any existing pills (used for history recall). */
-	setNonPillText(text: string): void {
-		const current = this.pills();
-		if (!current.length) {
-			this.value = text;
-			return;
-		}
-		const normalized = text.replace(/\r\n?/g, "\n");
-		this.#suppressNotify = true;
-		try {
-			const totalCells = this.editBuffer.stringIndexToCellOffset(this.plainText.length);
-			const gaps: { start: number; end: number }[] = [];
-			let cursor = 0;
-			for (const pill of current) {
-				if (pill.start > cursor) gaps.push({ start: cursor, end: pill.start });
-				cursor = pill.end;
-			}
-			if (totalCells > cursor) gaps.push({ start: cursor, end: totalCells });
-			for (let i = gaps.length - 1; i >= 0; i--) {
-				const gap = gaps[i]!;
-				this.#deleteCellRangeRaw(gap.start, gap.end);
-			}
+		const ranges = gaps(current, totalCells).filter(({ start, end }) => start < end);
+		if (text === undefined && !ranges.length) return;
+		const normalized = (text ?? "").replace(/\r\n?/g, "\n");
+		this.#batchEdit(() => {
+			for (const { start, end } of ranges.reverse()) this.#deleteCellRangeRaw(start, end);
 			this.gotoBufferEnd();
 			const budget = this.#maxLength - this.plainText.length;
 			const inserted = fit(normalized, budget);
 			if (inserted) super.insertText(inserted);
-		} finally {
-			this.#suppressNotify = false;
-		}
-		this.#notify();
+		});
 	}
 
 	/** Buffer text with all pill ranges removed, collapsing any redundant space left across a removed pill. */
@@ -318,20 +283,11 @@ export class ComposerInput extends TextareaRenderable {
 		const ranges = this.pillRanges();
 		if (!ranges.length) return text;
 		let out = "";
-		let cursor = 0;
-		const append = (part: string, afterPill: boolean): void => {
-			if (!part) return;
-			if (afterPill && out.endsWith(" ") && part.startsWith(" ")) out += part.slice(1);
-			else out += part;
-		};
-		for (let i = 0; i < ranges.length; i++) {
-			const range = ranges[i]!;
-			const part = text.slice(cursor, range.start);
-			cursor = range.end;
-			if (i > 0 && (!out || out.endsWith(" ")) && /^[ \t]+$/.test(part)) continue;
-			append(part, i > 0);
+		for (const [i, { start, end }] of gaps(ranges, text.length).entries()) {
+			const part = text.slice(start, end);
+			if (i && i < ranges.length && (!out || out.endsWith(" ")) && /^[ \t]+$/.test(part)) continue;
+			out += out.endsWith(" ") && part.startsWith(" ") ? part.slice(1) : part;
 		}
-		append(text.slice(cursor), true);
 		return out;
 	}
 
@@ -343,35 +299,14 @@ export class ComposerInput extends TextareaRenderable {
 		const text = this.plainText;
 		if (!text || text.includes("\n")) return undefined;
 		const ranges = this.pillRanges();
-		if (!ranges.length) {
-			if (!text.startsWith("/")) return undefined;
-			return { start: 0, end: text.length, text, removeStart: 0, removeEnd: text.length };
-		}
-		const segments: { segStart: number; segEnd: number; trimmedStart: number }[] = [];
-		let cursor = 0;
-		const pushSegment = (segStart: number, segEnd: number): void => {
-			if (segEnd <= segStart) return;
-			const slice = text.slice(segStart, segEnd);
-			const lead = slice.search(/\S/);
-			if (lead < 0) return;
-			segments.push({ segStart, segEnd, trimmedStart: segStart + lead });
-		};
-		for (const range of ranges) {
-			pushSegment(cursor, range.start);
-			cursor = range.end;
-		}
-		pushSegment(cursor, text.length);
+		if (!ranges.length && !text.startsWith("/")) return undefined;
+		const segments = gaps(ranges, text.length).filter(({ start, end }) => /\S/.test(text.slice(start, end)));
 		if (segments.length !== 1) return undefined;
-		const seg = segments[0]!;
-		const cmdText = text.slice(seg.trimmedStart, seg.segEnd);
-		if (!cmdText.startsWith("/")) return undefined;
-		return {
-			start: seg.trimmedStart,
-			end: seg.segEnd,
-			text: cmdText,
-			removeStart: seg.segStart > 0 ? seg.segStart : seg.trimmedStart,
-			removeEnd: seg.segEnd,
-		};
+		const { start: gapStart, end } = segments[0]!;
+		const command = text.slice(gapStart, end).trimStart();
+		if (!command.startsWith("/")) return undefined;
+		const start = end - command.length;
+		return { start, end, text: command, removeStart: gapStart || start, removeEnd: end };
 	}
 
 	/** Snapshot text and live pills so a draft can be restored intact (e.g. after an approval or failed send). */
@@ -384,32 +319,24 @@ export class ComposerInput extends TextareaRenderable {
 
 	/** Restore a snapshot captured with `captureDraft()`. */
 	restoreDraft(draft: ComposerDraft): void {
-		const next = fit(draft.text.replace(/\r\n?/g, "\n"), this.#maxLength);
-		this.#suppressNotify = true;
-		try {
+		this.#restore(fit(draft.text.replace(/\r\n?/g, "\n"), this.#maxLength), draft.pills);
+	}
+
+	#restore(next: string, pills: ComposerDraft["pills"]): void {
+		this.#batchEdit(() => {
 			if (next) {
 				this.setText(next);
 				const totalCells = this.editBuffer.stringIndexToCellOffset(next.length);
-				for (const pill of draft.pills) {
+				for (const pill of pills) {
 					if (pill.start >= 0 && pill.end > pill.start && pill.end <= totalCells) {
-						this.extmarks.create({
-							start: pill.start,
-							end: pill.end,
-							virtual: true,
-							typeId: this.#pillTypeId,
-							styleId: this.#pillStyleId,
-							data: pill.id,
-						});
+						this.#markPill(pill.id, pill.start, pill.end);
 					}
 				}
 				this.gotoBufferEnd();
 			} else {
 				this.clear();
 			}
-		} finally {
-			this.#suppressNotify = false;
-		}
-		this.#notify();
+		});
 	}
 
 	/** Replace `[start, end)` (UTF-16 indices in `value`) with `text` while preserving pills outside that range. */
@@ -425,16 +352,12 @@ export class ComposerInput extends TextareaRenderable {
 		const fromPos = this.editBuffer.offsetToPosition(fromOffset);
 		const toPos = this.editBuffer.offsetToPosition(toOffset);
 		if (!fromPos || !toPos) return;
-		this.#suppressNotify = true;
-		try {
+		this.#batchEdit(() => {
 			this.clearSelection();
 			if (toOffset > fromOffset) this.deleteRange(fromPos.row, fromPos.col, toPos.row, toPos.col);
 			this.editBuffer.setCursor(fromPos.row, fromPos.col);
 			if (inserted) super.insertText(inserted);
-		} finally {
-			this.#suppressNotify = false;
-		}
-		this.#notify();
+		});
 	}
 
 	/** Wrapped visual rows needed to display the current draft at `width` columns (empty composer stays 1 row). */
@@ -472,10 +395,14 @@ export class ComposerInput extends TextareaRenderable {
 		this.#notify();
 	}
 
-	override deleteSelection(): boolean {
-		const result = super.deleteSelection();
+	// Native content-changed events arrive later. Notify synchronously, preserving each edit's return value.
+	#edited<T>(result: T): T {
 		this.#notify();
 		return result;
+	}
+
+	override deleteSelection(): boolean {
+		return this.#edited(super.deleteSelection());
 	}
 
 	override newLine(): boolean {
@@ -486,9 +413,7 @@ export class ComposerInput extends TextareaRenderable {
 			this.#notify();
 			return true;
 		}
-		const result = super.newLine();
-		this.#notify();
-		return result;
+		return this.#edited(super.newLine());
 	}
 
 	override moveCursorLeft(options?: { select?: boolean }): boolean {
@@ -526,59 +451,37 @@ export class ComposerInput extends TextareaRenderable {
 	}
 
 	override deleteCharBackward(): boolean {
-		const result = super.deleteCharBackward();
-		this.#notify();
-		return result;
+		return this.#edited(super.deleteCharBackward());
 	}
 
 	override deleteChar(): boolean {
-		const result = super.deleteChar();
-		this.#notify();
-		return result;
+		return this.#edited(super.deleteChar());
 	}
 
 	override deleteLine(): boolean {
-		const result = super.deleteLine();
-		this.#notify();
-		return result;
+		return this.#edited(super.deleteLine());
 	}
 
 	override deleteWordBackward(): boolean {
-		if (!this.hasSelection()) {
-			const current = this.editBuffer.getCursorPosition();
-			const prev = this.editBuffer.getPrevWordBoundary();
-			if (prev.offset < current.offset) {
-				let startOffset = prev.offset;
-				for (const pill of this.pills()) {
-					if (pill.start < startOffset && pill.end > startOffset) startOffset = pill.start;
-				}
-				const startPos = this.editBuffer.offsetToPosition(startOffset);
-				if (startPos) {
-					this.deleteRange(startPos.row, startPos.col, current.row, current.col);
-					this._ctx.clearSelection();
-					this.requestRender();
-					this.#notify();
-					return true;
-				}
-			}
-		}
-		const result = super.deleteWordBackward();
-		this.#notify();
-		return result;
+		return this.#deleteWord(true);
 	}
 
 	override deleteWordForward(): boolean {
+		return this.#deleteWord(false);
+	}
+
+	#deleteWord(backward: boolean): boolean {
 		if (!this.hasSelection()) {
-			const current = this.editBuffer.getCursorPosition();
-			const next = this.editBuffer.getNextWordBoundary();
-			if (next.offset > current.offset) {
-				let endOffset = next.offset;
-				for (const pill of this.pills()) {
-					if (pill.start < endOffset && pill.end > endOffset) endOffset = pill.end;
-				}
-				const endPos = this.editBuffer.offsetToPosition(endOffset);
-				if (endPos) {
-					this.deleteRange(current.row, current.col, endPos.row, endPos.col);
+			const buffer = this.editBuffer;
+			const cursor = buffer.getCursorPosition();
+			const boundary = backward ? buffer.getPrevWordBoundary() : buffer.getNextWordBoundary();
+			if (backward ? boundary.offset < cursor.offset : boundary.offset > cursor.offset) {
+				const pill = this.pills().find(p => p.start < boundary.offset && boundary.offset < p.end);
+				const offset = pill ? (backward ? pill.start : pill.end) : boundary.offset;
+				const edge = buffer.offsetToPosition(offset);
+				if (edge) {
+					const [start, end] = backward ? ([edge, cursor] as const) : ([cursor, edge] as const);
+					this.deleteRange(start.row, start.col, end.row, end.col);
 					this._ctx.clearSelection();
 					this.requestRender();
 					this.#notify();
@@ -586,45 +489,23 @@ export class ComposerInput extends TextareaRenderable {
 				}
 			}
 		}
-		const result = super.deleteWordForward();
-		this.#notify();
-		return result;
+		return this.#edited(backward ? super.deleteWordBackward() : super.deleteWordForward());
 	}
 
 	override deleteToLineStart(): boolean {
-		const result = super.deleteToLineStart();
-		this.#notify();
-		return result;
+		return this.#edited(super.deleteToLineStart());
 	}
 
 	override deleteToLineEnd(): boolean {
-		const result = super.deleteToLineEnd();
-		this.#notify();
-		return result;
+		return this.#edited(super.deleteToLineEnd());
 	}
 
 	override undo(): boolean {
-		const result = super.undo();
-		this.#notify();
-		return result;
+		return this.#edited(super.undo());
 	}
 
 	override redo(): boolean {
-		const result = super.redo();
-		this.#notify();
-		return result;
-	}
-
-	#deleteCellRange(startOffset: number, endOffset: number): boolean {
-		this.#suppressNotify = true;
-		let deleted = false;
-		try {
-			deleted = this.#deleteCellRangeRaw(startOffset, endOffset);
-		} finally {
-			this.#suppressNotify = false;
-		}
-		if (deleted) this.#notify();
-		return deleted;
+		return this.#edited(super.redo());
 	}
 
 	#deleteCellRangeRaw(startOffset: number, endOffset: number): boolean {
@@ -648,6 +529,17 @@ export class ComposerInput extends TextareaRenderable {
 			.join(",");
 	}
 
+	#batchEdit<T>(edit: () => T): T {
+		let result: T;
+		this.#suppressNotify = true;
+		try {
+			result = edit();
+		} finally {
+			this.#suppressNotify = false;
+		}
+		return this.#edited(result);
+	}
+
 	#notify(): void {
 		if (this.isDestroyed || this.#suppressNotify) return;
 		const value = this.plainText;
@@ -656,5 +548,15 @@ export class ComposerInput extends TextareaRenderable {
 		this.#lastNotified = value;
 		this.#lastNotifiedPills = pills;
 		this.#onInput?.(value);
+	}
+}
+
+// OpenTUI's Solid renderer owns this native editor. The edit buffer needs a
+// single stable renderable for its cursor, undo history, and extmarks.
+extend({ composer: ComposerInput });
+
+declare module "@opentui/solid" {
+	interface OpenTUIComponents {
+		composer: typeof ComposerInput;
 	}
 }

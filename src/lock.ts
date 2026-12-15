@@ -8,8 +8,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import { Database } from "bun:sqlite";
-import { type LockRole, Records, type StoreOwner, type StoreOwnerInfo } from "./domain.js";
-import { errorMessage, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
+import { type LockRole, Records, type StoreOwner, type StoreOwnerInfo } from "./domain.ts";
+import { errorMessage, readRecordLenient, writeJsonAtomic } from "./fsutil.ts";
 
 export class StoreLockedError extends Error {
 	readonly store: string;
@@ -58,7 +58,7 @@ const readOwner = (store: string): StoreOwner | undefined => readRecordLenient(R
 export function acquireStoreLock(
 	store: string,
 	{ role, waitMs = 0, info = {} }: { role: LockRole; waitMs?: number; info?: StoreOwnerInfo },
-): StoreLock {
+): StoreLock & Disposable {
 	const lockPath = `${store}.lock`;
 	const ownerPath = `${store}.owner.json`;
 	const db = openLockDb(lockPath, waitMs);
@@ -84,21 +84,17 @@ export function acquireStoreLock(
 		throw error;
 	}
 	held.add(db);
-	let released = false;
-	return {
-		owner,
-		release() {
-			if (released) return;
-			released = true;
-			try {
-				fs.rmSync(ownerPath, { force: true });
-				db.exec("ROLLBACK");
-			} finally {
-				held.delete(db);
-				db.close();
-			}
-		},
-	};
+
+	function release() {
+		if (!held.delete(db)) return;
+		try {
+			fs.rmSync(ownerPath, { force: true });
+			db.exec("ROLLBACK");
+		} finally {
+			db.close();
+		}
+	}
+	return { owner, release, [Symbol.dispose]: release };
 }
 
 /**

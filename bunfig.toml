@@ -1,4 +1,5 @@
 [test]
+preload = ["@opentui/solid/preload"]
 # Unit tests only: test/acceptance.ts (no .test. suffix) needs Rex and runs with `bun run acceptance`.
 root = "test"
 # The Codex, Claude and UI tests start real processes and renderers; Bun's default of 5 s per test is too short.

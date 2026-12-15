@@ -37,7 +37,9 @@ export function lastUserBlocks(body: unknown): readonly unknown[] {
 	return [];
 }
 
-export async function startFakeMessagesServer(): Promise<FakeMessagesServer> {
+export async function startFakeMessagesServer(
+	beforeReply?: (text: string) => Promise<void>,
+): Promise<FakeMessagesServer> {
 	const requests: MessagesRequest[] = [];
 	let n = 0;
 	const server = Bun.serve({
@@ -83,6 +85,7 @@ export async function startFakeMessagesServer(): Promise<FakeMessagesServer> {
 					headers: { "content-type": "application/json" },
 				});
 			}
+			if (beforeReply) await beforeReply(newest);
 			if (delay > 0) await Bun.sleep(delay);
 			const chunks: string[] = [];
 			const send = (type: string, data: Record<string, unknown>) =>

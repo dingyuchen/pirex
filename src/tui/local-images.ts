@@ -6,22 +6,23 @@
 import fs from "node:fs";
 import path from "node:path";
 import { imageInfo } from "@opentui/core";
-import { imageSize, isImageMime, LIMITS, safeName, sniffMime, type ImageMime } from "../attachments.js";
-import type { Attachment } from "../domain.js";
-import { errorCode, leavesDir } from "../fsutil.js";
-import { bindEphemeralImage } from "../images.js";
+import {
+	IMAGE_EXTENSIONS,
+	imageSize,
+	isImageMime,
+	LIMITS,
+	safeName,
+	sniffMime,
+	type ImageMime,
+} from "../attachments.ts";
+import type { Attachment } from "../domain.ts";
+import { errorCode, leavesDir } from "../fsutil.ts";
+import { bindEphemeralImage } from "../images.ts";
 
 const URI_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const WIN_DRIVE = /^[a-zA-Z]:[\\/]/;
 const CONTROL = /[\x00-\x1f\x7f]/;
 const READ_CHUNK_BYTES = 64 * 1024;
-
-const IMAGE_EXTENSIONS: Record<ImageMime, string> = {
-	"image/png": ".png",
-	"image/jpeg": ".jpg",
-	"image/gif": ".gif",
-	"image/webp": ".webp",
-};
 
 const FORMAT_TO_MIME: Record<string, ImageMime> = {
 	png: "image/png",

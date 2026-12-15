@@ -7,15 +7,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
-import { paneMcpServer } from "../src/mcp.js";
-import { AcpSession } from "../src/agents/acp.js";
-import { ClaudeSession, claudeBin } from "../src/agents/claude.js";
-import { CodexSession, codexErrorInfo } from "../src/agents/codex.js";
-import { acpFailure } from "../src/agents/acp.js";
-import { classifyFailure } from "../src/agents/failures.js";
-import { JsonRpcError, JsonRpcProcess } from "../src/agents/jsonrpc.js";
-import { exhaustedReset } from "../src/agents/limits.js";
-import { deliveryText, parseDelivery } from "../src/parent.js";
+import { paneMcpServer } from "../src/mcp.ts";
+import { AcpSession } from "../src/agents/acp.ts";
+import { ClaudeSession, claudeBin } from "../src/agents/claude.ts";
+import { CodexSession, codexErrorInfo } from "../src/agents/codex.ts";
+import { acpFailure } from "../src/agents/acp.ts";
+import { classifyFailure } from "../src/agents/failures.ts";
+import { JsonRpcError, JsonRpcProcess } from "../src/agents/jsonrpc.ts";
+import { exhaustedReset } from "../src/agents/limits.ts";
+import { deliveryText, parseDelivery } from "../src/parent.ts";
 import {
 	defaultModel,
 	parseAgentRef,
@@ -24,20 +24,21 @@ import {
 	resolveAgentRef,
 	startAgent,
 	unregisterAgent,
-} from "../src/agents/registry.js";
-import type { AgentEvent, AgentSession, TurnOutcome } from "../src/agents/types.js";
-import { importFile } from "../src/attachments.js";
-import { Conversation, RECOVERY, type RecoveryEvent, USAGE_RESUME_PROMPT } from "../src/conversation.js";
-import { endsBusy, readTranscript } from "../src/transcript.js";
-import type { Attachment, SessionRecord, TranscriptEntry } from "../src/domain.js";
+} from "../src/agents/registry.ts";
+import type { AgentEvent, AgentSession, TurnOutcome } from "../src/agents/types.ts";
+import { importFile } from "../src/attachments.ts";
+import { Conversation, RECOVERY, type RecoveryEvent, USAGE_RESUME_PROMPT } from "../src/conversation.ts";
+import { endsBusy, readTranscript } from "../src/transcript.ts";
+import type { Attachment, SessionRecord, TranscriptEntry } from "../src/domain.ts";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { parseRecord, recordKind, Records } from "../src/domain.js";
-import { readRecord, writeJsonAtomic } from "../src/fsutil.js";
-import { paneModels } from "../src/models.js";
-import { lastUserBlocks, startFakeMessagesServer } from "./fixtures/fake-messages-server.js";
-import { readPromptLog } from "./fixtures/prompt-log.js";
-import { startFakeResponsesServer } from "./fixtures/fake-responses-server.js";
-import { encodePng, redOverBlue } from "./fixtures/png.js";
+import { parseRecord, recordKind, Records } from "../src/domain.ts";
+import { readRecord, writeJsonAtomic } from "../src/fsutil.ts";
+import { paneModels } from "../src/models.ts";
+import { lastUserBlocks, startFakeMessagesServer } from "./fixtures/fake-messages-server.ts";
+import { readPromptLog } from "./fixtures/prompt-log.ts";
+import { startFakeResponsesServer } from "./fixtures/fake-responses-server.ts";
+import { encodePng, redOverBlue } from "./fixtures/png.ts";
+import { recoveryClock } from "./fixtures/recovery-clock.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 const fakeAcp = { command: process.execPath, args: [FAKE_ACP], env: {} };
@@ -255,14 +256,14 @@ test("ACP: input sent while busy runs next, in the same busy period; interrupt c
 	try {
 		const { events, idle } = collect(session);
 		let done = idle();
-		session.send("first [slow:600]");
+		session.send("first");
 		session.send("second");
 		let outcome = await done;
 		assert.equal(outcome.text, "done: second");
 		assert.equal(events.filter(event => event.type === "busy").length, 1, "one busy period");
 		done = idle();
 		session.send("long [slow:20000]");
-		await new Promise(resolve => setTimeout(resolve, 300));
+		await waitUntil(() => events.filter(event => event.type === "prompt-accepted").length === 3);
 		await session.interrupt();
 		outcome = await done;
 		assert.equal(outcome.status, "interrupted");
@@ -353,35 +354,19 @@ test("Codex phases and async questions reach live and persisted messages without
 		{ text: "Empty", delivery: "async", questions: [] },
 		{ text: "Ordinary", questions },
 	];
-	const bin = path.join(cwd, "codex");
-	fs.writeFileSync(
-		bin,
-		`#!${process.execPath}
-for await (const line of console) {
-	if (!line) continue;
-	const { id, method } = JSON.parse(line);
-	if (id === undefined) continue;
-	console.log(JSON.stringify({ id, result: { thread: { id: "thread" } } }));
-	if (method === "turn/start") {
-		const reasoning = { type: "reasoning", summary: [${JSON.stringify(thought)}] };
-		console.log(JSON.stringify({ method: "item/completed", params: { item: reasoning } }));
-		for (const item of ${JSON.stringify(items)}) {
-			console.log(JSON.stringify({ method: "item/completed", params: { item: { type: "agentMessage", ...item } } }));
+	const session = await scriptedCodex(
+		cwd,
+		`
+		send({ id, result: { thread: { id: "thread" } } });
+		if (method === "turn/start") {
+			const reasoning = { type: "reasoning", summary: [${JSON.stringify(thought)}] };
+			send({ method: "item/completed", params: { item: reasoning } });
+			for (const item of ${JSON.stringify(items)}) {
+				send({ method: "item/completed", params: { item: { type: "agentMessage", ...item } } });
+			}
 		}
-	}
-}
-`,
-		{ mode: 0o755 },
+	`,
 	);
-	const saved = process.env["PIREX_CODEX_BIN"];
-	process.env["PIREX_CODEX_BIN"] = bin;
-	let session: CodexSession;
-	try {
-		session = await CodexSession.start("codex", { cwd, access: "full" });
-	} finally {
-		if (saved === undefined) delete process.env["PIREX_CODEX_BIN"];
-		else process.env["PIREX_CODEX_BIN"] = saved;
-	}
 	const { events } = collect(session);
 	const transcript = path.join(cwd, "transcript.jsonl");
 	const conversation = new Conversation(session, transcript);
@@ -422,12 +407,11 @@ for await (const line of console) {
 
 /** A Codex session on a scripted app-server (`script`: the body of its message loop, given `id`, `method`, `params`, `send`). */
 async function scriptedCodex(cwd: string, script: string): Promise<CodexSession> {
-	const bin = path.join(cwd, "codex");
+	// CodexSession invokes <binary> app-server in cwd. Let Bun resolve the script directly.
+	const bin = path.join(cwd, "app-server.ts");
 	fs.writeFileSync(
 		bin,
-		`#!${process.execPath}
-const send = (message) => console.log(JSON.stringify(message));
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+		`const send = (message) => console.log(JSON.stringify(message));
 for await (const line of console) {
 	if (!line) continue;
 	const { id, method, params } = JSON.parse(line);
@@ -436,10 +420,9 @@ for await (const line of console) {
 	void (async () => { ${script} })();
 }
 `,
-		{ mode: 0o755 },
 	);
 	const saved = process.env["PIREX_CODEX_BIN"];
-	process.env["PIREX_CODEX_BIN"] = bin;
+	process.env["PIREX_CODEX_BIN"] = process.execPath;
 	try {
 		return await CodexSession.start("codex", { cwd, access: "full" });
 	} finally {
@@ -464,7 +447,6 @@ test("Codex: a turn that starts and completes before turn/start's response still
 		send({ method: "turn/started", params: { threadId: "thread", turn } });
 		send({ method: "item/completed", params: { threadId: "thread", item: { id: "m1", type: "agentMessage", text: "early done" } } });
 		send({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status: "completed" } } });
-		await sleep(50);
 		send({ id, result: { turn } });
 	`,
 	);
@@ -488,7 +470,10 @@ test("Codex: a steer that arrives after its turn ended runs as a new busy period
 		`
 		const text = params?.input?.[0]?.text ?? "";
 		if (method === "turn/steer") {
-			await sleep(300); // the turn completes meanwhile
+			// Complete the turn while the steer is in flight, then reject the steer.
+			const turn = { id: "t1", status: "completed" };
+			send({ method: "item/completed", params: { threadId: "thread", item: { id: "m1", type: "agentMessage", text: "first done" } } });
+			send({ method: "turn/completed", params: { threadId: "thread", turn } });
 			send({ id, error: { code: -32600, message: "no active turn" } });
 		} else if (method === "turn/start" && text.includes("refuse")) {
 			send({ id, error: { code: -32600, message: "turn refused" } });
@@ -496,9 +481,6 @@ test("Codex: a steer that arrives after its turn ended runs as a new busy period
 			const turn = { id: "t1" };
 			send({ id, result: { turn } });
 			send({ method: "turn/started", params: { threadId: "thread", turn } });
-			await sleep(150);
-			send({ method: "item/completed", params: { threadId: "thread", item: { id: "m1", type: "agentMessage", text: "first done" } } });
-			send({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status: "completed" } } });
 		} else send({ id, result: {} });
 	`,
 	);
@@ -729,7 +711,7 @@ test("ACP: an image sent while busy is queued with its prompt; images the agent 
 	const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"));
 	try {
 		let done = conversation.nextIdle();
-		conversation.send("first [slow:600]", "user");
+		conversation.send("first", "user");
 		conversation.send("also check this", "user", [image]);
 		let outcome = await done;
 		assert.equal(outcome.text, "done: also check this [got: image image/png]");
@@ -769,10 +751,26 @@ test("ACP: an image sent while busy is queued with its prompt; images the agent 
 	}
 });
 
+/** Hold the upstream response until the steer has been sent to the running CLI. */
+function holdReply(prompt: string) {
+	const received = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<void>();
+	return {
+		received: received.promise,
+		release: reply.resolve,
+		async beforeReply(text: string) {
+			if (!text.includes(prompt)) return;
+			received.resolve();
+			await reply.promise;
+		},
+	};
+}
+
 test.skipIf(!hasCodex)(
 	"Codex wire (the installed CLI, offline upstream): images as input_image, text files inline, steering with an image",
 	async () => {
-		const upstream = await startFakeResponsesServer();
+		const turn = holdReply("think about it");
+		const upstream = await startFakeResponsesServer(turn.beforeReply);
 		setEnv(upstream.codexHome(path.join(tmp, "codex-media-home")));
 		const cwd = fs.mkdtempSync(path.join(tmp, "codex-media-"));
 		const { png, image, notes } = attachments(cwd);
@@ -796,15 +794,16 @@ test.skipIf(!hasCodex)(
 			assert.match(texts, /\[Attachment 2: file "notes\.md"/);
 			assert.match(texts, /<attachment name="notes\.md" path="[^"]+">\n# Notes\nthe header is off by 2px/);
 
-			// A steer with an image joins the running turn (the upstream answers slowly, so the turn is still open).
+			// A steer with an image joins the running turn (the upstream holds its response, so the turn is still open).
 			const second = encodePng(10, 6, () => [0, 255, 0, 255]);
 			fs.writeFileSync(path.join(cwd, "second.png"), second);
 			const steerImage = importFile("second.png", path.join(cwd, "attachments"), { cwd });
 			const before = upstream.requests.length;
 			done = idle();
-			session.send("think about it [slow:2500]");
-			await new Promise(resolve => setTimeout(resolve, 1200));
+			session.send("think about it");
+			await within(turn.received, "upstream received the turn");
 			session.send("and compare with this one", [steerImage]);
+			turn.release();
 			outcome = await done;
 			assert.equal(outcome.status, "completed", outcome.error);
 			const later = upstream.requests.slice(before).flatMap(request => request.userParts);
@@ -818,6 +817,7 @@ test.skipIf(!hasCodex)(
 			assert.equal(events.filter(event => event.type === "busy").length, 2, "the steer joined the second busy period");
 			assert.ok(png.length > 0);
 		} finally {
+			turn.release();
 			await session.close();
 			await upstream.close();
 		}
@@ -856,7 +856,8 @@ test.skipIf(!hasClaude)(
 test.skipIf(!hasClaude)(
 	"Claude wire (the installed Claude Code, offline upstream): image and document blocks, a steer with an image, a tool's image back",
 	async () => {
-		const upstream = await startFakeMessagesServer();
+		const turn = holdReply("think about it");
+		const upstream = await startFakeMessagesServer(turn.beforeReply);
 		setEnv({ ANTHROPIC_AUTH_TOKEN: undefined, ...upstream.env(fs.mkdtempSync(path.join(tmp, "claude-config-"))) });
 		const cwd = fs.mkdtempSync(path.join(tmp, "claude-media-"));
 		const { png, image, notes } = attachments(cwd);
@@ -890,9 +891,10 @@ test.skipIf(!hasClaude)(
 			fs.writeFileSync(path.join(cwd, "second.png"), second);
 			const steerImage = importFile("second.png", path.join(cwd, "attachments"), { cwd });
 			done = idle();
-			session.send("think about it [slow:2000]");
-			await new Promise(resolve => setTimeout(resolve, 800));
+			session.send("think about it");
+			await within(turn.received, "upstream received the turn");
 			session.send("and compare with this one", [steerImage]);
+			turn.release();
 			outcome = await done;
 			assert.equal(outcome.status, "completed", outcome.error);
 			assert.equal(events.filter(event => event.type === "busy").length, busyBefore + 1, "one busy period");
@@ -927,6 +929,7 @@ test.skipIf(!hasClaude)(
 			assert.equal(media.toolId, tool.id);
 			assert.equal(Buffer.from(media.media.data.subarray(1, 4)).toString("ascii"), "PNG");
 		} finally {
+			turn.release();
 			await session.close();
 			await upstream.close();
 		}
@@ -1200,13 +1203,15 @@ test("Codex: usageLimitExceeded on a user turn with stale limits refreshes accou
 
 		const before = Date.now();
 		done = conversation.nextIdle();
+		using clock = recoveryClock();
 		conversation.send("user follow-up", "user");
-		await waitUntil(() => conversation.usageWait !== undefined);
+		await clock.until(conversation, () => !!conversation.usageWait);
 		const waitReset = Date.parse(conversation.usageWait!.resetsAt);
 		// Must use the exact 2s reset from account/rateLimits/read (rateLimitsByLimitId), not the "11:59 PM" text fallback.
 		assert.ok(waitReset >= before && waitReset <= before + 5_000, conversation.usageWait!.resetsAt);
 		assert.ok(session.limits.some(limit => limit.window === "codex_astra · 5h" && limit.used === 100));
 
+		clock.reset(conversation);
 		const outcome = await within(done, "auto-resumed user turn", 10_000);
 		assert.equal(outcome.status, "completed", outcome.error);
 		assert.equal(outcome.text, "resumed ok");
@@ -1292,8 +1297,7 @@ test("Codex: interrupt, close, and queued input during account/rateLimits/read r
 					},
 				});
 			} else if (method === "account/rateLimits/read") {
-				await sleep(10_000);
-				send({ id, result: {} });
+				await Bun.write("refreshing", ""); // Leave the request pending until EOF.
 			} else send({ id, result: {} });
 		`,
 		);
@@ -1301,8 +1305,9 @@ test("Codex: interrupt, close, and queued input during account/rateLimits/read r
 			const { events, idle } = collect(session);
 			const done = idle();
 			session.send("work");
-			await waitUntil(() => events.some(event => event.type === "prompt-accepted"));
-			await new Promise(resolve => setTimeout(resolve, 100));
+			await waitUntil(() => fs.existsSync(path.join(cwd, "refreshing")));
+			assert.ok(events.some(event => event.type === "prompt-accepted"));
+
 			assert.equal(session.busy, true, "stays busy while refreshing limits");
 			const start = Date.now();
 			await within(session.interrupt(), "interrupt during refresh", 1_000);
@@ -1333,18 +1338,19 @@ test("Codex: interrupt, close, and queued input during account/rateLimits/read r
 					},
 				});
 			} else if (method === "account/rateLimits/read") {
-				await sleep(10_000);
-				send({ id, result: {} });
+				await Bun.write("refreshing", ""); // Leave the request pending until EOF.
 			} else send({ id, result: {} });
 		`,
 		);
 		const { events } = collect(session);
 		session.send("work");
-		await waitUntil(() => events.some(event => event.type === "prompt-accepted"));
-		await new Promise(resolve => setTimeout(resolve, 100));
+		await waitUntil(() => fs.existsSync(path.join(cwd, "refreshing")));
+		assert.ok(events.some(event => event.type === "prompt-accepted"));
+
 		assert.equal(session.busy, true);
 		await within(session.close(), "close during refresh");
-		await new Promise(resolve => setTimeout(resolve, 100));
+		await new Promise<void>(resolve => setImmediate(resolve));
+
 		assert.equal(events.filter(event => event.type === "idle").length, 0, "no stale idle emitted after close");
 	}
 
@@ -1373,7 +1379,8 @@ test("Codex: interrupt, close, and queued input during account/rateLimits/read r
 					send({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status: "completed" } } });
 				}
 			} else if (method === "account/rateLimits/read") {
-				await sleep(250);
+				await Bun.write("refreshing", "");
+				while (!(await Bun.file("release").exists())) await Bun.sleep(1);
 				send({ id, result: {} });
 			} else send({ id, result: {} });
 		`,
@@ -1382,10 +1389,12 @@ test("Codex: interrupt, close, and queued input during account/rateLimits/read r
 			const { events, idle } = collect(session);
 			const done = idle();
 			session.send("first");
-			await waitUntil(() => events.some(event => event.type === "prompt-accepted"));
-			await new Promise(resolve => setTimeout(resolve, 100));
+			await waitUntil(() => fs.existsSync(path.join(cwd, "refreshing")));
+			assert.ok(events.some(event => event.type === "prompt-accepted"));
+
 			assert.equal(session.busy, true);
 			session.send("queued during refresh");
+			fs.writeFileSync(path.join(cwd, "release"), "ok");
 			const outcome = await within(done, "queued turn after refresh");
 			assert.equal(outcome.status, "completed");
 			assert.equal(outcome.text, "queued ok");
@@ -1614,9 +1623,13 @@ test("recovery: a transient failure is retried on the same session, with backoff
 	});
 	try {
 		const done = conversation.nextIdle();
+		using clock = recoveryClock();
 		conversation.send("work [fail:overloaded]", "user");
-		await new Promise(resolve => setTimeout(resolve, 20));
+		await clock.until(conversation, () => conversation.retrying);
+		clock.advance(49);
+		assert.equal(conversation.retrying, true);
 		assert.equal(conversation.busy, true, "busy while the retry waits");
+		clock.advance(1);
 		const outcome = await done;
 		assert.equal(outcome.status, "completed", outcome.error);
 		assert.deepEqual(
@@ -1673,12 +1686,14 @@ test("recovery: a usage limit with a near reset waits, then resumes on the same 
 	});
 	try {
 		const done = conversation.nextIdle();
+		using clock = recoveryClock();
 		conversation.send("work [fail:usage_limit:2]", "user");
-		await waitUntil(() => conversation.usageWait !== undefined);
+		await clock.until(conversation, () => !!conversation.usageWait);
 		assert.equal(conversation.busy, true, "busy while it waits");
 		const recorded = parseRecord(Records.usageWait, await Bun.file(waitFile).json(), waitFile);
 		assert.equal(recorded.sessionId, session.sessionId);
 		assert.equal(recorded.failure.kind, "usage_limit");
+		clock.reset(conversation);
 		const outcome = await done;
 		assert.equal(outcome.status, "completed", outcome.error);
 		assert.equal(fs.existsSync(waitFile), false, "the wait is over");
@@ -1708,7 +1723,7 @@ test("recovery: a usage wait survives a restart: the reopened conversation picks
 	let session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
 	const sessionId = session.sessionId;
 	let conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { waitFile, jitterMs: 0 });
-	conversation.send("work [fail:usage_limit:3]", "user");
+	conversation.send("work [fail:usage_limit:60]", "user");
 	await waitUntil(() => conversation.usageWait !== undefined);
 	await conversation.close(); // the process ends mid-wait
 	assert.ok(fs.existsSync(waitFile), "the wait stays recorded");
@@ -1718,9 +1733,11 @@ test("recovery: a usage wait survives a restart: the reopened conversation picks
 	conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { waitFile, jitterMs: 0 });
 	try {
 		const done = conversation.nextIdle();
+		using clock = recoveryClock();
 		const restored = conversation.restoreWait();
 		assert.equal(restored?.sessionId, sessionId);
 		assert.equal(conversation.busy, true);
+		clock.reset(conversation);
 		const outcome = await done;
 		assert.equal(outcome.status, "completed", outcome.error);
 		assert.deepEqual(promptSessions(cwd), [sessionId, sessionId], "resumed on the same session");
@@ -1785,8 +1802,10 @@ test.skipIf(!hasCodex)(
 		try {
 			const threadId = session.sessionId;
 			const done = conversation.nextIdle();
+			using clock = recoveryClock();
 			conversation.send("work [fail:429:2]", "user");
-			await waitUntil(() => conversation.usageWait !== undefined);
+			await clock.until(conversation, () => !!conversation.usageWait);
+			clock.reset(conversation);
 			const outcome = await done;
 			assert.equal(outcome.status, "completed", outcome.error);
 			assert.match(outcome.text, /handled: \[Pirex\] Your work was paused because the account hit its usage limit/);
@@ -1812,8 +1831,10 @@ test.skipIf(!hasClaude)(
 		});
 		try {
 			const done = conversation.nextIdle();
+			using clock = recoveryClock();
 			conversation.send("work [fail:429:2]", "user");
-			await waitUntil(() => conversation.usageWait !== undefined);
+			await clock.until(conversation, () => !!conversation.usageWait);
+			clock.reset(conversation);
 			const outcome = await done;
 			assert.equal(outcome.status, "completed", outcome.error);
 			assert.match(outcome.text, /^fake claude saw:/);
@@ -1899,6 +1920,6 @@ async function waitUntil(condition: () => boolean, ms = 10_000): Promise<void> {
 	const deadline = Date.now() + ms;
 	while (!condition()) {
 		if (Date.now() > deadline) throw new Error("timed out waiting");
-		await new Promise(resolve => setTimeout(resolve, 20));
+		await new Promise(resolve => setTimeout(resolve, 1));
 	}
 }

@@ -5,9 +5,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { BoxRenderable, type RenderContext, TextRenderable } from "@opentui/core";
-import { displaySafe } from "../attachments.js";
-import { COLORS, span, styled, type Span } from "./style.js";
+import { useTerminalDimensions } from "@opentui/solid";
+import { type Accessor, batch, createMemo, createSignal, Index, Show } from "solid-js";
+import { createMutable } from "solid-js/store";
+import { displaySafe } from "../attachments.ts";
+import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.tsx";
+import { COLORS } from "./style.ts";
 
 /** Where a command's argument suggestions come from. */
 export type ArgumentSource = "paths" | "transcript" | "tray";
@@ -444,163 +447,174 @@ export function complete(line: string, found: Suggestions, suggestion: Suggestio
 
 // ── List ──────────────────────────────────────────────────────────────────
 
-/** The suggestion list above the composer. It only draws; ChatUI decides when it shows and handles keys. */
+function SuggestionLine(props: {
+	row: Suggestion;
+	selected: boolean;
+	width: number;
+	room: number;
+	onPick: () => void;
+}) {
+	const label = createMemo(() => displaySafe(props.row.label, 200));
+	const characters = createMemo(() => [...label()]);
+	const marked = createMemo(() => new Set(props.row.positions));
+	const runStarts = createMemo(() => {
+		const starts: number[] = [];
+		characters().forEach((_, i) => {
+			if (i === 0 || marked().has(i) !== marked().has(i - 1)) starts.push(i);
+		});
+		return starts;
+	});
+	const hint = () => (props.row.hint ? " " + props.row.hint : "");
+	const description = () => {
+		if (!props.row.description) return "";
+		const labelWidth = label().length + hint().length;
+		const pad = Math.max(2, props.width - labelWidth + 2);
+		const left = props.room - 2 - labelWidth - pad;
+		if (left <= 1) return "";
+		const text = displaySafe(props.row.description, 300);
+		return " ".repeat(pad) + (text.length > left ? text.slice(0, left - 1) + "…" : text);
+	};
+	return (
+		<PickerLine onPick={props.onPick}>
+			<span style={{ fg: COLORS.blue }}>{props.selected ? "› " : "  "}</span>
+			<Index each={runStarts()}>
+				{(start, i) => {
+					const matched = () => marked().has(start());
+					return (
+						<span
+							style={{
+								fg: matched() ? COLORS.cyan : props.selected ? COLORS.blue : COLORS.text,
+								bold: matched() || props.selected,
+							}}
+						>
+							{characters()
+								.slice(start(), runStarts()[i + 1])
+								.join("")}
+						</span>
+					);
+				}}
+			</Index>
+			<span style={{ fg: COLORS.dim }}>{hint()}</span>
+			<span style={{ fg: COLORS.dim }}>{description()}</span>
+		</PickerLine>
+	);
+}
+
+/** The suggestion list above the composer. ChatUI decides when it shows and handles keys. */
 export class SuggestionList {
-	readonly panel: BoxRenderable;
-	#found: Suggestions | undefined;
-	#index = 0;
+	#found = createSignal<Suggestions>();
+	#state = createMutable({ index: 0 });
 	/** Whether the person moved the highlight since the list last changed. */
 	moved = false;
 	#pick: (index: number) => void;
 
-	constructor(ctx: RenderContext, pick: (index: number) => void) {
+	constructor(pick: (index: number) => void) {
 		this.#pick = pick;
-		this.panel = new BoxRenderable(ctx, {
-			visible: false,
-			flexDirection: "column",
-			flexShrink: 0,
-			border: ["top"],
-			borderColor: COLORS.faint,
-			paddingLeft: 1,
-			onMouseDown: event => event.preventDefault(),
-		});
 	}
 
 	get open(): boolean {
-		return this.panel.visible && this.#found !== undefined;
+		const found = this.found;
+		return found !== undefined && (found.items.length > 0 || found.loading !== undefined);
 	}
 	get found(): Suggestions | undefined {
-		return this.#found;
+		return this.#found[0]();
 	}
 	get index(): number {
-		return this.#index;
+		return this.#state.index;
 	}
 	get selected(): Suggestion | undefined {
-		return this.#found?.items[this.#index];
+		return this.found?.items[this.index];
 	}
 
 	/** Show `found` (or hide when undefined). The highlight stays put while the typed word is unchanged. */
 	show(found: Suggestions | undefined): void {
-		const prev = this.#found;
-		const prevSelected = prev?.items[this.#index];
+		const prev = this.found;
+		const prevSelected = this.selected;
 		const same = found && prev && found.kind === prev.kind && found.word === prev.word && found.start === prev.start;
-		this.#found = found;
-		if (!same) {
-			// What was typed changed: the best match leads again.
-			this.moved = false;
-			this.#index = 0;
-		} else if (this.moved && prevSelected) {
-			const kept = found.items.findIndex(
-				item => item.insert === prevSelected.insert && item.label === prevSelected.label,
-			);
-			if (kept >= 0) this.#index = kept;
-		}
-		this.#index = Math.min(this.#index, Math.max(0, (found?.items.length ?? 1) - 1));
-		this.panel.visible = found !== undefined && (found.items.length > 0 || found.loading !== undefined);
-		this.draw();
+		batch(() => {
+			if (!same) {
+				// What was typed changed: the best match leads again.
+				this.moved = false;
+				this.#state.index = 0;
+			} else if (this.moved && prevSelected) {
+				const kept = found.items.findIndex(
+					item => item.insert === prevSelected.insert && item.label === prevSelected.label,
+				);
+				if (kept >= 0) this.#state.index = kept;
+			}
+			this.#state.index = Math.min(this.index, Math.max(0, (found?.items.length ?? 1) - 1));
+			this.#found[1](found);
+		});
 	}
 
 	move(step: number): void {
-		const count = this.#found?.items.length ?? 0;
+		const count = this.found?.items.length ?? 0;
 		if (!count) return;
-		this.#index = (this.#index + count + step) % count;
+		this.#state.index = (this.index + count + step) % count;
 		this.moved = true;
-		this.draw();
 	}
 
-	draw(): void {
-		const panel = this.panel;
-		for (const child of panel.getChildren()) child.destroyRecursively();
-		const found = this.#found;
-		if (!found || !panel.visible) return;
-		const rows = found.items;
-		if (!rows.length) {
-			if (!found.loading) return;
-			panel.add(
-				new TextRenderable(panel.ctx, {
-					content: styled([span(`  ${displaySafe(found.loading, 200)}`, "dim")]),
-					height: 1,
-					wrapMode: "none",
-				}),
-			);
-			panel.add(
-				new TextRenderable(panel.ctx, {
-					content: styled([span("Esc close", "faint")]),
-					height: 1,
-					wrapMode: "none",
-				}),
-			);
-			return;
-		}
-		const count = Math.min(8, rows.length, Math.max(2, (panel.ctx.terminalHeight ?? 24) - 14));
-		const first = Math.max(0, Math.min(rows.length - count, this.#index - Math.floor(count / 2)));
-		const shown = rows.slice(first, first + count);
-		const room = Math.max(10, (panel.ctx.terminalWidth ?? 80) - 4);
-		const maxLabelWidth = found.kind === "mention" ? Math.max(30, Math.floor(room * 0.6)) : 30;
-		const width = Math.min(
-			maxLabelWidth,
-			Math.max(...shown.map(r => r.label.length + (r.hint ? r.hint.length + 1 : 0))),
-		);
-		shown.forEach((row, offset) => {
-			const selected = first + offset === this.#index;
-			const label = displaySafe(row.label, 200);
-			const parts: Span[] = [span(selected ? "› " : "  ", "blue")];
-			const marked = new Set(row.positions);
-			let run = "";
-			let runMarked = false;
-			const flush = () => {
-				if (run)
-					parts.push(span(run, runMarked ? "cyan" : selected ? "blue" : "text", { bold: runMarked || selected }));
-				run = "";
-			};
-			[...label].forEach((ch, i) => {
-				if (marked.has(i) !== runMarked) flush();
-				runMarked = marked.has(i);
-				run += ch;
-			});
-			flush();
-			const hint = row.hint ? " " + row.hint : "";
-			parts.push(span(hint, "dim"));
-			const used = 2 + label.length + hint.length;
-			const pad = " ".repeat(Math.max(2, width - label.length - hint.length + 2));
-			if (row.description) {
-				const text = displaySafe(row.description, 300);
-				const left = room - used - pad.length;
-				if (left > 1) parts.push(span(pad + (text.length > left ? text.slice(0, left - 1) + "…" : text), "dim"));
+	readonly View = (props: PickerViewProps) => {
+		const dimensions = useTerminalDimensions();
+		const rows = () => this.found?.items ?? [];
+		const count = () => Math.min(8, rows().length, Math.max(2, dimensions().height - 14));
+		const first = () => Math.max(0, Math.min(rows().length - count(), this.index - Math.floor(count() / 2)));
+		const shown = createMemo(() => rows().slice(first(), first() + count()));
+		const room = () => Math.max(10, dimensions().width - 4);
+		const width = () => {
+			const maxLabelWidth = this.found?.kind === "mention" ? Math.max(30, Math.floor(room() * 0.6)) : 30;
+			return Math.min(maxLabelWidth, Math.max(...shown().map(r => r.label.length + (r.hint ? r.hint.length + 1 : 0))));
+		};
+		const footer = () => {
+			const found = this.found;
+			const more = rows().length > count() ? `${this.index + 1}/${rows().length} · ` : "";
+			if (found?.kind === "mention") {
+				const loading = found.loading ? `${found.loading} · ` : "";
+				return `${more}${loading}↑↓ move · Tab/Enter insert · Esc close`;
 			}
-			panel.add(
-				new TextRenderable(panel.ctx, {
-					content: styled(parts),
-					height: 1,
-					wrapMode: "none",
-					onMouseDown: () => this.#pick(first + offset),
-				}),
-			);
-		});
-		const more = rows.length > count ? `${this.#index + 1}/${rows.length} · ` : "";
-		if (found.kind === "mention") {
-			const loading = found.loading ? `${found.loading} · ` : "";
-			panel.add(
-				new TextRenderable(panel.ctx, {
-					content: styled([span(`${more}${loading}↑↓ move · Tab/Enter insert · Esc close`, "faint")]),
-					height: 1,
-					wrapMode: "none",
-				}),
-			);
-			return;
-		}
-		const enter =
-			found.kind === "command" && this.selected?.command?.required
-				? "Enter complete"
-				: found.kind === "command"
-					? "Enter run"
+			const enter =
+				found?.kind === "command"
+					? this.selected?.command?.required
+						? "Enter complete"
+						: "Enter run"
 					: "Enter accept";
-		panel.add(
-			new TextRenderable(panel.ctx, {
-				content: styled([span(`${more}↑↓ move · Tab complete · ${enter} · Esc close`, "faint")]),
-				height: 1,
-				wrapMode: "none",
-			}),
+			return `${more}↑↓ move · Tab complete · ${enter} · Esc close`;
+		};
+		return (
+			<PickerList visible={this.open} zIndex={props.zIndex ?? 0} color="faint">
+				<Show
+					when={rows().length}
+					fallback={
+						<Show when={this.found?.loading}>
+							{(loading: Accessor<string>) => (
+								<>
+									<PickerLine>
+										<span style={{ fg: COLORS.dim }}>{`  ${displaySafe(loading(), 200)}`}</span>
+									</PickerLine>
+									<PickerLine>
+										<span style={{ fg: COLORS.faint }}>Esc close</span>
+									</PickerLine>
+								</>
+							)}
+						</Show>
+					}
+				>
+					<Index each={shown()}>
+						{(row, offset) => (
+							<SuggestionLine
+								row={row()}
+								selected={first() + offset === this.index}
+								width={width()}
+								room={room()}
+								onPick={() => this.#pick(first() + offset)}
+							/>
+						)}
+					</Index>
+					<PickerLine>
+						<span style={{ fg: COLORS.faint }}>{footer()}</span>
+					</PickerLine>
+				</Show>
+			</PickerList>
 		);
-	}
+	};
 }

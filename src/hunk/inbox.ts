@@ -1,7 +1,7 @@
 // Only the live conversation that launched Hunk consumes this directory. The ordinary agent inbox ignores subdirectories.
 import fs from "node:fs";
 import path from "node:path";
-import { errorMessage } from "../fsutil.js";
+import { errorMessage } from "../fsutil.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

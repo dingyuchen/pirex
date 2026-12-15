@@ -1,8 +1,8 @@
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { type ScrollBoxRenderable, StyledText, type TextChunk, type TextRenderable } from "@opentui/core";
+import { type ScrollBoxRenderable, type TextRenderable } from "@opentui/core";
 import stringWidth from "string-width";
-import { COLORS, isVisible, styled, type ColorName, type Span } from "./style.js";
+import { isVisible } from "./style.ts";
 
 /** Convert a local filesystem path into a `file://` URL suitable for `openLink`. */
 export function fileHref(filePath: string): string {
@@ -35,7 +35,7 @@ export async function openLink(href: string): Promise<void> {
 /** A focusable range in an existing text renderable. Keep native wrapping, selection and OSC 8 intact. */
 export class TranscriptLink {
 	readonly name = "link";
-	#range: { chunks: readonly TextChunk[]; start: number; end: number; x: number; width: number } | undefined;
+	readonly kind = "link";
 
 	constructor(
 		readonly parent: TextRenderable,
@@ -52,17 +52,16 @@ export class TranscriptLink {
 
 	setSelected(active: boolean): void {
 		this.draw(active);
-		if (!active) this.#range = undefined;
 		if (active && this.pan) {
 			const { x, width } = this.#measure();
 			this.pan(x, width);
 		}
 	}
 
-	/** Inline math can replace chunks on refit. Reuse offsets while only the wrapping or scroll changes. */
+	/** Read current text because inline math can change the occupied cells on refit. */
 	#measure() {
-		const chunks = this.parent.chunks;
-		if (this.#range?.chunks === chunks) return this.#range;
+		// A measurement can run before the native text node has painted a focus or layout change.
+		const { chunks } = this.parent.textNode.prepareWithInheritedStyle({ attributes: 0 });
 		const first = this.indices[0]!;
 		const last = this.indices.at(-1)!;
 		const prefix = chunks
@@ -77,8 +76,8 @@ export class TranscriptLink {
 		const start = stringWidth(prefix.replaceAll("\n", " "));
 		const end = start + stringWidth(label.replaceAll("\n", " "));
 		const x = stringWidth(prefix.slice(prefix.lastIndexOf("\n") + 1));
-		const width = stringWidth(chunks[first]!.text.split("\n", 1)[0]!);
-		return (this.#range = { chunks, start, end, x, width });
+		const width = stringWidth(label.split("\n", 1)[0]!);
+		return { start, end, x, width };
 	}
 
 	/** Half-open screen row range of this occurrence within a potentially much longer text block. */
@@ -101,32 +100,6 @@ export class TranscriptLink {
 	}
 }
 
-export function linksIn(
-	node: TextRenderable,
-	spans: readonly Span[],
-	color: ColorName = "text",
-	pan?: (x: number, width: number) => void,
-): TranscriptLink[] {
-	if (!spans.some(s => s.destination)) return [];
-	const occurrences = new Map<Span["destination"], number[]>();
-	const links: TranscriptLink[] = [];
-	for (const [i, { destination, href }] of spans.entries()) {
-		if (!destination || !href) continue;
-		const seen = occurrences.get(destination);
-		if (seen) {
-			seen.push(i);
-			continue;
-		}
-		const indices = [i];
-		occurrences.set(destination, indices);
-		const draw = (active: boolean) => {
-			node.content = styled(spans, color, active ? destination : undefined);
-		};
-		links.push(new TranscriptLink(node, href, destination.raw, indices, draw, pan));
-	}
-	return links;
-}
-
 export type ChunkLink = {
 	readonly href: string;
 	readonly raw: string;
@@ -136,21 +109,23 @@ export type ChunkLink = {
 
 export function linksInChunks(
 	node: TextRenderable,
-	chunks: readonly TextChunk[],
 	entries: readonly ChunkLink[],
+	setFocus: (entry: ChunkLink | undefined) => void,
 	pan?: (x: number, width: number) => void,
 ): TranscriptLink[] {
-	if (!entries.length) return [];
-	const normal = new StyledText([...chunks]);
-	return entries.flatMap(({ href, raw, indices }) => {
-		if (!indices.length) return [];
-		const activeSet = new Set(indices);
-		const focused = new StyledText(
-			chunks.map((chunk, i) => (activeSet.has(i) ? { ...chunk, bg: COLORS.blue, fg: COLORS.bg } : chunk)),
+	return entries
+		.filter(entry => entry.indices.length)
+		.map(
+			entry =>
+				new TranscriptLink(
+					node,
+					entry.href,
+					entry.raw,
+					entry.indices,
+					active => {
+						setFocus(active ? entry : undefined);
+					},
+					pan,
+				),
 		);
-		const draw = (active: boolean) => {
-			node.content = active ? focused : normal;
-		};
-		return [new TranscriptLink(node, href, raw, indices, draw, pan)];
-	});
 }

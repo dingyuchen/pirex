@@ -8,12 +8,12 @@ import {
 	gutter,
 	originOf,
 	speakerOf,
-} from "../../src/tui/layout.js";
-import { deliveryText, parseDelivery } from "../../src/parent.js";
-import type { Attachment, ChildResult, TranscriptEntry } from "../../src/domain.js";
-import { resumeSequence } from "../../src/resume.js";
-import { PIREX_COMMAND } from "../../src/pane.js";
-import { COLORS } from "../../src/tui/style.js";
+} from "../../src/tui/layout.ts";
+import { deliveryText, parseDelivery } from "../../src/parent.ts";
+import type { Attachment, ChildResult, TranscriptEntry } from "../../src/domain.ts";
+import { resumeSequence } from "../../src/resume.ts";
+import { PIREX_COMMAND } from "../../src/pane.ts";
+import { COLORS } from "../../src/tui/style.ts";
 
 const at = "2026-11-02T04:05:00Z";
 const child = {

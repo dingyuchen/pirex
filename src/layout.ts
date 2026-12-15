@@ -31,79 +31,49 @@
 //                            as a shell, so the pane's process state says nothing about the worker
 // The records' types are in domain.ts.
 import path from "node:path";
-import { randomHex } from "./fsutil.js";
+import { randomHex } from "./fsutil.ts";
 
-export type RunPaths = {
-	readonly runDir: string;
-	readonly manifest: string;
-	readonly session: string;
-	readonly transcript: string;
-	/** Lock base: the lock is `<lock>.lock`. */
-	readonly lock: string;
-	readonly result: string;
-	readonly events: string;
-	readonly messageLock: string;
-	readonly children: string;
-	readonly usageWait: string;
-	/** Messages to the parent (messages.ts). */
-	readonly inbox: string;
-};
+export type RunPaths = ReturnType<typeof runPaths>;
+export type ChildPaths = ReturnType<typeof childPaths>;
 
-export type ChildPaths = {
-	readonly dir: string;
-	readonly worktree: string;
-	readonly manifest: string;
-	readonly session: string;
-	readonly transcript: string;
-	readonly started: string;
-	/** Lock base: the lock is `<lock>.lock`. */
-	readonly lock: string;
-	readonly result: string;
-	readonly delivered: string;
-	readonly cancel: string;
-	readonly stop: string;
-	readonly approval: string;
-	readonly usageWait: string;
-	/** Messages to this child (messages.ts). */
-	readonly inbox: string;
-	readonly log: string;
-	readonly launchExit: (n: number) => string;
-};
-
-export const runPaths = (runDir: string): RunPaths => ({
-	runDir,
-	manifest: path.join(runDir, "run.json"),
-	session: path.join(runDir, "session.json"),
-	transcript: path.join(runDir, "transcript.jsonl"),
-	lock: path.join(runDir, "parent"),
-	result: path.join(runDir, "result.json"),
-	events: path.join(runDir, "events.jsonl"),
-	messageLock: path.join(runDir, "messages"),
-	children: path.join(runDir, "children"),
-	usageWait: path.join(runDir, "usage-wait.json"),
-	inbox: path.join(runDir, "inbox"),
+const panePaths = (dir: string) => ({
+	session: path.join(dir, "session.json"),
+	transcript: path.join(dir, "transcript.jsonl"),
+	result: path.join(dir, "result.json"),
+	usageWait: path.join(dir, "usage-wait.json"),
+	/** Messages to this pane (messages.ts). */
+	inbox: path.join(dir, "inbox"),
 });
 
-export const childPaths = (runDir: string, childId: string): ChildPaths => {
+export const runPaths = (runDir: string) =>
+	({
+		...panePaths(runDir),
+		runDir,
+		manifest: path.join(runDir, "run.json"),
+		/** Lock base: the lock is `<lock>.lock`. */
+		lock: path.join(runDir, "parent"),
+		events: path.join(runDir, "events.jsonl"),
+		messageLock: path.join(runDir, "messages"),
+		children: path.join(runDir, "children"),
+	}) as const;
+
+export const childPaths = (runDir: string, childId: string) => {
 	const dir = path.join(runDir, "children", childId);
 	return {
+		...panePaths(dir),
 		dir,
 		worktree: path.join(dir, "worktree"),
 		manifest: path.join(dir, "child.json"),
-		session: path.join(dir, "session.json"),
-		transcript: path.join(dir, "transcript.jsonl"),
 		started: path.join(dir, "started.json"),
+		/** Lock base: the lock is `<lock>.lock`. */
 		lock: path.join(dir, "worker"),
-		result: path.join(dir, "result.json"),
 		delivered: path.join(dir, "delivered.json"),
 		cancel: path.join(dir, "cancel.json"),
 		stop: path.join(dir, "stop.json"),
 		approval: path.join(dir, "approval.json"),
-		usageWait: path.join(dir, "usage-wait.json"),
-		inbox: path.join(dir, "inbox"),
 		log: path.join(dir, "worker.log"),
-		launchExit: n => path.join(dir, `launch-${n}.exit.json`),
-	};
+		launchExit: (n: number) => path.join(dir, `launch-${n}.exit.json`),
+	} as const;
 };
 
 export const defaultStateDir = (workspace: string): string => path.join(workspace, ".pirex");

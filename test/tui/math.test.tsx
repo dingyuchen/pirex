@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeAll, spyOn, test } from "bun:test";
-import { OptimizedBuffer, type TextChunk } from "@opentui/core";
+import { type MarkdownInlineSpan, OptimizedBuffer } from "@opentui/core";
+import { render } from "@opentui/solid";
+import { createSignal, Show } from "solid-js";
 import { createTestRenderer } from "@opentui/core/testing";
-import { initMathEngine, MathCache } from "../../src/tui/latex.js";
-import { linksInChunks } from "../../src/tui/links.js";
-import { MarkdownMath, MATH_PLACEHOLDER, type MathTextChunk, MathTextRenderable } from "../../src/tui/math.js";
-import { COLORS } from "../../src/tui/style.js";
+import { initMathEngine, MathCache } from "../../src/tui/latex.ts";
+import { type ChunkLink, linksInChunks } from "../../src/tui/links.tsx";
+import {
+	MarkdownMath,
+	type MarkdownMathOptions,
+	type MarkdownMathView,
+	MATH_PLACEHOLDER,
+	MathText,
+	type MathTextRenderable,
+	type MathTextRenderableOptions,
+} from "../../src/tui/math.tsx";
+import { COLORS } from "../../src/tui/style.ts";
 
 type TestSetup = Awaited<ReturnType<typeof createTestRenderer>>;
 
@@ -57,8 +67,40 @@ function setResolution(setup: TestSetup, width: number, height: number): void {
 	Object.defineProperty(setup.renderer, "resolution", { configurable: true, value: { width, height } });
 }
 
-function chunk(text: string, extra: Partial<MathTextChunk> = {}): MathTextChunk {
-	return { __isChunk: true, text, ...extra } as MathTextChunk;
+function inline(text: string, extra: Partial<MarkdownInlineSpan> = {}): MarkdownInlineSpan {
+	return { text, code: false, ...extra };
+}
+
+async function mountMath(setup: TestSetup, options: MarkdownMathOptions): Promise<MarkdownMathView> {
+	let view!: MarkdownMathView;
+	await render(
+		() => (
+			<MarkdownMath
+				{...options}
+				itemRef={item => {
+					view = item;
+				}}
+			/>
+		),
+		setup.renderer,
+	);
+	return view;
+}
+
+async function mountInlineMath(setup: TestSetup, options: MathTextRenderableOptions): Promise<MathTextRenderable> {
+	let view!: MathTextRenderable;
+	await render(
+		() => (
+			<MathText
+				{...options}
+				ref={item => {
+					view = item;
+				}}
+			/>
+		),
+		setup.renderer,
+	);
+	return view;
 }
 
 test("MarkdownMath falls back to styled raw LaTeX without resolution, cache, or on invalid LaTeX", async () => {
@@ -66,29 +108,27 @@ test("MarkdownMath falls back to styled raw LaTeX without resolution, cache, or 
 	const cache = makeCache();
 
 	// Headless without terminal pixel resolution -> raw fallback, not foldable/selectable.
-	const noRes = new MarkdownMath(setup.renderer.root.ctx, {
+	const noRes = await mountMath(setup, {
 		latex: "\\frac{1}{2}",
 		cache,
 		width: 60,
 	});
-	setup.renderer.root.add(noRes);
 	await setup.renderOnce();
 	assert.equal(noRes.foldable, false);
 	assert.equal(noRes.canSelect(), false);
 	assert.match(frameText(setup), /\\frac\{1\}\{2\}/);
 
 	// Even with resolution, invalid LaTeX falls back cleanly to raw text.
-	setResolution(setup, 800, 400);
-	const broken = new MarkdownMath(setup.renderer.root.ctx, {
+	const invalid = await makeRenderer(80, 20, { width: 800, height: 400 });
+	const broken = await mountMath(invalid, {
 		latex: "\\definitelyNotARealMacro{1}",
 		cache,
 		width: 60,
 	});
-	setup.renderer.root.add(broken);
-	await setup.renderOnce();
+	await invalid.renderOnce();
 	assert.equal(broken.foldable, false);
 	assert.equal(broken.canSelect(), false);
-	assert.match(frameText(setup), /\\definitelyNotARealMacro\{1\}/);
+	assert.match(frameText(invalid), /\\definitelyNotARealMacro\{1\}/);
 });
 
 test("MarkdownMath upgrades on refit/resolution, draws Kitty graphics, folds/unfolds, and highlights when selected", async () => {
@@ -97,7 +137,7 @@ test("MarkdownMath upgrades on refit/resolution, draws Kitty graphics, folds/unf
 		const setup = await makeRenderer(80, 40);
 		const cache = makeCache();
 		let changes = 0;
-		const view = new MarkdownMath(setup.renderer.root.ctx, {
+		const view = await mountMath(setup, {
 			latex: "\\frac{1}{2}",
 			cache,
 			width: 60,
@@ -105,7 +145,6 @@ test("MarkdownMath upgrades on refit/resolution, draws Kitty graphics, folds/unf
 				changes++;
 			},
 		});
-		setup.renderer.root.add(view);
 		await setup.renderOnce();
 		assert.match(frameText(setup), /\\frac\{1\}\{2\}/);
 		assert.equal(view.foldable, false);
@@ -169,13 +208,16 @@ test("MathTextRenderable falls back without resolution, upgrades with baseline-a
 	try {
 		const setup = await makeRenderer(80, 40);
 		const cache = makeCache();
-		const chunks: MathTextChunk[] = [chunk("Before "), chunk("x^2", { math: "x^2", fg: COLORS.cyan }), chunk(" after")];
-		const view = new MathTextRenderable(setup.renderer.root.ctx, {
-			chunks,
+		const spans: MarkdownInlineSpan[] = [
+			inline("Before "),
+			inline("x^2", { math: "x^2", fg: COLORS.cyan }),
+			inline(" after"),
+		];
+		const view = await mountInlineMath(setup, {
+			spans,
 			cache,
 			width: 60,
 		});
-		setup.renderer.root.add(view);
 		await setup.renderOnce();
 
 		// Headless fallback shows raw LaTeX.
@@ -189,7 +231,7 @@ test("MathTextRenderable falls back without resolution, upgrades with baseline-a
 
 		assert.equal(view.graphicCount, 1);
 		assert.doesNotMatch(frameText(setup), /x\^2/);
-		assert.ok(view.chunks[1]!.text.startsWith(MATH_PLACEHOLDER));
+		assert.ok(view.textNode.toChunks().some(part => part.text.startsWith(MATH_PLACEHOLDER)));
 
 		const kitty = () => draw.mock.calls.filter(call => call[11] === "kitty");
 		const first = kitty().at(-1);
@@ -227,19 +269,18 @@ test("MathTextRenderable wraps inline formulas atomically across lines and mixes
 	try {
 		const setup = await makeRenderer(40, 20, { width: 400, height: 400 }); // 10x20 cells
 		const cache = makeCache();
-		const chunks: MathTextChunk[] = [
-			chunk("Alpha beta "),
-			chunk("x^2 + y^2", { math: "x^2 + y^2", fg: COLORS.cyan }),
-			chunk(" and "),
-			chunk("\\badMacro", { math: "\\badMacro", fg: COLORS.cyan }),
-			chunk(" end"),
+		const spans: MarkdownInlineSpan[] = [
+			inline("Alpha beta "),
+			inline("x^2 + y^2", { math: "x^2 + y^2", fg: COLORS.cyan }),
+			inline(" and "),
+			inline("\\badMacro", { math: "\\badMacro", fg: COLORS.cyan }),
+			inline(" end"),
 		];
-		const view = new MathTextRenderable(setup.renderer.root.ctx, {
-			chunks,
+		const view = await mountInlineMath(setup, {
+			spans,
 			cache,
 			width: 15,
 		});
-		setup.renderer.root.add(view);
 		await setup.renderOnce();
 
 		assert.equal(view.graphicCount, 1, "valid formula renders graphically while invalid one falls back");
@@ -263,22 +304,34 @@ test("MathTextRenderable preserves math placeholders across linksInChunks select
 	try {
 		const setup = await makeRenderer(80, 20, { width: 800, height: 400 }); // 10x20 cells
 		const cache = makeCache(1); // tiny LRU capacity to force eviction
-		const chunks: MathTextChunk[] = [
-			chunk("See "),
-			chunk("docs", { fg: COLORS.blue }),
-			chunk(" where "),
-			chunk("a+b", { math: "a+b", fg: COLORS.cyan }),
-			chunk(" holds"),
+		const spans: MarkdownInlineSpan[] = [
+			inline("See "),
+			inline("docs", { fg: COLORS.blue }),
+			inline(" where "),
+			inline("a+b", { math: "a+b", fg: COLORS.cyan }),
+			inline(" holds"),
 		];
-		const view = new MathTextRenderable(setup.renderer.root.ctx, {
-			chunks,
-			cache,
-			width: 60,
-		});
-		setup.renderer.root.add(view);
-		const links = linksInChunks(view, chunks as readonly TextChunk[], [
-			{ href: "https://example.org", raw: "[docs](https://example.org)", indices: [1] },
-		]);
+		const [focus, setFocus] = createSignal<ChunkLink>();
+		let view!: MathTextRenderable;
+		await render(
+			() => (
+				<MathText
+					cache={cache}
+					width={60}
+					spans={spans}
+					focus={focus()}
+					ref={item => {
+						view = item;
+					}}
+				/>
+			),
+			setup.renderer,
+		);
+		const links = linksInChunks(
+			view,
+			[{ href: "https://example.org", raw: "[docs](https://example.org)", indices: [1] }],
+			setFocus,
+		);
 		assert.equal(links.length, 1);
 
 		await setup.renderOnce();
@@ -312,4 +365,34 @@ test("MathTextRenderable preserves math placeholders across linksInChunks select
 	} finally {
 		draw.mockRestore();
 	}
+});
+
+test("unmounting pending math releases the readiness subscriber before the engine completes", async () => {
+	const setup = await makeRenderer(80, 20, { width: 800, height: 400 });
+	const cache = makeCache();
+	const listeners = new Set<() => void>();
+	const get = spyOn(cache, "get").mockReturnValue({ status: "pending" });
+	const listen = spyOn(cache, "onReady").mockImplementation(callback => {
+		listeners.add(callback);
+		return () => listeners.delete(callback);
+	});
+	const [visible, setVisible] = createSignal(true);
+	await render(
+		() => (
+			<Show when={visible()}>
+				<MarkdownMath latex="x^2" width={60} cache={cache} />
+			</Show>
+		),
+		setup.renderer,
+	);
+	assert.equal(listeners.size, 1);
+	setVisible(false);
+	assert.equal(listeners.size, 0);
+
+	get.mockClear();
+	for (const callback of listeners) callback();
+	await setup.renderOnce();
+	assert.equal(get.mock.calls.length, 0);
+	listen.mockRestore();
+	get.mockRestore();
 });

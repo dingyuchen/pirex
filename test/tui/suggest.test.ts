@@ -6,10 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { SessionBase } from "../../src/agents/types.js";
-import { Conversation } from "../../src/conversation.js";
-import type { Attachment } from "../../src/domain.js";
-import { ChatUI, span } from "../../src/tui/index.js";
+import { SessionBase } from "../../src/agents/types.ts";
+import { Conversation } from "../../src/conversation.ts";
+import type { Attachment } from "../../src/domain.ts";
+import { ChatUI, chatTitle } from "../../src/tui/index.tsx";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";
@@ -44,7 +44,10 @@ test("Enter after Tab-completing a command with an optional argument runs the li
 	const t = setup;
 	const session = new FakeSession();
 	const conversation = new Conversation(session, path.join(tmp, "transcript.jsonl"));
-	ui = await ChatUI.open({ header: { left: [span("pirex  fake")] }, details: [], conversation, cwd: tmp }, t.renderer);
+	ui = await ChatUI.open(
+		{ header: { left: chatTitle(session.agent, session.model, tmp) }, conversation, cwd: tmp },
+		t.renderer,
+	);
 	const text = () => t.captureCharFrame();
 	const composer = () =>
 		text()

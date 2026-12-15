@@ -1,4 +1,4 @@
-import { executePirex } from "./fixtures/execute.js";
+import { executePirex } from "./fixtures/execute.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -6,13 +6,13 @@ import path from "node:path";
 import { onTestFinished, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { SessionBase } from "../src/agents/types.js";
-import { Conversation } from "../src/conversation.js";
-import { readTranscript } from "../src/transcript.js";
-import type { RunManifest } from "../src/domain.js";
-import { childPaths, runPaths } from "../src/layout.js";
-import { paneMcpServer } from "../src/mcp.js";
-import { redOverBlue } from "./fixtures/png.js";
+import { SessionBase } from "../src/agents/types.ts";
+import { Conversation } from "../src/conversation.ts";
+import { readTranscript } from "../src/transcript.ts";
+import type { RunManifest } from "../src/domain.ts";
+import { childPaths, runPaths } from "../src/layout.ts";
+import { paneMcpServer } from "../src/mcp.ts";
+import { redOverBlue } from "./fixtures/png.ts";
 
 class Session extends SessionBase {
 	readonly agent = "fake";

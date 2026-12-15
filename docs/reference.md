@@ -21,7 +21,7 @@ The release binary needs no setup: put `pirex` on your `PATH`. From source:
 git clone https://github.com/dingyuchen/pirex.git
 cd pirex
 bun install
-bun test               # agent adapters (fake ACP agent; the real Codex and Claude Code against local fake APIs), attachments, UI, CLI
+bun run test           # agent adapters (fake ACP agent; the real Codex and Claude Code against local fake APIs), attachments, UI, CLI
 bun run acceptance     # offline end-to-end runs in real Rex panes (~90 s)
 bun link               # optional: puts `pirex` on PATH; otherwise use `bun start` or `bun bin/pirex.ts`
 ```
@@ -35,7 +35,7 @@ Pirex is written in strict TypeScript, which Bun runs directly: edits take effec
 | `bun run format:check` | Checks formatting with Oxfmt |
 | `bun run typecheck` | Type-checks with `tsc` without emitting |
 | `bun start [options] [task]` | Runs `pirex` from source |
-| `bun test` | Unit tests. Codex and Claude tests skip when their CLI is not installed. With `PIREX_LIVE=1`, also a live Claude test that uses your login |
+| `bun run test` | Unit tests run in isolated files in parallel. Use `bun test --timeout 120000` for a serial run. Codex and Claude tests skip when their CLI is not installed. With `PIREX_LIVE=1`, also a live Claude test that uses your login |
 | `bun run acceptance [--keep]` | End-to-end scenarios in their own Rex session, killed at the end unless `--keep`. With `PIREX_ACCEPTANCE_BIN=dist/pirex`, against a compiled binary |
 | `bun run build` | Compiles `dist/pirex` for this machine with `bun build --compile` (`scripts/build.ts`) |
 | `bun run build:all` | Compiles `dist/pirex-<os>-<arch>` for darwin-arm64, darwin-x64, linux-x64 and linux-arm64. OpenTUI's native package for another platform is downloaded and checked against `bun.lock` |
@@ -184,7 +184,7 @@ The parent pane folds each child result to one row under the child's header (its
 
 - **Status.** `✓ finished` (green), `✗ cancelled` (yellow), or `✗ failed`, `✗ worker missing` and other endings (red). `⚠` marks a worker that stopped mid-task. The row ends with the final message's line count (or `no final message`) and `▣ N` for attached images.
 - **Opening.** Click the row to show the task, the full status line with any failure detail and advice, the warning, the final message as Markdown and the images. Click again to fold it. Rows open and close independently.
-- **Keyboard.** Alt-p selects the newest transcript item and Alt-n the oldest. Items are links, attachments, inline Markdown images, display equations, work logs, tool calls and tool groups, wide Markdown tables, handoffs, and child results, in transcript order. j / k, or ↓ / ↑, then step through them. In a Rex pane, Pirex uses `rex open` to send the selected image to the client for viewing. A focused link shows its full destination. Press **Enter** to open the selected link, image, or Mermaid diagram. On a selected tool, group, handoff or child result, **z** or Space opens or closes it. On a wide table, **←** / **→** (or **Ctrl-B** / **Ctrl-F**), Home / End, horizontal scroll, or dragging its thin scrollbar pans sideways without wrapping columns. On an attachment, **z** folds it and **a** attaches it again; on an inline Markdown image, **z** folds it. Esc returns to the composer. Enter also returns unless a link or image is selected. Other unbound keys return to the composer and are typed. Hidden items inside a closed work log, closed tool group, collapsed tool call or closed result are skipped until you open it.
+- **Keyboard.** Alt-p selects the newest transcript item and Alt-n the oldest. Repeating either shortcut wraps around at the ends. Items are links, attachments, inline Markdown images, display equations, work logs, tool calls and tool groups, wide Markdown tables, handoffs, and child results, in transcript order. j / k, or ↓ / ↑, then step through them. In a Rex pane, Pirex uses `rex open` to send the selected image to the client for viewing. A focused link shows its full destination. Press **Enter** to open the selected link, image, or Mermaid diagram. On a selected tool, group, handoff or child result, **z** or Space opens or closes it. On a wide table, **←** / **→** (or **Ctrl-B** / **Ctrl-F**), Home / End, horizontal scroll, or dragging its thin scrollbar pans sideways without wrapping columns. On an attachment, **z** folds it and **a** attaches it again; on an inline Markdown image, **z** folds it. Esc returns to the composer. Enter also returns unless a link or image is selected. Other unbound keys return to the composer and are typed. Hidden items inside a closed work log, closed tool group, collapsed tool call or closed result are skipped until you open it.
 - **Your choice sticks.** A result stays as you left it while later results, messages, tool calls, `/tools` changes and resizes arrive. Pirex never folds one you opened. `/unfold N` on one of its images opens the result, as you went there.
 - **Replay.** A reopened pane shows every earlier result folded, and the open/closed state is not saved. Older transcripts whose deliveries Pirex cannot parse fold to `● report` with their first line.
 - **Delivery and history.** Folding is display only. The parent agent receives the full text and images, `transcript.jsonl` stores them unchanged, and `/find` searches them.
@@ -268,7 +268,7 @@ Registered agents are kept in `$PIREX_AGENTS_FILE`, else `$XDG_CONFIG_HOME/pirex
 
 An agent reference is `NAME` or `NAME:MODEL`. For Codex and Claude the model goes to the runtime: `codex:gpt-5.5`, `claude:claude-haiku-5-5`. The interactive `/model` menu lists models from all available providers. Headings separate providers and navigation skips them. Search by provider, model or both. Pirex detects Antigravity through `agy acp` on PATH unless already registered. An executable being present does not guarantee a login or access to every model. The picker starts provider harnesses concurrently to discover models without sending prompts. Selecting a model or cancelling closes unused previews. Use `/model PROVIDER` to query only that provider.
 
-Use ↑/↓ or Ctrl+P/N to move through suggestions, models and prompt history. For models that offer effort, use ←/→ or Ctrl+B/F to cycle levels. Enter applies the selection and Esc cancels.
+Use ↑/↓ or Ctrl+P/N to move through suggestions, models and prompt history. Ctrl+J also moves down in the model list. For models that offer effort, use ←/→ or Ctrl+B/F to cycle levels. In model search, Ctrl+K deletes to the end of the line. Enter applies the selection and Esc cancels.
 
 Pirex saves the last applied parent choice in `model.json` beside the agents file. New runs use that provider, model and effort unless you specify `--agent` or `PIREX_AGENT`. Resumed sessions keep their own choices.
 
@@ -282,7 +282,7 @@ An ACP agent without a catalog offers its own default. Selecting a different pro
 
 ### Account usage
 
-Each `/usage` starts parallel account queries and shows a spinner while they run. The meters show percent **left**, local reset times and countdowns. The pane header continues to show percent **used** from the active runtime. Pirex never substitutes a previous reading for a failed query.
+Each `/usage` opens a picker and queries accounts in parallel. Use ↑/↓ to scroll and Esc or Enter to close. Closing cancels pending queries and leaves the transcript unchanged. The meters show percent **left**, local reset times and countdowns. The pane header continues to show percent **used** from the active runtime. Pirex never substitutes a previous reading for a failed query.
 
 Pirex uses the Codex app-server account API, Claude Code’s SDK usage request and `agy usage --json`. These checks send no chat prompts. Generic ACP has no standard account quota request, so other ACP providers are marked unavailable.
 

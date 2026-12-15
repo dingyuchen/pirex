@@ -18,10 +18,10 @@ import {
 	imageInfo,
 	NativeImage,
 } from "@opentui/core";
-import { displaySafe, IMAGE_MIMES, LIMITS, readAttachment } from "./attachments.js";
-import type { Attachment } from "./domain.js";
-import { errorMessage } from "./fsutil.js";
-import { testHooks } from "./testhooks.js";
+import { displaySafe, IMAGE_MIMES, isImageMime, LIMITS, readAttachment } from "./attachments.ts";
+import type { Attachment } from "./domain.ts";
+import { errorMessage } from "./fsutil.ts";
+import { testHooks } from "./testhooks.ts";
 
 const PROTOCOLS: readonly ImageRenderProtocol[] = ["auto", "kitty", "sixel", "blocks"];
 
@@ -98,7 +98,6 @@ export const thumbnailMax = (): number => (imageProtocol() === "blocks" ? 512 : 
 export const CACHE_MAX = 32;
 
 type EphemeralEntry = { readonly ref: WeakRef<Attachment>; readonly bytes: number };
-const EPHEMERAL_MAX_ENTRIES = CACHE_MAX;
 const EPHEMERAL_MAX_BYTES = 64 * 1024 * 1024;
 const ephemeralAttachments = new WeakSet<Attachment>();
 const ephemeralBytes = new WeakMap<Attachment, Uint8Array>();
@@ -113,16 +112,10 @@ let ephemeralTotalBytes = 0;
 export function bindEphemeralImage(attachment: Attachment, bytes: Uint8Array): void {
 	for (let i = ephemeralQueue.length - 1; i >= 0; i--) {
 		const entry = ephemeralQueue[i]!;
-		if (entry.ref.deref() === undefined) {
+		const target = entry.ref.deref();
+		if (!target || target === attachment) {
 			ephemeralTotalBytes -= entry.bytes;
 			ephemeralQueue.splice(i, 1);
-		}
-	}
-	if (ephemeralBytes.has(attachment)) {
-		const idx = ephemeralQueue.findIndex(entry => entry.ref.deref() === attachment);
-		if (idx !== -1) {
-			ephemeralTotalBytes -= ephemeralQueue[idx]!.bytes;
-			ephemeralQueue.splice(idx, 1);
 		}
 	}
 	ephemeralAttachments.add(attachment);
@@ -131,7 +124,7 @@ export function bindEphemeralImage(attachment: Attachment, bytes: Uint8Array): v
 	ephemeralTotalBytes += bytes.byteLength;
 	while (
 		ephemeralQueue.length > 1 &&
-		(ephemeralQueue.length > EPHEMERAL_MAX_ENTRIES || ephemeralTotalBytes > EPHEMERAL_MAX_BYTES)
+		(ephemeralQueue.length > CACHE_MAX || ephemeralTotalBytes > EPHEMERAL_MAX_BYTES)
 	) {
 		const oldest = ephemeralQueue.shift()!;
 		ephemeralTotalBytes -= oldest.bytes;
@@ -140,37 +133,69 @@ export function bindEphemeralImage(attachment: Attachment, bytes: Uint8Array): v
 	}
 }
 
-/** Decoded, size-bounded thumbnails by content hash. Least recently used ones are released first. */
-export class Thumbnails {
-	#cache = new Map<string, NativeImage | Error>();
-	#max: number;
+/** Take ownership of an image, releasing the original if resizing is necessary.
+ * Thumbnails round to the nearest pixel, SVG previews round down to stay within cell boundaries. */
+export function fitImage(image: NativeImage, maxWidth: number, maxHeight: number, round = Math.floor): NativeImage {
+	const scale = Math.min(maxWidth / image.width, maxHeight / image.height);
+	if (scale >= 1) return image;
+	try {
+		return image.resize({
+			width: Math.max(1, Math.min(maxWidth, round(image.width * scale))),
+			height: Math.max(1, Math.min(maxHeight, round(image.height * scale))),
+			kernel: "area",
+		});
+	} finally {
+		image.dispose();
+	}
+}
 
+/** One owning reference per cached value. Cache decode failures too, but never pending work. */
+export class ImageCache<T extends object> {
+	#entries = new Map<string, T>();
+	constructor(
+		private readonly max: number,
+		private readonly release: (value: T) => void,
+	) {}
+
+	get size() {
+		return this.#entries.size;
+	}
+
+	protected lookup(key: string, create: () => T): T {
+		const hit = this.#entries.get(key);
+		const result = hit ?? create();
+		if (hit) this.#entries.delete(key);
+		this.#entries.set(key, result);
+		while (this.size > this.max) {
+			const oldest = this.#entries.entries().next().value;
+			if (!oldest) break;
+			this.#entries.delete(oldest[0]);
+			this.release(oldest[1]);
+		}
+		return result;
+	}
+
+	dispose(): void {
+		for (const value of this.#entries.values()) this.release(value);
+		this.#entries.clear();
+	}
+}
+
+/** Decoded, size-bounded thumbnails by content hash. Least recently used ones are released first. */
+export class Thumbnails extends ImageCache<NativeImage | Error> {
 	constructor(max = CACHE_MAX) {
-		this.#max = max;
+		super(max, image => {
+			if (image instanceof NativeImage) image.dispose();
+		});
 	}
 
 	/** The thumbnail of an image attachment (shared: retain it to keep it), or why there is none. */
 	get(attachment: Attachment): NativeImage | Error {
-		const cached = this.#cache.get(attachment.sha256);
-		if (cached) {
-			this.#cache.delete(attachment.sha256);
-			this.#cache.set(attachment.sha256, cached);
-			return cached;
-		}
-		const made = this.#make(attachment);
-		this.#cache.set(attachment.sha256, made);
-		while (this.#cache.size > this.#max) {
-			const [key, oldest] = this.#cache.entries().next().value ?? [];
-			if (key === undefined) break;
-			this.#cache.delete(key);
-			if (oldest instanceof NativeImage) oldest.dispose();
-		}
-		return made;
+		return this.lookup(attachment.sha256, () => this.#make(attachment));
 	}
 
 	#make(attachment: Attachment): NativeImage | Error {
-		if (attachment.kind !== "image" || !(IMAGE_MIMES as readonly string[]).includes(attachment.mime))
-			return new Error("not an image Pirex can show");
+		if (attachment.kind !== "image" || !isImageMime(attachment.mime)) return new Error("not an image Pirex can show");
 		try {
 			const bytes = ephemeralAttachments.has(attachment) ? ephemeralBytes.get(attachment) : readAttachment(attachment);
 			if (!bytes) return new Error("image is no longer in memory");
@@ -183,28 +208,11 @@ export class Thumbnails {
 				info.sourceWidth * info.sourceHeight > LIMITS.maxImagePixels
 			)
 				return new Error(`${info.width}×${info.height} is too large to preview`);
-			const full = NativeImage.decode(bytes);
-			const longer = Math.max(full.width, full.height);
 			const max = thumbnailMax();
-			if (longer <= max) return full;
-			const scale = max / longer;
-			try {
-				return full.resize({
-					width: Math.max(1, Math.round(full.width * scale)),
-					height: Math.max(1, Math.round(full.height * scale)),
-					kernel: "area",
-				});
-			} finally {
-				full.dispose();
-			}
+			return fitImage(NativeImage.decode(bytes), max, max, Math.round);
 		} catch (error) {
 			return new Error(displaySafe(errorMessage(error), 120));
 		}
-	}
-
-	dispose(): void {
-		for (const image of this.#cache.values()) if (image instanceof NativeImage) image.dispose();
-		this.#cache.clear();
 	}
 }
 
@@ -230,7 +238,7 @@ export async function readClipboardImage(): Promise<ClipboardImage | string> {
 		maxImagePixels: LIMITS.maxImagePixels,
 	});
 	try {
-		const result = await clipboard.read({ preferredTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"] });
+		const result = await clipboard.read({ preferredTypes: [...IMAGE_MIMES] });
 		switch (result.status) {
 			case "read":
 				return { bytes: result.representation.bytes, mime: result.representation.mimeType };

@@ -1,0 +1,24 @@
+import { findExecutable } from "../fsutil.ts";
+import { COMPILED } from "../pane.ts";
+
+/** The binary Pirex runs as Codex: `$PIREX_CODEX_BIN`, else `codex` on PATH. */
+export const codexBin = (): string => process.env["PIREX_CODEX_BIN"] || "codex";
+
+/**
+ * `$PIREX_CLAUDE_BIN`, else `claude` on PATH, else undefined: the SDK's bundled Claude Code, which only Pirex run from
+ * source can use (see `claudeUnavailable`).
+ */
+export function claudeBin(): string | undefined {
+	return process.env["PIREX_CLAUDE_BIN"] || findExecutable("claude");
+}
+
+/**
+ * Why Pirex cannot run Claude, or undefined when it can. The SDK ships Claude Code as a per-platform package that a
+ * compiled `pirex` binary cannot find, so the compiled binary needs `claude` on PATH or `$PIREX_CLAUDE_BIN`.
+ */
+export function claudeUnavailable(): string | undefined {
+	if (COMPILED && claudeBin() === undefined) {
+		return "Claude Code not found: install `claude` on PATH or set PIREX_CLAUDE_BIN (the pirex binary cannot use the SDK's bundled Claude Code)";
+	}
+	return undefined;
+}

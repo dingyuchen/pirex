@@ -7,26 +7,25 @@
 // Attachments go as Messages API content blocks: an image as an `image` block (base64; PNG, JPEG, GIF or WebP up to
 // 5 MB, the API's limit), a PDF or small text file as a `document` block, anything else by the path in the attachment
 // note. Image blocks in Claude's replies and in tool results (the Read tool on an image) come back as media.
-import { classifyFailure } from "./failures.js";
-import { accountLimits } from "./limits.js";
+import { classifyFailure } from "./failures.ts";
+import { accountLimits } from "./limits.ts";
 import {
 	createSdkMcpServer,
 	tool,
-	type CanUseTool,
 	type EffortLevel,
 	type McpServerConfig,
 	type Options,
-	type PermissionResult,
 	type Query,
 	query,
 	type SDKMessage,
 	type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
-import type { Attachment } from "../domain.js";
-import { errorMessage, findExecutable } from "../fsutil.js";
-import { COMPILED } from "../pane.js";
+import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.ts";
+import type { Attachment } from "../domain.ts";
+import { errorMessage } from "../fsutil.ts";
+import { claudeBin, claudeUnavailable } from "./binaries.ts";
+export { claudeBin, claudeUnavailable };
 import {
 	type CodeModeSpec,
 	type Failure,
@@ -35,7 +34,7 @@ import {
 	SessionBase,
 	type ModelChoice,
 	type StartOptions,
-} from "./types.js";
+} from "./types.ts";
 
 export function claudeCodeServer(name: string, mode: CodeModeSpec) {
 	return createSdkMcpServer({
@@ -92,55 +91,16 @@ export function claudeContent(text: string, attachments: readonly Attachment[] =
 	return content;
 }
 
-/**
- * `$PIREX_CLAUDE_BIN`, else `claude` on PATH, else undefined: the SDK's bundled Claude Code, which only Pirex run from
- * source can use (see `claudeUnavailable`).
- */
-export function claudeBin(): string | undefined {
-	const explicit = process.env["PIREX_CLAUDE_BIN"];
-	if (explicit) return explicit;
-	return findExecutable("claude");
-}
-
-/**
- * Why Pirex cannot run Claude, or undefined when it can. The SDK ships Claude Code as a per-platform package that a
- * compiled `pirex` binary cannot find, so the compiled binary needs `claude` on PATH or `$PIREX_CLAUDE_BIN`.
- */
-export function claudeUnavailable(): string | undefined {
-	if (COMPILED && claudeBin() === undefined) {
-		return "Claude Code not found: install `claude` on PATH or set PIREX_CLAUDE_BIN (the pirex binary cannot use the SDK's bundled Claude Code)";
-	}
-	return undefined;
-}
-
 /** An async queue the SDK reads user messages from, for the life of the session. */
-class InputQueue implements AsyncIterable<SDKUserMessage> {
-	#items: SDKUserMessage[] = [];
-	#wake: (() => void) | undefined;
-	#ended = false;
-
-	push(message: SDKUserMessage): void {
-		this.#items.push(message);
-		this.#wake?.();
-	}
-
-	end(): void {
-		this.#ended = true;
-		this.#wake?.();
-	}
-
-	async *[Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
-		for (;;) {
-			const next = this.#items.shift();
-			if (next) {
-				yield next;
-				continue;
-			}
-			if (this.#ended) return;
-			await new Promise<void>(resolve => (this.#wake = resolve));
-			this.#wake = undefined;
-		}
-	}
+function inputQueue() {
+	let input!: ReadableStreamDefaultController<SDKUserMessage>;
+	const stream = new ReadableStream<SDKUserMessage>({
+		start(controller) {
+			input = controller;
+		},
+	});
+	// A reader returning early must not close the producer before session shutdown.
+	return { input, prompt: stream.values({ preventCancel: true }) };
 }
 
 type Block = { type: string; [key: string]: unknown };
@@ -173,13 +133,11 @@ export class ClaudeSession extends SessionBase {
 	readonly sessionId: string;
 	#effort: string | undefined;
 	#model: string | undefined;
-	#input = new InputQueue();
+	#queue = inputQueue();
 	#query: Query;
 	#interrupted = false;
 	/** Interrupting the active turn to run an immediate steering message next, without ending the busy period. */
 	#redirecting = false;
-	#failure: string | undefined;
-	#failureKind: Failure | undefined;
 	/** The `error` code of the last assistant message that carried one (`rate_limit`, `authentication_failed`, ...). */
 	#errorCode: string | undefined;
 	/** When the usage limit that rejected requests resets (Unix seconds), from the last rejecting rate-limit event. */
@@ -226,14 +184,19 @@ export class ClaudeSession extends SessionBase {
 				? { permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true }
 				: {
 						permissionMode: "default",
-						canUseTool: (name, input, context) => {
-							if (options.mcpServers?.some(server => server.codeMode && name === `mcp__${server.name}__pirex_execute`))
-								return Promise.resolve({ behavior: "allow" as const, updatedInput: input });
-							return this.#canUseTool(name, input, context);
+						canUseTool: async (name, input) => {
+							const native = options.mcpServers?.some(
+								server => server.codeMode && name === `mcp__${server.name}__pirex_execute`,
+							);
+							const allow =
+								native || (await this.requestApproval({ title: `${name} ${describeInput(input)}`, tool: name }));
+							return allow
+								? { behavior: "allow", updatedInput: input }
+								: { behavior: "deny", message: "The person declined this in Pirex." };
 						},
 					}),
 		};
-		this.#query = query({ prompt: this.#input, options: sdkOptions });
+		this.#query = query({ prompt: this.#queue.prompt, options: sdkOptions });
 		void this.#consume();
 	}
 
@@ -279,13 +242,6 @@ export class ClaudeSession extends SessionBase {
 		return Promise.resolve(new ClaudeSession(agent, options));
 	}
 
-	#canUseTool: CanUseTool = async (toolName, input): Promise<PermissionResult> => {
-		const allow = await this.requestApproval({ title: `${toolName} ${describeInput(input)}`, tool: toolName });
-		return allow
-			? { behavior: "allow", updatedInput: input }
-			: { behavior: "deny", message: "The person declined this in Pirex." };
-	};
-
 	send(text: string, attachments: readonly Attachment[] = [], options?: SendOptions): void {
 		if (this.closed) throw new Error("the Claude session is closed");
 		const content = claudeContent(text, attachments);
@@ -293,8 +249,6 @@ export class ClaudeSession extends SessionBase {
 		if (!steer) {
 			this.#interrupted = false;
 			this.#redirecting = false;
-			this.#failure = undefined;
-			this.#failureKind = undefined;
 			this.#errorCode = undefined;
 			this.#rejectedUntil = undefined;
 			this.begin();
@@ -302,7 +256,7 @@ export class ClaudeSession extends SessionBase {
 		const immediate = steer && options?.immediate === true;
 		if (immediate) this.#redirecting = true;
 		this.#sent++;
-		this.#input.push({
+		this.#queue.input.enqueue({
 			type: "user",
 			message: { role: "user", content },
 			parent_tool_use_id: null,
@@ -392,7 +346,7 @@ export class ClaudeSession extends SessionBase {
 					const text = resultText(block["content"]).trim();
 					this.emit({
 						type: "tool-done",
-						id: String(block["tool_use_id"]),
+						id: toolId,
 						ok: block["is_error"] !== true,
 						detail: oneLine(text.split("\n")[0] ?? "", 300),
 						...(text ? { output: text } : {}),
@@ -400,23 +354,23 @@ export class ClaudeSession extends SessionBase {
 				}
 				break;
 			}
-			case "result":
+			case "result": {
 				// Each result settles its own turn: a failed turn followed by a steered one that succeeds ends the work well.
-				this.#failure = undefined;
-				this.#failureKind = undefined;
+				let error: string | undefined;
+				let failure: Failure | undefined;
 				if (message.subtype !== "success") {
-					this.#failure = message.errors.join("; ") || message.subtype;
+					error = message.errors.join("; ") || message.subtype;
 				} else if (message.is_error) {
-					this.#failure = message.result || "Claude ended the turn with an error";
+					error = message.result || "Claude ended the turn with an error";
 				}
-				if (this.#failure) {
+				if (error) {
 					const status = message.subtype === "success" ? (message.api_error_status ?? undefined) : undefined;
 					const apiType =
 						"api_error_type" in message && typeof message.api_error_type === "string"
 							? message.api_error_type
 							: undefined;
-					this.#failureKind = classifyFailure({
-						message: this.#failure,
+					failure = classifyFailure({
+						message: error,
 						status,
 						code: this.#errorCode ?? apiType,
 						resetsAt: this.#rejectedUntil,
@@ -425,13 +379,12 @@ export class ClaudeSession extends SessionBase {
 				}
 				this.#errorCode = undefined;
 				this.#rejectedUntil = undefined;
-				if (this.#failure && !this.#interrupted && !this.#redirecting)
-					this.emit({ type: "notice", level: "error", text: this.#failure });
+				if (error && !this.#interrupted && !this.#redirecting)
+					this.emit({ type: "notice", level: "error", text: error });
 				// The work is over once every input sent has been taken up; otherwise a late one starts the next turn.
-				if (this.#consumed >= this.#sent || this.#interrupted) this.#end();
+				if (this.#consumed >= this.#sent || this.#interrupted) this.finishTurn(this.#interrupted, error, failure);
 				break;
-			default:
-				break;
+			}
 		}
 	}
 
@@ -445,12 +398,6 @@ export class ClaudeSession extends SessionBase {
 		else this.emit({ type: "notice", level: "warn", text: "an image from Claude was too large to keep" });
 	}
 
-	#end(): void {
-		if (this.#interrupted) this.finish("interrupted");
-		else if (this.#failure) this.finish("failed", this.#failure, this.#failureKind);
-		else this.finish("completed");
-	}
-
 	async interrupt(): Promise<void> {
 		if (!this.busy) return;
 		this.#interrupted = true;
@@ -462,17 +409,17 @@ export class ClaudeSession extends SessionBase {
 	async close(): Promise<void> {
 		if (this.closed) return;
 		this.closed = true;
-		this.#input.end();
+		this.#queue.input.close();
 		this.#query.close();
 	}
 }
 
 /** Read the SDK's plan windows without sending a message or scanning local transcripts. */
 export async function claudeUsage(cwd: string, signal: AbortSignal) {
-	const input = new InputQueue();
+	const { prompt, input } = inputQueue();
 	const executable = claudeBin();
 	const client = query({
-		prompt: input,
+		prompt,
 		options: {
 			cwd,
 			persistSession: false,
@@ -482,7 +429,7 @@ export async function claudeUsage(cwd: string, signal: AbortSignal) {
 		},
 	});
 	const stop = () => {
-		input.end();
+		input.close();
 		client.close();
 	};
 	signal.addEventListener("abort", stop, { once: true });

@@ -1,0 +1,356 @@
+import {
+	type MarkdownInlineSpan,
+	type NativeImage,
+	type OptimizedBuffer,
+	type RenderContext,
+	MAX_LINK_URL_BYTES,
+	TextAttributes,
+	type TextOptions,
+	TextRenderable,
+} from "@opentui/core";
+import { extend, useRenderer } from "@opentui/solid";
+import { createEffect, createMemo, Index, onCleanup, Show, splitProps, untrack } from "solid-js";
+import stringWidth from "string-width";
+import { displaySafe } from "../attachments.ts";
+import { cellPixels } from "../images.ts";
+import {
+	createGraphic,
+	FoldedImage,
+	type GraphicOptions,
+	createRefitWidth,
+	type FoldableView,
+	geometryKey,
+	InlineImage,
+	observeRenderState,
+} from "./attachments.tsx";
+import type { CellPixels, MathCache, RenderedMath } from "./latex.ts";
+import type { ChunkLink } from "./links.tsx";
+import { COLORS } from "./style.ts";
+
+/**
+ * Single-cell invisible placeholder reserved in `StyledText` for each inline math column.
+ * OpenTUI's native word wrapper treats U+00A0 (NBSP) as breakable whitespace and strips it across wrap boundaries;
+ * U+2800 (Braille Pattern Blank) is visually empty, 1 column wide, and wraps as an unbroken word.
+ */
+export const MATH_PLACEHOLDER = "\u2800";
+
+/** Approximate fraction of a monospace cell's height from top to typographic baseline. */
+const CELL_BASELINE_RATIO = 0.78;
+
+/** Pad a rasterized inline math bitmap to `(boxWidth × boxHeight)` with baseline alignment and transparent margins. */
+function prepareInlineBitmap(math: RenderedMath, cell: CellPixels, maxCols: number) {
+	const cols = Math.max(1, Math.min(maxCols, Math.ceil(math.width / cell.width)));
+	const boxHeight = Math.max(math.height, Math.round(cell.height), 1);
+	const extraWidth = Math.max(0, Math.round(cols * cell.width) - math.width);
+	const extraHeight = boxHeight - math.height;
+	if (extraWidth || extraHeight) {
+		const baseline = Math.round(boxHeight * CELL_BASELINE_RATIO);
+		const top = Math.max(0, Math.min(extraHeight, baseline - math.baselinePx));
+		const left = Math.floor(extraWidth / 2);
+		try {
+			const image = math.image.extend({
+				left,
+				right: extraWidth - left,
+				top,
+				bottom: extraHeight - top,
+				background: [0, 0, 0, 0],
+			});
+			return { image, cols };
+		} catch {
+			// Native size limits can prevent padding. Use the original bitmap instead.
+		}
+	}
+	return { image: math.image.retain(), cols };
+}
+
+/** Count each newline as one column in OpenTUI's lineStartCols. */
+function advanceColumn(column: number, text: string): number {
+	const lines = text.split("\n");
+	return lines.reduce((offset, line) => offset + stringWidth(line), column + lines.length - 1);
+}
+
+export type MarkdownMathOptions = GraphicOptions & {
+	/** Raw LaTeX source (without outer `$$`, `\[...\]`, or `math` fence delimiters). */
+	readonly latex: string;
+	/** Shared LRU math cache; when omitted, renders styled raw LaTeX fallback. */
+	readonly cache?: MathCache;
+};
+
+export interface MarkdownMathView extends FoldableView {
+	readonly kind: "math";
+	readonly latex: string;
+}
+
+/** Display LaTeX as a foldable Kitty graphic when available, with a raw text fallback. */
+export function MarkdownMath(props: MarkdownMathOptions & { itemRef?: (item: MarkdownMathView) => void }) {
+	const { state, graphic, maxCols } = createGraphic(
+		props,
+		() => props.cache?.color,
+		(cell, maxCols) => {
+			const next = props.cache?.get(props.latex, {
+				mode: "display",
+				cell,
+				maxCols,
+				...(props.dim ? { color: COLORS.dim } : {}),
+			});
+			return next?.status === "ok" ? next.math : next?.status === "pending" ? "pending" : undefined;
+		},
+	);
+	const label = () => `∑ ${displaySafe(props.latex.replace(/\s+/g, " ").trim(), 96) || "math"}`;
+	const color = () => (props.dim ? COLORS.dim : COLORS.cyan);
+	return (
+		<box
+			ref={box => {
+				const view = state.bind(box, "math", "math", () => !!graphic());
+				props.itemRef?.(Object.assign(view, { latex: props.latex }));
+			}}
+			flexDirection="column"
+			flexShrink={0}
+			maxWidth={state.width()}
+			alignSelf="flex-start"
+			paddingLeft={props.indent ?? 0}
+			marginTop={props.marginTop ?? 0}
+		>
+			<Show when={graphic()}>
+				{(math: () => RenderedMath) => (
+					<InlineImage
+						image={math().image}
+						source={math()}
+						maxCols={maxCols()}
+						protocol="kitty"
+						visible={!state.folded()}
+						onMouseDown={() => state.setFolded(true)}
+					/>
+				)}
+			</Show>
+			<FoldedImage state={state} label={label()} dim={props.dim ?? false} />
+			<text fg={color()} maxWidth="100%" wrapMode="word" flexShrink={0} visible={!graphic()}>
+				{props.latex}
+			</text>
+		</box>
+	);
+}
+
+type InlineMathSlot = {
+	readonly startCol: number;
+	readonly cols: number;
+	readonly image: NativeImage;
+};
+
+export type MathTextRenderableOptions = Omit<TextOptions, "content"> & {
+	/** Fragments making up the paragraph or heading, where inline math carries `math: string`. */
+	readonly spans: readonly MarkdownInlineSpan[];
+	/** Shared LRU math cache; when omitted, inline math chunks stay as styled raw fallback text. */
+	readonly cache?: MathCache;
+	/** Container inner width in cells (caps individual inline formula width and sets wrapping bound). */
+	readonly width?: number;
+	/** Dim styling (e.g. inside thinking/work or blockquotes). */
+	readonly dim?: boolean;
+	/** Called when graphical status changes (e.g. upgrading from raw fallback to Kitty graphics). */
+	readonly onChange?: () => void;
+};
+
+/** Native line layout supplies wrap positions for the baseline-aligned Kitty overlays. */
+export class MathTextRenderable extends TextRenderable {
+	mathSlots: readonly InlineMathSlot[] = [];
+	refit: (width: number) => void = () => {};
+
+	get graphicCount(): number {
+		return this.mathSlots.length;
+	}
+
+	protected override renderSelf(buffer: OptimizedBuffer): void {
+		super.renderSelf(buffer);
+		if (this.mathSlots.length === 0) return;
+
+		if (!cellPixels(this._ctx)) return;
+		const paintWidth = this._paintWidth;
+		const paintHeight = this._paintHeight;
+		if (paintWidth <= 0 || paintHeight <= 0) return;
+
+		const { lineStartCols, lineWidthCols } = this.lineInfo;
+
+		const [originX, originY] = this._paintOrigin(buffer);
+		const scrollX = this.scrollX;
+		const scrollY = this.scrollY;
+
+		for (const slot of this.mathSlots) {
+			const row = lineStartCols.findLastIndex(start => start <= slot.startCol);
+			if (row < 0) continue;
+			const visualRow = row - scrollY;
+			if (visualRow < 0 || visualRow >= paintHeight) continue;
+
+			const lineStart = lineStartCols[row]!;
+			const lineWidth = lineWidthCols[row] ?? 0;
+			const alignOffset =
+				this.textAlign === "right"
+					? Math.max(0, paintWidth - lineWidth)
+					: this.textAlign === "center"
+						? Math.max(0, Math.floor((paintWidth - lineWidth) / 2))
+						: 0;
+
+			const localX = slot.startCol - lineStart + alignOffset - scrollX;
+
+			const drawX = Math.max(0, localX);
+			const drawEndX = Math.min(paintWidth, localX + slot.cols);
+			const drawCols = drawEndX - drawX;
+			if (drawCols <= 0) continue;
+
+			const { image, cols } = slot;
+			const left = Math.round(((drawX - localX) / cols) * image.width);
+			const width = Math.max(1, Math.round((drawCols / cols) * image.width));
+			const cropWidth = Math.max(1, Math.min(image.width - left, width));
+			buffer.drawImage(
+				image,
+				originX + drawX,
+				originY + visualRow,
+				drawCols,
+				1,
+				width,
+				image.height,
+				left,
+				0,
+				cropWidth,
+				image.height,
+				"kitty",
+			);
+		}
+	}
+}
+
+type MathTextOptions = TextOptions & { mathSlots?: readonly InlineMathSlot[]; refit?: (width: number) => void };
+
+declare module "@opentui/solid" {
+	interface OpenTUIComponents {
+		math_text: new (ctx: RenderContext, options: MathTextOptions) => MathTextRenderable;
+	}
+}
+extend({ math_text: MathTextRenderable });
+
+function chunkStyle(chunk: MarkdownInlineSpan, dim: boolean, focused: boolean, mathLayout: boolean) {
+	const attributes = chunk.attributes ?? 0;
+	const fallback = mathLayout && !chunk.math ? undefined : dim ? COLORS.dim : mathLayout ? COLORS.cyan : COLORS.text;
+	return {
+		fg: focused ? COLORS.bg : (chunk.fg ?? fallback),
+		bg: focused ? COLORS.blue : chunk.bg,
+		bold: !!(attributes & TextAttributes.BOLD),
+		dim: !!(attributes & TextAttributes.DIM),
+		italic: !!(attributes & TextAttributes.ITALIC),
+		underline: !!(attributes & TextAttributes.UNDERLINE),
+		blink: !!(attributes & TextAttributes.BLINK),
+		inverse: !!(attributes & TextAttributes.INVERSE),
+		hidden: !!(attributes & TextAttributes.HIDDEN),
+		strikethrough: !!(attributes & TextAttributes.STRIKETHROUGH),
+	};
+}
+
+/** Render native spans with an optional inline math layout and focused link occurrence. */
+export function InlineSpans(props: {
+	spans: readonly MarkdownInlineSpan[];
+	dim?: boolean | undefined;
+	focus?: ChunkLink | undefined;
+	texts?: readonly string[];
+}) {
+	return (
+		<Index each={props.spans}>
+			{(chunk, index) => {
+				const style = () =>
+					chunkStyle(chunk(), props.dim ?? false, props.focus?.indices.includes(index) ?? false, !!props.texts);
+				const href = () => {
+					const url = chunk().link?.url;
+					return url && Buffer.byteLength(url) <= MAX_LINK_URL_BYTES ? url : undefined;
+				};
+				const text = () => (props.texts ? props.texts[index] : chunk().text);
+				return (
+					<Show when={href()} keyed fallback={<span style={style()}>{text()}</span>}>
+						{(url: string) => (
+							<a href={url} style={style()}>
+								{text()}
+							</a>
+						)}
+					</Show>
+				);
+			}}
+		</Index>
+	);
+}
+
+export function MathText(
+	props: MathTextRenderableOptions & {
+		readonly focus?: ChunkLink | undefined;
+		ref?: (node: MathTextRenderable) => void;
+	},
+) {
+	const renderer = useRenderer();
+	const renderState = observeRenderState(() => `${geometryKey(renderer)}:${props.cache?.color}:${props.cache?.ready}`);
+	const { width, refit } = createRefitWidth(() => {
+		renderState.revision();
+		return props.width ?? Math.max(1, renderer.terminalWidth || 80);
+	}, renderState.sync);
+	// Style changes need no new text layout or bitmaps.
+	const source = createMemo(() => props.spans, undefined, {
+		equals: (previous, next) =>
+			previous.length === next.length &&
+			previous.every((chunk, i) => chunk.text === next[i]?.text && chunk.math === next[i]?.math),
+	});
+	const layout = createMemo(() => {
+		renderState.revision();
+		const cache = props.cache;
+		const cell = cellPixels(renderer);
+		const cols = width();
+		const slots: InlineMathSlot[] = [];
+		let pending = false;
+		let column = 0;
+		onCleanup(() => {
+			for (const slot of slots) slot.image.dispose();
+		});
+		const texts = source().map(chunk => {
+			let text = chunk.text;
+			if (chunk.math && cell && cache) {
+				const result = cache.get(chunk.math, {
+					mode: "inline",
+					cell,
+					maxWidthPx: Math.max(1, Math.floor(cols * cell.width)),
+					maxHeightPx: Math.max(1, Math.round(cell.height)),
+					...(props.dim ? { color: COLORS.dim } : {}),
+				});
+				if (result.status === "ok") {
+					const prepared = prepareInlineBitmap(result.math, cell, cols);
+					slots.push({ ...prepared, startCol: column });
+					text = MATH_PLACEHOLDER.repeat(prepared.cols);
+				} else if (result.status === "pending") {
+					pending = true;
+				}
+			}
+			column = advanceColumn(column, text);
+			return text;
+		});
+		return { slots, texts, pending };
+	});
+	createEffect(() => {
+		if (layout().pending && props.cache) onCleanup(props.cache.onReady(renderState.refresh));
+	});
+	let wasGraphic = false;
+	createEffect(() => {
+		const active = layout().slots.length > 0;
+		if (active === wasGraphic) return;
+		wasGraphic = active;
+		untrack(() => props.onChange?.());
+	});
+	const [, textOptions] = splitProps(props, ["spans", "cache", "width", "dim", "onChange", "focus", "ref"]);
+
+	return (
+		<math_text
+			wrapMode="word"
+			flexShrink={0}
+			width="100%"
+			maxWidth={width()}
+			{...textOptions}
+			mathSlots={layout().slots}
+			refit={refit}
+			ref={node => props.ref?.(node)}
+		>
+			<InlineSpans spans={props.spans} dim={props.dim} focus={props.focus} texts={layout().texts} />
+		</math_text>
+	);
+}

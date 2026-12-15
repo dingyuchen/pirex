@@ -7,14 +7,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { registerAgent, startAgent } from "../../src/agents/registry.js";
-import { Conversation } from "../../src/conversation.js";
-import { readTranscript } from "../../src/transcript.js";
-import type { SessionRecord } from "../../src/domain.js";
-import { writeJsonAtomic } from "../../src/fsutil.js";
-import { paneModels } from "../../src/models.js";
-import { ChatUI, HANDOFF_CONTINUE_PROMPT, span } from "../../src/tui/index.js";
-import { readPromptLog } from "../fixtures/prompt-log.js";
+import { registerAgent, startAgent } from "../../src/agents/registry.ts";
+import { Conversation } from "../../src/conversation.ts";
+import { readTranscript } from "../../src/transcript.ts";
+import type { SessionRecord } from "../../src/domain.ts";
+import { writeJsonAtomic } from "../../src/fsutil.ts";
+import { paneModels } from "../../src/models.ts";
+import { ChatUI, HANDOFF_CONTINUE_PROMPT, chatTitle } from "../../src/tui/index.tsx";
+import { readPromptLog } from "../fixtures/prompt-log.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "../fixtures/fake-acp-agent.ts");
 let tmp = "";
@@ -65,7 +65,7 @@ async function waitingPane(name: string) {
 	const models = paneModels({ conversation: c, sessionFile, record, options });
 	setup = await createTestRenderer({ width: 100, height: 40 });
 	ui = await ChatUI.open(
-		{ header: { left: [span("pirex  fake")] }, conversation: c, models, cwd: dir },
+		{ header: { left: chatTitle(session.agent, session.model, dir) }, conversation: c, models, cwd: dir },
 		setup.renderer,
 	);
 	const t = setup;

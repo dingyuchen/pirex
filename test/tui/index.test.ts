@@ -18,16 +18,17 @@ import {
 	type Renderable,
 } from "@opentui/core";
 import { createMockKeys, createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { type IncomingMedia, type SendOptions, SessionBase } from "../../src/agents/types.js";
-import { Conversation } from "../../src/conversation.js";
-import { readTranscript } from "../../src/transcript.js";
-import type { Attachment } from "../../src/domain.js";
-import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "../../src/images.js";
-import type { ModelSource } from "../../src/models.js";
-import { MAX_MARKDOWN_IMAGES, markdownImageResolver } from "../../src/tui/attachments.js";
-import { type ChatOptions, ChatUI, COLORS, span } from "../../src/tui/index.js";
-import { initMermaidEngine } from "../../src/tui/mermaid.js";
-import { encodePng, redOverBlue } from "../fixtures/png.js";
+import { type IncomingMedia, type SendOptions, SessionBase } from "../../src/agents/types.ts";
+import { Conversation } from "../../src/conversation.ts";
+import { readTranscript } from "../../src/transcript.ts";
+import type { Attachment } from "../../src/domain.ts";
+import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "../../src/images.ts";
+import type { ModelSource } from "../../src/models.ts";
+import { MAX_MARKDOWN_IMAGES, markdownImageResolver } from "../../src/tui/attachments.tsx";
+import { ComposerInput } from "../../src/tui/composer.tsx";
+import { type ChatOptions, chatTitle, ChatUI, COLORS, taskResultLine } from "../../src/tui/index.tsx";
+import { initMermaidEngine } from "../../src/tui/mermaid.tsx";
+import { encodePng, redOverBlue } from "../fixtures/png.ts";
 
 /** An agent that records what it is sent and does nothing until told. */
 class FakeSession extends SessionBase {
@@ -108,7 +109,8 @@ const pixels = (cell: Cell): { top: Rgb; bottom: Rgb } =>
 function imageLinks(node: Renderable): string[] {
 	if (!node.visible) return [];
 	if (node instanceof TextRenderable) {
-		return node.chunks
+		return node.textNode
+			.toChunks()
 			.filter(c => c.text === "↗ Open full resolution")
 			.map(c => {
 				assert.ok(c.link?.url);
@@ -181,16 +183,17 @@ async function open(
 		models,
 		taskLabel,
 		...pickers
-	}: Pick<ChatOptions, "history" | "lineage" | "openLink"> & {
-		copied?: string[];
-		opened?: string[];
-		models?: ModelSource;
-		width?: number;
-		height?: number;
-		replay?: boolean;
-		clipboard?: Buffer;
-		taskLabel?: string;
-	} = {},
+	}: Pick<ChatOptions, "history" | "lineage" | "openLink"> &
+		Partial<Pick<ChatOptions, "header" | "details">> & {
+			copied?: string[];
+			opened?: string[];
+			models?: ModelSource;
+			width?: number;
+			height?: number;
+			replay?: boolean;
+			clipboard?: Buffer;
+			taskLabel?: string;
+		} = {},
 ) {
 	setup = await createTestRenderer({ width, height, exitOnCtrlC: false });
 	const session = new FakeSession();
@@ -198,8 +201,20 @@ async function open(
 	const conversation = new Conversation(session, transcript);
 	ui = await ChatUI.open(
 		{
-			header: { left: [span("pirex  fake")], right: () => [span("✓ 1 done")] },
-			details: [[span("test details")]],
+			header: {
+				left: chatTitle(session.agent, session.model, dir),
+				right: () => ({ kind: "parent", asking: [], working: 0, waiting: 0, done: 1, failed: 0 }),
+			},
+			details: () => ({
+				kind: "parent",
+				runId: "r-test",
+				agent: session.agent,
+				model: session.model,
+				childAgent: "fake",
+				access: "test access",
+				workspace: dir,
+				rexSession: "test session",
+			}),
 			conversation,
 			cwd: dir,
 			...pickers,
@@ -359,7 +374,7 @@ test("transcript: dragging confirms the copy and Cmd-C does not copy again", asy
 	const dir = fs.mkdtempSync(path.join(tmp, "copy-"));
 	const copied: string[] = [];
 	const { t, ui, frame, text } = await open(dir, { copied });
-	ui.line([span("copy this line")]);
+	ui.line(() => "copy this line");
 	await frame(f => f.lines.some(l => l.spans.some(s => s.text.includes("copy this line"))), "the line");
 	const row = text()
 		.split("\n")
@@ -513,7 +528,7 @@ test("an image the agent sends back is shown; reopening shows every picture agai
 	const dir = fs.mkdtempSync(path.join(tmp, "reopen-"));
 	fs.writeFileSync(path.join(dir, "shot.png"), redOverBlue(64, 32));
 	{
-		const { session, frame, type, text, transcript } = await open(dir);
+		const { t, session, frame, type, text, transcript, ui: closing } = await open(dir);
 		await type("/attach shot.png");
 		await type("draw it smaller");
 		await frame(() => session.sent.length === 1, "the send");
@@ -524,13 +539,24 @@ test("an image the agent sends back is shown; reopening shows every picture agai
 		assert.equal(media[0]?.attachments?.[0]?.source, "agent");
 		assert.equal(media[0]?.attachments?.[0]?.width, 16);
 		assert.ok(fs.existsSync(media[0]?.attachments?.[0]?.path ?? ""));
-		ui?.close();
+		const composer = t.renderer.currentFocusedRenderable;
+		assert.ok(composer instanceof ComposerInput);
+		const resizeListeners = t.renderer.listeners("resize");
+		const selectionListeners = t.renderer.listeners("selection");
+		const pasteListeners = t.renderer.keyInput.listeners("paste");
+		closing.close();
 		ui = undefined;
 		await setup?.dispose();
 		setup = undefined;
+		assert.equal(composer.isDestroyed, true);
+		assert.equal(t.renderer.currentFocusedRenderable, null);
+		assert.ok(resizeListeners.every(listener => !t.renderer.listeners("resize").includes(listener)));
+		assert.ok(selectionListeners.every(listener => !t.renderer.listeners("selection").includes(listener)));
+		assert.ok(pasteListeners.every(listener => !t.renderer.keyInput.listeners("paste").includes(listener)));
 	}
 	// Reopen: a new terminal, the same transcript.
 	const { t, frame, text } = await open(dir, { replay: true, height: 60 });
+	assert.ok(t.renderer.currentFocusedRenderable instanceof ComposerInput);
 	let screen = await frame(f => (picture(f)?.rows ?? 0) > 16 + 1, "both pictures again");
 	assert.match(text(), /draw it smaller/);
 	assert.match(text(), /▣ #2/);
@@ -644,7 +670,7 @@ test("inline transcript images fit the group width and preserve their aspect rat
 	conversation.record({ kind: "media", attachments: [square, tiny, tall] });
 	await frame(() => ui.views.length === 4 && text().includes("tall.png"), "all four attachments");
 
-	const [wideImg, squareImg, tinyImg, tallImg] = ui.views.map(v => imagesOf(v)[0]!);
+	const [wideImg, squareImg, tinyImg, tallImg] = ui.views.map(v => imagesOf(v.node)[0]!);
 	assert.deepEqual({ w: wideImg!.width, h: wideImg!.height }, { w: 90, h: 25 }, "16:9 spans 100% width");
 	assert.deepEqual(
 		{ w: squareImg!.width, h: squareImg!.height },
@@ -661,7 +687,7 @@ test("inline transcript images fit the group width and preserve their aspect rat
 	conversation.record({ kind: "tool-done", id: "t1", ok: true });
 	conversation.record({ kind: "tool-done", id: "t2", ok: true });
 	await frame(() => ui.views.length === 5, "tool attachment added");
-	const toolImg = imagesOf(ui.views[4]!)[0]!;
+	const toolImg = imagesOf(ui.views[4]!.node)[0]!;
 	// inner = 90, WorkGroup.body paddingLeft = 2, ToolGroup gutter ("▾ 2 ") = 4, attachment indent = 2 → 82 cols.
 	assert.equal(toolImg.width, 82);
 	assert.equal(toolImg.height, 23);
@@ -930,6 +956,97 @@ test("parent tasks, peer messages, child results and steering each start indepen
 	assert.doesNotMatch(text(), /Progress|Processing|Working/);
 });
 
+test("the native header updates child counts and fits account limits after resizing", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "native-header-"));
+	let working = 2;
+	let unavailable = false;
+	const { t, session, type, text, frame, ui } = await open(dir, {
+		width: 160,
+		header: {
+			left: chatTitle("fake", "selected-model", dir),
+			right: () => {
+				if (unavailable) throw new Error("child records unavailable");
+				return {
+					kind: "parent",
+					asking: ["c-one", "c-two"],
+					working,
+					waiting: 1,
+					resumesAt: new Date(Date.now() + 3_600_000).toISOString(),
+					done: 1,
+					failed: 3,
+				};
+			},
+		},
+		details: () => ({
+			kind: "parent",
+			runId: "r-test",
+			agent: "fake",
+			model: "selected-model",
+			childAgent: "fake:worker",
+			access: "test access",
+			workspace: dir,
+			rexSession: "test session",
+		}),
+	});
+	session.limits = [
+		{ window: "5h", used: 94 },
+		{ window: "Week", used: 22 },
+	];
+	ui.refresh();
+	await frame(
+		() =>
+			/pirex  fake · selected-model.*⚠ c-one \+1 need approval  ◐ 2 working ◷ 1 waiting · resumes .* ✓ 1 done ✗ 3 failed  5h 94%  Week 22%/.test(
+				text(),
+			),
+		"the full native header",
+	);
+	const header = t.captureSpans().lines[0]!.spans;
+	const bold = header.find(part => part.text.includes("need approval"));
+	assert.ok(bold && bold.attributes & TextAttributes.BOLD);
+	assert.ok(header.find(part => part.text.includes("5h 94%"))?.fg.equals(COLORS.yellow));
+
+	working = 0;
+	ui.refresh();
+	await frame(() => text().includes("need approval  ◷ 1 waiting") && !text().includes("working ◷"), "updated counts");
+	t.resize(90, 40);
+	await frame(() => text().includes("✗ 3 failed") && !text().includes("5h 94%"), "account limits clipped first");
+
+	unavailable = true;
+	ui.refresh();
+	await frame(() => text().includes("status unavailable") && !text().includes("c-one"), "header read failure");
+	await type("/status");
+	await frame(
+		() =>
+			text().includes("Pirex  run r-test") &&
+			text().includes("children: fake:worker   access: test access") &&
+			text().includes("test session  (each delegated child opens its own tab here)"),
+		"the native status details",
+	);
+});
+
+test("the child header and its delegated result keep their native styling", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "native-child-"));
+	const { t, text, frame, ui } = await open(dir, {
+		width: 120,
+		header: {
+			left: chatTitle("fake:fallback", undefined, dir),
+			right: () => ({ kind: "child", name: "", id: "c-test", launch: 2 }),
+		},
+	});
+	await frame(() => /pirex  fake · fallback.*child c-test · launch 2/.test(text()), "the child header");
+	ui.line(() => taskResultLine({ status: "done", owner: "parent", autoCloseEligible: true }));
+	await frame(
+		() => text().includes("✔ delegated task done; result sent to parent. Pane closes once delivered to parent;"),
+		"the result line",
+	);
+	const marker = t
+		.captureSpans()
+		.lines.flatMap(line => line.spans)
+		.find(part => part.text.includes("✔"));
+	assert.ok(marker && marker.attributes & TextAttributes.BOLD);
+	assert.ok(marker.fg.equals(COLORS.green));
+});
+
 test("edge bars, grouping, header, status and prompt history survive resizing", async () => {
 	const { t, conversation, text, frame, type } = await open(fs.mkdtempSync(path.join(tmp, "groups-")), { width: 100 });
 	conversation.record({ kind: "user", text: "right" });
@@ -939,7 +1056,7 @@ test("edge bars, grouping, header, status and prompt history survive resizing", 
 	conversation.record({ kind: "user", text: "again" });
 	conversation.record({ kind: "idle", status: "failed" });
 	await frame(() => text().includes("✗ work failed"), "failure");
-	assert.match(text(), /^pirex  fake +✓ 1 done *\n─{100}/);
+	assert.match(text(), /^pirex  fake  .+✓ 1 done *\n─{100}/);
 	for (const width of [100, 80, 50]) {
 		t.resize(width, 40);
 		await frame(
@@ -960,7 +1077,7 @@ test("edge bars, grouping, header, status and prompt history survive resizing", 
 		assert.match(text(), /right +▕ *\n *\n ▏ fake/);
 	}
 	await type("/status");
-	await frame(() => text().includes("test details"), "header details");
+	await frame(() => text().includes("Pirex  run r-test"), "header details");
 	await t.mockInput.typeText("draft");
 	t.mockInput.pressKey("p", { ctrl: true });
 	await frame(() => /│ again/.test(text()), "previous message");
@@ -1061,7 +1178,7 @@ async function delivery(
 	answer: string,
 	more: { status?: "done" | "cancelled"; reason?: string; interrupted?: boolean; task?: string } = {},
 ): Promise<string> {
-	const { deliveryText } = await import("../../src/parent.js");
+	const { deliveryText } = await import("../../src/parent.ts");
 	return deliveryText(more.task ?? "check UI", "codex", childId, {
 		childId,
 		agent: "codex",
@@ -1177,9 +1294,11 @@ test("j/k moves between child results; reaching a picture opens its reply; legac
 	await select("n", "c-9 result selected · j/k move · z open/close");
 	await select("n", "c-1 result selected");
 	await select("n", "c-2 result selected");
-	transcriptKey(t, "n");
+	t.mockInput.pressKey("j");
 	await t.renderOnce();
-	assert.match(text(), /c-2 result selected/, "pictures in closed results are skipped, and the last item stays");
+	assert.match(text(), /c-2 result selected/, "j stops at the last visible result");
+	await select("n", "c-9 result selected");
+	await select("p", "c-2 result selected");
 	assert.doesNotMatch(text(), /more pictures|from c-2/);
 	t.mockInput.pressKey("z");
 	await frame(
@@ -1222,7 +1341,7 @@ test("live images renumber the tray, and usage reports stay local", async () => 
 			];
 		},
 	};
-	const { session, conversation, ui, type, frame, text } = await open(dir, { models });
+	const { t, session, conversation, ui, type, frame, text } = await open(dir, { models });
 	await type("/attach file.md");
 	await frame(() => text().includes("#1 file.md"), "first pending");
 	const a = conversation.attachBytes(redOverBlue(16, 8), "from-agent.png", "agent");
@@ -1234,20 +1353,101 @@ test("live images renumber the tray, and usage reports stay local", async () => 
 	ui.refresh();
 	await type("/usage");
 	await frame(() => text().includes("Checking usage…") && !text().includes("% left"), "query spinner");
+	const bodyRows = () => {
+		const lines = text().split("\n");
+		return (
+			lines.findIndex(line => line.includes("╭─ message")) - lines.findIndex(line => line.includes("Account usage")) - 1
+		);
+	};
+	assert.equal(bodyRows(), 1);
 	first.resolve();
 	await frame(
-		() =>
-			text().includes("5h 91%") &&
-			text().includes("80% left") &&
-			text().includes("Resets") &&
-			!text().includes("Checking usage"),
+		() => text().includes("5h 91%") && text().includes("80% left  Resets") && !text().includes("Checking usage"),
 		"fresh account usage",
 	);
 	assert.match(text(), /Usage query timed out/);
+	assert.equal(bodyRows(), 4);
+	assert.ok(!text().includes("↑↓ scroll"));
+	t.resize(70, 40);
+	await frame(() => /80% left *\n +Resets/.test(text()), "resize the open picker");
+	await frame(() => bodyRows() === 5, "compact reset row");
+	t.resize(100, 40);
+	await frame(() => bodyRows() === 4, "remove compact reset row");
+	t.resize(70, 40);
+	t.mockInput.pressEscape();
+	await frame(
+		() => !text().includes("% left") && !text().includes("Usage query timed out"),
+		"dismiss without scrollback",
+	);
 	await type("/usage");
-	await frame(() => text().includes("60% left"), "second fresh query");
+	await frame(() => /60% left *\n +Resets/.test(text()), "second fresh query in compact layout");
 	assert.equal(reads, 2);
 	assert.deepEqual(session.sent, []);
+});
+
+test("/usage cancels dismissed checks and scrolls long reports inside the picker", async () => {
+	const first = Promise.withResolvers<void>();
+	let pending: AbortSignal | undefined;
+	const models: ModelSource = {
+		providers: () => [],
+		open: async () => {
+			throw new Error("no model lookup expected");
+		},
+		usage: async signal => {
+			if (!pending) {
+				pending = signal;
+				await first.promise;
+				return [{ label: "Stale report", limits: [] }];
+			}
+			return Array.from({ length: 8 }, (_, i) => ({ label: "Provider " + i, limits: [] }));
+		},
+	};
+	const { t, frame, type, text } = await open(fs.mkdtempSync(path.join(tmp, "usage-scroll-")), { models, height: 16 });
+	await type("/usage");
+	await frame(() => text().includes("Checking usage"), "pending query");
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("Checking usage"), "query cancelled");
+	assert.ok(pending?.aborted);
+	await type("/usage");
+	await frame(() => text().includes("Provider 0"), "new query");
+	assert.ok(!text().includes("Provider 7"));
+	await frame(() => text().includes("↑↓ scroll"), "scroll hint for overflowing reports");
+	first.resolve();
+	for (let i = 0; i < 16; i++) t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => text().includes("Provider 7"), "scroll to last report");
+	assert.ok(!text().includes("Stale report"));
+	t.mockInput.pressEnter();
+	await frame(() => !text().includes("Provider 7"), "close reports");
+});
+
+test.each([48, 100])("/usage shows model scopes, remaining quota and reset times at %i columns", async width => {
+	const dir = fs.mkdtempSync(path.join(tmp, "usage-"));
+	const models: ModelSource = {
+		providers: () => [],
+		open: async () => {
+			throw new Error("no model lookup expected");
+		},
+		usage: async () => [
+			{
+				label: "Antigravity",
+				limits: [
+					{ window: "Gemini · Week", used: 17, reset: Math.floor(Date.now() / 1000) + 3590 },
+					{ window: "Claude and GPT · 5h", used: 100 },
+				],
+			},
+		],
+	};
+	const { type, frame, text } = await open(dir, { width, models });
+	await type("/usage");
+	await frame(() => text().includes("0% left"), "the account usage report");
+	assert.match(text(), /Antigravity/);
+	if (width === 48) {
+		assert.match(text(), /Gemini · Week  █{8}░{2} +83% left *\n +Resets [^\n]+ · in 1h 0m/);
+		assert.match(text(), /Claude and GPT · 5h  ░{10} +0% left/);
+	} else {
+		assert.match(text(), /Gemini · Week +█{13}░{3} +83% left  Resets [^\n]+ · in 1h 0m/);
+		assert.match(text(), /Claude and GPT · 5h  ░{16} +0% left/);
+	}
 });
 
 test("tool rows collapse arguments, output and results without hiding status or stealing input", async () => {
@@ -1533,6 +1733,88 @@ test("which-key waits 350 ms per prefix and arrows and Enter select a nested com
 	}
 });
 
+test("model picker edits the search with OpenTUI bindings and restores composer focus on Ctrl-C", async () => {
+	const { t, keys, prefix, text, ui, session } = await openKeymaps();
+	prefix();
+	keys.pressKey("m");
+	t.renderer.keyInput.processPaste(new TextEncoder().encode("xarge bogus"));
+	await t.renderOnce();
+	assert.match(text(), /Search: xarge bogus.*No matches/s);
+	keys.pressKey("w", { ctrl: true });
+	keys.pressKey("a", { ctrl: true });
+	keys.pressKey("d", { ctrl: true });
+	keys.pressKey("l");
+	await t.renderOnce();
+	assert.match(text(), /Search: large.*> Large/s);
+	keys.pressKey("e", { ctrl: true });
+	keys.pressKey("u", { ctrl: true });
+	keys.pressKey("f");
+	await t.renderOnce();
+	assert.match(text(), /Search: f +\n/);
+	assert.equal(ui.draftText, "my draft");
+	keys.pressKey("c", { ctrl: true });
+	keys.pressKey("!");
+	await t.renderOnce();
+	assert.doesNotMatch(text(), /Switch Model/);
+	assert.equal(ui.draftText, "my draft!");
+	assert.deepEqual(session.sent, []);
+});
+
+test("model picker cycles effort with Ctrl-B and Ctrl-F while keeping Ctrl-K for search editing", async () => {
+	const { t, type, text, frame } = await open(fs.mkdtempSync(path.join(tmp, "model-edit-")), {
+		models: {
+			providers: () => [{ id: "fake", label: "Fake" }],
+			open: async provider => ({
+				provider,
+				context: "active",
+				handoff: undefined,
+				models: [
+					{ id: "one", label: "One" },
+					{ id: "two", label: "Two", efforts: ["low", "high"], defaultEffort: "low" },
+				],
+				select: async () => "applied",
+			}),
+		},
+	});
+	await type("/model");
+	await frame(() => text().includes("Two"), "models loaded");
+	const keys = t.mockInput;
+	await keys.typeText("fake");
+	keys.pressKey("n", { ctrl: true });
+	keys.pressKey("b", { ctrl: true });
+	await t.renderOnce();
+	assert.match(text(), /Search: fake +\n.*> Two.*●─+●/s);
+	keys.pressKey("f", { ctrl: true });
+	await t.renderOnce();
+	assert.match(text(), /Search: fake +\n.*> Two.*●─+○/s);
+	keys.pressKey("a", { ctrl: true });
+	keys.pressKey("k", { ctrl: true });
+	await t.renderOnce();
+	assert.match(text(), /Search: +\n/);
+});
+
+test("a stacked question returns focus to the model search at its previous cursor", async () => {
+	const { t, keys, prefix, frame, text, ui, conversation } = await openKeymaps();
+	prefix();
+	await frame(() => text().includes("Choose model"), "which-key");
+	keys.pressKey("m");
+	await keys.typeText("arge");
+	keys.pressKey("a", { ctrl: true });
+	conversation.record({
+		kind: "message",
+		text: "Choose",
+		questions: [{ title: "Which?", options: ["One", "Two"] }],
+	});
+	keys.pressKey("z");
+	await t.renderOnce();
+	assert.match(text(), /│ z/);
+	createMockKeys(t.renderer, { kittyKeyboard: true }).pressEscape();
+	keys.pressKey("l");
+	await t.renderOnce();
+	assert.match(text(), /Search: large.*> Large/s);
+	assert.equal(ui.draftText, "my draft");
+});
+
 test("Escape from the model picker restores the highlighted which-key command and draft", async () => {
 	const { t, keys, prefix, frame, text, ui, session } = await openKeymaps();
 	prefix();
@@ -1653,6 +1935,16 @@ test("queued approvals own Enter and navigation above a nested which-key selecti
 
 test("a question above which-key owns arrows and Escape, then restores the selection and draft", async () => {
 	const { t, keys, prefix, text, ui, session, conversation } = await openKeymaps();
+	const { renderer } = t;
+	const composer = renderer.currentFocusedRenderable;
+	assert.ok(composer instanceof ComposerInput);
+	function composers(node: Renderable): ComposerInput[] {
+		return node instanceof ComposerInput ? [node] : node.getChildren().flatMap(composers);
+	}
+	const mounted = composers(renderer.root);
+	assert.equal(mounted.length, 3);
+	composer.moveCursorLeft();
+	const cursor = composer.cursorIndex;
 	jest.useFakeTimers();
 	try {
 		prefix();
@@ -1667,6 +1959,18 @@ test("a question above which-key owns arrows and Escape, then restores the selec
 		});
 		await t.renderOnce();
 		assert.match(text(), /› Red.*> +l +Show lineage/s);
+		const questionComposer = renderer.currentFocusedRenderable;
+		assert.ok(questionComposer instanceof ComposerInput && questionComposer !== composer);
+
+		const approval = session.ask("run tests");
+		assert.ok(mounted.includes(renderer.currentFocusedRenderable as ComposerInput));
+		assert.notEqual(renderer.currentFocusedRenderable, questionComposer);
+		assert.notEqual(renderer.currentFocusedRenderable, composer);
+		keys.pressKey("n");
+		keys.pressEnter();
+		assert.equal(await approval, false);
+		assert.equal(renderer.currentFocusedRenderable, questionComposer);
+
 		keys.pressKey("ARROW_DOWN");
 		await t.renderOnce();
 		assert.match(text(), /› Blue.*> +l +Show lineage/s);
@@ -1675,6 +1979,13 @@ test("a question above which-key owns arrows and Escape, then restores the selec
 		await t.renderOnce();
 		assert.doesNotMatch(text(), /Esc dismiss/);
 		assert.match(text(), /M-x +2\/3.*> +l +Show lineage/s);
+		assert.equal(renderer.currentFocusedRenderable, composer);
+		assert.deepEqual(composers(renderer.root), mounted);
+		assert.equal(composer.cursorIndex, cursor);
+		assert.equal(ui.draftText, "my draft");
+		assert.equal(composer.undo(), true);
+		assert.notEqual(ui.draftText, "my draft");
+		assert.equal(composer.redo(), true);
 		assert.equal(ui.draftText, "my draft");
 		assert.deepEqual(session.sent, []);
 	} finally {
@@ -1881,8 +2192,8 @@ test("the effort track scrolls with the selected level in a narrow pane", async 
 	t.mockInput.pressKey("ARROW_LEFT");
 	await frame(() => /high +xhigh +max/.test(text()) && !text().includes("minimal"), "last stops visible");
 	assert.doesNotMatch(text(), /Extended reasoning/);
-	t.mockInput.pressKey("f", { ctrl: true });
-	await frame(() => /●─+○/.test(text()) && /minimal +low/.test(text()), "Ctrl-F wraps to the first stop");
+	t.mockInput.pressKey("ARROW_RIGHT");
+	await frame(() => /●─+○/.test(text()) && /minimal +low/.test(text()), "right wraps to the first stop");
 	t.mockInput.pressEscape();
 });
 
@@ -1968,13 +2279,13 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 	);
 	t.mockInput.pressKey("ARROW_RIGHT");
 	await frame(() => /●─+○/.test(text()), "right changes effort");
-	t.mockInput.pressKey("b", { ctrl: true });
-	await frame(() => /●─+●/.test(text()), "Ctrl-B wraps to high");
+	t.mockInput.pressKey("ARROW_RIGHT");
+	await frame(() => /●─+●/.test(text()), "right selects high");
 	t.mockInput.pressKey("ARROW_LEFT");
 	await frame(() => /●─+○/.test(text()), "left selects low");
 	t.mockInput.pressKey("ARROW_LEFT");
-	t.mockInput.pressKey("k", { ctrl: true });
-	await frame(() => /Effort +Unavailable/.test(text()), "Ctrl-k moves to Quick");
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => /Effort +Unavailable/.test(text()), "Ctrl-P moves to Quick");
 	await t.mockInput.typeText("larg");
 	await frame(() => text().includes("Large") && !text().includes("Quick"), "filtered models");
 	t.mockInput.pressEnter();
@@ -2036,7 +2347,7 @@ test("Rex uses Kitty for the tray and the transcript without an × overlay on im
 		);
 		await type("send");
 		await frame(() => ui.views.length === 1, "kitty picture");
-		const transcriptImg = images(ui.views[0]!)[0]!;
+		const transcriptImg = images(ui.views[0]!.node)[0]!;
 		assert.equal(transcriptImg.effectiveProtocol, "kitty");
 		// Width 80 → transcript 78, gutter 6, inner = 70: full-width inline picture, while tray chip stayed compact (≤10×3).
 		assert.equal(thumb.width, 10);
@@ -2169,6 +2480,8 @@ test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, E
 	t.mockInput.pressEnter();
 	await frame(() => text().includes("Account usage unavailable"), "Enter runs /usage");
 	assert.match(composer(), /│ type a message/, "and clears the composer");
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("Account usage unavailable"), "close usage before typing");
 
 	// Tab completes a command, then its argument from the known set.
 	await t.mockInput.typeText("/to");
@@ -2201,7 +2514,7 @@ test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, E
 	await t.mockInput.typeText("a");
 	await frame(() => /› \/status/.test(text()), "typing reopens it");
 	t.mockInput.pressEnter();
-	await frame(() => text().includes("test details"), "/sta runs /status");
+	await frame(() => text().includes("Pirex  run r-test"), "/sta runs /status");
 
 	// Unknown commands still say so; aliases resolve through the table.
 	await type("/nope");
@@ -2381,7 +2694,9 @@ test("async option navigation leaves slash commands available and submits only o
 	const options = ["one", "two", "three", "four", "five", "six", "/exit"];
 	conversation.record({ kind: "message", text: "Pick a label", questions: [{ title: "Label?", options }] });
 	await type("/usage");
-	await frame(() => text().includes("Account usage unavailable") && text().includes("› one"), "command and options");
+	await frame(() => text().includes("Account usage unavailable"), "usage picker");
+	t.mockInput.pressEscape();
+	await frame(() => text().includes("› one"), "options restored");
 	t.mockInput.pressKey("ARROW_UP");
 	await frame(() => text().includes("› /exit"), "last option visible");
 	assert.equal(session.sent.length, 0);
@@ -2474,8 +2789,9 @@ test("Alt-n/p selects a multi-call tool group, steps into its calls and media wh
 	let screen = await frame(() => text().includes("2 tool calls selected · j/k move · z open/close"), "group selected");
 	assert.ok(highlighted(screen, "▸ ✓ 2 tool calls"), "folded group highlighted");
 	transcriptKey(t, "n");
-	await t.renderOnce();
-	assert.match(text(), /2 tool calls selected/, "inner calls are skipped while folded");
+	await frame(() => text().includes("work selected"), "Alt-n skips folded calls and wraps to work");
+	transcriptKey(t, "p");
+	await frame(() => text().includes("2 tool calls selected"), "Alt-p wraps to the folded group");
 
 	// A 3rd call joining the batch updates the label and keeps the highlight.
 	conversation.record({ kind: "tool", id: "c", name: "Edit", text: "app.ts" });
@@ -2533,8 +2849,7 @@ test("Alt-n/p selects a multi-call tool group, steps into its calls and media wh
 	screen = await frame(() => text().includes("▸ ✓ 3 tool calls") && !text().includes("Bash"), "folded back with Space");
 	assert.ok(highlighted(screen, "▸ ✓ 3 tool calls"), "group stays selected and highlighted after folding");
 	transcriptKey(t, "n");
-	await t.renderOnce();
-	assert.match(text(), /3 tool calls selected/, "inner calls skipped again after folding");
+	await frame(() => text().includes("work selected"), "Alt-n skips calls and media after refolding");
 });
 
 test("Alt-n/p selects a handoff disclosure and toggles it with z and Space", async () => {
@@ -2941,7 +3256,7 @@ test("Alt-n/p focuses individual display and assistant links, showing only the s
 	});
 	await frame(() => text().includes("[image: shot]"), "link labels");
 	assert.match(text(), /example.org\/page/);
-	assert.doesNotMatch(text(), /https:|hidden|\/tmp/);
+	assert.doesNotMatch(text(), /https:|hidden|\/tmp\/a\.png/);
 	const move = async (key: string, url: string) => {
 		transcriptKey(t, key);
 		return frame(() => text().includes(url) && text().includes("link selected"), url);
@@ -2961,6 +3276,9 @@ test("Alt-n/p focuses individual display and assistant links, showing only the s
 	assert.doesNotMatch(text(), /example.org\/1/);
 	await move("n", "/tmp/a.png");
 	assert.doesNotMatch(text(), /https:/);
+	// Alt-n wraps from the last link to the first, and Alt-p wraps back.
+	assert.match(focused(await move("n", "https://example.org/1")), /One part/);
+	await move("p", "/tmp/a.png");
 	await move("p", "https://example.org/docs/page?q=hidden");
 	t.mockInput.pressEscape();
 	await frame(() => !text().includes("hidden"), "Esc hides destination");
@@ -3008,15 +3326,13 @@ test("link focus follows work and child visibility and pans to table links in tr
 test("Enter opens the focused link without sending the draft", async () => {
 	setup = await createTestRenderer({ width: 80, height: 14 });
 	const session = new FakeSession();
-	const conversation = new Conversation(
-		session,
-		path.join(fs.mkdtempSync(path.join(tmp, "open-link-")), "transcript.jsonl"),
-	);
+	const dir = fs.mkdtempSync(path.join(tmp, "open-link-"));
+	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"));
 	const opened: string[] = [];
 	ui = await ChatUI.open(
 		{
 			conversation,
-			header: { left: [] },
+			header: { left: chatTitle(session.agent, session.model, dir) },
 			openLink: async href => {
 				opened.push(href);
 			},
@@ -3338,7 +3654,7 @@ test("queued steers survive approvals and commands, guard thread changes and cle
 		assert.equal(await approval, reply === "y");
 	}
 	await type("/status");
-	await frame(() => text().includes("test details"), "status");
+	await frame(() => text().includes("Pirex  run r-test"), "status");
 	for (const command of ["/new", "/resume"]) {
 		await type(command);
 		await frame(() => text().includes("Send or remove queued steers first"), command);

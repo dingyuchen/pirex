@@ -1,20 +1,12 @@
 // `pirex mcp --run-dir DIR`: the MCP server (stdio) that gives ACP agents their Pirex Code Mode tool.
 // Native runtimes (Codex, Claude) consume `paneMcpServer(runDir, childId).codeMode` directly; stdio exposes the same
 // single `pirex_execute` tool backed by the confined Code Mode runtime (`code-mode.ts`).
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import type { McpServerSpec } from "./agents/types.js";
-import { CODE_MODE_TOOL_NAME, createPirexCodeMode } from "./code-mode.js";
-import { isChildId } from "./layout.js";
-import { PIREX_COMMAND } from "./pane.js";
-import { VERSION } from "./version.js";
+import type { McpServerSpec } from "./agents/types.ts";
+import { CODE_MODE_TOOL_NAME, createPirexCodeMode } from "./code-mode.ts";
+import { PIREX_COMMAND } from "./pane.ts";
+import { VERSION } from "./version.ts";
 
 export const MCP_SERVER_NAME = "pirex";
-
-export const DISPLAY_INSTRUCTIONS =
-	"Use `await tools.pirex.display({ path, markdown })` to show a local screenshot, diagram or other image inline in this conversation. " +
-	"Pass path and an optional Markdown caption, or markdown alone for a formatted update. Reply normally for your final answer.";
 
 export const paneMcpServer = (runDir: string, childId?: string): McpServerSpec => ({
 	name: MCP_SERVER_NAME,
@@ -27,7 +19,9 @@ export const paneMcpServer = (runDir: string, childId?: string): McpServerSpec =
 const text = (value: string, isError = false) => ({ content: [{ type: "text" as const, text: value }], isError });
 
 export async function serveMcp(runDir: string, childId?: string): Promise<number> {
-	if (childId !== undefined && !isChildId(childId)) throw new Error("invalid child ID");
+	const { Server } = await import("@modelcontextprotocol/sdk/server/index.js");
+	const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
+	const { CallToolRequestSchema, ListToolsRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
 	const codeMode = createPirexCodeMode(runDir, childId);
 	const server = new Server({ name: MCP_SERVER_NAME, version: VERSION }, { capabilities: { tools: {} } });
 

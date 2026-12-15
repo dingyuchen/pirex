@@ -84,7 +84,7 @@ Each pane gets [Code Mode](docs/reference.md#code-mode) through one tool, `pirex
 
 ### Switch models from the conversation
 
-Type **`/model`** and press Enter, or type `/mo` and press Tab to open the model list directly. Models appear under provider headings. Search by model or provider (for example, `agy opus`), move with ↑ / ↓ or Ctrl-k / Ctrl-j, and adjust effort with ← / → or Ctrl-B / Ctrl-F when available. Press Enter or click a row to select it. Esc cancels.
+Type **`/model`** and press Enter, or type `/mo` and press Tab to open the model list directly. Models appear under provider headings. Search by model or provider (for example, `agy opus`), move with ↑ / ↓ or Ctrl-P / Ctrl-N, and adjust effort with ← / → or Ctrl-B / Ctrl-F when available. In the search field, Ctrl-K deletes to the end of the line. Press Enter or click a row to select it. Esc cancels.
 
 New runs remember the last model and effort you selected in a parent pane. `--agent` and `PIREX_AGENT` take precedence.
 
@@ -163,7 +163,7 @@ Press Enter to send with or without a message. **Pictures appear inline** beside
 
 | Action | Mouse | Keyboard or command |
 | --- | --- | --- |
-| Select a link, picture, file or child result | | Alt-p selects the newest item and Alt-n the oldest. j / k (or ↓ / ↑) then step through them; Esc returns to the composer. Pictures in a folded child result are skipped until you open it |
+| Select a link, picture, file or child result | | Alt-p selects the newest item and Alt-n the oldest. Repeating either shortcut wraps around at the ends. j / k (or ↓ / ↑) then step through them; Esc returns to the composer. Pictures in a folded child result are skipped until you open it |
 | Open a picture or Mermaid diagram | Click **↗ Open full resolution** below the image | **Enter** on the selected image |
 | Fold or expand | Click **[z] fold** or the folded line | **z** or Space, `/fold 2`, `/unfold 2` |
 | Reuse an attachment | Click **[a]ttach** | **a** or `/attach #2` |
@@ -220,4 +220,4 @@ pirex cancel "$run" --child "$child"
 
 Batch runs send progress to stderr and the final answer or JSON result to stdout. The parent waits for delegated results before returning.
 
-See the [reference](docs/reference.md) for access policies, agent configuration, recovery guarantees, exit codes and the test suite. To check a checkout, run `bun run typecheck`, `bun test` and `bun run acceptance`.
+See the [reference](docs/reference.md) for access policies, agent configuration, recovery guarantees, exit codes and the test suite. To check a checkout, run `bun run typecheck`, `bun run test` and `bun run acceptance`.

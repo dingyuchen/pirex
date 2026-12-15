@@ -1,33 +1,50 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { ScrollBoxRenderable, TextAttributes } from "@opentui/core";
-import { createTestRenderer } from "@opentui/core/testing";
-import { bindEphemeralImage, Thumbnails } from "../../src/images.js";
-import { TranscriptView } from "../../src/tui/groups.js";
-import { initMermaidEngine, MermaidCache } from "../../src/tui/mermaid.js";
-import { redOverBlue } from "../fixtures/png.js";
+import { type ScrollBoxRenderable, TextAttributes } from "@opentui/core";
+import { testRender } from "@opentui/solid";
+import { type Accessor, createSignal, Show } from "solid-js";
+import { bindEphemeralImage, Thumbnails } from "../../src/images.ts";
+import { Transcript, TranscriptView } from "../../src/tui/groups.tsx";
+import { initMermaidEngine, MermaidCache } from "../../src/tui/mermaid.tsx";
+import { COLORS } from "../../src/tui/style.ts";
+import { redOverBlue } from "../fixtures/png.ts";
 
 const at = "2026-01-01T12:00:00Z";
 
 async function setup() {
-	const t = await createTestRenderer({ width: 36, height: 14 });
-	const ctx = t.renderer.root.ctx;
-	const log = new ScrollBoxRenderable(ctx, { height: 12, width: 36, verticalScrollbarOptions: { visible: false } });
-	t.renderer.root.add(log);
+	const [transcript, setTranscript] = createSignal<TranscriptView>();
 	const thumbnails = new Thumbnails();
 	const mermaid = new MermaidCache();
-	const view = new TranscriptView(ctx, log, {
-		agent: "codex",
-		child: false,
-		width: 36,
-		cwd: process.cwd(),
-		thumbnails,
-		mermaid,
-		attach: () => {},
-	});
+	let log!: ScrollBoxRenderable;
+	const t = await testRender(
+		() => (
+			<scrollbox
+				ref={node => {
+					log = node;
+					setTranscript(
+						new TranscriptView(node.ctx, node, {
+							agent: "codex",
+							child: false,
+							width: 36,
+							cwd: process.cwd(),
+							thumbnails,
+							mermaid,
+							attach: () => {},
+						}),
+					);
+				}}
+				height={12}
+				width={36}
+				verticalScrollbarOptions={{ visible: false }}
+			>
+				<Show when={transcript()}>{(view: Accessor<TranscriptView>) => <Transcript view={view()} />}</Show>
+			</scrollbox>
+		),
+		{ width: 36, height: 14 },
+	);
 	return {
 		t,
-		view,
+		view: transcript()!,
 		log,
 		edge(column = 0) {
 			return t
@@ -92,7 +109,7 @@ test("the right edge tracks the whole selected image and caption through folding
 		await t.renderOnce();
 		view.select(view.items[0]);
 		await t.renderOnce();
-		const imageRows = view.views[0]!.height;
+		const imageRows = view.views[0]!.node.height;
 		assert.ok(imageRows > 1);
 		assert.equal(edge(35), "▕▕" + "▐".repeat(imageRows));
 		log.height = 4;
@@ -146,6 +163,46 @@ test("selected Mermaid preview keeps the gutter across the viewport and its fold
 		diagram.toggle();
 		await t.renderOnce();
 		assert.equal(edge(), "▏▌▌▌▌▌");
+	} finally {
+		dispose();
+	}
+});
+
+test("streaming tool output and grouping keep the original call and selected row", async () => {
+	const { t, view, dispose } = await setup();
+	try {
+		view.tools("expand");
+		view.entry({ kind: "tool", at, id: "one", name: "first", text: "arguments" });
+		await t.renderOnce();
+		const label = () =>
+			t
+				.captureSpans()
+				.lines.flatMap(line => line.spans)
+				.find(part => part.text.includes("first"))!;
+		assert.ok(label().attributes & TextAttributes.BOLD);
+		const call = view.items.find(item => item.name === "first");
+		assert.ok(call && "node" in call);
+		const node = call.node;
+		view.select(call);
+
+		view.toolChunk("one", "partial");
+		view.entry({ kind: "tool", at, id: "two", name: "second", text: "other" });
+		view.toolChunk("one", " output\n");
+		view.entry({ kind: "tool-done", at, id: "one", ok: true, text: "result" });
+		await t.renderOnce();
+
+		assert.equal(view.selected, call);
+		assert.equal(call.node, node);
+		assert.match(t.captureCharFrame(), /✓ first/);
+		assert.deepEqual(label().bg.toInts(), COLORS.blue.toInts());
+		assert.equal(label().attributes & TextAttributes.BOLD, 0);
+		assert.match(t.captureCharFrame(), /│ partial output/);
+		assert.match(t.captureCharFrame(), /result/);
+
+		view.select(undefined);
+		await t.renderOnce();
+		assert.notDeepEqual(label().bg.toInts(), COLORS.blue.toInts());
+		assert.ok(label().attributes & TextAttributes.BOLD);
 	} finally {
 		dispose();
 	}

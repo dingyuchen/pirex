@@ -2,8 +2,8 @@
 // Keep it separate from the chat inbox and acknowledge only the live catalog's decision.
 import fs from "node:fs";
 import path from "node:path";
-import { canonicalProvider } from "./agents/registry.js";
-import { Records, type StoreOwner } from "./domain.js";
+import { canonicalProvider } from "./agents/registry.ts";
+import { Records, type StoreOwner } from "./domain.ts";
 import {
 	errorCode,
 	errorMessage,
@@ -12,12 +12,12 @@ import {
 	requireRecord,
 	sleep,
 	writeJsonAtomic,
-} from "./fsutil.js";
-import { childPaths, isChildId, runPaths } from "./layout.js";
-import { PARENT } from "./messages.js";
-import { probeStoreLock } from "./lock.js";
-import { directModel, modelEffort } from "./model-choice.js";
-import type { ModelSource } from "./models.js";
+} from "./fsutil.ts";
+import { childPaths, isChildId, runPaths } from "./layout.ts";
+import { PARENT } from "./messages.ts";
+import { probeStoreLock } from "./lock.ts";
+import { directModel, modelEffort } from "./model-choice.ts";
+import type { ModelSource } from "./models.ts";
 
 const channel = (dir: string, owner: StoreOwner) =>
 	path.join(dir, `model-${owner.pid}-${Date.parse(owner.acquiredAt)}`);
@@ -25,43 +25,39 @@ const channel = (dir: string, owner: StoreOwner) =>
 /** Read-only check for an in-flight remote model switch request in this worker's control channel (`child-model.ts`). */
 export function hasPendingModelRequest(childDir: string, owner: StoreOwner): boolean {
 	const dir = channel(childDir, owner);
-	let names: string[];
 	try {
-		names = fs.readdirSync(dir);
+		return fs.readdirSync(dir).some(name => name.endsWith(".request"));
 	} catch {
 		return false;
 	}
-	return names.some(name => name.endsWith(".request"));
 }
 
-type ModelTarget = {
-	readonly provider?: string | undefined;
-	readonly model?: string | undefined;
-	readonly effort?: string | undefined;
-};
-
-function singleToken(name: "provider" | "model" | "effort", value: unknown): string | undefined {
-	if (value === undefined) return undefined;
-	if (typeof value !== "string") throw new Error(`Expected \`${name}\` to be a non-empty string`);
-	const trimmed = value.trim();
-	if (!trimmed || /\s/.test(trimmed)) throw new Error(`Expected \`${name}\` to be a non-empty token without spaces`);
-	if (name === "provider") {
-		if (trimmed.includes(":"))
-			throw new Error("Expected `provider` to be a provider name without `:model`; pass `model` separately");
-		return canonicalProvider(trimmed);
+export function modelTarget(input: Record<string, unknown>, mode: "switch" | "delegate") {
+	function token(name: "provider" | "model" | "effort") {
+		const value = input[name];
+		const field = "`" + name + "`";
+		const expected = mode === "switch" ? "Expected " + field + " to be" : "delegate's " + field + " must be";
+		if (value === undefined) return undefined;
+		if (typeof value !== "string") throw new Error(`${expected} a non-empty string`);
+		const trimmed = value.trim();
+		if (!trimmed || /\s/.test(trimmed)) throw new Error(`${expected} a non-empty token without spaces`);
+		if (name === "provider") {
+			if (trimmed.includes(":"))
+				throw new Error(`${expected} a provider name without \`:model\`; pass \`model\` separately`);
+			if (mode === "switch") return canonicalProvider(trimmed);
+		}
+		return trimmed;
 	}
-	return trimmed;
-}
 
-function parseTarget(input: Record<string, unknown>): ModelTarget {
-	const provider = singleToken("provider", input["provider"]);
-	const model = singleToken("model", input["model"]);
-	const effort = singleToken("effort", input["effort"]);
-	if (!provider && !model && !effort) throw new Error("Supply at least one of provider, model, or effort");
+	const provider = token("provider");
+	const model = token("model");
+	const effort = token("effort");
+	if (mode === "switch" && !provider && !model && !effort)
+		throw new Error("Supply at least one of provider, model, or effort");
 	return { provider, model, effort };
 }
 
-function targetLabel(target: ModelTarget): string {
+function targetLabel(target: ReturnType<typeof modelTarget>): string {
 	const parts = [
 		[target.provider, target.model].filter(Boolean).join(":"),
 		target.effort ? `effort ${target.effort}` : "",
@@ -83,7 +79,7 @@ export async function switchChildModel(
 	}
 	const id = typeof args["child_id"] === "string" ? args["child_id"].trim() : "";
 	if (!isChildId(id)) throw new Error("Expected child_id such as c-1a2b3c4d5e");
-	const spec = parseTarget(args);
+	const spec = modelTarget(args, "switch");
 	const paths = childPaths(runDir, id);
 	const run = requireRecord(Records.run, runPaths(runDir).manifest);
 	const child = readRecordLenient(Records.child, paths.manifest);
@@ -101,16 +97,7 @@ export async function switchChildModel(
 	const deadline = Date.now() + 25000;
 	try {
 		// Publish by rename without recreating a channel that closed meanwhile.
-		fs.writeFileSync(
-			file,
-			JSON.stringify({
-				...(spec.provider ? { provider: spec.provider } : {}),
-				...(spec.model ? { model: spec.model } : {}),
-				...(spec.effort ? { effort: spec.effort } : {}),
-				deadline,
-			}),
-			{ flag: "wx" },
-		);
+		fs.writeFileSync(file, JSON.stringify({ ...spec, deadline }), { flag: "wx" });
 		fs.renameSync(file, file + ".request");
 		while (Date.now() < deadline) {
 			await sleep(50);
@@ -143,7 +130,7 @@ export function serveChildModels(dir: string, owner: StoreOwner, models: ModelSo
 		const timer = setTimeout(() => controller.abort(), Math.min(15000, request["deadline"] - Date.now()));
 		let reply: string;
 		try {
-			const spec = parseTarget(request);
+			const spec = modelTarget(request, "switch");
 			const provider = spec.provider ?? models.providers().find(p => p.current)?.id;
 			if (!provider) throw new Error("No active provider");
 			const catalog = await models.open(provider, controller.signal);
@@ -169,7 +156,7 @@ export function serveChildModels(dir: string, owner: StoreOwner, models: ModelSo
 					`${catalog.provider}${choice.id ? `:${choice.id}` : ""} does not support effort "${spec.effort}"${known}`,
 				);
 			}
-			const effort = spec.effort !== undefined ? spec.effort : modelEffort(choice);
+			const effort = spec.effort ?? modelEffort(choice);
 			reply = await catalog.select(choice, effort);
 		} catch (error) {
 			reply = controller.signal.aborted ? "Model lookup timed out" : "Selection failed: " + errorMessage(error);

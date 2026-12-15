@@ -12,7 +12,7 @@
 // - Budget: `PIREX_HANDOFF_TOKENS` (default 16,000, clamped to 1,024–64,000), at most min(64,000, tokens × 4) bytes.
 //   Items are chosen by priority (last user message, last assistant message, first user message, latest tool item,
 //   then the rest newest-first), shown in their original order, and omitted items are named where they were.
-import type { Attachment, HandoffStrategy, TranscriptEntry } from "./domain.js";
+import type { Attachment, HandoffStrategy, TranscriptEntry } from "./domain.ts";
 
 export const HANDOFF_DEFAULT_TOKENS = 16_000;
 export const HANDOFF_MIN_TOKENS = 1_024;
@@ -121,18 +121,11 @@ export function handoffItems(entries: readonly TranscriptEntry[], since = 0): Ha
 			case "task":
 			case "user":
 			case "steer":
-				items.push({
-					...base,
-					role: "user",
-					kind: entry.kind === "user" ? "message" : entry.kind,
-					body: joined(text, attachmentList(entry.attachments)),
-				});
-				break;
 			case "pirex":
 				items.push({
 					...base,
-					role: "pirex",
-					kind: pirexKind(entry),
+					role: entry.kind === "pirex" ? "pirex" : "user",
+					kind: entry.kind === "pirex" ? pirexKind(entry) : entry.kind === "user" ? "message" : entry.kind,
 					body: joined(text, attachmentList(entry.attachments)),
 				});
 				break;
@@ -162,17 +155,12 @@ export function handoffItems(entries: readonly TranscriptEntry[], since = 0): Ha
 				const paths = entry.changedPaths ?? call?.paths;
 				const result = `result: ${entry.ok === false ? "failed" : "ok"}${text && !paths ? ` (${text})` : ""}`;
 				const output = !paths && entry.output?.trim() ? `output:\n${capOutput(entry.output.trimEnd())}` : undefined;
+				const body = joined(paths ? fileChanges(paths) : call?.item.body, result, output);
 				if (call) {
 					if (paths) call.item.kind = "edit";
-					call.item.body = joined(paths ? fileChanges(paths) : call.item.body, result, output);
+					call.item.body = body;
 					tools.delete(entry.id!);
-				} else
-					items.push({
-						...base,
-						role: "tool",
-						kind: paths ? "edit" : "result",
-						body: joined(paths ? fileChanges(paths) : undefined, result, output),
-					});
+				} else items.push({ ...base, role: "tool", kind: paths ? "edit" : "result", body });
 				break;
 			}
 			case "notice":
@@ -199,12 +187,11 @@ export function handoffItems(entries: readonly TranscriptEntry[], since = 0): Ha
 
 /** The order items are kept in when the budget is short. */
 export function priorityOrder(items: readonly HandoffItem[]): number[] {
-	const last = (test: (item: HandoffItem) => boolean): number => items.findLastIndex(test);
 	const anchors = [
-		last(item => item.role === "user"),
-		last(item => item.role === "assistant" && item.kind === "message"),
+		items.findLastIndex(item => item.role === "user"),
+		items.findLastIndex(item => item.role === "assistant" && item.kind === "message"),
 		items.findIndex(item => item.role === "user"),
-		last(item => item.role === "tool"),
+		items.findLastIndex(item => item.role === "tool"),
 	];
 	const order = new Set(anchors.filter(i => i >= 0));
 	for (let i = items.length - 1; i >= 0; i--) order.add(i);
@@ -293,28 +280,23 @@ export function buildHandoff(
 	const size = (text: string): number => Buffer.byteLength(text);
 	const attempt = (): string => render(items, keep, preamble(strategy, from, to, keep.size, items.length));
 	let current = size(attempt());
-	const anchors = new Set(priorityOrder(items).slice(0, 4));
-	for (const i of priorityOrder(items)) {
+	for (const [rank, i] of priorityOrder(items).entries()) {
+		const anchor = rank < 4;
 		const item = items[i]!;
 		// Adding an item saves at most its own gap marker, so this rules most misses out without rendering.
-		if (current + size(renderItem(item)) - size(gap([item])) > cap && !anchors.has(i)) continue;
+		if (current + size(renderItem(item)) - size(gap([item])) > cap && !anchor) continue;
 		keep.add(i);
-		let text = attempt();
-		if (size(text) <= cap) {
-			current = size(text);
-			continue;
-		}
+		let bytes = size(attempt());
 		// An anchor (the last user message, ...) is cut, keeping its tail, rather than left out.
 		const body = item.body;
-		let room = body.length - (size(text) - cap) - TRUNCATED.length - 8;
-		while (anchors.has(i) && room >= MIN_CUT) {
+		let room = body.length - (bytes - cap) - TRUNCATED.length - 8;
+		while (anchor && bytes > cap && room >= MIN_CUT) {
 			item.body = `${TRUNCATED}\n${body.slice(-room)}`;
-			text = attempt();
-			if (size(text) <= cap) break;
-			room -= Math.max(64, size(text) - cap);
+			bytes = size(attempt());
+			room -= Math.max(64, bytes - cap);
 		}
-		if (anchors.has(i) && room >= MIN_CUT && size(text) <= cap) {
-			current = size(text);
+		if (bytes <= cap) {
+			current = bytes;
 			continue;
 		}
 		item.body = body;

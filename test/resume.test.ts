@@ -4,8 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "bun:test";
-import { PIREX_COMMAND } from "../src/pane.js";
-import { resumeSequence } from "../src/resume.js";
+import { runPaths } from "../src/layout.ts";
+import { PIREX_COMMAND } from "../src/pane.ts";
+import { resumeSequence } from "../src/resume.ts";
 
 test.skipIf(process.platform === "win32")(
 	"OSC 7577 follows committed thread switches and survives hangup until explicit exit",
@@ -35,9 +36,9 @@ test.skipIf(process.platform === "win32")(
 					},
 				},
 			});
-			const wait = async (condition: () => boolean) => {
+			const wait = async (stage: string, condition: () => boolean) => {
 				for (let i = 0; i < 500 && !condition() && child.exitCode === null; i++) await Bun.sleep(10);
-				assert.ok(condition(), output.slice(-1500));
+				assert.ok(condition(), `${id}: waiting for ${stage}\n${output.slice(-1500)}`);
 			};
 			const records = () =>
 				Array.from(output.matchAll(/\x1b\]7577;pid=\d+:time=(\d+):[^\x1b]+\x1b\\/g), ([seq, time]) => {
@@ -51,22 +52,28 @@ test.skipIf(process.platform === "win32")(
 					throw new Error("unexpected resume command or signature");
 				});
 			try {
-				await wait(() => records().length > 0);
+				await wait("initial registration", () => records().length > 0);
 				assert.deepEqual(records(), [id]);
 				const tty = child.terminal;
 				assert.ok(tty);
 				if (id === "first") {
 					tty.write("\x1b[O\x1b[I");
-					await wait(() => records().length >= 2);
+					await wait("registration on focus", () => records().length >= 2);
 					assert.deepEqual(records(), ["first", "first"]);
+					// The renderer accepts focus reports while the opening task is still running, but /resume requires idle.
+					const { result } = runPaths(run(id));
+					await wait("opening task to settle", () => fs.existsSync(result));
 					tty.write("/resume second\r");
-					await wait(() => output.includes("Resume a thread"));
+					await wait("thread picker", () => output.includes("Resume a thread"));
 					tty.write("\r");
 					// The commit publishes immediately, then the replacement renderer registers.
-					await wait(() => records().filter(name => name === "second").length >= 2);
+					await wait(
+						"switch commit and replacement registration",
+						() => records().filter(name => name === "second").length >= 2,
+					);
 					child.kill("SIGHUP");
 				} else tty.write("\x04");
-				await wait(() => child.exitCode !== null);
+				await wait("process exit", () => child.exitCode !== null);
 				await child.exited;
 				return records();
 			} finally {
@@ -115,4 +122,5 @@ test.skipIf(process.platform === "win32")(
 			fs.rmSync(cwd, { recursive: true, force: true });
 		}
 	},
+	30_000,
 );

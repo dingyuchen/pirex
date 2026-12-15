@@ -15,14 +15,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readTranscript } from "../src/transcript.js";
-import { type ChildResult, type ParentResult, Records } from "../src/domain.js";
-import { errorMessage, readEvents, readRecord, sleep } from "../src/fsutil.js";
-import { childPaths, runPaths } from "../src/layout.js";
-import { PIREX_COMMAND } from "../src/pane.js";
-import * as rex from "../src/rex.js";
-import { encodePng, redOverBlue } from "./fixtures/png.js";
-import { readPromptLog } from "./fixtures/prompt-log.js";
+import { readTranscript } from "../src/transcript.ts";
+import { type ChildResult, type ParentResult, Records } from "../src/domain.ts";
+import { errorMessage, readEvents, readRecord, sleep } from "../src/fsutil.ts";
+import { childPaths, runPaths } from "../src/layout.ts";
+import { PIREX_COMMAND } from "../src/pane.ts";
+import * as rex from "../src/rex.ts";
+import { encodePng, redOverBlue } from "./fixtures/png.ts";
+import { readPromptLog } from "./fixtures/prompt-log.ts";
 
 /** How each scenario starts Pirex: `$PIREX_ACCEPTANCE_BIN` (a compiled binary), else Bun running the sources. */
 const PIREX: readonly string[] = process.env["PIREX_ACCEPTANCE_BIN"]
@@ -865,9 +865,10 @@ describe.serial("Rex acceptance", () => {
 		const id = await until("the child", () => children(runDir)[0]);
 		const approvalFile = childPaths(runDir, id).approval;
 		const pending = await until("approval.json", () => readRecord(Records.approval, approvalFile));
-		const header = await until("the parent's header", async () => {
+		const note = new RegExp(`${id}needsapproval:writepirex-fixture/write-the-config\\.txt\\.Answeryorninitspane`);
+		await until("the parent's approval header and supervisor note", async () => {
 			const text = await rex.capture(session, block);
-			return text.includes(`⚠ ${id} needs approval`) && text;
+			return text.includes(`⚠ ${id} needs approval`) && note.test(text.replace(/\s+/g, ""));
 		});
 		await enter(block, "/status");
 		const status = await until(
@@ -893,12 +894,6 @@ describe.serial("Rex acceptance", () => {
 			assert.ok(
 				!fs.existsSync(path.join(ws, "pirex-fixture", "write-the-config.txt")),
 				"nothing written before the answer",
-			);
-			assert.ok(header);
-			assert.match(
-				header.replace(/\s+/g, ""),
-				new RegExp(`${id}needsapproval:writepirex-fixture/write-the-config\\.txt\\.Answeryorninitspane`),
-				"the supervisor's note",
 			);
 			assert.ok(status, "/status lists the request");
 			assert.match(childScreen, /allow write pirex-fixture\/write-the-config\.txt/);

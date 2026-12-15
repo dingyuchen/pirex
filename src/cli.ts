@@ -1,14 +1,14 @@
-import { defaultStateDir } from "./layout.js";
-import { displaySafe } from "./attachments.js";
+import { childPaths, defaultStateDir, runPaths } from "./layout.ts";
+import { displaySafe } from "./attachments.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { AgentRefError } from "./agents/registry.js";
-import { ACCESS_MODES, type Access } from "./agents/types.js";
-import { type ParentResult, Records } from "./domain.js";
-import { errorCode, errorMessage, readRecordLenient } from "./fsutil.js";
-import { StoreLockedError } from "./lock.js";
-import { childTerminalTitle, parentTerminalTitle, withTerminalTitle } from "./title.js";
+import { AgentRefError, listAgents, registerAgent, unregisterAgent, agentsFile } from "./agents/registry.ts";
+import { ACCESS_MODES, type Access } from "./agents/types.ts";
+import { type ParentResult, Records } from "./domain.ts";
+import { errorCode, errorMessage, readRecordLenient } from "./fsutil.ts";
+import { StoreLockedError } from "./lock.ts";
+import { childTerminalTitle, parentTerminalTitle, withTerminalTitle } from "./title.ts";
 
 const USAGE = `pirex — a coding agent that delegates to other coding agents, each in its own interactive Rex pane
 
@@ -103,14 +103,12 @@ const runOptions = {
 const isTerminal = (): boolean => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 const isAccess = (value: string): value is Access => (ACCESS_MODES as readonly string[]).includes(value);
 
-async function initialParentTitle(runDir: string): Promise<string | undefined> {
-	const { runPaths } = await import("./layout.js");
+function initialParentTitle(runDir: string): string | undefined {
 	const run = readRecordLenient(Records.run, runPaths(runDir).manifest);
 	return run ? parentTerminalTitle(run.workspace) : undefined;
 }
 
-async function initialChildTitle(runDir: string, childId: string): Promise<string> {
-	const { childPaths } = await import("./layout.js");
+function initialChildTitle(runDir: string, childId: string): string {
 	const child = readRecordLenient(Records.child, childPaths(runDir, childId).manifest);
 	return childTerminalTitle(childId, child?.name);
 }
@@ -138,7 +136,7 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 	if (Number.isNaN(maxWorkerLaunches)) {
 		return usage(`--max-worker-launches takes a whole number of at least 1, not "${values["max-worker-launches"]}"`);
 	}
-	const { createRun, driveParent, interactiveParent } = await import("./parent.js");
+	const { createRun, driveParent, interactiveParent } = await import("./parent.ts");
 	const runDir = await createRun({
 		task: interactive ? null : task,
 		agent: values.agent,
@@ -155,7 +153,7 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 		attachments: interactive ? [] : values.attach,
 	});
 	if (interactive) {
-		const title = await initialParentTitle(runDir);
+		const title = initialParentTitle(runDir);
 		return withTerminalTitle(title, () =>
 			interactiveParent(runDir, {
 				respectTarget: Boolean(values["rex-session"]),
@@ -168,8 +166,7 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 	return printResult(await driveParent(runDir), values.json);
 }
 
-async function agentsCommand(args: string[]): Promise<number> {
-	const { listAgents, registerAgent, unregisterAgent, agentsFile } = await import("./agents/registry.js");
+function agentsCommand(args: string[]): number {
 	const [sub, ...rest] = args;
 	if (sub === "--help" || sub === "-h" || sub === "help") return (usage(), 0);
 	if (sub === undefined || sub === "list") {
@@ -234,28 +231,28 @@ async function savedRunCommand({ command, values, positionals }: ReturnType<type
 	if (target === undefined || positionals.length !== 1) return usage(`${command} takes one <run>`);
 	if (command === "attach" && !isTerminal()) return usage("attach is interactive and needs a terminal");
 
-	const { driveParent, interactiveParent, resolveRunDir } = await import("./parent.js");
+	const { driveParent, interactiveParent, resolveRunDir } = await import("./parent.ts");
 	const runDir = resolveRunDir(target, { stateDir: values["state-dir"], workspace: values.workspace });
 	if (command === "resume") {
 		console.error(`pirex: resuming ${runDir}`);
 		return printResult(await driveParent(runDir, { continueRun: values.continue }), values.json);
 	}
 	if (command === "inspect") {
-		const { formatInspection, inspectRun } = await import("./inspect.js");
+		const { formatInspection, inspectRun } = await import("./inspect.ts");
 		const view = await inspectRun(runDir, { rexStatus: !values["no-rex"] });
 		console.log(values.json ? JSON.stringify(view, null, 2) : formatInspection(view));
 		return 0;
 	}
 	if (command === "attach") {
 		if (!values.child) {
-			const title = await initialParentTitle(runDir);
+			const title = initialParentTitle(runDir);
 			return withTerminalTitle(title, () => interactiveParent(runDir));
 		}
-		const { runWorker } = await import("./worker.js");
-		const title = await initialChildTitle(runDir, values.child);
+		const { runWorker } = await import("./worker.ts");
+		const title = initialChildTitle(runDir, values.child);
 		return withTerminalTitle(title, () => runWorker({ runDir, childId: values.child!, interactive: true }));
 	}
-	const { cancelChildren } = await import("./children.js");
+	const { cancelChildren } = await import("./children.ts");
 	const requested = cancelChildren(runDir, values.child);
 	console.log(requested.length ? `cancellation requested for ${requested.join(", ")}` : "no unfinished children");
 	return 0;
@@ -275,7 +272,7 @@ async function main(argv: string[]): Promise<number> {
 		case "list": {
 			const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: common });
 			if (values.help) return (usage(), 0);
-			const { listRuns } = await import("./inspect.js");
+			const { listRuns } = await import("./inspect.ts");
 			const runs = listRuns(
 				values["state-dir"] ?? defaultStateDir(values.workspace ?? process.cwd()),
 				positionals.join(" "),
@@ -297,7 +294,7 @@ async function main(argv: string[]): Promise<number> {
 			});
 			if (values.help) return (usage(), 0);
 			if (positionals.length) return usage("prune takes no <run>; it looks at every run under the state directory");
-			const { DEFAULT_PRUNE_AGE, formatPrune, parseAge, pruneRuns } = await import("./prune.js");
+			const { DEFAULT_PRUNE_AGE, formatPrune, parseAge, pruneRuns } = await import("./prune.ts");
 			const olderThan = values["older-than"] ?? DEFAULT_PRUNE_AGE;
 			if (parseAge(olderThan) === undefined)
 				return usage(`--older-than takes an age such as 30d, 12h or 90m, not "${olderThan}"`);
@@ -319,7 +316,7 @@ async function main(argv: string[]): Promise<number> {
 			const seconds = values.timeout === undefined ? undefined : Number(values.timeout);
 			if (seconds !== undefined && !(Number.isFinite(seconds) && seconds > 0))
 				return usage("--timeout takes a number of seconds");
-			const { doctor, formatReport } = await import("./doctor.js");
+			const { doctor, formatReport } = await import("./doctor.ts");
 			const workspace = values.workspace ?? process.cwd();
 			const report = await doctor({
 				workspace,
@@ -340,9 +337,9 @@ async function main(argv: string[]): Promise<number> {
 			const launch = values.launch === undefined ? undefined : Number(values.launch);
 			if (launch !== undefined && !(Number.isInteger(launch) && launch > 0))
 				return usage("--launch takes a launch number");
-			const { runWorker } = await import("./worker.js");
+			const { runWorker } = await import("./worker.ts");
 			if (!isTerminal()) return runWorker({ runDir, childId, launch });
-			const title = await initialChildTitle(runDir, childId);
+			const title = initialChildTitle(runDir, childId);
 			return withTerminalTitle(title, () => runWorker({ runDir, childId, launch }));
 		}
 		case "mcp": {
@@ -351,7 +348,7 @@ async function main(argv: string[]): Promise<number> {
 				options: { "run-dir": { type: "string" }, child: { type: "string" } },
 			});
 			if (!values["run-dir"]) return usage("mcp needs --run-dir");
-			const { serveMcp } = await import("./mcp.js");
+			const { serveMcp } = await import("./mcp.ts");
 			return serveMcp(values["run-dir"], values.child);
 		}
 		default:
@@ -365,13 +362,9 @@ export async function cli(argv: string[]): Promise<number> {
 	try {
 		return await main(argv);
 	} catch (error) {
-		if (error instanceof StoreLockedError) {
+		if (error instanceof StoreLockedError || error instanceof AgentRefError) {
 			console.error(`pirex: ${error.message}`);
-			return 3;
-		}
-		if (error instanceof AgentRefError) {
-			console.error(`pirex: ${error.message}`);
-			return 2;
+			return error instanceof StoreLockedError ? 3 : 2;
 		}
 		if (errorCode(error)?.startsWith("ERR_PARSE_ARGS")) return usage(errorMessage(error));
 		const debug = process.env["PIREX_DEBUG"] === "1";

@@ -6,11 +6,11 @@ import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
 import { compile } from "@earendil-works/pi-schema";
 import { NativeImage } from "@opentui/core";
-import { LIMITS } from "../../src/attachments.js";
-import { AttachmentSchema } from "../../src/domain.js";
-import { CACHE_MAX, Thumbnails } from "../../src/images.js";
-import { loadLocalImage } from "../../src/tui/local-images.js";
-import { encodePng, redOverBlue } from "../fixtures/png.js";
+import { LIMITS } from "../../src/attachments.ts";
+import { AttachmentSchema } from "../../src/domain.ts";
+import { CACHE_MAX, Thumbnails } from "../../src/images.ts";
+import { loadLocalImage } from "../../src/tui/local-images.ts";
+import { encodePng, redOverBlue } from "../fixtures/png.ts";
 
 const attachmentValidator = compile(AttachmentSchema);
 

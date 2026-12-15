@@ -1,6 +1,6 @@
 // A small JSON-RPC peer over newline-delimited JSON on a child process's stdio, as Codex's app-server speaks it:
 // requests and responses in both directions, plus notifications.
-import { errorMessage } from "../fsutil.js";
+import { errorMessage, settleWithin } from "../fsutil.ts";
 
 export type JsonRpcHandlers = {
 	/** A notification from the server. */
@@ -14,13 +14,13 @@ export type JsonRpcHandlers = {
 };
 
 export class JsonRpcError extends Error {
-	readonly code: number;
-	readonly data: unknown;
-	constructor(message: string, code: number, data?: unknown) {
+	constructor(
+		message: string,
+		readonly code: number,
+		readonly data: unknown = undefined,
+	) {
 		super(message);
 		this.name = "JsonRpcError";
-		this.code = code;
-		this.data = data;
 	}
 }
 
@@ -29,27 +29,17 @@ type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => vo
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 async function readLines(stream: ReadableStream<Uint8Array>, onLine: (line: string) => void): Promise<void> {
-	const reader = stream.getReader();
-	const decoder = new TextDecoder();
-	let buffer = "";
+	let tail = "";
 	try {
-		for (;;) {
-			const { value, done } = await reader.read();
-			if (done) break;
-			buffer += decoder.decode(value, { stream: true });
-			let nl: number;
-			while ((nl = buffer.indexOf("\n")) !== -1) {
-				const line = buffer.slice(0, nl);
-				buffer = buffer.slice(nl + 1);
-				onLine(line.endsWith("\r") ? line.slice(0, -1) : line);
-			}
+		for await (const chunk of stream.pipeThrough(new TextDecoderStream())) {
+			const lines = chunk.split("\n");
+			lines[0] = tail + lines[0];
+			tail = lines.pop()!;
+			for (const line of lines) onLine(line.replace(/\r$/, ""));
 		}
-		buffer += decoder.decode();
-		if (buffer.length > 0) onLine(buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer);
+		if (tail) onLine(tail.replace(/\r$/, ""));
 	} catch {
 		// Stream aborted or closed while tearing down the child process.
-	} finally {
-		reader.releaseLock();
 	}
 }
 
@@ -62,7 +52,6 @@ export class JsonRpcProcess {
 	#stderrTail: string[] = [];
 	/** Resolves once the process has ended, or could not start (then no `exit` event comes). */
 	#gone: Promise<void>;
-	#markGone!: () => void;
 	#version: Record<string, string>;
 
 	/** `jsonrpc2` adds `"jsonrpc": "2.0"` to every message (ACP needs it; Codex leaves it out). */
@@ -77,7 +66,6 @@ export class JsonRpcProcess {
 		}: { cwd: string; env?: NodeJS.ProcessEnv; handlers: JsonRpcHandlers; jsonrpc2?: boolean },
 	) {
 		this.#handlers = handlers;
-		this.#gone = new Promise(resolve => (this.#markGone = resolve));
 		this.#version = jsonrpc2 ? { jsonrpc: "2.0" } : {};
 		let child: Bun.Subprocess<"pipe", "pipe", "pipe">;
 		try {
@@ -90,29 +78,20 @@ export class JsonRpcProcess {
 			});
 		} catch (error) {
 			this.#exit(`could not start ${command}: ${errorMessage(error)}`);
-			this.#markGone();
+			this.#gone = Promise.resolve();
 			return;
 		}
 		this.child = child;
 		const outDone = readLines(child.stdout, line => this.#line(line));
 		const errDone = readLines(child.stderr, line => {
 			this.#stderrTail.push(line);
-			if (this.#stderrTail.length > 20) this.#stderrTail.shift();
+			if (this.#stderrTail.length > 5) this.#stderrTail.shift();
 			this.#handlers.log?.(`stderr: ${line}`);
 		});
-		void child.exited.then(async code => {
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			await Promise.race([
-				Promise.allSettled([outDone, errDone]),
-				new Promise<void>(resolve => {
-					timer = setTimeout(resolve, 100);
-					timer.unref();
-				}),
-			]);
-			clearTimeout(timer);
+		this.#gone = child.exited.then(async code => {
+			await settleWithin([outDone, errDone], 100, false);
 			const signal = child.signalCode;
 			this.#exit(`${command} exited (${signal ?? `code ${code}`})${this.#tail()}`);
-			this.#markGone();
 		});
 	}
 
@@ -121,7 +100,7 @@ export class JsonRpcProcess {
 	}
 
 	#tail(): string {
-		const tail = this.#stderrTail.slice(-5).join("\n").trim();
+		const tail = this.#stderrTail.join("\n").trim();
 		return tail ? `: ${tail}` : "";
 	}
 
@@ -154,7 +133,7 @@ export class JsonRpcProcess {
 	}
 
 	notify(method: string, params?: unknown): void {
-		this.#write(params === undefined ? { method } : { method, params });
+		this.#write({ method, params });
 	}
 
 	#line(line: string): void {
@@ -169,11 +148,12 @@ export class JsonRpcProcess {
 		if (!isObject(message)) return;
 		const id = message["id"];
 		const method = message["method"];
-		if (typeof method === "string" && (typeof id === "number" || typeof id === "string")) {
+		const hasId = typeof id === "number" || typeof id === "string";
+		if (typeof method === "string" && hasId) {
 			void this.#serve(id, method, message["params"]);
 		} else if (typeof method === "string") {
 			this.#handlers.notification?.(method, message["params"]);
-		} else if (typeof id === "number" || typeof id === "string") {
+		} else if (hasId) {
 			const pending = this.#pending.get(id);
 			if (!pending) return;
 			this.#pending.delete(id);
@@ -207,13 +187,8 @@ export class JsonRpcProcess {
 		try {
 			void Promise.resolve(child.stdin.end()).catch(() => {});
 		} catch {}
-		const term = setTimeout(() => child.kill("SIGTERM"), 1500);
-		const kill = setTimeout(() => child.kill("SIGKILL"), 4000);
-		try {
-			await this.#gone;
-		} finally {
-			clearTimeout(term);
-			clearTimeout(kill);
-		}
+		using _term = setTimeout(() => child.kill("SIGTERM"), 1500);
+		using _kill = setTimeout(() => child.kill("SIGKILL"), 4000);
+		await this.#gone;
 	}
 }

@@ -10,9 +10,9 @@
 // Input may carry attachments (attachments.ts): each runtime sends them in its own typed form (Codex `localImage`
 // items, Claude image and document blocks, ACP image and resource blocks) and says where Pirex keeps each one in the
 // text. Images the agent sends back arrive as `media` events; the conversation stores them.
-import type { AsyncQuestion, Attachment } from "../domain.js";
-import { classifyFailure } from "./failures.js";
-import type { Limit } from "./limits.js";
+import type { AsyncQuestion, Attachment } from "../domain.ts";
+import { classifyFailure } from "./failures.ts";
+import type { Limit } from "./limits.ts";
 
 /**
  * How much an agent may do without asking.
@@ -254,6 +254,12 @@ export abstract class SessionBase implements AgentSession {
 		if (!text && !questions) return;
 		this.#lastText = text;
 		this.emit({ type: "message", text, ...(phase ? { phase } : {}), ...(questions ? { questions } : {}) });
+	}
+
+	protected finishTurn(interrupted: boolean, error?: string, failure?: Failure): void {
+		if (interrupted) this.finish("interrupted");
+		else if (error) this.finish("failed", error, failure);
+		else this.finish("completed");
 	}
 
 	/** End the busy period. A failure the runtime did not classify is classified from its message. */

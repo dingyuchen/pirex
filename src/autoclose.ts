@@ -8,13 +8,13 @@
 // follow-up, pending work or inbox messages, an unsent composer draft or open UI interaction, a remote model switch
 // in flight, or an unrelated user shell. Because it only arms after both `result.json` and `delivered.json` exist on
 // disk, the parent's supervisor has already settled and will not relaunch the worker.
-import { hasPendingModelRequest } from "./child-model.js";
-import { hasOutstandingChildren } from "./children.js";
-import type { Conversation } from "./conversation.js";
-import { Records, type StoreOwner } from "./domain.js";
-import { readRecordLenient } from "./fsutil.js";
-import { childPaths } from "./layout.js";
-import { readInbox } from "./messages.js";
+import { hasPendingModelRequest } from "./child-model.ts";
+import { hasOutstandingChildren } from "./children.ts";
+import type { Conversation } from "./conversation.ts";
+import { Records, type StoreOwner } from "./domain.ts";
+import { readRecordLenient } from "./fsutil.ts";
+import { childPaths } from "./layout.ts";
+import { readInbox } from "./messages.ts";
 
 /**
  * Only an interactive original supervisor-launched worker whose delegated task had not already finished before startup
@@ -142,6 +142,7 @@ export class SubagentAutoCloser {
 	constructor(options: SubagentAutoCloserOptions) {
 		this.#options = options;
 		this.#paths = childPaths(options.runDir, options.childId);
+
 		this.#pollMs = options.pollMs ?? 150;
 		this.#settleTicks = Math.max(1, options.settleTicks ?? 2);
 		this.#interactionGraceMs = Math.max(0, options.interactionGraceMs ?? 1500);
@@ -182,12 +183,9 @@ export class SubagentAutoCloser {
 			} else if (event.type === "session") {
 				// `/new` advances `contextStart` on session.json; treat a post-task reset as operator takeover.
 				const nextStart = readRecordLenient(Records.session, this.#paths.session)?.contextStart;
-				if (!this.#options.isTaskPending() && nextStart !== this.#contextStart) {
-					this.#contextStart = nextStart;
-					this.disarm("new session started");
-					return;
-				}
+				const changed = nextStart !== this.#contextStart;
 				this.#contextStart = nextStart;
+				if (!this.#options.isTaskPending() && changed) this.disarm("new session started");
 				this.#cleanTicks = 0;
 			} else if (event.type === "approval") {
 				this.#cleanTicks = 0;
@@ -240,12 +238,10 @@ export class SubagentAutoCloser {
 			this.#cleanTicks = 0;
 			return;
 		}
-		const decision = this.evaluate();
-		if (!decision.shouldClose) {
-			this.#cleanTicks = 0;
-			return;
-		}
-		if (this.#lastUiInteractionAt !== undefined && this.#now() - this.#lastUiInteractionAt < this.#interactionGraceMs) {
+		if (
+			!this.evaluate().shouldClose ||
+			(this.#lastUiInteractionAt !== undefined && this.#now() - this.#lastUiInteractionAt < this.#interactionGraceMs)
+		) {
 			this.#cleanTicks = 0;
 			return;
 		}

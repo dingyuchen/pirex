@@ -9,23 +9,19 @@
 // `pirex agents add NAME -- COMMAND [ARGS...]` writes it.
 import os from "node:os";
 import path from "node:path";
-import { arr, map, obj, opt, str } from "@earendil-works/pi-schema";
-import { recordKind } from "../domain.js";
-import { findExecutable, readRecord, writeJsonAtomic } from "../fsutil.js";
-import { type AcpCommand, AcpSession } from "./acp.js";
-import { ClaudeSession, claudeBin, claudeUnavailable } from "./claude.js";
-import { CodexSession, codexBin } from "./codex.js";
-import type { AgentSession, StartOptions } from "./types.js";
+import { arr, map, opt, str } from "@earendil-works/pi-schema";
+import { openObject, recordKind } from "../domain.ts";
+import { findExecutable, readRecord, writeJsonAtomic } from "../fsutil.ts";
+import type { AcpCommand } from "./acp.ts";
+import { claudeBin, claudeUnavailable, codexBin } from "./binaries.ts";
+import type { AgentSession, StartOptions } from "./types.ts";
 
 export const BUILTIN_AGENTS = ["codex", "claude"] as const;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const AgentsFileKind = recordKind(
 	"agents file",
-	obj(
-		{ agents: map(obj({ command: str(), args: opt(arr(str())), env: opt(map(str())) }, { open: true })) },
-		{ open: true },
-	),
+	openObject({ agents: map(openObject({ command: str(), args: opt(arr(str())), env: opt(map(str())) })) }),
 );
 
 export class AgentRefError extends Error {
@@ -157,7 +153,7 @@ export function resolveAgentRef(ref: string): string {
 }
 
 // Open, like every other record: a newer Pirex may add fields.
-const preferenceKind = recordKind("model preference", obj({ agent: str(), effort: opt(str()) }, { open: true }));
+const preferenceKind = recordKind("model preference", openObject({ agent: str(), effort: opt(str()) }));
 const preferenceFile = () => path.join(path.dirname(agentsFile()), "model.json");
 
 export function saveModelPreference(agent: string, effort?: string): void {
@@ -186,9 +182,9 @@ export function defaultAgentRef(): string {
 export async function startAgent(ref: string, options: StartOptions): Promise<AgentSession> {
 	const { name, model } = parseAgentRef(ref);
 	const withModel: StartOptions = { ...options, model: model ?? options.model };
-	if (name === "codex") return CodexSession.start(ref, withModel);
-	if (name === "claude") return ClaudeSession.start(ref, withModel);
+	if (name === "codex") return (await import("./codex.ts")).CodexSession.start(ref, withModel);
+	if (name === "claude") return (await import("./claude.ts")).ClaudeSession.start(ref, withModel);
 	const command = acpAgents().get(name);
 	if (!command) throw new AgentRefError(`unknown agent "${name}"`);
-	return AcpSession.start(ref, command, withModel);
+	return (await import("./acp.ts")).AcpSession.start(ref, command, withModel);
 }

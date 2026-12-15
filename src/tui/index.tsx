@@ -13,68 +13,132 @@
 //
 // OpenTUI loads its native library through Bun's FFI; the compiled `pirex` binary embeds it.
 import {
-	BoxRenderable,
+	type BoxRenderable,
 	type CliRenderer,
 	createCliRenderer,
 	decodePasteBytes,
 	type KeyEvent,
 	type PasteEvent,
 	type RenderContext,
-	ScrollBoxRenderable,
-	TextRenderable,
+	type ScrollBoxRenderable,
 } from "@opentui/core";
-import { describeAttachment, displaySafe, LIMITS, pastedPaths, shellWords } from "../attachments.js";
-import type { ApprovalRequest } from "../agents/types.js";
-import { type Conversation, resumeLabel } from "../conversation.js";
-import type { ApprovalOutcome, Attachment, TranscriptEntry } from "../domain.js";
-import { errorMessage } from "../fsutil.js";
-import type { HistoryThread, OpenedThread, ThreadHistory } from "../history.js";
-import type { LineageSource } from "../lineage.js";
-import { type ClipboardImage, readClipboardImage, Thumbnails } from "../images.js";
-import { reportResume, type ResumeTarget } from "../resume.js";
-import { shortWorkspace, terminalTitle } from "../title.js";
-import type { ModelSource } from "../models.js";
-import { configureSelection, copyText, includeCrossedRows } from "./selection.js";
-import { shortcut } from "./keys.js";
-
-import { createBindings, type PrefixState, modeOwner, opensPicker, type KeyContext, type Action } from "./bindings.js";
-import { ApprovalPicker, WhichKey } from "./picker-list.js";
-import { usageLines } from "./usage.js";
-import { QuestionList } from "./questions.js";
-import { ModelPicker } from "./models.js";
-import { HistoryPicker } from "./history.js";
-import { LineagePicker } from "./lineage.js";
-import { findEntries, gitReview } from "../review.js";
-import type { DiffLauncher } from "../hunk/launch.js";
-import { agentLabel, attachmentKey } from "./layout.js";
-import { MarkdownImage, trayItem, TranscriptAttachment } from "./attachments.js";
-import { ScrollableTable, TABLE_PAN_STEP } from "./tables.js";
-import { TranscriptLink, openImage, openLink } from "./links.js";
-import { MathCache, initMathEngine } from "./latex.js";
-import { MarkdownMath } from "./math.js";
-import { MarkdownMermaid, MermaidCache } from "./mermaid.js";
-import { destroyMarkdownResources } from "./markdown.js";
-import { TranscriptView } from "./groups.js";
+import { type JSX, render, useTerminalDimensions } from "@opentui/solid";
 import {
-	COMPOSER_MAX_LENGTH,
-	type ComposerDraft,
-	ComposerInput,
-	composerInnerWidth,
-	composerMaxLines,
-} from "./composer.js";
-import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./commands.js";
-import { findMention, MentionModelCache, suggestMentions } from "./mentions.js";
-import { COLORS, type ColorName, span, type Span, styled } from "./style.js";
-export { COLORS, type ColorName, span, type Span, styled };
+	type Accessor,
+	batch,
+	createMemo,
+	createSignal,
+	For,
+	Index,
+	onCleanup,
+	onMount,
+	Show,
+	type Signal,
+} from "solid-js";
+import { approvalBadge } from "../approvals.ts";
+import type { Limit } from "../agents/limits.ts";
+import { displaySafe, LIMITS, pastedPaths, shellWords } from "../attachments.ts";
+import type { ApprovalRequest } from "../agents/types.ts";
+import { type Conversation, resumeLabel } from "../conversation.ts";
+import type { ApprovalOutcome, Attachment, TranscriptEntry } from "../domain.ts";
+import { errorMessage } from "../fsutil.ts";
+import type { HistoryThread, OpenedThread, ThreadHistory } from "../history.ts";
+import type { LineageSource } from "../lineage.ts";
+import { type ClipboardImage, readClipboardImage, Thumbnails } from "../images.ts";
+import { reportResume, type ResumeTarget } from "../resume.ts";
+import { shortWorkspace, terminalTitle } from "../title.ts";
+import type { ModelSource } from "../models.ts";
+import { configureSelection, copyText, includeCrossedRows } from "./selection.ts";
+import { shortcut } from "./keys.ts";
 
-export function chatTitle(ref: string, model: string | undefined | null, workspace: string): Span[] {
-	const dir = shortWorkspace(workspace);
-	const name = model || ref.split(":").slice(1).join(":");
-	return [
-		span("pirex", "blue", { bold: true }),
-		span("  " + agentLabel(ref) + (name ? " · " + name : "")),
-		span("  " + displaySafe(dir, 500), "dim"),
-	];
+import { createBindings, type PrefixState, modeOwner, opensPicker, type KeyContext, type Action } from "./bindings.ts";
+import { ApprovalPicker, WhichKey } from "./picker-list.tsx";
+import { QuestionList } from "./questions.tsx";
+import { ModelPicker } from "./models.tsx";
+import { HistoryPicker } from "./history.tsx";
+import { LineagePicker } from "./lineage.tsx";
+import { UsagePicker } from "./usage.tsx";
+import { findEntries, gitReview } from "../review.ts";
+import type { DiffLauncher } from "../hunk/launch.ts";
+import { agentLabel, attachmentKey } from "./layout.ts";
+import { TrayItem, type TranscriptAttachmentView } from "./attachments.tsx";
+import { ScrollableTable, TABLE_PAN_STEP } from "./tables.tsx";
+import { TranscriptLink, openImage, openLink } from "./links.tsx";
+import { MathCache, initMathEngine } from "./latex.ts";
+import { MermaidCache } from "./mermaid.tsx";
+import { destroyMarkdownResources } from "./markdown.tsx";
+import { Transcript, TranscriptView } from "./groups.tsx";
+import { type ComposerDraft, type ComposerInput, composerInnerWidth, composerMaxLines } from "./composer.tsx";
+import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./commands.tsx";
+import { findMention, MentionModelCache, suggestMentions } from "./mentions.ts";
+import { COLORS, type ColorName } from "./style.ts";
+export { COLORS, type ColorName };
+
+type ChatTitle = { agent: string; model: string | null | undefined; workspace: string };
+
+export function chatTitle(agent: string, model: string | undefined | null, workspace: string): ChatTitle {
+	return { agent, model, workspace };
+}
+
+type HeaderSummary =
+	| {
+			kind: "parent";
+			asking: readonly string[];
+			working: number;
+			waiting: number;
+			resumesAt?: string;
+			done: number;
+			failed: number;
+	  }
+	| { kind: "child"; name: string | undefined; id: string; launch: number };
+
+function HeaderTitle(props: { title: ChatTitle }) {
+	const model = createMemo(() => props.title.model || props.title.agent.split(":").slice(1).join(":"));
+	return (
+		<>
+			<span style={{ fg: COLORS.blue, bold: true }}>pirex</span>
+			<span style={{ fg: COLORS.text }}>{"  " + agentLabel(props.title.agent) + (model() ? " · " + model() : "")}</span>
+			<span style={{ fg: COLORS.dim }}>{"  " + displaySafe(shortWorkspace(props.title.workspace), 500)}</span>
+		</>
+	);
+}
+
+type Segment = [text: string, color: ColorName, bold?: boolean];
+
+function Spans(props: { parts: Segment[] }) {
+	return (
+		<Index each={props.parts}>
+			{part => <span style={{ fg: COLORS[part()[1]], bold: !!part()[2] }}>{part()[0]}</span>}
+		</Index>
+	);
+}
+
+function headerParts(summary: HeaderSummary, limits: readonly Limit[], width: number): Segment[] {
+	const parts: Segment[] = [];
+	if (summary.kind === "child") {
+		parts.push([`${summary.name || "child"} ${summary.id} · launch ${summary.launch}`, "dim"]);
+	} else {
+		const { asking, working, waiting, resumesAt, done, failed } = summary;
+		const badge = approvalBadge(asking);
+		if (badge) parts.push([badge + "  ", "yellow", true]);
+		let gap = "";
+		const count = (text: string, color: ColorName) => {
+			parts.push([gap + text, color]);
+			gap = " ";
+		};
+		if (working) count(`◐ ${working} working`, "yellow");
+		if (resumesAt) count(`◷ ${waiting} waiting · resumes ${resumeLabel(resumesAt)}`, "yellow");
+		if (done) count(`✓ ${done} done`, "green");
+		if (failed) count(`✗ ${failed} failed`, "red");
+	}
+	let used = parts.reduce((sum, [text]) => sum + text.length, 0);
+	for (const limit of limits) {
+		const label = `  ${limit.window} ${limit.used}%`;
+		used += label.length;
+		if (used > width - 16) break;
+		parts.push([label, limit.used >= 90 ? "yellow" : "dim"]);
+	}
+	return parts;
 }
 
 const messagePlaceholder = "type a message, /help for commands";
@@ -84,11 +148,51 @@ export const HANDOFF_CONTINUE_PROMPT =
 	"[Pirex] The previous agent's work was paused because its account hit a usage limit, and the user switched this " +
 	"conversation to you. Continue where it left off.";
 
-/** The line under an attachment in the transcript: `▣ shot.png · 1280×800 · 412 KB`. */
-export const attachmentCaption = (attachment: Attachment): Span[] => [
-	span(attachment.kind === "image" ? "▣ " : "▤ ", attachment.kind === "image" ? "cyan" : "blue"),
-	span(describeAttachment(attachment), "dim"),
-];
+type ComposerRole = "message" | "approval" | "question";
+const pickerOrder = ["model", "resume", "lineage", "usage"] as const;
+type PickerName = (typeof pickerOrder)[number];
+type Popup = "approval" | "question" | "prefix" | PickerName;
+type ComposerChrome = { title: string; color: ColorName; status: Segment[] };
+type PaneDetails =
+	| {
+			kind: "parent";
+			runId: string;
+			agent: string;
+			model: string | null | undefined;
+			childAgent: string;
+			access: string;
+			workspace: string;
+			rexSession: string;
+	  }
+	| {
+			kind: "child";
+			id: string;
+			launch: number;
+			agent: string;
+			model: string | null | undefined;
+			runId: string;
+			workspace: string;
+			checkout: string | undefined;
+			task: string;
+	  };
+
+export type TaskResult = { status: "done" | "failed" | "cancelled"; owner: string; autoCloseEligible: boolean };
+
+/** The delegated task can finish before its transcript is mounted. */
+export function taskResultLine(result: TaskResult) {
+	const color = result.status === "done" ? COLORS.green : COLORS.yellow;
+	return (
+		<>
+			<span style={{ fg: color, bold: true }}>{result.status === "done" ? "✔ " : "! "}</span>
+			<span style={{ fg: color }}>{`delegated task ${result.status}; result sent to ${result.owner}. `}</span>
+			<span style={{ fg: COLORS.dim }}>
+				{result.autoCloseEligible
+					? `Pane closes once delivered to ${result.owner}; type to keep talking, or /exit to close.`
+					: "Keep talking to this agent, or /exit to close."}
+			</span>
+		</>
+	);
+}
 
 type QueuedSteer = {
 	text: string;
@@ -98,12 +202,12 @@ type QueuedSteer = {
 };
 
 export type ChatOptions = {
-	header: { left: readonly Span[]; right?: () => readonly Span[] };
+	header: { left: ChatTitle; right?: () => HeaderSummary };
 	/** Terminal window/tab title (OSC 0) set while this pane is open (cleared on exit). */
 	title?: string | undefined;
 	resume?: ResumeTarget;
 	models?: ModelSource;
-	details?: readonly (readonly Span[])[] | (() => readonly (readonly Span[])[]);
+	details?: () => PaneDetails;
 	conversation: Conversation;
 	/** Earlier entries of this conversation, shown before anything new. */
 	replay?: readonly TranscriptEntry[];
@@ -146,44 +250,47 @@ export class ChatUI {
 	/** The renderer as renderables take it (OpenTUI's own types disagree under exactOptionalPropertyTypes). */
 	#ctx: RenderContext;
 	#options: ChatOptions;
-	#log: ScrollBoxRenderable;
-	#status: TextRenderable;
-	#destination: TextRenderable;
-	#notice: TextRenderable;
+	#log!: ScrollBoxRenderable;
 	#noticeTimer?: ReturnType<typeof setTimeout>;
-	#inputBox: BoxRenderable;
-	#composerHeight = 3;
-	#input: ComposerInput;
-	#tray: BoxRenderable;
-	#queuePanel: TextRenderable;
+	#input!: ComposerInput;
+	#tray!: BoxRenderable;
+	#inputReady = false;
+	readonly #left: Signal<ChatTitle>;
+	readonly #right = createSignal<{ summary: HeaderSummary; limits: readonly Limit[] } | null>();
+	readonly #notice = createSignal<Segment[]>([]);
+	readonly #destination = createSignal("");
+	readonly #queue = createSignal<readonly QueuedSteer[]>([]);
+	readonly #trayItems = createSignal<readonly Attachment[]>([]);
+	readonly #composerHeight = createSignal(3);
+	readonly #placeholder = createSignal(messagePlaceholder);
+	readonly #chrome = createSignal<ComposerChrome>({ title: " message ", color: "green", status: [] });
+	readonly #role = createSignal<ComposerRole>("message");
+	readonly #popup = createSignal<Popup>("prefix");
+	readonly #shield = createSignal(false);
+	readonly #transcriptState = createSignal<TranscriptView>();
 	#steers: QueuedSteer[] = [];
 	#thumbnails = new Thumbnails();
 	readonly #math = new MathCache();
 	readonly #mermaid = new MermaidCache();
 	/** Attachments waiting in the composer, sent with the next line. */
 	#pending: Attachment[] = [];
-	#chips: BoxRenderable[] = [];
-	#trayNumbers: number[] = [];
+	readonly #chips = new Map<Attachment, BoxRenderable>();
+	readonly #trayNumbers = createSignal<readonly number[]>([]);
 	#nextPillId = 0;
 	#pillAttachments = new Map<string, Attachment>();
 	#attachmentPills = new Map<Attachment, string>();
 	#suppressPillSync = 0;
-	#transcript: TranscriptView;
 	#whichKey: WhichKey;
 	#approvalPicker: ApprovalPicker;
 	#stackedApproval: ApprovalRequest | undefined;
 	#stackedQuestions: QuestionList;
-	#approvalInput: ComposerInput;
-	#questionInput: ComposerInput;
+	#approvalInput!: ComposerInput;
+	#questionInput!: ComposerInput;
 	#sendingAnswer = false;
-	#shield: BoxRenderable;
 	#cancellingPicker = false;
 	#bindings: ReturnType<typeof createBindings>;
 	#prefix: PrefixState | undefined;
 	#hintTimer: ReturnType<typeof setTimeout> | undefined;
-	#picker?: ModelPicker;
-	#threads?: HistoryPicker;
-	#lineage?: LineagePicker;
 	#exitReason: "exit" | "switch" | "closed" | undefined;
 	#startingSession = false;
 	/** A thread chosen with /resume is opening: the composer waits. */
@@ -198,11 +305,7 @@ export class ChatUI {
 	#approvalDraft: ComposerDraft | undefined;
 	/** The line the suggestion list was closed for (Esc, history recall): it stays closed until the line changes. */
 	#dismissed: string | undefined;
-	#left: TextRenderable;
-	#right: TextRenderable;
-	#rule: TextRenderable;
-	#timer?: NodeJS.Timeout;
-	#usage: AbortController | undefined;
+	readonly #pickers;
 	#history: string[] = [];
 	#historyIndex = 0;
 	#draft = "";
@@ -233,15 +336,16 @@ export class ChatUI {
 			miss: key => {
 				if (this.#prefix) {
 					if (key.name !== "escape")
-						this.#showNotice(
-							span(" " + displaySafe([...this.#prefix.path, key.name].join(" "), 80) + " is undefined", "yellow"),
-						);
+						this.#showNotice([
+							" " + displaySafe([...this.#prefix.path, key.name].join(" "), 80) + " is undefined",
+							"yellow",
+						]);
 					this.#cancelPrefix();
 					key.preventDefault();
 				} else this.#releaseTranscript();
 			},
 			run: (action, key) => {
-				if (this.#whichKey.panel.visible && opensPicker(action)) {
+				if (this.#whichKey.visible && opensPicker(action)) {
 					this.#runAction(action, shortcut(key).name);
 					if (!this.#overlay) this.#cancelPrefix();
 				} else {
@@ -253,201 +357,317 @@ export class ChatUI {
 		configureSelection(renderer);
 		this.#ctx = renderer.root.ctx;
 		this.#options = options;
-		const r = this.#ctx;
-		const root = new BoxRenderable(r, { width: "100%", height: "100%", flexDirection: "column" });
-		const header = new BoxRenderable(r, { flexDirection: "row", height: 1, flexShrink: 0 });
-		this.#left = new TextRenderable(r, {
-			content: styled(options.header.left),
-			wrapMode: "none",
-			flexShrink: 1,
-			minWidth: 0,
+		this.#left = createSignal(options.header.left);
+		this.#questions = new QuestionList();
+		this.#suggestions = new SuggestionList(index => this.#acceptSuggestion(index, "click"));
+		this.#mentions = new MentionModelCache(options.models);
+		this.#approvalPicker = new ApprovalPicker(answer => {
+			if (this.#stackedApproval) this.#approvalInput.value = answer;
 		});
-		header.add(this.#left);
-		header.add(new BoxRenderable(r, { flexGrow: 1 }));
-		this.#right = new TextRenderable(r, { flexShrink: 0, wrapMode: "none" });
-		header.add(this.#right);
-		this.#rule = new TextRenderable(r, { height: 1, flexShrink: 0, wrapMode: "none", fg: COLORS.faint });
-		this.#log = new ScrollBoxRenderable(r, {
-			flexGrow: 1,
-			flexBasis: 0,
-			minHeight: 0,
-			stickyScroll: true,
-			scrollbarOptions: { visible: false },
-			onMouseDown: event => {
-				event.preventDefault();
-				if (event.button !== 0 || event.modifiers.ctrl) return;
-				if (!event.target?.selectable) this.#transcript.startSelection(event.x, event.y);
-				const selection = renderer.getSelection();
-				if (selection?.isDragging) includeCrossedRows(selection, renderer);
-			},
-			stickyStart: "bottom",
-			paddingLeft: 1,
-			paddingRight: 1,
+		this.#stackedQuestions = new QuestionList();
+		const closed =
+			<T,>(finish: (result: T) => void) =>
+			(result: T) => {
+				if (renderer.isDestroyed) return;
+				finish(result);
+				this.#scheduleDrain();
+				this.#suggest();
+				this.refresh();
+			};
+		this.#pickers = {
+			model:
+				options.models &&
+				new ModelPicker(
+					options.models,
+					closed(error => {
+						if (error) this.note(displaySafe(error, 300), "yellow");
+						if (!this.#cancellingPicker) this.#sessionChanged();
+					}),
+				),
+			resume:
+				options.history &&
+				new HistoryPicker(
+					options.history.threads,
+					thread => void this.#switchTo(thread),
+					closed(cancelled => {
+						if (cancelled) this.#openingThread?.abort();
+						else this.#cancelPrefix();
+					}),
+				),
+			lineage:
+				options.lineage &&
+				new LineagePicker(
+					options.lineage,
+					closed(result => {
+						if (result) this.#cancelPrefix();
+						if (result?.action === "focused") this.note(`focused ${result.address}`);
+						else if (result?.action === "reopened") this.note(`reopened ${result.address} in a new Rex pane`);
+					}),
+				),
+			usage: new UsagePicker(closed<void>(() => {})),
+		};
+		this.#whichKey = new WhichKey(key => {
+			if (this.#prefix && !this.#covered) this.#bindings.send(key);
 		});
-		this.#transcript = new TranscriptView(r, this.#log, {
-			agent: options.conversation.session.agent,
-			child: options.taskLabel !== undefined,
-			width: renderer.width - 2,
-			cwd: options.cwd ?? process.cwd(),
-			thumbnails: this.#thumbnails,
-			math: this.#math,
-			mermaid: this.#mermaid,
-			attach: a => this.#addPending(a),
-			openLink: href => this.#openHref(href, openImage),
-			onSelectionChange: () => {
-				if (!this.#renderer.isDestroyed) this.refresh();
-			},
-		});
-		const status = new BoxRenderable(r, { flexDirection: "row", height: 1, flexShrink: 0 });
-		this.#status = new TextRenderable(r, { flexGrow: 1, flexShrink: 1, minWidth: 0, wrapMode: "none", paddingLeft: 1 });
-		status.add(this.#status);
-		this.#notice = new TextRenderable(r, { flexShrink: 0, wrapMode: "none", selectable: false });
-		status.add(this.#notice);
-		renderer.on("capabilities", () => {
-			this.#transcript.relayout(this.#renderer.width - 2);
-			this.#syncComposerHeight();
-			if (this.#pending.length) this.#renderTray();
-		});
-		// The pixel-size reply can arrive after the resize and capability events.
-		let resolution = r.resolution;
-		renderer.setFrameCallback(async () => {
-			if (resolution === r.resolution) return;
-			resolution = r.resolution;
+		this.#closed = new Promise<void>(resolve => renderer.once("destroy", resolve));
+	}
+
+	get #transcript(): TranscriptView {
+		return this.#transcriptState[0]()!;
+	}
+
+	#setupTranscript(log: ScrollBoxRenderable): void {
+		const options = this.#options;
+		this.#log = log;
+		this.#transcriptState[1](
+			new TranscriptView(this.#ctx, log, {
+				agent: options.conversation.session.agent,
+				child: options.taskLabel !== undefined,
+				width: this.#renderer.width - 2,
+				cwd: options.cwd ?? process.cwd(),
+				thumbnails: this.#thumbnails,
+				math: this.#math,
+				mermaid: this.#mermaid,
+				attach: a => this.#addPending(a),
+				openLink: href => this.#openHref(href, openImage),
+				onSelectionChange: () => this.refresh(),
+			}),
+		);
+	}
+
+	#view() {
+		const dimensions = useTerminalDimensions();
+		const renderer = this.#renderer;
+		const zIndex = (popup: Popup) => (this.#popup[0]() === popup ? 2 : 0);
+		onMount(() => this.#installRendererEffects());
+		const Questions = this.#questions.View;
+		const Suggestions = this.#suggestions.View;
+		const ApprovalPanel = this.#approvalPicker.View;
+		const StackedQuestions = this.#stackedQuestions.View;
+		const KeyHints = this.#whichKey.View;
+		const left = this.#left[0];
+		const right = this.#right[0];
+		const queue = this.#queue[0];
+		const width = () => dimensions().width;
+		return (
+			<box width="100%" height="100%" flexDirection="column">
+				<box flexDirection="row" height={1} flexShrink={0}>
+					<text wrapMode="none" flexShrink={1} minWidth={0}>
+						<HeaderTitle title={left()} />
+					</text>
+					<box flexGrow={1} />
+					<text flexShrink={0} wrapMode="none">
+						<Show
+							when={right()}
+							fallback={
+								<Show when={right() === null}>
+									<span style={{ fg: COLORS.yellow }}>status unavailable</span>
+								</Show>
+							}
+						>
+							{(content: Accessor<{ summary: HeaderSummary; limits: readonly Limit[] }>) => (
+								<Spans parts={headerParts(content().summary, content().limits, width())} />
+							)}
+						</Show>
+					</text>
+				</box>
+				<text height={1} flexShrink={0} wrapMode="none" fg={COLORS.faint}>
+					{"─".repeat(dimensions().width)}
+				</text>
+				<scrollbox
+					ref={log => this.#setupTranscript(log)}
+					flexGrow={1}
+					flexBasis={0}
+					minHeight={0}
+					stickyScroll
+					stickyStart="bottom"
+					paddingLeft={1}
+					paddingRight={1}
+					scrollbarOptions={{ visible: false }}
+					onMouseDown={event => {
+						event.preventDefault();
+						if (event.button !== 0 || event.modifiers.ctrl) return;
+						if (!event.target?.selectable) this.#transcript.startSelection(event.x, event.y);
+						const selection = renderer.getSelection();
+						if (selection?.isDragging) includeCrossedRows(selection, renderer);
+					}}
+				>
+					<Show when={this.#transcriptState[0]()}>
+						{(view: Accessor<TranscriptView>) => <Transcript view={view()} />}
+					</Show>
+				</scrollbox>
+				<text
+					visible={!!this.#destination[0]()}
+					wrapMode="char"
+					paddingLeft={1}
+					flexShrink={0}
+					maxHeight="30%"
+					fg={COLORS.cyan}
+				>
+					{this.#destination[0]()}
+				</text>
+				<box flexDirection="row" height={1} flexShrink={0}>
+					<text flexGrow={1} flexShrink={1} minWidth={0} wrapMode="none" paddingLeft={1}>
+						<Spans parts={this.#chrome[0]().status} />
+					</text>
+					<text flexShrink={0} wrapMode="none" selectable={false}>
+						<Spans parts={this.#notice[0]()} />
+					</text>
+				</box>
+				<text visible={!!queue().length} wrapMode="none" paddingLeft={1} flexShrink={0} maxHeight="25%">
+					<Show when={queue().length}>
+						<span style={{ fg: COLORS.cyan }}>{`queued (${queue().length})`}</span>
+						<span style={{ fg: COLORS.dim }}>{" · Ctrl+Enter send now · Backspace edit last"}</span>
+						<For each={queue()}>
+							{(item, index) => (
+								<>
+									<span style={{ fg: COLORS.dim }}>{`\n  ${index() + 1}. `}</span>
+									<For each={item.attachments}>
+										{attachment => <span style={{ fg: COLORS.cyan }}>{`[${displaySafe(attachment.name, 22)}] `}</span>}
+									</For>
+									<span style={{ fg: COLORS.text }}>{displaySafe(item.text.replace(/\s+/g, " "), 200)}</span>
+								</>
+							)}
+						</For>
+					</Show>
+				</text>
+				<box
+					ref={node => (this.#tray = node)}
+					onSizeChange={() => this.#syncComposerHeight()}
+					flexDirection="row"
+					flexWrap="wrap"
+					flexShrink={0}
+					paddingLeft={1}
+					columnGap={2}
+					visible={!!this.#trayItems[0]().length}
+				>
+					<Show when={this.#trayItems[0]().length}>
+						<text fg={COLORS.dim}>attached</text>
+						<For each={this.#trayItems[0]()}>
+							{(attachment, index) => (
+								<TrayItem
+									ref={node => this.#chips.set(attachment, node)}
+									attachment={attachment}
+									number={this.#trayNumbers[0]()[index()] ?? index() + 1}
+									thumbnails={this.#thumbnails}
+									remove={() => this.detach(index())}
+								/>
+							)}
+						</For>
+						<box flexGrow={1} />
+						<text textAlign="right" fg={COLORS.dim}>
+							{this.#trayHint()}
+						</text>
+					</Show>
+				</box>
+				<Questions />
+				<Suggestions />
+				<ApprovalPanel dimensions={dimensions} zIndex={zIndex("approval")} />
+				<StackedQuestions zIndex={zIndex("question")} />
+				<For each={pickerOrder}>
+					{name => {
+						const Panel = this.#pickers[name]?.View;
+						return Panel && <Panel dimensions={dimensions} zIndex={zIndex(name)} focused={this.#popup[0]() === name} />;
+					}}
+				</For>
+				<KeyHints dimensions={dimensions} zIndex={zIndex("prefix")} />
+				<box
+					border
+					borderStyle="rounded"
+					borderColor={COLORS[this.#chrome[0]().color]}
+					title={this.#chrome[0]().title}
+					height={this.#composerHeight[0]()}
+					minHeight={3}
+					flexShrink={1}
+					paddingLeft={1}
+					paddingRight={1}
+					zIndex={this.#role[0]() === "message" ? 0 : 2}
+				>
+					<composer
+						ref={node => (this.#input = node)}
+						visible={this.#role[0]() === "message"}
+						focused={this.#role[0]() === "message" && this.#popup[0]() !== "model"}
+						placeholder={this.#placeholder[0]()}
+						textColor={COLORS.text}
+						cursorColor={COLORS.text}
+						onInput={() => this.#composerChanged()}
+						onCursorChange={() => {
+							if (this.#suggestions.open) this.#suggest();
+						}}
+						onSubmit={() => this.#submitComposer(false)}
+					/>
+					<composer
+						ref={node => (this.#approvalInput = node)}
+						visible={this.#role[0]() === "approval"}
+						focused={this.#role[0]() === "approval"}
+						placeholder="y / n"
+						onInput={() => this.#syncComposerHeight()}
+						onSubmit={() => this.#answerStackedApproval()}
+					/>
+					<composer
+						ref={node => (this.#questionInput = node)}
+						visible={this.#role[0]() === "question"}
+						focused={this.#role[0]() === "question"}
+						placeholder="type your own answer"
+						onInput={() => {
+							this.#syncComposerHeight();
+							this.refresh();
+						}}
+						onSubmit={() => void this.#answerQuestion()}
+					/>
+				</box>
+				<box
+					position="absolute"
+					top={0}
+					left={0}
+					width="100%"
+					height="100%"
+					zIndex={1}
+					visible={this.#shield[0]()}
+					onMouseDown={event => event.preventDefault()}
+				/>
+			</box>
+		);
+	}
+
+	#installRendererEffects(): void {
+		const renderer = this.#renderer;
+		const resize = () => {
 			this.#transcript.relayout(renderer.width - 2);
-		});
-		this.#tray = new BoxRenderable(r, {
-			onSizeChange: () => this.#syncComposerHeight(),
-			flexDirection: "row",
-			flexWrap: "wrap",
-			flexShrink: 0,
-			paddingLeft: 1,
-			columnGap: 2,
-			visible: false,
-		});
-		this.#inputBox = new BoxRenderable(r, {
-			borderStyle: "rounded",
-			borderColor: COLORS.green,
-			title: " message ",
-			height: 3,
-			minHeight: 3,
-			flexShrink: 1,
-			paddingLeft: 1,
-			paddingRight: 1,
-		});
-		this.#input = new ComposerInput(r, {
-			placeholder: messagePlaceholder,
-			textColor: COLORS.text,
-			cursorColor: COLORS.text,
-			maxLength: COMPOSER_MAX_LENGTH,
-		});
-		this.#inputBox.add(this.#input);
-		// Keep the chat draft (including cursor, undo history and attachment pills) untouched.
-		this.#approvalInput = new ComposerInput(r, { visible: false, placeholder: "y / n" });
-		this.#questionInput = new ComposerInput(r, { visible: false, placeholder: "type your own answer" });
-		this.#approvalInput.onInput = () => this.#syncComposerHeight();
-		this.#questionInput.onInput = () => {
 			this.#syncComposerHeight();
 			this.refresh();
 		};
-		this.#questionInput.onSubmit = () => void this.#answerQuestion();
-		this.#approvalInput.onSubmit = () => this.#answerStackedApproval();
-		this.#inputBox.add(this.#approvalInput);
-		this.#inputBox.add(this.#questionInput);
-		root.add(header);
-		root.add(this.#rule);
-		root.add(this.#log);
-		this.#destination = new TextRenderable(r, {
-			visible: false,
-			wrapMode: "char",
-			paddingLeft: 1,
-			flexShrink: 0,
-			maxHeight: "30%",
-			fg: COLORS.cyan,
-		});
-		root.add(this.#destination);
-		root.add(status);
-		this.#queuePanel = new TextRenderable(r, {
-			visible: false,
-			wrapMode: "none",
-			paddingLeft: 1,
-			flexShrink: 0,
-			maxHeight: "25%",
-		});
-		root.add(this.#queuePanel);
-		root.add(this.#tray);
-		this.#questions = new QuestionList(r);
-		root.add(this.#questions.panel);
-		this.#suggestions = new SuggestionList(r, index => this.#acceptSuggestion(index, "click"));
-		this.#mentions = new MentionModelCache(options.models);
-		root.add(this.#suggestions.panel);
-		this.#approvalPicker = new ApprovalPicker(r, answer => {
-			if (this.#stackedApproval) this.#approvalInput.value = answer;
-		});
-		root.add(this.#approvalPicker.panel);
-		this.#stackedQuestions = new QuestionList(r);
-		root.add(this.#stackedQuestions.panel);
-		if (options.models) {
-			this.#picker = new ModelPicker(r, options.models, error => {
-				if (renderer.isDestroyed) return;
-				if (error) this.note(displaySafe(error, 300), "yellow");
-				if (!this.#cancellingPicker) this.#sessionChanged();
-				this.#suggest();
-				this.#scheduleDrain();
-				this.refresh();
-			});
-			root.add(this.#picker.panel);
-		}
-		if (options.history) {
-			const history = options.history;
-			this.#threads = new HistoryPicker(
-				r,
-				history.threads,
-				thread => void this.#switchTo(thread),
-				cancelled => {
-					if (renderer.isDestroyed) return;
-					if (cancelled) this.#openingThread?.abort();
-					else this.#cancelPrefix();
-					this.#scheduleDrain();
-					this.#suggest();
-					this.refresh();
-				},
-			);
-			root.add(this.#threads.panel);
-		}
-		if (options.lineage) {
-			this.#lineage = new LineagePicker(r, options.lineage, result => {
-				if (renderer.isDestroyed) return;
-				if (result) this.#cancelPrefix();
-				if (result?.action === "focused") this.note(`focused ${result.address}`);
-				else if (result?.action === "reopened") this.note(`reopened ${result.address} in a new Rex pane`);
-				this.#scheduleDrain();
-				this.#suggest();
-				this.refresh();
-			});
-			root.add(this.#lineage.panel);
-		}
-		this.#whichKey = new WhichKey(r, key => {
-			if (this.#prefix && !this.#covered) this.#bindings.send(key);
-		});
-		root.add(this.#whichKey.panel);
-		root.add(this.#inputBox);
-		// Transparent hit target between the top popup and every suspended panel.
-		this.#shield = new BoxRenderable(r, {
-			position: "absolute",
-			top: 0,
-			left: 0,
-			width: "100%",
-			height: "100%",
-			zIndex: 1,
-			visible: false,
-			onMouseDown: event => event.preventDefault(),
-		});
-		root.add(this.#shield);
-		renderer.root.add(root);
+		const capabilities = () => {
+			this.#transcript.relayout(renderer.width - 2);
+			this.#syncComposerHeight();
+		};
+		// The pixel-size reply can arrive after resize and capability events.
+		let resolution = this.#ctx.resolution;
+		const frame = async () => {
+			if (resolution === this.#ctx.resolution) return;
+			resolution = this.#ctx.resolution;
+			this.#transcript.relayout(renderer.width - 2);
+		};
+		const blur = () => this.#cancelPrefix();
+		// Mouse reporting hands drags to OpenTUI, which highlights the text but copies nothing.
+		const selection = () => void this.#copySelection();
+		const paste = (event: PasteEvent) => {
+			if (this.#popup[0]() === "model") return;
+			if (this.#stackedApproval || this.#sendingAnswer || this.#overlay || this.#prefix) event.preventDefault();
+			else if (!this.#stackedQuestions.pending) this.#paste(event);
+		};
+		renderer.on("resize", resize);
+		renderer.on("capabilities", capabilities);
+		renderer.on("blur", blur);
+		renderer.on("selection", selection);
+		renderer.keyInput.on("paste", paste);
+		renderer.setFrameCallback(frame);
+		const timer = this.#options.header.right ? setInterval(() => this.#updateHeader(), 2000).unref() : undefined;
 		const refitMath = () => {
 			if (!renderer.isDestroyed) this.#transcript.relayout(renderer.width - 2);
 		};
 		const applyPalette = (palette?: { defaultForeground?: string | null; defaultBackground?: string | null }) => {
+			if (renderer.isDestroyed) return;
 			const mode = renderer.themeMode === "light" ? "light" : "dark";
 			const nextFg = palette?.defaultForeground ?? (mode === "light" ? "#1a1b26" : "#c0caf5");
 			const nextBg = palette?.defaultBackground ?? (mode === "light" ? "#ffffff" : "#1a1b26");
@@ -457,10 +677,9 @@ export class ChatUI {
 			if (mathChanged || mermaidChanged) refitMath();
 		};
 		// OpenTUI invalidates and refreshes its palette on theme changes.
-		renderer.on("theme_mode", () => applyPalette());
-		renderer.on("palette", (palette: { defaultForeground: string | null; defaultBackground?: string | null }) =>
-			applyPalette(palette),
-		);
+		const theme = () => applyPalette();
+		renderer.on("theme_mode", theme);
+		renderer.on("palette", applyPalette);
 		applyPalette();
 		void renderer
 			.getPalette()
@@ -469,19 +688,30 @@ export class ChatUI {
 		void initMathEngine()
 			.then(refitMath)
 			.catch(() => {});
-		renderer.on("blur", () => this.#cancelPrefix());
-		renderer.once("destroy", () => {
+		onCleanup(() => {
+			renderer.off("resize", resize);
+			renderer.off("capabilities", capabilities);
+			renderer.off("theme_mode", theme);
+			renderer.off("palette", applyPalette);
+			renderer.off("blur", blur);
+			renderer.off("selection", selection);
+			renderer.keyInput.off("paste", paste);
+			renderer.removeFrameCallback(frame);
+			clearInterval(timer);
 			this.#cancelPrefix();
 			clearTimeout(this.#noticeTimer);
 			this.#openingThread?.abort();
-			this.#usage?.abort();
+			this.#pickers.usage.close();
 			this.#mentions.close();
 			this.#closeReviews();
+			// Unanswered requests are withdrawn when the conversation closes.
+			this.#approvals = [];
+			this.#offConversation();
+			this.#thumbnails.dispose();
 			this.#math.dispose();
 			this.#mermaid.dispose();
 			void destroyMarkdownResources(this.#ctx);
 		});
-		this.#closed = new Promise<void>(resolve => renderer.once("destroy", () => resolve()));
 	}
 
 	/** Take over the terminal (alternate screen) and show the conversation; or use `renderer` (tests). */
@@ -495,6 +725,7 @@ export class ChatUI {
 				})),
 			options,
 		);
+		await render(() => ui.#view(), ui.#renderer);
 		if (!renderer) {
 			const onHangup = () => {
 				if (!ui.#renderer.isDestroyed) ui.#renderer.destroy();
@@ -533,9 +764,10 @@ export class ChatUI {
 		const o = this.#options;
 		this.#setTerminalTitle(o.title);
 		for (const entry of o.replay ?? []) this.#show(entry, true);
-		if (o.replay?.length) this.line([span("── reopened ──", "faint")]);
-		if (o.fresh) this.line([span("── new session · fresh context ──", "cyan")]);
-		if (o.intro) this.line([span(o.intro, "dim")]);
+		if (o.replay?.length) this.#transcript.system(() => <span style={{ fg: COLORS.faint }}>── reopened ──</span>);
+		if (o.fresh)
+			this.#transcript.system(() => <span style={{ fg: COLORS.cyan }}>── new session · fresh context ──</span>);
+		if (o.intro) this.#transcript.system(() => <span style={{ fg: COLORS.dim }}>{o.intro}</span>);
 		if (o.draft) {
 			this.#input.setNonPillText(o.draft);
 			this.#input.gotoBufferEnd();
@@ -560,47 +792,20 @@ export class ChatUI {
 				if (event.type === "state") this.#scheduleDrain();
 			}
 		});
-		this.#input.onInput = () => {
-			this.#syncPillsFromComposer();
-			this.#syncComposerHeight();
-			this.#suggest();
-			if (this.#questions.pending) {
-				if (!this.#input.value && !this.#pending.length && !this.#approvals.length) this.#questions.deferred = false;
-				this.refresh();
-			}
-		};
-		this.#input.onCursorChange = () => {
-			if (this.#suggestions.open) this.#suggest();
-		};
-		this.#input.onSubmit = () => this.#submitComposer(false);
-		// Mouse reporting hands drags to OpenTUI, which highlights the text but copies nothing: copy when the drag ends.
-		this.#renderer.on("selection", () => void this.#copySelection());
-		this.#renderer.keyInput.on("paste", (event: PasteEvent) =>
-			this.#stackedApproval || this.#sendingAnswer || this.#overlay || this.#prefix
-				? event.preventDefault()
-				: this.#stackedQuestions.pending
-					? undefined
-					: this.#paste(event),
-		);
-		this.#renderer.on("resize", () => {
-			this.#transcript.relayout(this.#renderer.width - 2);
-			this.#picker?.draw();
-			this.#threads?.draw();
-			this.#lineage?.draw();
-			this.#whichKey.draw();
-			this.#approvalPicker.draw();
-			this.#suggestions.draw();
-			this.#syncComposerHeight();
-			this.refresh();
-			this.#drawRule();
-		});
-		this.#drawRule();
-		if (o.header.right) {
-			this.#timer = setInterval(() => this.#updateHeader(), 2000).unref();
-			this.#renderer.once("destroy", () => clearInterval(this.#timer));
-		}
-		this.#input.focus();
+		this.#inputReady = true;
+		this.#syncComposerHeight();
 		this.refresh();
+	}
+
+	#composerChanged(): void {
+		if (!this.#inputReady) return;
+		this.#syncPillsFromComposer();
+		this.#syncComposerHeight();
+		this.#suggest();
+		if (this.#questions.pending) {
+			if (!this.#input.value && !this.#pending.length && !this.#approvals.length) this.#questions.deferred = false;
+			this.refresh();
+		}
 	}
 
 	/** Show the active session's agent and model (after /model, also a switch queued until the work ended). */
@@ -609,7 +814,7 @@ export class ChatUI {
 		if (this.#renderer.isDestroyed) return;
 		const session = this.#options.conversation.session;
 		this.#transcript.setAgent(session.agent);
-		this.#left.content = styled(chatTitle(session.agent, session.model, this.#options.cwd ?? process.cwd()));
+		this.#left[1](chatTitle(session.agent, session.model, this.#options.cwd ?? process.cwd()));
 		this.refresh();
 	}
 
@@ -617,30 +822,19 @@ export class ChatUI {
 		if (this.#renderer.isDestroyed) return;
 		const lines = this.#activeInput.visualLines(composerInnerWidth(this.#renderer.width));
 		const trayHeight = this.#pending.length ? this.#tray.height : 0;
-		const height = Math.min(lines, composerMaxLines(this.#renderer.height - trayHeight)) + 2;
-		if (this.#composerHeight !== height) {
-			this.#composerHeight = height;
-			this.#inputBox.height = height;
-		}
-	}
-
-	#drawRule(): void {
-		this.#rule.content = "─".repeat(this.#renderer.width);
+		this.#composerHeight[1](Math.min(lines, composerMaxLines(this.#renderer.height - trayHeight)) + 2);
 	}
 
 	#updateHeader(): void {
 		const right = this.#options.header.right;
 		if (!right) return;
 		try {
-			const parts = [...right()];
-			for (const limit of this.#options.conversation.session.limits ?? []) {
-				const label = `  ${limit.window} ${limit.used}%`;
-				if (parts.reduce((n, part) => n + part.text.length, label.length) > this.#renderer.width - 16) break;
-				parts.push(span(label, limit.used >= 90 ? "yellow" : "dim"));
-			}
-			this.#right.content = styled(parts);
+			this.#right[1]({
+				summary: right(),
+				limits: this.#options.conversation.session.limits ?? [],
+			});
 		} catch {
-			this.#right.content = styled([span("status unavailable", "yellow")]);
+			this.#right[1](null);
 		}
 	}
 
@@ -649,12 +843,16 @@ export class ChatUI {
 		return !this.#startingSession && this.#switching && !this.#openingThread?.signal.aborted;
 	}
 
-	/** Whether a picker (models, threads, lineage) owns the keyboard. */
+	#closePickers(cancelThread = false, except?: PickerName): void {
+		for (const name of pickerOrder) {
+			if (name === except) continue;
+			if (name === "resume") this.#pickers.resume?.close(cancelThread);
+			else this.#pickers[name]?.close();
+		}
+	}
+
 	get #activePicker() {
-		if (this.#picker?.active) return this.#picker;
-		if (this.#threads?.active) return this.#threads;
-		if (this.#lineage?.active) return this.#lineage;
-		return undefined;
+		return this.#pickers.usage.active ? "usage" : pickerOrder.find(name => this.#pickers[name]?.active);
 	}
 
 	get #overlay(): boolean {
@@ -748,41 +946,22 @@ export class ChatUI {
 	}
 
 	#syncPopups(): void {
-		const approval = !!this.#stackedApproval;
-		const question = this.#stackedQuestions.pending;
-		const active = this.#activeInput;
-		const top = approval
-			? this.#approvalPicker.panel
-			: question
-				? this.#stackedQuestions.panel
-				: this.#activePicker?.panel;
-		this.#shield.visible = !!top || !!this.#prefix;
-		for (const panel of [
-			this.#approvalPicker.panel,
-			this.#stackedQuestions.panel,
-			this.#picker?.panel,
-			this.#lineage?.panel,
-			this.#threads?.panel,
-			this.#whichKey.panel,
-		]) {
-			if (panel) panel.zIndex = panel === (top ?? this.#whichKey.panel) ? 2 : 0;
-		}
-		this.#inputBox.zIndex = active !== this.#input ? 2 : 0;
-		for (const input of [this.#approvalInput, this.#questionInput, this.#input]) {
-			input.visible = input === active;
-		}
-		if (!active.focused) {
-			active.focus();
-			this.#syncComposerHeight();
-		}
+		const role = this.#stackedApproval ? "approval" : this.#stackedQuestions.pending ? "question" : "message";
+		const roleChanged = this.#role[0]() !== role;
+		const top = role === "message" ? this.#activePicker : role;
+		batch(() => {
+			this.#role[1](role);
+			this.#popup[1](top ?? "prefix");
+			this.#shield[1](!!top || !!this.#prefix);
+		});
+		if (roleChanged) this.#syncComposerHeight();
 		this.#stackedQuestions.draw(false, !!this.#questionInput.value);
 		if (!this.#prefix) return;
 		if (top) {
 			clearTimeout(this.#hintTimer);
 			this.#hintTimer = undefined;
 		} else if (this.#prefix.owner !== modeOwner(this.#keyContext())) this.#cancelPrefix();
-		else if (!this.#whichKey.panel.visible && !this.#hintTimer)
-			this.#hintTimer = setTimeout(() => this.#showHints(), 350);
+		else if (!this.#whichKey.visible && !this.#hintTimer) this.#hintTimer = setTimeout(() => this.#showHints(), 350);
 	}
 
 	#cancelPrefix(clearSequence = true): void {
@@ -793,7 +972,7 @@ export class ChatUI {
 		this.#prefix = undefined;
 		if (!this.#renderer.isDestroyed) {
 			this.#whichKey.close();
-			this.#shield.visible = this.#covered;
+			this.#shield[1](this.#covered);
 		}
 	}
 
@@ -829,10 +1008,13 @@ export class ChatUI {
 			} else return "textarea";
 			return "consume";
 		}
-		const picker = this.#activePicker;
+		const active = this.#activePicker;
+		const picker = active && this.#pickers[active];
 		if (picker) {
 			this.#cancellingPicker = input.name === "escape" || (input.ctrl && input.name === "c");
 			try {
+				// The model picker handles search editing and effort shortcuts itself.
+				if (picker === this.#pickers.model) return picker.key(key) ?? "consume";
 				if (
 					input.name === "linefeed" ||
 					(input.ctrl && !input.meta && !input.shift && (input.name === "j" || input.name === "k"))
@@ -855,7 +1037,7 @@ export class ChatUI {
 		else if (name === "up" || name === "down") {
 			const count = prefix.rows.length;
 			prefix.index = (prefix.index + count + (name === "up" ? -1 : 1)) % count;
-			if (this.#whichKey.panel.visible) this.#showHints();
+			if (this.#whichKey.visible) this.#showHints();
 		} else if (name === "return" || name === "enter" || name === "kpenter") {
 			const pick = prefix.rows[prefix.index];
 			if (pick) this.#bindings.send(pick.key);
@@ -864,96 +1046,76 @@ export class ChatUI {
 	}
 
 	#runAction(action: Action, name: string): boolean {
-		const item = this.#transcript.selected;
-		const step = name === "up" || name === "k" || name === "p" ? -1 : 1;
-		switch (action) {
-			case "model":
-			case "lineage":
-			case "new":
-			case "resume":
-				void this.#command("/" + action);
-				break;
-			case "suggest.move":
-				this.#suggestions.move(step);
-				break;
-			case "suggest.complete":
-				this.#acceptSuggestion(this.#suggestions.index, "tab");
-				break;
-			case "suggest.accept":
-				return this.#acceptSuggestion(this.#suggestions.index, "enter");
-			case "suggest.dismiss":
-				this.#dismissed = this.#input.value;
-				this.#suggest();
-				break;
-			case "question.dismiss":
-				this.#questions.dismiss(!!this.#input.value || !!this.#pending.length);
-				this.refresh();
-				break;
-			case "question.move":
-				if (!this.#input.value && this.#questions.move(step)) this.refresh();
-				break;
-			case "transcript.move":
-				this.#transcript.select(this.#transcript.step(item, step));
-				this.refresh();
-				break;
-			case "transcript.release":
-				this.#transcript.select(undefined);
-				this.refresh();
-				break;
-			case "table.pan":
-				if (item instanceof ScrollableTable) {
-					if (name === "home" || name === "end") item.scrollTo(name === "home" ? 0 : Infinity);
-					else item.pan(name === "left" ? -TABLE_PAN_STEP : TABLE_PAN_STEP);
-				}
-				this.refresh();
-				break;
-			case "image.open":
-				if (item && !(item instanceof TranscriptLink)) item.openImage?.();
-				break;
-			case "link.open":
-				if (item instanceof TranscriptLink) this.#openHref(item.href);
-				break;
-			case "item.toggle":
-				if (item && !(item instanceof TranscriptLink)) item.toggle();
-				this.#transcript.select(this.#transcript.selected);
-				this.refresh();
-				break;
-			case "item.attach":
-				if (item instanceof TranscriptAttachment) this.#addPending(item.attachment);
-				break;
-			case "history.move":
-				this.#recall(step);
-				break;
-			case "send":
-				this.#submitComposer(true);
-				break;
-			case "clear":
-				this.#historyIndex = this.#history.length;
-				if (this.#input.value) this.#input.value = "";
-				else this.line([span("(Ctrl-C clears the line; /cancel stops the work, /exit leaves)", "faint")]);
-				break;
-			case "exit":
-				this.#exit();
-				break;
-			case "paste":
-				void this.pasteClipboard();
-				break;
-			case "detach":
-				this.detach(this.#pending.length - 1);
-				break;
-			case "edit":
-				this.#editLastSteer();
-				break;
-			case "page": {
-				const page = Math.max(1, Number(this.#log.height) - 2);
-				this.#log.scrollBy(name === "pageup" ? -page : page);
-				break;
-			}
-			default:
-				action satisfies never;
+		if (action === "new" || opensPicker(action)) void this.#command("/" + action);
+		else if (action === "suggest.accept") return this.#acceptSuggestion(this.#suggestions.index, "enter");
+		else {
+			const step = name === "up" || name === "k" || name === "p" ? -1 : 1;
+			this.#actions[action]({ name, step, item: this.#transcript.selected });
 		}
 		return true;
 	}
+
+	readonly #actions = {
+		"suggest.move": ({ step }) => this.#suggestions.move(step),
+		"suggest.complete": () => this.#acceptSuggestion(this.#suggestions.index, "tab"),
+		"suggest.dismiss": () => {
+			this.#dismissed = this.#input.value;
+			this.#suggest();
+		},
+		"question.dismiss": () => {
+			this.#questions.dismiss(!!this.#input.value || !!this.#pending.length);
+			this.refresh();
+		},
+		"question.move": ({ step }) => {
+			if (!this.#input.value && this.#questions.move(step)) this.refresh();
+		},
+		"transcript.move": ({ item, step, name }) => {
+			this.#transcript.select(this.#transcript.step(item, step, name === "n" || name === "p"));
+			this.refresh();
+		},
+		"transcript.release": () => this.#releaseTranscript(),
+		"table.pan": ({ item, name }) => {
+			if (item instanceof ScrollableTable) {
+				if (name === "home" || name === "end") item.scrollTo(name === "home" ? 0 : Infinity);
+				else item.pan(name === "left" ? -TABLE_PAN_STEP : TABLE_PAN_STEP);
+			}
+			this.refresh();
+		},
+		"image.open": ({ item }) => {
+			if (item && !(item instanceof TranscriptLink)) item.openImage?.();
+		},
+		"link.open": ({ item }) => {
+			if (item instanceof TranscriptLink) this.#openHref(item.href);
+		},
+		"item.toggle": ({ item }) => {
+			if (item && !(item instanceof TranscriptLink)) item.toggle();
+			this.#transcript.select(this.#transcript.selected);
+			this.refresh();
+		},
+		"item.attach": ({ item }) => {
+			if (item?.kind === "attachment" && "attachment" in item) this.#addPending(item.attachment as Attachment);
+		},
+		"history.move": ({ step }) => this.#recall(step),
+		send: () => this.#submitComposer(true),
+		clear: () => {
+			this.#historyIndex = this.#history.length;
+			if (this.#input.value) this.#input.value = "";
+			else
+				this.#transcript.system(() => (
+					<span style={{ fg: COLORS.faint }}>(Ctrl-C clears the line; /cancel stops the work, /exit leaves)</span>
+				));
+		},
+		exit: () => this.#exit(),
+		paste: () => void this.pasteClipboard(),
+		detach: () => this.detach(this.#pending.length - 1),
+		edit: () => this.#editLastSteer(),
+		page: ({ name }) => {
+			const page = Math.max(1, Number(this.#log.height) - 2);
+			this.#log.scrollBy(name === "pageup" ? -page : page);
+		},
+	} satisfies Partial<
+		Record<Action, (context: { name: string; step: -1 | 1; item: TranscriptView["selected"] }) => void>
+	>;
 
 	#recall(step: number): void {
 		if (this.#historyIndex === this.#history.length) this.#draft = this.#input.strippedText();
@@ -985,7 +1147,7 @@ export class ChatUI {
 			? suggest(cmd.text, {
 					cwd,
 					transcript: () => this.views.map(v => ({ number: v.number, name: v.attachment.name })),
-					tray: () => this.#pending.map((a, i) => ({ number: this.#trayNumbers[i] ?? i + 1, name: a.name })),
+					tray: () => this.#pending.map((a, i) => ({ number: this.#trayNumbers[0]()[i] ?? i + 1, name: a.name })),
 				})
 			: undefined;
 		if (!closed && !found && !cmd) {
@@ -1031,7 +1193,7 @@ export class ChatUI {
 		if (!cmd) return false;
 		if (how === "enter" && found.kind === "argument" && !found.word && !this.#suggestions.moved) return false;
 		const next = complete(cmd.text, found, item);
-		const openModels = found.kind === "command" && item.command?.name === "model" && !!this.#picker;
+		const openModels = found.kind === "command" && item.command?.name === "model" && !!this.#pickers.model;
 		const run = openModels || (how === "enter" && (found.kind === "command" ? !item.command?.required : !item.partial));
 		if (run) {
 			this.#input.replaceRange(cmd.removeStart, cmd.removeEnd, "");
@@ -1044,14 +1206,15 @@ export class ChatUI {
 		return true;
 	}
 
-	/** Print a line of spans in the transcript. */
-	line(spans: readonly Span[]): void {
-		this.#transcript.system(spans);
+	/** Print a line in the transcript. */
+	line(content: () => JSX.Element): void {
+		this.#transcript.system(content);
 	}
 
 	/** Print a dim note in the transcript. */
 	note(text: string, color: ColorName = "dim"): void {
-		for (const part of text.split("\n")) this.line([span(`· ${part}`, color)]);
+		for (const part of text.split("\n"))
+			this.#transcript.system(() => <span style={{ fg: COLORS[color] }}>{`· ${part}`}</span>);
 	}
 
 	/** The pending attachments (composer tray). */
@@ -1060,13 +1223,16 @@ export class ChatUI {
 	}
 
 	/** The pictures and files shown in the transcript so far. */
-	get views(): readonly TranscriptAttachment[] {
+	get views(): readonly TranscriptAttachmentView[] {
 		return this.#transcript.views;
 	}
 
 	/** The composer's chips. */
 	get chips(): readonly BoxRenderable[] {
-		return this.#chips;
+		return this.#pending.flatMap(attachment => {
+			const chip = this.#chips.get(attachment);
+			return chip ? [chip] : [];
+		});
 	}
 
 	#withoutPillSync<T>(fn: () => T): T {
@@ -1186,22 +1352,22 @@ export class ChatUI {
 	async #copySelection(): Promise<void> {
 		const text = this.#renderer.getSelection()?.getSelectedText();
 		if (!text) return;
-		let notice: Span;
+		let notice: Segment;
 		try {
 			const target = this.#options.copy ? await this.#options.copy(text) : await copyText(this.#renderer, text);
-			notice = span(target === "terminal" ? " Sent to terminal" : " Copied to clipboard", "green");
+			notice = [target === "terminal" ? " Sent to terminal" : " Copied to clipboard", "green"];
 		} catch {
-			notice = span(" Could not copy to clipboard", "yellow");
+			notice = [" Could not copy to clipboard", "yellow"];
 		}
 		if (this.#renderer.isDestroyed) return;
 		this.#showNotice(notice);
 	}
 
-	#showNotice(notice: Span): void {
-		this.#notice.content = styled([notice]);
+	#showNotice(notice: Segment): void {
+		this.#notice[1]([notice]);
 		clearTimeout(this.#noticeTimer);
 		this.#noticeTimer = setTimeout(() => {
-			if (!this.#renderer.isDestroyed) this.#notice.content = "";
+			if (!this.#renderer.isDestroyed) this.#notice[1]([]);
 		}, 1800);
 	}
 
@@ -1255,41 +1421,31 @@ export class ChatUI {
 	}
 
 	#renderTray(): void {
-		for (const item of this.#tray.getChildren()) item.destroyRecursively();
-		this.#tray.visible = this.#pending.length > 0;
 		if (!this.#pending.length && !this.#input.value) this.#questions.deferred = false;
-		this.#chips = [];
-		this.#trayNumbers = [];
-		if (this.#pending.length) {
-			const r = this.#ctx;
-			this.#tray.add(new TextRenderable(r, { content: "attached", fg: COLORS.dim }));
-			let next = this.#transcript.numbers.size + 1;
-			this.#pending.forEach((a, index) => {
-				const n = this.#transcript.numbers.get(attachmentKey(a)) ?? next++;
-				this.#trayNumbers.push(n);
-				const item = trayItem(r, a, n, this.#thumbnails, () => this.detach(index));
-				this.#tray.add(item);
-				this.#chips.push(item);
-			});
-			this.#tray.add(new BoxRenderable(r, { flexGrow: 1 }));
-			const hasImages = this.#pending.some(a => a.kind === "image");
-			const hasFiles = this.#pending.some(a => a.kind !== "image");
-			const removeHint =
-				hasImages && hasFiles
-					? "⌫/Del pill or click × removes"
-					: hasImages
-						? "⌫/Del pill removes"
-						: "⌫ or click × removes";
-			this.#tray.add(
-				new TextRenderable(r, {
-					content: `Ctrl-V paste · /attach #N\n${removeHint}`,
-					textAlign: "right",
-					fg: COLORS.dim,
-				}),
-			);
+		for (const attachment of this.#chips.keys()) {
+			if (!this.#pending.includes(attachment)) this.#chips.delete(attachment);
 		}
+		let next = this.#transcript.numbers.size + 1;
+		batch(() => {
+			this.#trayNumbers[1](this.#pending.map(a => this.#transcript.numbers.get(attachmentKey(a)) ?? next++));
+			this.#trayItems[1]([...this.#pending]);
+		});
 		this.#syncComposerHeight();
 		this.refresh();
+	}
+
+	#trayHint(): string {
+		const items = this.#trayItems[0]();
+		const hasImages = items.some(a => a.kind === "image");
+		const hasFiles = items.some(a => a.kind !== "image");
+		const remove =
+			hasImages && hasFiles
+				? "⌫/Del pill or click × removes"
+				: hasImages
+					? "⌫/Del pill removes"
+					: "⌫ or click × removes";
+		return `Ctrl-V paste · /attach #N
+${remove}`;
 	}
 
 	#show(entry: TranscriptEntry, replay = false): void {
@@ -1376,11 +1532,8 @@ export class ChatUI {
 	#ask(request: ApprovalRequest): void {
 		const stacked = !!this.#prefix || this.#stackedQuestions.pending || !!this.#stackedApproval;
 		if (!stacked) {
-			this.#picker?.close();
-			// The keys answer the question now; a switch still opening is given up (new work would refuse it anyway).
-			this.#threads?.close(true);
-			this.#lineage?.close();
-		} else if (this.#opening) this.#threads?.close(true);
+			this.#closePickers(true);
+		} else if (this.#opening) this.#pickers.resume?.close(true);
 		const first = !this.#approvals.length;
 		this.#approvals.push(request);
 		if (first && stacked) this.#showApproval(request);
@@ -1391,11 +1544,13 @@ export class ChatUI {
 			});
 		}
 		this.#suggest();
-		this.#transcript.approval([
-			span("? ", "yellow", { bold: true }),
-			span(`allow ${request.title}`, "yellow"),
-			span(request.detail ? `  (${request.detail})` : "", "dim"),
-		]);
+		this.#transcript.approval(() => (
+			<>
+				<span style={{ fg: COLORS.yellow, bold: true }}>{"? "}</span>
+				<span style={{ fg: COLORS.yellow }}>{`allow ${request.title}`}</span>
+				{request.detail && <span style={{ fg: COLORS.dim }}>{`  (${request.detail})`}</span>}
+			</>
+		));
 		this.#reportApprovals();
 		this.refresh();
 	}
@@ -1450,40 +1605,36 @@ export class ChatUI {
 		const busy = conversation.busy;
 		const wait = conversation.usageWait;
 		this.#updateHeader();
-		this.#input.placeholder = this.#answering ? "type your own answer" : messagePlaceholder;
+		this.#placeholder[1](this.#answering ? "type your own answer" : messagePlaceholder);
 		this.#questions.draw(!!this.#approvals.length || this.#overlay || this.#suggestions.open, !!this.#input.value);
 		if (this.#opening) {
-			this.#inputBox.title = " opening a saved thread… ";
-			this.#inputBox.borderColor = COLORS.yellow;
-			this.#status.content = styled([span("Wait for the thread to open, or Esc to stay here", "yellow")]);
+			this.#chrome[1]({
+				title: " opening a saved thread… ",
+				color: "yellow",
+				status: [["Wait for the thread to open, or Esc to stay here", "yellow"]],
+			});
 			return;
 		}
 		if (this.#startingSession) {
-			this.#inputBox.title = " starting a new session… ";
-			this.#inputBox.borderColor = COLORS.yellow;
-			this.#status.content = styled([span("Wait for the new session before sending", "yellow")]);
+			this.#chrome[1]({
+				title: " starting a new session… ",
+				color: "yellow",
+				status: [["Wait for the new session before sending", "yellow"]],
+			});
 			return;
 		}
-		if (this.#approvals.length) {
-			this.#inputBox.title = " approve? y / n ";
-			this.#inputBox.borderColor = COLORS.yellow;
-		} else if (this.#stackedQuestions.pending || (this.#answering && !this.#suggestions.open)) {
-			this.#inputBox.title = " answer ";
-			this.#inputBox.borderColor = COLORS.cyan;
-		} else if (wait || conversation.retrying) {
-			this.#inputBox.title = " paused: a message goes now · /continue · /cancel ";
-			this.#inputBox.borderColor = COLORS.yellow;
-		} else if (busy) {
-			this.#inputBox.title = " steer: Enter queues · Ctrl+Enter steers now ";
-			this.#inputBox.borderColor = COLORS.yellow;
-		} else {
-			this.#inputBox.title = " message ";
-			this.#inputBox.borderColor = COLORS.green;
-		}
+		const [title, color]: [string, ColorName] = this.#approvals.length
+			? [" approve? y / n ", "yellow"]
+			: this.#stackedQuestions.pending || (this.#answering && !this.#suggestions.open)
+				? [" answer ", "cyan"]
+				: wait || conversation.retrying
+					? [" paused: a message goes now · /continue · /cancel ", "yellow"]
+					: busy
+						? [" steer: Enter queues · Ctrl+Enter steers now ", "yellow"]
+						: [" message ", "green"];
 		const selected = this.#transcript.selected;
 		const picked = selected?.name;
-		this.#destination.visible = selected instanceof TranscriptLink;
-		if (selected instanceof TranscriptLink) this.#destination.content = selected.raw;
+		this.#destination[1](selected instanceof TranscriptLink ? selected.raw : "");
 		const action = this.#answering
 			? "Answer pending"
 			: busy && !wait && !conversation.retrying
@@ -1491,71 +1642,65 @@ export class ChatUI {
 				: "Enter send";
 		const compact = this.#renderer.width < 65;
 		const wide = this.#renderer.width >= 90;
-		const itemAction =
-			selected instanceof TranscriptLink
-				? "Enter open"
-				: selected instanceof TranscriptAttachment
-					? "z fold · a attach"
-					: selected instanceof MarkdownImage || selected instanceof MarkdownMath || selected instanceof MarkdownMermaid
-						? "z fold"
-						: selected instanceof ScrollableTable
-							? this.#renderer.width >= 84
-								? "←/→ or ^B/^F pan"
-								: "←/→ pan"
-							: "z open/close";
-		const compactAction =
-			selected instanceof TranscriptLink || selected?.openImage
-				? "Enter open"
-				: selected instanceof TranscriptAttachment
-					? "z/a"
-					: selected instanceof MarkdownImage || selected instanceof MarkdownMath || selected instanceof MarkdownMermaid
-						? "z"
-						: selected instanceof ScrollableTable
-							? "←/→"
-							: "z";
+		const itemAction = () => {
+			if (selected instanceof TranscriptLink || (compact && selected?.openImage)) return "Enter open";
+			if (selected?.kind === "attachment") return compact ? "z/a" : "z fold · a attach";
+			if (selected instanceof ScrollableTable) {
+				if (compact) return "←/→";
+				return this.#renderer.width >= 84 ? "←/→ or ^B/^F pan" : "←/→ pan";
+			}
+			return compact ? "z" : ["image", "math", "mermaid"].includes(selected?.kind ?? "") ? "z fold" : "z open/close";
+		};
 		const openHint = selected && !(selected instanceof TranscriptLink) && selected.openImage ? "Enter open · " : "";
 		const hint = compact
 			? selected
-				? `${picked} selected · ${compactAction} · Esc`
+				? `${picked} selected · ${itemAction()} · Esc`
 				: "Alt-p select · /help"
 			: selected
-				? `${picked} selected · j/k move · ${openHint}${itemAction} · Esc back`
+				? `${picked} selected · j/k move · ${openHint}${itemAction()} · Esc back`
 				: action + (wide ? " · Shift+Enter newline" : "") + " · Alt-n/p select · /help";
-		const state = wait
-			? span(`◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`, "yellow")
+		const paused = wait || conversation.retrying;
+		const label = wait
+			? `◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`
 			: conversation.retrying
-				? span("◷ retrying after a temporary error", "yellow")
-				: span(busy ? "● working" : "◇ idle", busy ? "yellow" : "faint");
-		const checking = this.#usage
-			? span(`${"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[Math.floor(Date.now() / 100) % 10]} Checking usage…  `, "cyan")
-			: undefined;
-		this.#status.content = styled([
-			...(checking ? [checking] : []),
-			state,
-			span("  " + (wait || conversation.retrying ? "/continue now · /cancel" : hint), "dim"),
-		]);
+				? "◷ retrying after a temporary error"
+				: busy
+					? "● working"
+					: "◇ idle";
+		this.#chrome[1]({
+			title,
+			color,
+			status: [
+				[label, paused || busy ? "yellow" : "faint"],
+				["  " + (paused ? "/continue now · /cancel" : hint), "dim"],
+			],
+		});
 	}
 
-	async #showUsage(): Promise<void> {
-		const read = this.#options.models?.usage;
-		if (!read) return this.note("Account usage unavailable in this pane");
-		this.#usage?.abort();
-		const request = (this.#usage = new AbortController());
-		const timer = setInterval(() => this.refresh(), 100);
-		request.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
-		this.refresh();
-		try {
-			const reports = await read(request.signal);
-			if (request.signal.aborted) return;
-			for (const parts of usageLines(reports, this.#renderer.width)) this.line(parts);
-		} catch (error) {
-			if (!request.signal.aborted) this.note(displaySafe(errorMessage(error)), "yellow");
-		} finally {
-			clearInterval(timer);
-			if (this.#usage === request) {
-				this.#usage = undefined;
-				if (!this.#renderer.isDestroyed) this.refresh();
-			}
+	#showDetails(details: PaneDetails): void {
+		const line = (...parts: Segment[]) => this.#transcript.system(() => <Spans parts={parts} />);
+		const field = (key: string, value: string, ...extra: Segment[]) =>
+			line([key.padEnd(10), "dim"], [value, "text"], ...extra);
+		const { runId, agent, model, workspace } = details;
+		const info: Segment[] = [
+			["agent     ", "dim"],
+			[agent, "text", true],
+		];
+		if (model && !agent.includes(":")) info.push([`  ${model}`, "dim"]);
+		if (details.kind === "parent") {
+			line(["Pirex", "cyan", true], [`  run ${runId}`, "faint"]);
+			info.push([`   children: ${details.childAgent}   access: ${details.access}`, "dim"]);
+		} else {
+			line(["Pirex child ", "text", true], [details.id, "cyan", true], [`  launch ${details.launch}`, "faint"]);
+		}
+		line(...info);
+		if (details.kind === "child") field("parent", "run " + runId);
+		field("workspace", workspace);
+		if (details.kind === "parent") {
+			field("rex", details.rexSession, ["  (each delegated child opens its own tab here)", "faint"]);
+		} else {
+			if (details.checkout) field("worktree", details.checkout);
+			field("task", (details.task.split("\n")[0] ?? "").slice(0, 200));
 		}
 	}
 
@@ -1666,19 +1811,7 @@ export class ChatUI {
 	}
 
 	#renderQueue(): void {
-		const count = this.#steers.length;
-		this.#queuePanel.visible = count > 0;
-		if (!count) {
-			this.#queuePanel.content = "";
-			return;
-		}
-		const rows = [span(`queued (${count})`, "cyan"), span(" · Ctrl+Enter send now · Backspace edit last", "dim")];
-		for (const [i, item] of this.#steers.entries()) {
-			rows.push(span(`\n  ${i + 1}. `, "dim"));
-			for (const a of item.attachments) rows.push(span(`[${displaySafe(a.name, 22)}] `, "cyan"));
-			rows.push(span(displaySafe(item.text.replace(/\s+/g, " "), 200)));
-		}
-		this.#queuePanel.content = styled(rows);
+		this.#queue[1]([...this.#steers]);
 	}
 
 	async #command(line: string): Promise<void> {
@@ -1690,14 +1823,10 @@ export class ChatUI {
 		const name: CommandName = command.name;
 		switch (name) {
 			case "model":
-				// While the pane works, a choice is queued and applies when the work ends.
-				this.#lineage?.close();
-				if (this.#picker) {
-					this.#picker.show(rest);
-					this.#suggest();
-					this.refresh();
-				} else this.note("Model selection is unavailable in this pane", "yellow");
-				break;
+			case "resume":
+			case "lineage":
+			case "usage":
+				return this.#showPicker(name, rest);
 			case "new": {
 				if (rest) return this.note(usage(name), "yellow");
 				if (this.#steers.length) return this.note("Send or remove queued steers first", "yellow");
@@ -1718,8 +1847,8 @@ export class ChatUI {
 					this.#pending = [];
 					this.#renderTray();
 					while (this.#questions.pending) this.#questions.dismiss(false);
-					this.#transcript = this.#transcript.clear();
-					this.line([span("── new session · fresh context ──", "cyan")]);
+					this.#transcriptState[1](this.#transcript.clear());
+					this.#transcript.system(() => <span style={{ fg: COLORS.cyan }}>── new session · fresh context ──</span>);
 				} catch (error) {
 					if (!this.#renderer.isDestroyed)
 						this.note(`Could not start a new session: ${displaySafe(errorMessage(error), 300)}`, "yellow");
@@ -1775,7 +1904,7 @@ export class ChatUI {
 					this.#renderTray();
 					break;
 				}
-				const index = /^#\d+$/.test(rest) ? this.#trayNumbers.indexOf(Number(rest.slice(1))) : Number(rest) - 1;
+				const index = /^#\d+$/.test(rest) ? this.#trayNumbers[0]().indexOf(Number(rest.slice(1))) : Number(rest) - 1;
 				if (Number.isInteger(index) && this.#pending[index]) this.detach(index);
 				else
 					this.note(
@@ -1790,13 +1919,6 @@ export class ChatUI {
 			case "continue":
 				if (rest) return this.note(usage(name), "yellow");
 				this.#continue();
-				break;
-			case "resume":
-				this.#resume(rest);
-				break;
-			case "lineage":
-				if (rest) return this.note(usage(name), "yellow");
-				this.#showLineage();
 				break;
 			case "cancel":
 				if (this.#steers.length) {
@@ -1870,22 +1992,21 @@ export class ChatUI {
 										: output.startsWith("@@")
 											? "cyan"
 											: "dim";
-						this.line([span(output, color)]);
+						this.#transcript.system(() => <span style={{ fg: COLORS[color] }}>{output}</span>);
 					}
 				} catch (error) {
 					if (!this.#renderer.isDestroyed) this.note(displaySafe(errorMessage(error), 300), "red");
 				}
 				break;
 			}
-			case "usage":
-				return this.#showUsage();
-			case "status":
-				for (const detail of (typeof o.details === "function" ? o.details() : o.details) ?? []) this.line(detail);
+			case "status": {
+				if (o.details) this.#showDetails(o.details());
 				for (const statusLine of o.status?.() ?? []) this.note(statusLine);
 				this.note(
 					`conversation: ${o.conversation.usageWait ? `waiting for usage reset, resumes ${resumeLabel(o.conversation.usageWait.resumeAt)}` : o.conversation.busy ? "working" : "idle"} (${o.conversation.session.agent}, session ${o.conversation.session.sessionId})`,
 				);
 				break;
+			}
 			default:
 				name satisfies never;
 		}
@@ -1994,43 +2115,49 @@ export class ChatUI {
 	}
 
 	/** Why this pane cannot leave its thread for another right now, if it cannot. */
-	#switchRefusal(): string | undefined {
+	#switchRefusal(mode: "resume" | "new" | "starting" = "resume"): string | undefined {
 		const conversation = this.#options.conversation;
-		if (this.#startingSession) return "Wait for the new session to start";
+		if (mode !== "starting" && this.#startingSession) return "Wait for the new session to start";
 		if (this.#approvals.length) return "Answer the pending approval first";
 		if (conversation.usageWait) return "This conversation is waiting for a usage reset: /continue or /cancel it first";
-		if (conversation.busy) return "This conversation is working: wait for it to finish, or /cancel it first";
+		if (conversation.busy)
+			return mode === "resume"
+				? "This conversation is working: wait for it to finish, or /cancel it first"
+				: "Wait for the pane to be idle before starting a new session";
+		if (mode !== "resume" && this.#options.models?.hasQueuedProvider?.()) return "A model switch is queued";
 		if (this.#reviewQueue.length) return "A review for this conversation is waiting to be sent";
 		return undefined;
 	}
 
-	#resume(query: string): void {
-		if (this.#steers.length) return this.note("Send or remove queued steers first", "yellow");
-		if (!this.#threads) return this.note("Switching threads is unavailable in this pane", "yellow");
-		if (this.#switching) return this.note("A thread is already opening", "yellow");
-		const refusal = this.#switchRefusal();
-		if (refusal) return this.note(refusal, "yellow");
-		this.#picker?.close();
-		this.#lineage?.close();
-		try {
-			this.#threads.show(query);
-		} catch (error) {
-			this.#threads.close();
-			return this.note(`Could not read saved threads: ${displaySafe(errorMessage(error), 300)}`, "red");
-		}
-		this.#suggest();
-		this.refresh();
-	}
-
-	#showLineage(): void {
-		if (!this.#lineage) return this.note("Lineage is unavailable in this pane", "yellow");
-		this.#picker?.close();
-		this.#threads?.close(true);
-		try {
-			this.#lineage.show();
-		} catch (error) {
-			this.#lineage.close();
-			return this.note(`Could not read run lineage: ${displaySafe(errorMessage(error), 300)}`, "red");
+	#showPicker(name: PickerName, arg: string): void {
+		const { usage: quota, model, lineage } = this.#pickers;
+		if (name === "usage") void quota.show(this.#options.models?.usage);
+		else if (name === "model") {
+			// While the pane works, a choice is queued and applies when the work ends.
+			lineage?.close();
+			quota.close();
+			if (!model) return this.note("Model selection is unavailable in this pane", "yellow");
+			model.show(arg);
+		} else {
+			if (name === "lineage" && arg) return this.note(usage(name), "yellow");
+			if (name === "resume" && this.#steers.length) return this.note("Send or remove queued steers first", "yellow");
+			const picker = this.#pickers[name];
+			if (!picker) {
+				const feature = name === "resume" ? "Switching threads" : "Lineage";
+				return this.note(feature + " is unavailable in this pane", "yellow");
+			}
+			if (name === "resume") {
+				const refusal = this.#switching ? "A thread is already opening" : this.#switchRefusal();
+				if (refusal) return this.note(refusal, "yellow");
+			}
+			this.#closePickers(true, name);
+			try {
+				picker.show(arg);
+			} catch (error) {
+				picker.close();
+				const source = name === "resume" ? "saved threads" : "run lineage";
+				return this.note(`Could not read ${source}: ${displaySafe(errorMessage(error), 300)}`, "red");
+			}
 		}
 		this.#suggest();
 		this.refresh();
@@ -2043,117 +2170,64 @@ export class ChatUI {
 	 */
 	async #switchTo(thread: HistoryThread): Promise<void> {
 		const history = this.#options.history;
-		const picker = this.#threads;
+		const picker = this.#pickers.resume;
 		if (!history || !picker || this.#switching) return;
 		const refusal = this.#switchRefusal();
 		if (refusal) return picker.fail(refusal);
-		const switching = this.#openThread(history, picker, thread);
-		this.#switch = switching;
-		await switching;
+		this.#switch = this.#openThread(signal => history.open(thread, signal), { picker, thread });
+		await this.#switch;
 	}
 
 	async #startNewRun(create: (signal: AbortSignal) => Promise<OpenedThread>): Promise<void> {
 		if (this.#switching) return this.note("A thread is already opening", "yellow");
-		const refusal = this.#newRunRefusal();
+		const refusal = this.#switchRefusal("new");
 		if (refusal) return this.note(refusal, "yellow");
-		const starting = this.#openNewRun(create);
-		this.#switch = starting;
-		await starting;
+		this.#switch = this.#openThread(create);
+		await this.#switch;
 	}
 
-	#newRunRefusal(starting = false): string | undefined {
-		const o = this.#options;
-		if (!starting && this.#startingSession) return "Wait for the new session to start";
-		if (this.#approvals.length) return "Answer the pending approval first";
-		if (o.conversation.usageWait)
-			return "This conversation is waiting for a usage reset: /continue or /cancel it first";
-		if (o.conversation.busy) return "Wait for the pane to be idle before starting a new session";
-		if (o.models?.hasQueuedProvider?.()) return "A model switch is queued";
-		if (this.#reviewQueue.length) return "A review for this conversation is waiting to be sent";
-		return undefined;
-	}
-
-	async #openNewRun(create: (signal: AbortSignal) => Promise<OpenedThread>): Promise<void> {
-		this.#startingSession = true;
+	async #openThread(
+		open: (signal: AbortSignal) => Promise<OpenedThread>,
+		resume?: { picker: HistoryPicker; thread: HistoryThread },
+	): Promise<void> {
 		this.#switching = true;
-		this.#picker?.close();
-		this.#threads?.close(true);
-		this.#openingThread = new AbortController();
-		this.#lineage?.close();
-		this.#suggest();
-		this.refresh();
-		let opened: OpenedThread;
-		try {
-			opened = await create(this.#openingThread.signal);
-		} catch (error) {
-			this.#openingThread = undefined;
-			this.#startingSession = false;
-			this.#switching = false;
-			if (this.#renderer.isDestroyed) return;
-			this.note(`Could not start a new session: ${displaySafe(errorMessage(error), 300)}`, "yellow");
-			this.#suggest();
-			this.refresh();
-			this.#scheduleDrain();
-			return;
+		if (!resume) {
+			this.#startingSession = true;
+			this.#closePickers(true);
 		}
-		this.#openingThread = undefined;
-		const late = this.#renderer.isDestroyed ? "closed" : this.#newRunRefusal(true);
-		if (late) {
-			await opened.cancel().catch(() => {});
-			this.#startingSession = false;
-			this.#switching = false;
-			if (this.#renderer.isDestroyed) return;
-			if (late !== "closed") this.note(`Could not start a new session: ${late}`, "yellow");
-			this.#suggest();
-			this.refresh();
-			this.#scheduleDrain();
-			return;
-		}
-		this.#closeReviews();
-		opened.commit();
-		this.#exitReason = "switch";
-		this.#leave(opened);
-	}
-
-	async #openThread(history: ThreadHistory, picker: HistoryPicker, thread: HistoryThread): Promise<void> {
-		this.#switching = true;
 		const controller = new AbortController();
 		this.#openingThread = controller;
-		picker.opened(thread);
+		resume?.picker.opened(resume.thread);
 		this.#suggest();
 		this.refresh();
+
+		const failed = (reason: string, error = false) => {
+			this.#openingThread = undefined;
+			this.#switching = false;
+			if (!resume) this.#startingSession = false;
+			if (this.#renderer.isDestroyed) return;
+			if (!resume) this.note(`Could not start a new session: ${reason}`, "yellow");
+			else if (!controller.signal.aborted) {
+				const message = error ? `Could not open that thread: ${reason}` : reason;
+				if (resume.picker.active) resume.picker.fail(message, error ? "red" : undefined);
+				else this.note(message, error ? "red" : "yellow");
+			}
+			this.#suggest();
+			this.refresh();
+			this.#scheduleDrain();
+		};
+
 		let opened: OpenedThread;
 		try {
-			opened = await history.open(thread, controller.signal);
+			opened = await open(controller.signal);
 		} catch (error) {
-			this.#switching = false;
-			if (this.#renderer.isDestroyed) return;
-			this.#openingThread = undefined;
-			const message = `Could not open that thread: ${displaySafe(errorMessage(error), 300)}`;
-			if (!controller.signal.aborted) {
-				if (picker.active) picker.fail(message, "red");
-				else this.note(message, "red");
-			}
-			this.#suggest();
-			this.refresh();
-			this.#scheduleDrain();
-			return;
+			return failed(displaySafe(errorMessage(error), 300), true);
 		}
-		const late = this.#renderer.isDestroyed || controller.signal.aborted ? "abandoned" : this.#switchRefusal();
-		if (late) {
-			// Still switching until the thread is released: a new /resume could not open it (or anything) meanwhile.
+		const refusal = this.#switchRefusal(resume ? "resume" : "starting");
+		if (this.#renderer.isDestroyed || controller.signal.aborted || refusal) {
+			// Keep switching until the thread is released so another resume cannot race it.
 			await opened.cancel().catch(() => {});
-			this.#openingThread = undefined;
-			this.#switching = false;
-			if (this.#renderer.isDestroyed) return;
-			if (late !== "abandoned") {
-				if (picker.active) picker.fail(late);
-				else this.note(late, "yellow");
-			}
-			this.#suggest();
-			this.refresh();
-			this.#scheduleDrain();
-			return;
+			return failed(refusal ?? "Cancelled");
 		}
 		this.#openingThread = undefined;
 		this.#closeReviews();
@@ -2193,16 +2267,8 @@ export class ChatUI {
 
 	/** Give the terminal back. Idempotent. */
 	close(): void {
-		clearTimeout(this.#noticeTimer);
-		this.#mentions.close();
-		this.#closeReviews();
-		clearInterval(this.#timer);
-		this.#picker?.close();
-		this.#threads?.close();
-		this.#lineage?.close();
-		this.#offConversation();
-		// Unanswered questions are withdrawn when the conversation closes, right after its UI.
-		this.#approvals = [];
+		if (this.#renderer.isDestroyed) return;
+		this.#closePickers();
 		// OpenTUI destroys the renderer itself on hangup. Keep the record for Rex's shutdown
 		// snapshot in that case, and leave a committed /resume replacement intact.
 		if (this.#options.resume && !this.#renderer.isDestroyed && this.#exitReason !== "switch") reportResume();
@@ -2212,6 +2278,5 @@ export class ChatUI {
 			} catch {}
 		}
 		this.#renderer.destroy();
-		this.#thumbnails.dispose();
 	}
 }

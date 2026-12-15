@@ -1,6 +1,6 @@
 #!/usr/bin/env -S bun --no-env-file
-import { takeResumeToken } from "../src/resume.js";
-import { cli } from "../src/cli.js";
+import { cli } from "../src/cli.ts";
+import { takeResumeToken } from "../src/resume.ts";
 
 /** Resolve once everything written to `stream` has reached the OS (or the stream can take no more). */
 function drained(stream: NodeJS.WriteStream): Promise<void> {

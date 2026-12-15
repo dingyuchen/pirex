@@ -5,13 +5,13 @@
 // Attachments: an image goes as a `localImage` input item (Codex reads Pirex's stored copy and sends it to the model),
 // a small text file as a text item holding its content, anything else by the path in the attachment note. Images the
 // agent looks at (`imageView` items) or generates (`imageGeneration`) come back as media.
-import { errorMessage } from "../fsutil.js";
-import { type Obj, obj, str } from "./json.js";
-import { classifyFailure, type FailureSignals } from "./failures.js";
-import { codexLimits, exhaustedReset } from "./limits.js";
-import { decodeBase64, inlineText, textWithNotes } from "../attachments.js";
-import { asyncQuestions, type Attachment } from "../domain.js";
-import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.js";
+import { errorMessage } from "../fsutil.ts";
+import { type Obj, list, obj, str } from "./json.ts";
+import { classifyFailure, type FailureSignals } from "./failures.ts";
+import { codexLimits, exhaustedReset } from "./limits.ts";
+import { decodeBase64, inlineText, textWithNotes } from "../attachments.ts";
+import { asyncQuestions, type Attachment } from "../domain.ts";
+import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.ts";
 import {
 	type CodeModeSpec,
 	type Failure,
@@ -21,14 +21,13 @@ import {
 	SessionBase,
 	type ModelChoice,
 	type StartOptions,
-} from "./types.js";
-import { VERSION } from "../version.js";
+} from "./types.ts";
+import { codexBin } from "./binaries.ts";
+export { codexBin };
+import { VERSION } from "../version.ts";
 
 const CLIENT = { name: "pirex", title: "Pirex", version: VERSION };
 const RATE_LIMIT_READ_TIMEOUT_MS = 5_000;
-
-/** The binary Pirex runs as Codex: `$PIREX_CODEX_BIN`, else `codex` on PATH. */
-export const codexBin = (): string => process.env["PIREX_CODEX_BIN"] || "codex";
 
 /** thread/start's `config`: additional MCP servers, as config.toml's `mcp_servers` table would hold them. */
 function mcpConfig(servers: readonly McpServerSpec[]): Obj {
@@ -49,8 +48,7 @@ function describeItem(item: Obj): { name: string; detail: string; changedPaths?:
 		case "commandExecution":
 			return { name: "shell", detail: oneLine(item["command"]) };
 		case "fileChange": {
-			const changes = Array.isArray(item["changes"]) ? item["changes"] : [];
-			const paths = changes.flatMap(change => str(obj(change)["path"]) ?? []);
+			const paths = list(item["changes"]).flatMap(change => str(obj(change)["path"]) ?? []);
 			return { name: "edit", detail: oneLine(paths.join(", ")), changedPaths: paths };
 		}
 		case "mcpToolCall":
@@ -74,30 +72,30 @@ function describeItem(item: Obj): { name: string; detail: string; changedPaths?:
 }
 
 function itemResult(item: Obj): { ok: boolean; detail?: string | undefined } {
+	const status = str(item["status"]);
 	switch (item["type"]) {
 		case "commandExecution": {
 			const code = item["exitCode"];
-			const ok = str(item["status"]) === "completed" && (code === 0 || code === null || code === undefined);
-			return { ok, detail: typeof code === "number" ? `exit ${code}` : str(item["status"]) };
+			const ok = status === "completed" && (code === 0 || code == null);
+			return { ok, detail: typeof code === "number" ? `exit ${code}` : status };
 		}
 		case "fileChange":
 			return {
-				ok: str(item["status"]) === "completed",
-				...(str(item["status"]) ? { detail: str(item["status"]) } : {}),
+				ok: status === "completed",
+				...(status ? { detail: status } : {}),
 			};
 		case "mcpToolCall": {
 			const error = obj(item["error"]);
 			const result = obj(item["result"]);
-			const content = Array.isArray(result["content"]) ? result["content"] : [];
-			const text = content
+			const text = list(result["content"])
 				.map(block => str(obj(block)["text"]) ?? "")
 				.join("")
 				.trim();
-			const failed = str(item["status"]) === "failed" || result["isError"] === true;
+			const failed = status === "failed" || result["isError"] === true;
 			return { ok: !failed, detail: oneLine(str(error["message"]) ?? text, 400) };
 		}
 		default:
-			return { ok: str(item["status"]) !== "failed" };
+			return { ok: status !== "failed" };
 	}
 }
 
@@ -188,10 +186,7 @@ export class CodexSession extends SessionBase {
 				if (!id || row["hidden"] === true) continue;
 				const defaultEffort = str(row["defaultReasoningEffort"]);
 				if (defaultEffort) this.#defaultEfforts.set(id, defaultEffort);
-				const supported = row["supportedReasoningEfforts"];
-				const efforts = Array.isArray(supported)
-					? supported.flatMap(item => str(obj(item)["reasoningEffort"]) || [])
-					: [];
+				const efforts = list(row["supportedReasoningEfforts"]).flatMap(item => str(obj(item)["reasoningEffort"]) || []);
 				choices.set(id, {
 					id,
 					label: str(row["displayName"]) || id,
@@ -282,8 +277,7 @@ export class CodexSession extends SessionBase {
 				return;
 			}
 			this.#redirecting = true;
-			const gen = ++this.#redirectGen;
-			void this.#interruptForRedirect(gen);
+			void this.#interruptTurn(++this.#redirectGen);
 		} else if (this.#turnId !== undefined) {
 			const turnId = this.#turnId;
 			this.#rpc.request("turn/steer", { threadId: this.#threadId, input: items, expectedTurnId: turnId }).catch(() => {
@@ -299,9 +293,10 @@ export class CodexSession extends SessionBase {
 		}
 	}
 
-	async #interruptForRedirect(gen: number): Promise<void> {
+	async #interruptTurn(redirectGen?: number): Promise<void> {
 		await this.#starting?.catch(() => {});
-		if (this.closed || !this.#redirecting || this.#redirectGen !== gen) return;
+		if (redirectGen === undefined) await this.#refreshing?.catch(() => {});
+		else if (this.closed || !this.#redirecting || this.#redirectGen !== redirectGen) return;
 		const turnId = this.#turnId;
 		if (turnId !== undefined)
 			await this.#rpc.request("turn/interrupt", { threadId: this.#threadId, turnId }).catch(() => {});
@@ -347,13 +342,10 @@ export class CodexSession extends SessionBase {
 	#drain(allowRefresh = true): void {
 		if (this.closed || this.#turnId !== undefined || this.#starting !== undefined || this.#refreshing !== undefined)
 			return;
-		if (this.#queue.length && !this.#interrupted) {
-			this.#redirecting = false;
-			this.#startTurn(this.#queue.splice(0));
-			return;
-		}
 		this.#redirecting = false;
+		const queued = this.#queue;
 		this.#queue = [];
+		if (queued.length && !this.#interrupted) return this.#startTurn(queued);
 		if (
 			allowRefresh &&
 			!this.#interrupted &&
@@ -362,7 +354,7 @@ export class CodexSession extends SessionBase {
 			this.#lastFailureSignals &&
 			exhaustedReset(this.limits) === undefined
 		) {
-			this.#refreshLimits();
+			this.#refreshLimits(this.#lastFailureSignals);
 			return;
 		}
 		this.finish(this.#interrupted ? "interrupted" : this.#lastStatus, this.#lastError, this.#lastFailure);
@@ -372,14 +364,11 @@ export class CodexSession extends SessionBase {
 	 * Refresh live account rate limits before ending a usage-limit failure whose cached limits have no exhausted window
 	 * (e.g. another process exhausted the quota while this thread was idle).
 	 */
-	#refreshLimits(): void {
-		const signals = this.#lastFailureSignals;
-		if (!signals || this.closed) return;
+	#refreshLimits(signals: FailureSignals): void {
 		const abort = new AbortController();
 		this.#refreshAbort = abort;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const read = this.#rpc.request("account/rateLimits/read", {});
-		void read.catch(() => {});
 		const stop = new Promise<undefined>(resolve => {
 			timer = setTimeout(() => resolve(undefined), RATE_LIMIT_READ_TIMEOUT_MS);
 			timer.unref?.();
@@ -459,9 +448,9 @@ export class CodexSession extends SessionBase {
 						phase === "commentary" || phase === "final_answer" ? phase : undefined,
 					);
 				} else if (item["type"] === "reasoning") {
-					const summary = Array.isArray(item["summary"])
-						? item["summary"].filter(s => typeof s === "string").join(" ")
-						: "";
+					const summary = list(item["summary"])
+						.filter(s => typeof s === "string")
+						.join(" ");
 					if (summary.trim()) this.emit({ type: "reasoning", text: summary });
 				} else {
 					const shown = describeItem(item);
@@ -492,20 +481,18 @@ export class CodexSession extends SessionBase {
 				});
 				break;
 			}
-			default:
-				break;
 		}
 	}
 
 	/** The image an `imageView` or `imageGeneration` item shows, as media of that tool call. */
 	#itemMedia(item: Obj, id: string): void {
-		const savedPath = str(item["savedPath"]);
-		if (item["type"] === "imageView" && str(item["path"]))
-			this.emit({ type: "media", media: { path: str(item["path"]) ?? "" }, toolId: id });
-		else if (item["type"] === "imageGeneration" && savedPath)
-			this.emit({ type: "media", media: { path: savedPath }, toolId: id });
-		else if (item["type"] === "imageGeneration" && str(item["result"])) {
-			const data = decodeBase64(str(item["result"]) ?? "");
+		const generated = item["type"] === "imageGeneration";
+		if (!generated && item["type"] !== "imageView") return;
+		const path = str(item[generated ? "savedPath" : "path"]);
+		if (path) this.emit({ type: "media", media: { path }, toolId: id });
+		else if (generated) {
+			const result = str(item["result"]);
+			const data = result && decodeBase64(result);
 			if (data) this.emit({ type: "media", media: { data, name: "generated-image" }, toolId: id });
 		}
 	}
@@ -558,17 +545,13 @@ export class CodexSession extends SessionBase {
 		return this.requestApproval({ title, detail, tool });
 	}
 
-	async interrupt(): Promise<void> {
+	interrupt(): Promise<void> {
 		this.#interrupted = true;
 		this.#redirecting = false;
 		this.#redirectGen++;
 		this.#queue = [];
 		this.#refreshAbort?.abort();
-		await this.#starting?.catch(() => {});
-		await this.#refreshing?.catch(() => {});
-		const turnId = this.#turnId;
-		if (turnId !== undefined)
-			await this.#rpc.request("turn/interrupt", { threadId: this.#threadId, turnId }).catch(() => {});
+		return this.#interruptTurn();
 	}
 
 	async close(): Promise<void> {

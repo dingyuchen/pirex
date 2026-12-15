@@ -5,8 +5,8 @@ import path from "node:path";
 import { test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { claudeCodeServer } from "../src/agents/claude.js";
-import { CodexSession } from "../src/agents/codex.js";
+import { claudeCodeServer } from "../src/agents/claude.ts";
+import { CodexSession } from "../src/agents/codex.ts";
 
 const codeMode = {
 	description: "Execute code",

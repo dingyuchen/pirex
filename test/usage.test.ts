@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { antigravityPlan, claudePlan, codexPlan } from "../src/usage.js";
-import { usageLines } from "../src/tui/usage.js";
+import { antigravityPlan, claudePlan, codexPlan } from "../src/usage.ts";
 
 test("live usage separates account windows, model scopes and reset credits", () => {
 	const iso = "2026-12-12T08:00:00Z";
@@ -44,11 +43,4 @@ test("live usage separates account windows, model scopes and reset credits", () 
 		{ window: "Gemini · Week", used: 17, reset },
 		{ window: "Claude and GPT · 5h", used: 100 },
 	]);
-	for (const width of [48, 100]) {
-		const lines = usageLines([{ label: "Antigravity", ...plan }], width, (reset - 3600) * 1000);
-		const text = lines.map(line => line.map(s => s.text).join("")).join("\n");
-		assert.match(text, /83% left/);
-		assert.match(text, /in 1h 0m/);
-		assert.match(text, /0% left/);
-	}
 });

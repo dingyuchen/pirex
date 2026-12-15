@@ -33,13 +33,11 @@
 //   - A Pirex handoff before the prompt (`[Pirex handoff ...]` ... `User message:`) is read as context: the agent acts
 //     on the user message after it, and its answer ends ` [handoff]`.
 // Sessions can be loaded (any ID): the agent keeps no history of its own.
-import { executePirex } from "./execute.js";
+import { executePirex } from "./execute.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { agent, type ContentBlock, methods, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { encodePng } from "./png.js";
+import { encodePng } from "./png.ts";
 
 type McpServer = { name: string; command: string; args: string[]; env: { name: string; value: string }[] };
 type Session = {
@@ -189,6 +187,8 @@ async function callTool(session: Session, name: string, args: Record<string, unk
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
 	for (const { name, value } of server.env) env[name] = value;
+	const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+	const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
 	const transport = new StdioClientTransport({ command: server.command, args: server.args, env, stderr: "ignore" });
 	const client = new Client({ name: "fake-acp-agent", version: "1.0.0" });
 	await client.connect(transport);

@@ -7,20 +7,20 @@
 // goes inline with the next prompt and is marked injected on the provider's acknowledgement.
 // `/model PROVIDER --fresh` switches without one.
 import fs from "node:fs";
-import { saveModelPreference, listAgents, parseAgentRef, startAgent } from "./agents/registry.js";
-import type { ModelChoice, StartOptions } from "./agents/types.js";
-import type { Conversation } from "./conversation.js";
-import { readTranscript } from "./transcript.js";
+import { saveModelPreference, listAgents, parseAgentRef, startAgent } from "./agents/registry.ts";
+import type { ModelChoice, StartOptions } from "./agents/types.ts";
+import type { Conversation } from "./conversation.ts";
+import { readTranscript } from "./transcript.ts";
 import {
 	Records,
 	type HandoffStrategy,
 	type PendingHandoff,
 	type SessionRecord,
 	type TranscriptEntry,
-} from "./domain.js";
-import { errorCode, errorMessage, readRecord, writeJsonAtomic } from "./fsutil.js";
-import { buildHandoff, transitionPolicy } from "./handoff.js";
-import { queryUsage, type UsageReport } from "./usage.js";
+} from "./domain.ts";
+import { errorCode, errorMessage, readRecord, writeJsonAtomic } from "./fsutil.ts";
+import { buildHandoff, transitionPolicy } from "./handoff.ts";
+import { queryUsage, type UsageReport } from "./usage.ts";
 
 export type Catalog = {
 	provider: string;
@@ -52,6 +52,12 @@ type PaneOptions = {
 	/** The parent also tracks the active agent in run.json for future delegations. */
 	updateRun?: (ref: string, effort?: string) => void;
 };
+
+const labels = new Map([
+	["claude", "Claude Code"],
+	["codex", "Codex"],
+	["agy", "Antigravity (agy)"],
+]);
 
 const providerOf = (agent: string): string => parseAgentRef(agent).name;
 
@@ -119,6 +125,8 @@ export function sessionModel(record: SessionRecord | undefined): string | undefi
 
 export function paneModels(pane: PaneOptions): ModelSource {
 	const { conversation, record } = pane;
+	const notice = (text: string, level: "info" | "warn" = "info") =>
+		conversation.record({ kind: "notice", level, text });
 	const save = (value: SessionRecord = record): void => writeJsonAtomic(pane.sessionFile, value);
 	const replace = (next: SessionRecord): void => {
 		for (const key of Object.keys(record)) delete (record as Record<string, unknown>)[key];
@@ -163,7 +171,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		};
 	};
 
-	type Queued = { provider: string; label: string; apply: () => Promise<void>; discard: () => void; fresh: boolean };
+	type Queued = { provider: string; label: string; apply: () => Promise<void>; discard: () => void };
 	let queued: Queued | undefined;
 	let closed = false;
 	let changing = false;
@@ -229,11 +237,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		queued = undefined;
 		void change(next.apply).catch((error: unknown) => {
 			next.discard();
-			conversation.record({
-				kind: "notice",
-				level: "warn",
-				text: `Switching to ${next.label} failed: ${errorMessage(error)}`,
-			});
+			notice(`Switching to ${next.label} failed: ${errorMessage(error)}`, "warn");
 		});
 	};
 	conversation.beforePrompt = applyQueued;
@@ -258,26 +262,24 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			.filter(a => a.available || a.name === current)
 			.map(a => ({
 				id: a.name,
-				label:
-					a.name === "claude"
-						? "Claude Code"
-						: a.name === "codex"
-							? "Codex"
-							: a.name === "agy"
-								? "Antigravity (agy)"
-								: a.name + " (ACP)",
+				label: labels.get(a.name) ?? a.name + " (ACP)",
 				current: a.name === current,
 			}))
 			.sort((a, b) => Number(b.current) - Number(a.current));
 	};
+
+	function providerOption(provider: string) {
+		const option = providers().find(p => p.id === provider);
+		if (!option) throw new Error(`Provider "${provider}" is unavailable. See pirex agents`);
+		return option;
+	}
 
 	async function open(
 		provider: string,
 		signal: AbortSignal,
 		{ fresh = false }: { fresh?: boolean } = {},
 	): Promise<Catalog> {
-		const option = providers().find(p => p.id === provider);
-		if (!option) throw new Error(`Provider "${provider}" is unavailable. See pirex agents`);
+		const option = providerOption(provider);
 		const active = conversation.session;
 		const saved = option.current || fresh ? undefined : previousFor(provider);
 		const start = (resume: string | undefined) =>
@@ -318,12 +320,12 @@ export function paneModels(pane: PaneOptions): ModelSource {
 				resumable: context === "resumed",
 				fresh,
 			});
-			const strategy = "handoff" in transition ? transition.handoff : undefined;
+			const handoff = "handoff" in transition ? transition.handoff : undefined;
 			return {
 				provider,
 				context,
 				models,
-				handoff: strategy,
+				handoff,
 				select: (choice, effort) =>
 					change(async () => {
 						signal.throwIfAborted();
@@ -339,11 +341,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 									effort,
 								);
 							} catch (error) {
-								conversation.record({
-									kind: "notice",
-									level: "warn",
-									text: "Could not save model preference: " + errorMessage(error),
-								});
+								notice("Could not save model preference: " + errorMessage(error), "warn");
 							}
 						};
 						// A provider that reports its live effort (ACP) may have changed it since the record was written.
@@ -351,7 +349,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 						if (choice.current && context === "active" && unchanged) {
 							if (queued) {
 								dropQueued();
-								conversation.record({ kind: "notice", level: "info", text: "Queued model switch cancelled" });
+								notice("Queued model switch cancelled");
 							}
 							remember();
 							return "applied";
@@ -368,11 +366,8 @@ export function paneModels(pane: PaneOptions): ModelSource {
 						};
 						const apply = async (): Promise<void> => {
 							if (active !== conversation.session) throw new Error("the pane changed provider meanwhile");
-							if (conversation.busy) {
-								queue();
-								return;
-							}
-							if (candidate !== active) return commit(strategy);
+							if (conversation.busy) return queue();
+							if (candidate !== active) return commit();
 							const setModel = active.setModel?.bind(active);
 							if (!setModel) throw new Error("This agent does not support model selection");
 							const before = models.find(m => m.current)?.id ?? active.model;
@@ -383,7 +378,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 									// Closed meanwhile (the pane left and released its lock): its records are no longer this pane's to write.
 									if (closed || active !== conversation.session) return;
 									try {
-										commit(strategy);
+										commit();
 									} catch (error) {
 										if (before) await setModel(before, priorEffort).catch(() => {});
 										throw error;
@@ -391,7 +386,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 								})(),
 							);
 						};
-						const commit = (handoff: HandoffStrategy | undefined): void => {
+						const commit = (): void => {
 							const now = new Date().toISOString();
 							const oldAgent = active.agent;
 							const previous = (record.previous ?? []).filter(s => providerOf(s.agent) !== provider);
@@ -446,26 +441,18 @@ export function paneModels(pane: PaneOptions): ModelSource {
 									: context === "resumed"
 										? ` · resumed provider session${handoff ? " · what it missed is handed off with the next message" : ""}`
 										: "";
-							conversation.record({
-								kind: "notice",
-								level: "info",
-								text: `Model changed to ${candidate.agent}${effort ? " · " + effort : ""}${detail}`,
-							});
+							notice(`Model changed to ${candidate.agent}${effort ? " · " + effort : ""}${detail}`);
 						};
 						const label = provider + (choice.id ? `:${choice.id}` : "");
 						const queue = (): void => {
 							dropQueued();
-							queued = { provider, label, apply, discard: release, fresh };
+							queued = { provider, label, apply, discard: release };
 						};
 						const busy = conversation.busy;
 						if (busy || (candidate !== active && pane.hasOutstandingChildren?.())) {
 							queue();
 							const when = busy ? "when the current work ends" : "before the next message";
-							conversation.record({
-								kind: "notice",
-								level: "info",
-								text: `Switch to ${label} queued: it applies ${when}`,
-							});
+							notice(`Switch to ${label} queued: it applies ${when}`);
 							return "queued";
 						}
 						dropQueued();
@@ -485,8 +472,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 	}
 
 	async function listModels(provider: string, signal: AbortSignal): Promise<ModelChoice[]> {
-		const option = providers().find(p => p.id === provider);
-		if (!option) throw new Error(`Provider "${provider}" is unavailable. See pirex agents`);
+		const option = providerOption(provider);
 		if (option.current) {
 			signal.throwIfAborted();
 			const models = (await conversation.session.listModels?.()) ?? [];

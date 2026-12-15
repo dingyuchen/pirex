@@ -1,7 +1,8 @@
 // Local review commands. Their output stays in the UI, outside the agent conversation.
-import { displaySafe } from "./attachments.js";
-import type { TranscriptEntry } from "./domain.js";
-import { clock } from "./tui/layout.js";
+import { commandOutput } from "./fsutil.ts";
+import { displaySafe } from "./attachments.ts";
+import type { TranscriptEntry } from "./domain.ts";
+import { clock } from "./tui/layout.ts";
 
 export async function gitReview(cwd: string, action: "changes" | "diff", staged = false): Promise<string[]> {
 	const args =
@@ -16,12 +17,8 @@ export async function gitReview(cwd: string, action: "changes" | "diff", staged 
 		timeout: 10_000,
 		maxBuffer: 4 * 1024 * 1024,
 	});
-	const [stdout, stderr] = await Promise.all([
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-		proc.exited,
-	]);
-	if (proc.exitCode !== 0 || proc.signalCode !== null) {
+	const { stdout, stderr, ok } = await commandOutput(proc);
+	if (!ok) {
 		throw new Error(stderr.trim() || `git ${action} failed (${proc.signalCode ?? `code ${proc.exitCode}`})`);
 	}
 	if (!stdout) return [staged ? "No staged changes" : "No unstaged changes to tracked files"];
