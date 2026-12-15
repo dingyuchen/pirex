@@ -8,13 +8,13 @@
 // follow-up, pending work or inbox messages, an unsent composer draft or open UI interaction, a remote model switch
 // in flight, or an unrelated user shell. Because it only arms after both `result.json` and `delivered.json` exist on
 // disk, the parent's supervisor has already settled and will not relaunch the worker.
-import { hasPendingModelRequest } from "./child-model.js";
-import { hasOutstandingChildren } from "./children.js";
-import type { Conversation } from "./conversation.js";
-import { Records, type StoreOwner } from "./domain.js";
-import { readRecordLenient } from "./fsutil.js";
-import { childPaths } from "./layout.js";
-import { readInbox } from "./messages.js";
+import { hasPendingModelRequest } from "./child-model.ts";
+import { hasOutstandingChildren } from "./children.ts";
+import type { Conversation } from "./conversation.ts";
+import { Records, type StoreOwner } from "./domain.ts";
+import { readRecordLenient } from "./fsutil.ts";
+import { childPaths } from "./layout.ts";
+import { readInbox } from "./messages.ts";
 
 /**
  * Only an interactive original supervisor-launched worker whose delegated task had not already finished before startup

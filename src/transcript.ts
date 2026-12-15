@@ -1,8 +1,8 @@
 import fs from "node:fs";
-import type { TurnOutcome } from "./agents/types.js";
-import { LIMITS } from "./attachments.js";
-import { Records, type Attachment, type TranscriptEntry } from "./domain.js";
-import { errorCode } from "./fsutil.js";
+import type { TurnOutcome } from "./agents/types.ts";
+import { LIMITS } from "./attachments.ts";
+import { Records, type Attachment, type TranscriptEntry } from "./domain.ts";
+import { errorCode } from "./fsutil.ts";
 
 /** Every entry of a transcript file (none when it does not exist); malformed lines are skipped. */
 export function readTranscript(file: string, { strict = false } = {}): TranscriptEntry[] {

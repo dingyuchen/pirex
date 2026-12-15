@@ -12,9 +12,9 @@ import { NativeImage, RGBA } from "@opentui/core";
 import { useRenderer } from "@opentui/solid";
 import { createEffect, createMemo, onCleanup, Show, untrack } from "solid-js";
 import type { DiagramType } from "pele";
-import { displaySafe } from "../attachments.js";
-import { errorMessage } from "../fsutil.js";
-import { cellPixels, type TerminalGeometry } from "../images.js";
+import { displaySafe } from "../attachments.ts";
+import { errorMessage } from "../fsutil.ts";
+import { cellPixels, type TerminalGeometry } from "../images.ts";
 import {
 	createFoldableState,
 	type FoldableView,
@@ -22,9 +22,9 @@ import {
 	geometryKey,
 	InlineImage,
 	observeRenderState,
-} from "./attachments.js";
-import type { CellPixels } from "./latex.js";
-import { fileHref } from "./links.js";
+} from "./attachments.tsx";
+import type { CellPixels } from "./latex.ts";
+import { fileHref } from "./links.tsx";
 import {
 	getResvgInitError,
 	getSystemFontBuffers,
@@ -32,8 +32,8 @@ import {
 	type LoadedFonts,
 	type ResvgConstructor,
 	unpremultiplyRgbaInPlace,
-} from "./resvg.js";
-import { COLORS } from "./style.js";
+} from "./resvg.ts";
+import { COLORS } from "./style.ts";
 
 /** Default bounded LRU capacity of `MermaidCache`. */
 export const MERMAID_CACHE_MAX = 32;

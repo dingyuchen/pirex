@@ -1,7 +1,7 @@
 // Small filesystem helpers: atomic JSON writes and tolerant reads.
 import fs from "node:fs";
 import path from "node:path";
-import { type LoggedEvent, parseRecord, type RecordKind, Records, type RunEvent } from "./domain.js";
+import { type LoggedEvent, parseRecord, type RecordKind, Records, type RunEvent } from "./domain.ts";
 
 /** `bytes` cryptographically random bytes as lowercase hex. */
 export const randomHex = (bytes: number): string =>

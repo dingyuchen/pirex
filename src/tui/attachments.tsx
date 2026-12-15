@@ -13,12 +13,12 @@ import {
 } from "@opentui/core";
 import { extend, useRenderer } from "@opentui/solid";
 import { type Accessor, batch, createComputed, createMemo, createSignal, onCleanup, Show, untrack } from "solid-js";
-import { displaySafe, formatBytes } from "../attachments.js";
-import type { Attachment } from "../domain.js";
-import { cellAspect, cellPixels, fitCells, imageProtocol, type TerminalGeometry, type Thumbnails } from "../images.js";
-import { fileHref } from "./links.js";
-import { loadLocalImage } from "./local-images.js";
-import { COLORS, isVisible, type Selectable } from "./style.js";
+import { displaySafe, formatBytes } from "../attachments.ts";
+import type { Attachment } from "../domain.ts";
+import { cellAspect, cellPixels, fitCells, imageProtocol, type TerminalGeometry, type Thumbnails } from "../images.ts";
+import { fileHref } from "./links.tsx";
+import { loadLocalImage } from "./local-images.ts";
+import { COLORS, isVisible, type Selectable } from "./style.ts";
 
 /** Tray thumbnail, in cells. */
 const CHIP_IMAGE = { cols: 10, rows: 3 } as const;

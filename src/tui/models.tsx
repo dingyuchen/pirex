@@ -2,14 +2,14 @@ import { useTerminalDimensions } from "@opentui/solid";
 import { type Accessor, batch, createMemo, createSignal, Index, onCleanup, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
 import stringWidth from "string-width";
-import type { Shortcut } from "./keys.js";
-import type { ModelChoice } from "../agents/types.js";
-import { displaySafe } from "../attachments.js";
-import { errorMessage } from "../fsutil.js";
-import { directModel, modelEffort } from "../model-choice.js";
-import type { Catalog, ModelSource } from "../models.js";
-import { PickerFooter, PickerLine, PickerList, PickerRows, PickerTitle, type PickerViewProps } from "./picker-list.js";
-import { COLORS } from "./style.js";
+import type { Shortcut } from "./keys.ts";
+import type { ModelChoice } from "../agents/types.ts";
+import { displaySafe } from "../attachments.ts";
+import { errorMessage } from "../fsutil.ts";
+import { directModel, modelEffort } from "../model-choice.ts";
+import type { Catalog, ModelSource } from "../models.ts";
+import { PickerFooter, PickerLine, PickerList, PickerRows, PickerTitle, type PickerViewProps } from "./picker-list.tsx";
+import { COLORS } from "./style.ts";
 
 /** Center each stop over its label, tightening the spacing before falling back to one value. */
 function EffortBar(props: { levels: readonly string[]; value: string | undefined; width: number }) {

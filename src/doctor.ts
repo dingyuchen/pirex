@@ -8,16 +8,16 @@
 // only one of them. A registered ACP agent that does not start always fails, since someone registered it to use it.
 import fs from "node:fs";
 import path from "node:path";
-import { displaySafe } from "./attachments.js";
-import { PROTOCOL_VERSION, type AcpCommand } from "./agents/acp.js";
-import { claudeBin, claudeUnavailable } from "./agents/claude.js";
-import { codexBin } from "./agents/codex.js";
-import { JsonRpcError, JsonRpcProcess } from "./agents/jsonrpc.js";
-import { agentsFile, defaultAgentRef, findExecutable, parseAgentRef, registeredAgents } from "./agents/registry.js";
-import { errorCode, errorMessage, leavesDir, realish } from "./fsutil.js";
-import { COMPILED } from "./pane.js";
-import { REX_BIN } from "./rex.js";
-import { VERSION } from "./version.js";
+import { displaySafe } from "./attachments.ts";
+import { PROTOCOL_VERSION, type AcpCommand } from "./agents/acp.ts";
+import { claudeBin, claudeUnavailable } from "./agents/claude.ts";
+import { codexBin } from "./agents/codex.ts";
+import { JsonRpcError, JsonRpcProcess } from "./agents/jsonrpc.ts";
+import { agentsFile, defaultAgentRef, findExecutable, parseAgentRef, registeredAgents } from "./agents/registry.ts";
+import { errorCode, errorMessage, leavesDir, realish } from "./fsutil.ts";
+import { COMPILED } from "./pane.ts";
+import { REX_BIN } from "./rex.ts";
+import { VERSION } from "./version.ts";
 
 /**
  * The versions Pirex is tested with. Below `min` or at `below` and above, a tool still runs, so doctor only warns;
@@ -411,7 +411,7 @@ async function imageCheck(): Promise<Check> {
 	const wanted = process.env["PIREX_IMAGE_PROTOCOL"];
 	let protocol: string;
 	try {
-		protocol = (await import("./images.js")).imageProtocol();
+		protocol = (await import("./images.ts")).imageProtocol();
 	} catch (error) {
 		return check("images", "warn", `cannot tell: ${displaySafe(errorMessage(error), 120)}`, "see the opentui check");
 	}

@@ -9,12 +9,12 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
 import { render } from "@opentui/solid";
 import { createMockKeys, createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { SessionBase } from "../../src/agents/types.js";
-import { Conversation } from "../../src/conversation.js";
-import type { Attachment } from "../../src/domain.js";
-import { ChatUI, chatTitle } from "../../src/tui/index.js";
-import { type ComposerInput, composerMaxLines } from "../../src/tui/composer.js";
-import { redOverBlue } from "../fixtures/png.js";
+import { SessionBase } from "../../src/agents/types.ts";
+import { Conversation } from "../../src/conversation.ts";
+import type { Attachment } from "../../src/domain.ts";
+import { ChatUI, chatTitle } from "../../src/tui/index.tsx";
+import { type ComposerInput, composerMaxLines } from "../../src/tui/composer.tsx";
+import { redOverBlue } from "../fixtures/png.ts";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";

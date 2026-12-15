@@ -18,9 +18,9 @@
 // continue. `/continue` (resumeNow) ends the wait early, `/cancel` (interrupt) ends it with the usage-limit failure, and a
 // message sent meanwhile goes at once. Only the outcome after recovery ends the busy period for listeners.
 import fs from "node:fs";
-import { drainDisplays } from "./display.js";
-export { attachmentsDir } from "./attachments.js";
-import { attachmentsDir, displaySafe, importBytes, importFile, LIMITS } from "./attachments.js";
+import { drainDisplays } from "./display.ts";
+export { attachmentsDir } from "./attachments.ts";
+import { attachmentsDir, displaySafe, importBytes, importFile, LIMITS } from "./attachments.ts";
 import type {
 	AgentSession,
 	ApprovalRequest,
@@ -28,7 +28,7 @@ import type {
 	IncomingMedia,
 	SendOptions,
 	TurnOutcome,
-} from "./agents/types.js";
+} from "./agents/types.ts";
 import {
 	type ApprovalOutcome,
 	type Attachment,
@@ -36,9 +36,9 @@ import {
 	type TranscriptEntry,
 	type TranscriptKind,
 	type UsageWait,
-} from "./domain.js";
-import { appendJsonl, errorMessage, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
-import { capOutput, OUTPUT_CAP, withHandoff } from "./handoff.js";
+} from "./domain.ts";
+import { appendJsonl, errorMessage, readRecordLenient, writeJsonAtomic } from "./fsutil.ts";
+import { capOutput, OUTPUT_CAP, withHandoff } from "./handoff.ts";
 
 export type ConversationEvent =
 	| { readonly type: "entry"; readonly entry: TranscriptEntry }

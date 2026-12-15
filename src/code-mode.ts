@@ -3,10 +3,10 @@
 // with bounded program size, runtime, tool calls, output size, and no host filesystem/network/process capabilities.
 import { CodeMode, Namespace, Tool, toolError } from "@opencode/codemode";
 import { Effect } from "effect";
-import type { CodeModeSpec } from "./agents/types.js";
-import { listAgents } from "./agents/registry.js";
-import { MESSAGE_LIMIT } from "./domain.js";
-import { isChildId } from "./layout.js";
+import type { CodeModeSpec } from "./agents/types.ts";
+import { listAgents } from "./agents/registry.ts";
+import { MESSAGE_LIMIT } from "./domain.ts";
+import { isChildId } from "./layout.ts";
 import {
 	type PirexToolContext,
 	runAgents,
@@ -16,7 +16,7 @@ import {
 	runDisplay,
 	runSendMessage,
 	type ToolResult,
-} from "./pirex-tools.js";
+} from "./pirex-tools.ts";
 
 export const CODE_MODE_TOOL_NAME = "pirex_execute";
 

@@ -4,11 +4,11 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import type { McpServerSpec } from "./agents/types.js";
-import { CODE_MODE_TOOL_NAME, createPirexCodeMode } from "./code-mode.js";
-import { isChildId } from "./layout.js";
-import { PIREX_COMMAND } from "./pane.js";
-import { VERSION } from "./version.js";
+import type { McpServerSpec } from "./agents/types.ts";
+import { CODE_MODE_TOOL_NAME, createPirexCodeMode } from "./code-mode.ts";
+import { isChildId } from "./layout.ts";
+import { PIREX_COMMAND } from "./pane.ts";
+import { VERSION } from "./version.ts";
 
 export const MCP_SERVER_NAME = "pirex";
 

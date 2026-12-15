@@ -5,7 +5,7 @@ import { imageInfo, OptimizedBuffer } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { render } from "@opentui/solid";
 import { createSignal } from "solid-js";
-import { Markdown, type RenderedMarkdown } from "../../src/tui/markdown.js";
+import { Markdown, type RenderedMarkdown } from "../../src/tui/markdown.tsx";
 import {
 	exportMermaidPng,
 	initMermaidEngine,
@@ -19,8 +19,8 @@ import {
 	renderMermaidPng,
 	resolveMermaidTheme,
 	themeMermaidSvg,
-} from "../../src/tui/mermaid.js";
-import { COLORS } from "../../src/tui/style.js";
+} from "../../src/tui/mermaid.tsx";
+import { COLORS } from "../../src/tui/style.ts";
 
 type TestSetup = Awaited<ReturnType<typeof createTestRenderer>>;
 

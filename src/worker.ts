@@ -12,14 +12,14 @@
 // The worker also supervises its direct children and pumps its inbox. Only explicit messages get automatic replies.
 // When the task delegates, its final answer includes the turn that handles the last outstanding result.
 import fs from "node:fs";
-import { startAgent } from "./agents/registry.js";
-import type { AgentSession, TurnOutcome } from "./agents/types.js";
-import { approvalSummary, trackApprovals } from "./approvals.js";
-import { LIMITS } from "./attachments.js";
-import { isEligibleForAutoClose, SubagentAutoCloser } from "./autoclose.js";
-import { serveChildModels } from "./child-model.js";
-import { Conversation, RECOVERY, resumeLabel } from "./conversation.js";
-import { endsBusy, mediaSince, outcomeFromIdle, readTranscript } from "./transcript.js";
+import { startAgent } from "./agents/registry.ts";
+import type { AgentSession, TurnOutcome } from "./agents/types.ts";
+import { approvalSummary, trackApprovals } from "./approvals.ts";
+import { LIMITS } from "./attachments.ts";
+import { isEligibleForAutoClose, SubagentAutoCloser } from "./autoclose.ts";
+import { serveChildModels } from "./child-model.ts";
+import { Conversation, RECOVERY, resumeLabel } from "./conversation.ts";
+import { endsBusy, mediaSince, outcomeFromIdle, readTranscript } from "./transcript.ts";
 import {
 	type ChildManifest,
 	type ChildResult,
@@ -27,21 +27,21 @@ import {
 	type SessionRecord,
 	type Started,
 	type TranscriptEntry,
-} from "./domain.js";
-import { appendEvent, appendLog, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
-import { hunkDiffLauncher } from "./hunk/launch.js";
-import { rebindDeadRexSession, reclaimOrphanedPaneLock } from "./rex-session.js";
-import { type ChildPaths, childPaths, runPaths } from "./layout.js";
-import { currentPaneOwnerInfo, isStopRequested, runLineage, stopDescendants } from "./lineage.js";
-import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
-import { testHooks } from "./testhooks.js";
-import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
-import { ChildSupervisor, finishPane } from "./parent.js";
-import { PARENT } from "./messages.js";
-import { cancelChildren, childWorkspace, hasOutstandingChildren } from "./children.js";
-import { handoffAfterReopen, paneModels, readSavedSession, sessionModel } from "./models.js";
-import { childTerminalTitle } from "./title.js";
-import { ChatUI, chatTitle, taskResultLine, type TaskResult } from "./tui/index.js";
+} from "./domain.ts";
+import { appendEvent, appendLog, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.ts";
+import { hunkDiffLauncher } from "./hunk/launch.ts";
+import { rebindDeadRexSession, reclaimOrphanedPaneLock } from "./rex-session.ts";
+import { type ChildPaths, childPaths, runPaths } from "./layout.ts";
+import { currentPaneOwnerInfo, isStopRequested, runLineage, stopDescendants } from "./lineage.ts";
+import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.ts";
+import { testHooks } from "./testhooks.ts";
+import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.ts";
+import { ChildSupervisor, finishPane } from "./parent.ts";
+import { PARENT } from "./messages.ts";
+import { cancelChildren, childWorkspace, hasOutstandingChildren } from "./children.ts";
+import { handoffAfterReopen, paneModels, readSavedSession, sessionModel } from "./models.ts";
+import { childTerminalTitle } from "./title.ts";
+import { ChatUI, chatTitle, taskResultLine, type TaskResult } from "./tui/index.tsx";
 
 export const WORKER_INSTRUCTIONS =
 	"You are a coding agent working on a task that Pirex, a coordinating agent, delegated to you. Do the task in the " +

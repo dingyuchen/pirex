@@ -11,7 +11,7 @@ import {
 	TextareaRenderable,
 } from "@opentui/core";
 import { extend } from "@opentui/solid";
-import { COLORS } from "./style.js";
+import { COLORS } from "./style.ts";
 
 export const COMPOSER_MAX_LENGTH = 100_000;
 

@@ -10,12 +10,12 @@
 import os from "node:os";
 import path from "node:path";
 import { arr, map, obj, opt, str } from "@earendil-works/pi-schema";
-import { recordKind } from "../domain.js";
-import { findExecutable, readRecord, writeJsonAtomic } from "../fsutil.js";
-import { type AcpCommand, AcpSession } from "./acp.js";
-import { ClaudeSession, claudeBin, claudeUnavailable } from "./claude.js";
-import { CodexSession, codexBin } from "./codex.js";
-import type { AgentSession, StartOptions } from "./types.js";
+import { recordKind } from "../domain.ts";
+import { findExecutable, readRecord, writeJsonAtomic } from "../fsutil.ts";
+import { type AcpCommand, AcpSession } from "./acp.ts";
+import { ClaudeSession, claudeBin, claudeUnavailable } from "./claude.ts";
+import { CodexSession, codexBin } from "./codex.ts";
+import type { AgentSession, StartOptions } from "./types.ts";
 
 export const BUILTIN_AGENTS = ["codex", "claude"] as const;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;

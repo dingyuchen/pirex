@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { ChildWorktree } from "./domain.js";
+import type { ChildWorktree } from "./domain.ts";
 
 function git(cwd: string, ...args: string[]): string {
 	const result = Bun.spawnSync(["git", "-C", cwd, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });

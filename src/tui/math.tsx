@@ -11,8 +11,8 @@ import {
 import { extend, useRenderer } from "@opentui/solid";
 import { createEffect, createMemo, Index, onCleanup, Show, splitProps, untrack } from "solid-js";
 import stringWidth from "string-width";
-import { displaySafe } from "../attachments.js";
-import { cellPixels } from "../images.js";
+import { displaySafe } from "../attachments.ts";
+import { cellPixels } from "../images.ts";
 import {
 	createFoldableState,
 	createRefitWidth,
@@ -20,10 +20,10 @@ import {
 	geometryKey,
 	InlineImage,
 	observeRenderState,
-} from "./attachments.js";
-import type { CellPixels, MathCache, RenderedMath } from "./latex.js";
-import type { ChunkLink } from "./links.js";
-import { COLORS } from "./style.js";
+} from "./attachments.tsx";
+import type { CellPixels, MathCache, RenderedMath } from "./latex.ts";
+import type { ChunkLink } from "./links.tsx";
+import { COLORS } from "./style.ts";
 
 /**
  * Single-cell invisible placeholder reserved in `StyledText` for each inline math column.

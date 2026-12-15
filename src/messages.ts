@@ -15,9 +15,9 @@
 // `result` never gets a reply, so two agents cannot answer each other forever, and `send_message` refuses more than
 // MESSAGE_LIMIT messages per run.
 import fs from "node:fs";
-import { attachmentsDir, checkToolPath, importFile, LIMITS } from "./attachments.js";
-import type { TurnOutcome } from "./agents/types.js";
-import type { Conversation } from "./conversation.js";
+import { attachmentsDir, checkToolPath, importFile, LIMITS } from "./attachments.ts";
+import type { TurnOutcome } from "./agents/types.ts";
+import type { Conversation } from "./conversation.ts";
 import {
 	type AgentMessage,
 	type Attachment,
@@ -25,7 +25,7 @@ import {
 	type MessageKind,
 	Records,
 	type RunManifest,
-} from "./domain.js";
+} from "./domain.ts";
 import {
 	appendEvent,
 	createJsonExclusive,
@@ -34,9 +34,9 @@ import {
 	readRecordLenient,
 	requireRecord,
 	writeJsonAtomic,
-} from "./fsutil.js";
-import { childPaths, inboxFiles, isChildId, isMessageId, runPaths } from "./layout.js";
-import { acquireStoreLock, probeStoreLock } from "./lock.js";
+} from "./fsutil.ts";
+import { childPaths, inboxFiles, isChildId, isMessageId, runPaths } from "./layout.ts";
+import { acquireStoreLock, probeStoreLock } from "./lock.ts";
 
 /** The parent's address. */
 export const PARENT = "parent";

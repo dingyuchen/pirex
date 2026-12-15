@@ -6,11 +6,11 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { listAgents } from "../agents/registry.js";
-import type { ModelChoice } from "../agents/types.js";
-import { modelEffort } from "../model-choice.js";
-import type { ModelSource } from "../models.js";
-import { fuzzyMatch, quotePath, type Suggestion, type Suggestions } from "./commands.js";
+import { listAgents } from "../agents/registry.ts";
+import type { ModelChoice } from "../agents/types.ts";
+import { modelEffort } from "../model-choice.ts";
+import type { ModelSource } from "../models.ts";
+import { fuzzyMatch, quotePath, type Suggestion, type Suggestions } from "./commands.tsx";
 
 export const MAX_PROJECT_FILES = 5000;
 const FILE_CACHE_TTL_MS = 5000;

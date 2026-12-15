@@ -5,13 +5,13 @@
 // Attachments: an image goes as a `localImage` input item (Codex reads Pirex's stored copy and sends it to the model),
 // a small text file as a text item holding its content, anything else by the path in the attachment note. Images the
 // agent looks at (`imageView` items) or generates (`imageGeneration`) come back as media.
-import { errorMessage } from "../fsutil.js";
-import { type Obj, obj, str } from "./json.js";
-import { classifyFailure, type FailureSignals } from "./failures.js";
-import { codexLimits, exhaustedReset } from "./limits.js";
-import { decodeBase64, inlineText, textWithNotes } from "../attachments.js";
-import { asyncQuestions, type Attachment } from "../domain.js";
-import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.js";
+import { errorMessage } from "../fsutil.ts";
+import { type Obj, obj, str } from "./json.ts";
+import { classifyFailure, type FailureSignals } from "./failures.ts";
+import { codexLimits, exhaustedReset } from "./limits.ts";
+import { decodeBase64, inlineText, textWithNotes } from "../attachments.ts";
+import { asyncQuestions, type Attachment } from "../domain.ts";
+import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.ts";
 import {
 	type CodeModeSpec,
 	type Failure,
@@ -21,8 +21,8 @@ import {
 	SessionBase,
 	type ModelChoice,
 	type StartOptions,
-} from "./types.js";
-import { VERSION } from "../version.js";
+} from "./types.ts";
+import { VERSION } from "../version.ts";
 
 const CLIENT = { name: "pirex", title: "Pirex", version: VERSION };
 const RATE_LIMIT_READ_TIMEOUT_MS = 5_000;

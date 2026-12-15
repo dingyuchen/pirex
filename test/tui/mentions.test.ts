@@ -6,12 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
 import { createMockKeys, createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { SessionBase, type ModelChoice } from "../../src/agents/types.js";
-import { Conversation } from "../../src/conversation.js";
-import type { Attachment } from "../../src/domain.js";
-import type { ModelSource } from "../../src/models.js";
-import { complete, helpLines } from "../../src/tui/commands.js";
-import { ChatUI, chatTitle } from "../../src/tui/index.js";
+import { SessionBase, type ModelChoice } from "../../src/agents/types.ts";
+import { Conversation } from "../../src/conversation.ts";
+import type { Attachment } from "../../src/domain.ts";
+import type { ModelSource } from "../../src/models.ts";
+import { complete, helpLines } from "../../src/tui/commands.tsx";
+import { ChatUI, chatTitle } from "../../src/tui/index.tsx";
 import {
 	clearProjectFileCache,
 	findMention,
@@ -20,7 +20,7 @@ import {
 	MentionModelCache,
 	suggestMentions,
 	type DelegateMention,
-} from "../../src/tui/mentions.js";
+} from "../../src/tui/mentions.ts";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";

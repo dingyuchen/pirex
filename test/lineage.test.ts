@@ -7,13 +7,13 @@ import path from "node:path";
 import { afterAll, afterEach, test } from "bun:test";
 import type { CapturedFrame } from "@opentui/core";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { SessionBase } from "../src/agents/types.js";
-import { createChild } from "../src/children.js";
-import { Conversation } from "../src/conversation.js";
-import { type Attachment, type ChildResult, Records, type RunManifest } from "../src/domain.js";
-import { requireRecord, writeJsonAtomic } from "../src/fsutil.js";
-import type { HistoryThread, OpenedThread, ThreadHistory } from "../src/history.js";
-import { childPaths, runPaths } from "../src/layout.js";
+import { SessionBase } from "../src/agents/types.ts";
+import { createChild } from "../src/children.ts";
+import { Conversation } from "../src/conversation.ts";
+import { type Attachment, type ChildResult, Records, type RunManifest } from "../src/domain.ts";
+import { requireRecord, writeJsonAtomic } from "../src/fsutil.ts";
+import type { HistoryThread, OpenedThread, ThreadHistory } from "../src/history.ts";
+import { childPaths, runPaths } from "../src/layout.ts";
 import {
 	activateLineageNode,
 	buildLineageNodes,
@@ -25,13 +25,13 @@ import {
 	REX_SESSION_ENV,
 	runLineage,
 	stopDescendants,
-} from "../src/lineage.js";
-import { acquireStoreLock, probeStoreLock, type StoreLock } from "../src/lock.js";
-import { PARENT } from "../src/messages.js";
-import { ChildSupervisor } from "../src/parent.js";
-import { ChatUI, chatTitle } from "../src/tui/index.js";
-import { flattenLineage } from "../src/tui/lineage.js";
-import { EXIT_SUPERSEDED, runWorker } from "../src/worker.js";
+} from "../src/lineage.ts";
+import { acquireStoreLock, probeStoreLock, type StoreLock } from "../src/lock.ts";
+import { PARENT } from "../src/messages.ts";
+import { ChildSupervisor } from "../src/parent.ts";
+import { ChatUI, chatTitle } from "../src/tui/index.tsx";
+import { flattenLineage } from "../src/tui/lineage.tsx";
+import { EXIT_SUPERSEDED, runWorker } from "../src/worker.ts";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";

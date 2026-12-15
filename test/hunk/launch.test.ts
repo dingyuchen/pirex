@@ -3,9 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "bun:test";
-import { hunkExtensionSource } from "../../src/hunk/extension.js";
-import { hunkDiffArgv, hunkDiffLauncher } from "../../src/hunk/launch.js";
-import * as rex from "../../src/rex.js";
+import { hunkExtensionSource } from "../../src/hunk/extension.ts";
+import { hunkDiffArgv, hunkDiffLauncher } from "../../src/hunk/launch.ts";
+import * as rex from "../../src/rex.ts";
 
 function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-hunk-launch-"));

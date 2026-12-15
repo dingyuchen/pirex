@@ -5,10 +5,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
-import { sleep, writeJsonAtomic } from "../../src/fsutil.js";
-import { createReviewInbox, reviewPrompt } from "../../src/hunk/inbox.js";
-import { runPaths } from "../../src/layout.js";
-import { PARENT, postMessage, readInbox } from "../../src/messages.js";
+import { sleep, writeJsonAtomic } from "../../src/fsutil.ts";
+import { createReviewInbox, reviewPrompt } from "../../src/hunk/inbox.ts";
+import { runPaths } from "../../src/layout.ts";
+import { PARENT, postMessage, readInbox } from "../../src/messages.ts";
 
 let tmp = "";
 beforeAll(() => {

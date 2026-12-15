@@ -3,11 +3,11 @@ import { test } from "bun:test";
 import { type ScrollBoxRenderable, TextAttributes } from "@opentui/core";
 import { testRender } from "@opentui/solid";
 import { type Accessor, createSignal, Show } from "solid-js";
-import { bindEphemeralImage, Thumbnails } from "../../src/images.js";
-import { Transcript, TranscriptView } from "../../src/tui/groups.js";
-import { initMermaidEngine, MermaidCache } from "../../src/tui/mermaid.js";
-import { COLORS } from "../../src/tui/style.js";
-import { redOverBlue } from "../fixtures/png.js";
+import { bindEphemeralImage, Thumbnails } from "../../src/images.ts";
+import { Transcript, TranscriptView } from "../../src/tui/groups.tsx";
+import { initMermaidEngine, MermaidCache } from "../../src/tui/mermaid.tsx";
+import { COLORS } from "../../src/tui/style.ts";
+import { redOverBlue } from "../fixtures/png.ts";
 
 const at = "2026-01-01T12:00:00Z";
 

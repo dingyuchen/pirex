@@ -1,6 +1,6 @@
 // A small JSON-RPC peer over newline-delimited JSON on a child process's stdio, as Codex's app-server speaks it:
 // requests and responses in both directions, plus notifications.
-import { errorMessage } from "../fsutil.js";
+import { errorMessage } from "../fsutil.ts";
 
 export type JsonRpcHandlers = {
 	/** A notification from the server. */

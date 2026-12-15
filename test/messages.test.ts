@@ -1,7 +1,7 @@
 // Messages between the agents of a run (messages.ts): addresses, the mailbox records, the inbox pump that delivers
 // them (steering a busy recipient, starting a turn in an idle one), automatic replies, the per-run limit, messages
 // that wait for a closed recipient, and children's results delivered through the parent's inbox.
-import { executePirex } from "./fixtures/execute.js";
+import { executePirex } from "./fixtures/execute.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,16 +9,16 @@ import path from "node:path";
 import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { registerAgent, unregisterAgent } from "../src/agents/registry.js";
-import { SessionBase } from "../src/agents/types.js";
-import { cancelChildren, createChild, listChildren } from "../src/children.js";
-import { Conversation } from "../src/conversation.js";
-import { readTranscript } from "../src/transcript.js";
-import { type ChildManifest, type ChildResult, MESSAGE_LIMIT, Records, type RunManifest } from "../src/domain.js";
-import { readEvents, readRecord, writeJsonAtomic } from "../src/fsutil.js";
-import { childPaths, inboxFiles, runPaths } from "../src/layout.js";
-import { acquireStoreLock } from "../src/lock.js";
-import { paneMcpServer } from "../src/mcp.js";
+import { registerAgent, unregisterAgent } from "../src/agents/registry.ts";
+import { SessionBase } from "../src/agents/types.ts";
+import { cancelChildren, createChild, listChildren } from "../src/children.ts";
+import { Conversation } from "../src/conversation.ts";
+import { readTranscript } from "../src/transcript.ts";
+import { type ChildManifest, type ChildResult, MESSAGE_LIMIT, Records, type RunManifest } from "../src/domain.ts";
+import { readEvents, readRecord, writeJsonAtomic } from "../src/fsutil.ts";
+import { childPaths, inboxFiles, runPaths } from "../src/layout.ts";
+import { acquireStoreLock } from "../src/lock.ts";
+import { paneMcpServer } from "../src/mcp.ts";
 import {
 	deliveryNote,
 	InboxPump,
@@ -30,10 +30,10 @@ import {
 	postMessage,
 	readInbox,
 	sendMessage,
-} from "../src/messages.js";
-import { ChildSupervisor, openParent, parentOutstanding } from "../src/parent.js";
-import { speakerOf } from "../src/tui/layout.js";
-import { runWorker } from "../src/worker.js";
+} from "../src/messages.ts";
+import { ChildSupervisor, openParent, parentOutstanding } from "../src/parent.ts";
+import { speakerOf } from "../src/tui/layout.ts";
+import { runWorker } from "../src/worker.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";

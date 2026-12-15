@@ -1,7 +1,7 @@
 // Local review commands. Their output stays in the UI, outside the agent conversation.
-import { displaySafe } from "./attachments.js";
-import type { TranscriptEntry } from "./domain.js";
-import { clock } from "./tui/layout.js";
+import { displaySafe } from "./attachments.ts";
+import type { TranscriptEntry } from "./domain.ts";
+import { clock } from "./tui/layout.ts";
 
 export async function gitReview(cwd: string, action: "changes" | "diff", staged = false): Promise<string[]> {
 	const args =

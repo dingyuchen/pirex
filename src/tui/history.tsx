@@ -6,11 +6,11 @@ import { useTerminalDimensions } from "@opentui/solid";
 import { type Accessor, batch, createMemo, createSignal, Index, onCleanup, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
 import stringWidth from "string-width";
-import { displaySafe } from "../attachments.js";
-import { ago, filterThreads, type HistoryThread, unavailable } from "../history.js";
-import type { Shortcut } from "./keys.js";
-import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.js";
-import { COLORS } from "./style.js";
+import { displaySafe } from "../attachments.ts";
+import { ago, filterThreads, type HistoryThread, unavailable } from "../history.ts";
+import type { Shortcut } from "./keys.ts";
+import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.tsx";
+import { COLORS } from "./style.ts";
 
 type PickerMessage = { text: string; color: "yellow" | "red" | "dim" };
 

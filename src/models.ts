@@ -7,20 +7,20 @@
 // goes inline with the next prompt and is marked injected on the provider's acknowledgement.
 // `/model PROVIDER --fresh` switches without one.
 import fs from "node:fs";
-import { saveModelPreference, listAgents, parseAgentRef, startAgent } from "./agents/registry.js";
-import type { ModelChoice, StartOptions } from "./agents/types.js";
-import type { Conversation } from "./conversation.js";
-import { readTranscript } from "./transcript.js";
+import { saveModelPreference, listAgents, parseAgentRef, startAgent } from "./agents/registry.ts";
+import type { ModelChoice, StartOptions } from "./agents/types.ts";
+import type { Conversation } from "./conversation.ts";
+import { readTranscript } from "./transcript.ts";
 import {
 	Records,
 	type HandoffStrategy,
 	type PendingHandoff,
 	type SessionRecord,
 	type TranscriptEntry,
-} from "./domain.js";
-import { errorCode, errorMessage, readRecord, writeJsonAtomic } from "./fsutil.js";
-import { buildHandoff, transitionPolicy } from "./handoff.js";
-import { queryUsage, type UsageReport } from "./usage.js";
+} from "./domain.ts";
+import { errorCode, errorMessage, readRecord, writeJsonAtomic } from "./fsutil.ts";
+import { buildHandoff, transitionPolicy } from "./handoff.ts";
+import { queryUsage, type UsageReport } from "./usage.ts";
 
 export type Catalog = {
 	provider: string;

@@ -4,12 +4,12 @@
 // panes open without focus, so the worker publishes what it waits on in `children/<id>/approval.json` (and the
 // events log). The parent's supervisor, its header and `/status`, and `pirex inspect` read it from there.
 import fs from "node:fs";
-import type { Conversation } from "./conversation.js";
-import { type ApprovalState, type PendingApproval, Records } from "./domain.js";
-import { appendEvent, randomHex, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
-import { childPaths, runPaths } from "./layout.js";
-import { probeStoreLock } from "./lock.js";
-import type { ApprovalRequest } from "./agents/types.js";
+import type { Conversation } from "./conversation.ts";
+import { type ApprovalState, type PendingApproval, Records } from "./domain.ts";
+import { appendEvent, randomHex, readRecordLenient, writeJsonAtomic } from "./fsutil.ts";
+import { childPaths, runPaths } from "./layout.ts";
+import { probeStoreLock } from "./lock.ts";
+import type { ApprovalRequest } from "./agents/types.ts";
 
 /** One line for what an approval asks, as a pane shows it after `allow `. */
 export const approvalSummary = (request: Pick<ApprovalRequest, "title" | "detail">): string => {

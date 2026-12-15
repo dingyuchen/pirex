@@ -1,5 +1,5 @@
 // Pirex host functions run with the calling pane’s workspace and identity.
-import { switchChildModel } from "./child-model.js";
+import { switchChildModel } from "./child-model.ts";
 import {
 	callerWorkspace,
 	cancelChildren,
@@ -11,12 +11,12 @@ import {
 	describeChildUsage,
 	listChildren,
 	taskPreview,
-} from "./children.js";
-import { postDisplay } from "./display.js";
-import { Records } from "./domain.js";
-import { appendEvent, errorMessage, requireRecord } from "./fsutil.js";
-import { childPaths, isChildId, runPaths } from "./layout.js";
-import { agentOf, deliveryNote, isOpen, MessageError, PARENT, sendMessage } from "./messages.js";
+} from "./children.ts";
+import { postDisplay } from "./display.ts";
+import { Records } from "./domain.ts";
+import { appendEvent, errorMessage, requireRecord } from "./fsutil.ts";
+import { childPaths, isChildId, runPaths } from "./layout.ts";
+import { agentOf, deliveryNote, isOpen, MessageError, PARENT, sendMessage } from "./messages.ts";
 
 export type PirexToolContext = {
 	readonly runDir: string;

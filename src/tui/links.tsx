@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { type ScrollBoxRenderable, type TextRenderable } from "@opentui/core";
 import stringWidth from "string-width";
-import { isVisible } from "./style.js";
+import { isVisible } from "./style.ts";
 
 /** Convert a local filesystem path into a `file://` URL suitable for `openLink`. */
 export function fileHref(filePath: string): string {

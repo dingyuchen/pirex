@@ -24,7 +24,7 @@ import {
 	union,
 	type Validator,
 } from "@earendil-works/pi-schema";
-import { ACCESS_MODES, FAILURE_KINDS, type FailureKind } from "./agents/types.js";
+import { ACCESS_MODES, FAILURE_KINDS, type FailureKind } from "./agents/types.ts";
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };

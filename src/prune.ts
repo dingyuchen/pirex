@@ -9,14 +9,14 @@
 // interrupted prune is swept by the next one.
 import fs from "node:fs";
 import path from "node:path";
-import { removeWorktree } from "./worktree.js";
-import { listChildren } from "./children.js";
-import { endsBusy, readTranscript } from "./transcript.js";
-import { Records, type StoreOwner } from "./domain.js";
-import { errorMessage, readRecordLenient } from "./fsutil.js";
-import { childPaths, runPaths } from "./layout.js";
-import { acquireStoreLock, probeStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
-import { readInbox } from "./messages.js";
+import { removeWorktree } from "./worktree.ts";
+import { listChildren } from "./children.ts";
+import { endsBusy, readTranscript } from "./transcript.ts";
+import { Records, type StoreOwner } from "./domain.ts";
+import { errorMessage, readRecordLenient } from "./fsutil.ts";
+import { childPaths, runPaths } from "./layout.ts";
+import { acquireStoreLock, probeStoreLock, type StoreLock, StoreLockedError } from "./lock.ts";
+import { readInbox } from "./messages.ts";
 
 export const DEFAULT_PRUNE_AGE = "30d";
 

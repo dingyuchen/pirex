@@ -1,14 +1,14 @@
 // A child's result in the parent's transcript. Only its display folds; the saved delivery remains complete.
 import type { JSX } from "@opentui/solid";
 import { type Accessor, createSignal, For, Show } from "solid-js";
-import type { Thumbnails } from "../images.js";
-import { markdownImageResolver } from "./attachments.js";
-import type { MathCache } from "./latex.js";
-import type { parseDelivery } from "./layout.js";
-import type { MermaidCache } from "./mermaid.js";
-import { COLORS, type ColorName } from "./style.js";
-import { DisclosureState, type MediaEntry, TranscriptMedia } from "./tools.js";
-import { MarkdownEntry, type TextEntry, TranscriptMarkdown, TranscriptText } from "./work.js";
+import type { Thumbnails } from "../images.ts";
+import { markdownImageResolver } from "./attachments.tsx";
+import type { MathCache } from "./latex.ts";
+import type { parseDelivery } from "./layout.ts";
+import type { MermaidCache } from "./mermaid.tsx";
+import { COLORS, type ColorName } from "./style.ts";
+import { DisclosureState, type MediaEntry, TranscriptMedia } from "./tools.tsx";
+import { MarkdownEntry, type TextEntry, TranscriptMarkdown, TranscriptText } from "./work.tsx";
 
 export type Delivery = NonNullable<ReturnType<typeof parseDelivery>>;
 

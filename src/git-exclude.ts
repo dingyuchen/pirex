@@ -3,7 +3,7 @@
 // `info/exclude` (shared by every worktree), unless git already ignores it there.
 import fs from "node:fs";
 import path from "node:path";
-import { leavesDir } from "./fsutil.js";
+import { leavesDir } from "./fsutil.ts";
 
 const git = (cwd: string, args: readonly string[]): { status: number | null; stdout: string } => {
 	try {

@@ -2,13 +2,13 @@ import type { ScrollBoxRenderable } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/solid";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import stringWidth from "string-width";
-import { displaySafe } from "../attachments.js";
-import { errorMessage } from "../fsutil.js";
-import type { ModelSource } from "../models.js";
-import type { UsageReport } from "../usage.js";
-import type { Shortcut } from "./keys.js";
-import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.js";
-import { COLORS } from "./style.js";
+import { displaySafe } from "../attachments.ts";
+import { errorMessage } from "../fsutil.ts";
+import type { ModelSource } from "../models.ts";
+import type { UsageReport } from "../usage.ts";
+import type { Shortcut } from "./keys.ts";
+import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.tsx";
+import { COLORS } from "./style.ts";
 
 function UsageReset(props: { reset: number; now: number }) {
 	const time = new Date(props.reset * 1000);

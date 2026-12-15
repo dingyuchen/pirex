@@ -1,7 +1,7 @@
 import type { CliRenderer, KeyEvent } from "@opentui/core";
 import { createDefaultOpenTuiKeymap, createOpenTuiKeymapHost } from "@opentui/keymap/opentui";
 import { registerLeader, registerEscapeClearsPendingSequence } from "@opentui/keymap/addons";
-import { movementAliases } from "./keys.js";
+import { movementAliases } from "./keys.ts";
 
 export type KeyContext = {
 	overlay: boolean;

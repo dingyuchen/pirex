@@ -18,10 +18,10 @@ import {
 	safeName,
 	shellWords,
 	sniffMime,
-} from "../src/attachments.js";
-import { createChild } from "../src/children.js";
-import type { RunManifest } from "../src/domain.js";
-import { redOverBlue } from "./fixtures/png.js";
+} from "../src/attachments.ts";
+import { createChild } from "../src/children.ts";
+import type { RunManifest } from "../src/domain.ts";
+import { redOverBlue } from "./fixtures/png.ts";
 
 let tmp = "";
 let store = "";

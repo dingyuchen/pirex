@@ -7,8 +7,8 @@
 // Attachments go as Messages API content blocks: an image as an `image` block (base64; PNG, JPEG, GIF or WebP up to
 // 5 MB, the API's limit), a PDF or small text file as a `document` block, anything else by the path in the attachment
 // note. Image blocks in Claude's replies and in tool results (the Read tool on an image) come back as media.
-import { classifyFailure } from "./failures.js";
-import { accountLimits } from "./limits.js";
+import { classifyFailure } from "./failures.ts";
+import { accountLimits } from "./limits.ts";
 import {
 	createSdkMcpServer,
 	tool,
@@ -23,10 +23,10 @@ import {
 	type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
-import type { Attachment } from "../domain.js";
-import { errorMessage, findExecutable } from "../fsutil.js";
-import { COMPILED } from "../pane.js";
+import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.ts";
+import type { Attachment } from "../domain.ts";
+import { errorMessage, findExecutable } from "../fsutil.ts";
+import { COMPILED } from "../pane.ts";
 import {
 	type CodeModeSpec,
 	type Failure,
@@ -35,7 +35,7 @@ import {
 	SessionBase,
 	type ModelChoice,
 	type StartOptions,
-} from "./types.js";
+} from "./types.ts";
 
 export function claudeCodeServer(name: string, mode: CodeModeSpec) {
 	return createSdkMcpServer({

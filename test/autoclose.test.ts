@@ -9,30 +9,30 @@ import os from "node:os";
 import path from "node:path";
 import { createTestRenderer } from "@opentui/core/testing";
 import { afterAll, beforeAll, onTestFinished, spyOn, test } from "bun:test";
-import { registerAgent } from "../src/agents/registry.js";
-import { SessionBase } from "../src/agents/types.js";
+import { registerAgent } from "../src/agents/registry.ts";
+import { SessionBase } from "../src/agents/types.ts";
 import {
 	type AutoCloseCheckInput,
 	evaluateAutoClose,
 	isEligibleForAutoClose,
 	SubagentAutoCloser,
-} from "../src/autoclose.js";
-import { hasPendingModelRequest, serveChildModels } from "../src/child-model.js";
-import { createChild } from "../src/children.js";
-import { Conversation } from "../src/conversation.js";
-import { readTranscript } from "../src/transcript.js";
-import { type ChildManifest, type ChildResult, Records, type RunManifest, type StoreOwner } from "../src/domain.js";
-import { readRecord, requireRecord, sleep, writeJsonAtomic } from "../src/fsutil.js";
-import { childPaths, inboxFiles, runPaths } from "../src/layout.js";
-import { activateLineageNode, buildLineageNodes, OWNED_PANE_ENV, REX_SESSION_ENV } from "../src/lineage.js";
-import { probeStoreLock } from "../src/lock.js";
-import { PARENT, postMessage, readInbox } from "../src/messages.js";
-import { PIREX_COMMAND, workerPaneArgv } from "../src/pane.js";
-import { ChildSupervisor } from "../src/parent.js";
-import * as rex from "../src/rex.js";
-import { superviseChild } from "../src/supervise.js";
-import { ChatUI } from "../src/tui/index.js";
-import { EXIT_SUPERSEDED, runWorker } from "../src/worker.js";
+} from "../src/autoclose.ts";
+import { hasPendingModelRequest, serveChildModels } from "../src/child-model.ts";
+import { createChild } from "../src/children.ts";
+import { Conversation } from "../src/conversation.ts";
+import { readTranscript } from "../src/transcript.ts";
+import { type ChildManifest, type ChildResult, Records, type RunManifest, type StoreOwner } from "../src/domain.ts";
+import { readRecord, requireRecord, sleep, writeJsonAtomic } from "../src/fsutil.ts";
+import { childPaths, inboxFiles, runPaths } from "../src/layout.ts";
+import { activateLineageNode, buildLineageNodes, OWNED_PANE_ENV, REX_SESSION_ENV } from "../src/lineage.ts";
+import { probeStoreLock } from "../src/lock.ts";
+import { PARENT, postMessage, readInbox } from "../src/messages.ts";
+import { PIREX_COMMAND, workerPaneArgv } from "../src/pane.ts";
+import { ChildSupervisor } from "../src/parent.ts";
+import * as rex from "../src/rex.ts";
+import { superviseChild } from "../src/supervise.ts";
+import { ChatUI } from "../src/tui/index.tsx";
+import { EXIT_SUPERSEDED, runWorker } from "../src/worker.ts";
 
 const FAKE_ACP = path.join(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";

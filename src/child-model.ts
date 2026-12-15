@@ -2,8 +2,8 @@
 // Keep it separate from the chat inbox and acknowledge only the live catalog's decision.
 import fs from "node:fs";
 import path from "node:path";
-import { canonicalProvider } from "./agents/registry.js";
-import { Records, type StoreOwner } from "./domain.js";
+import { canonicalProvider } from "./agents/registry.ts";
+import { Records, type StoreOwner } from "./domain.ts";
 import {
 	errorCode,
 	errorMessage,
@@ -12,12 +12,12 @@ import {
 	requireRecord,
 	sleep,
 	writeJsonAtomic,
-} from "./fsutil.js";
-import { childPaths, isChildId, runPaths } from "./layout.js";
-import { PARENT } from "./messages.js";
-import { probeStoreLock } from "./lock.js";
-import { directModel, modelEffort } from "./model-choice.js";
-import type { ModelSource } from "./models.js";
+} from "./fsutil.ts";
+import { childPaths, isChildId, runPaths } from "./layout.ts";
+import { PARENT } from "./messages.ts";
+import { probeStoreLock } from "./lock.ts";
+import { directModel, modelEffort } from "./model-choice.ts";
+import type { ModelSource } from "./models.ts";
 
 const channel = (dir: string, owner: StoreOwner) =>
 	path.join(dir, `model-${owner.pid}-${Date.parse(owner.acquiredAt)}`);

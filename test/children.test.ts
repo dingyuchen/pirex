@@ -1,4 +1,4 @@
-import { executePirex } from "./fixtures/execute.js";
+import { executePirex } from "./fixtures/execute.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -15,16 +15,16 @@ import {
 	describeChild,
 	describeChildUsage,
 	listChildren,
-} from "../src/children.js";
-import { type ChildResult, Records, type RunManifest } from "../src/domain.js";
-import { readEvents, requireRecord, writeJsonAtomic } from "../src/fsutil.js";
-import { formatInspection, inspectRun } from "../src/inspect.js";
-import { childPaths, runPaths } from "../src/layout.js";
-import { paneMcpServer } from "../src/mcp.js";
-import type { Conversation } from "../src/conversation.js";
-import { ChildSupervisor } from "../src/parent.js";
-import { PIREX_COMMAND } from "../src/pane.js";
-import { superviseChild } from "../src/supervise.js";
+} from "../src/children.ts";
+import { type ChildResult, Records, type RunManifest } from "../src/domain.ts";
+import { readEvents, requireRecord, writeJsonAtomic } from "../src/fsutil.ts";
+import { formatInspection, inspectRun } from "../src/inspect.ts";
+import { childPaths, runPaths } from "../src/layout.ts";
+import { paneMcpServer } from "../src/mcp.ts";
+import type { Conversation } from "../src/conversation.ts";
+import { ChildSupervisor } from "../src/parent.ts";
+import { PIREX_COMMAND } from "../src/pane.ts";
+import { superviseChild } from "../src/supervise.ts";
 
 const [pirex, ...pirexArgs] = PIREX_COMMAND;
 let tmp = "";

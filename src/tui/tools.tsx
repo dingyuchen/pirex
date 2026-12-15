@@ -4,8 +4,8 @@ import {
 	TranscriptAttachment,
 	type TranscriptAttachmentOptions,
 	type TranscriptAttachmentView,
-} from "./attachments.js";
-import { COLORS, isVisible, type Selectable } from "./style.js";
+} from "./attachments.tsx";
+import { COLORS, isVisible, type Selectable } from "./style.ts";
 
 /** Interaction state shared by transcript disclosures. JSX owns their layout and text. */
 export abstract class DisclosureState implements Selectable {

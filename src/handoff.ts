@@ -12,7 +12,7 @@
 // - Budget: `PIREX_HANDOFF_TOKENS` (default 16,000, clamped to 1,024–64,000), at most min(64,000, tokens × 4) bytes.
 //   Items are chosen by priority (last user message, last assistant message, first user message, latest tool item,
 //   then the rest newest-first), shown in their original order, and omitted items are named where they were.
-import type { Attachment, HandoffStrategy, TranscriptEntry } from "./domain.js";
+import type { Attachment, HandoffStrategy, TranscriptEntry } from "./domain.ts";
 
 export const HANDOFF_DEFAULT_TOKENS = 16_000;
 export const HANDOFF_MIN_TOKENS = 1_024;

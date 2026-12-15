@@ -1,5 +1,5 @@
 /** Transcript grouping, stream reduction, selection and the JSX views of the retained entries. */
-import { TranscriptLink } from "./links.js";
+import { TranscriptLink } from "./links.tsx";
 import {
 	type BorderCharacters,
 	type BoxRenderable,
@@ -13,14 +13,21 @@ import {
 import type { JSX } from "@opentui/solid";
 import { type Accessor, createSignal, For, Show } from "solid-js";
 import stringWidth from "string-width";
-import type { Attachment, TranscriptEntry } from "../domain.js";
-import type { MathCache } from "./latex.js";
-import type { MermaidCache } from "./mermaid.js";
-import type { Thumbnails } from "../images.js";
-import { MarkdownEntry, type TextEntry, TranscriptMarkdown, TranscriptText, WorkGroup, WorkGroupRows } from "./work.js";
-import { DisclosureState, type MediaEntry, ToolGroup, type ToolCall, TranscriptMedia } from "./tools.js";
-import { markdownImageResolver, type TranscriptAttachmentView } from "./attachments.js";
-import { ChildReply, ChildReplyRows } from "./replies.js";
+import type { Attachment, TranscriptEntry } from "../domain.ts";
+import type { MathCache } from "./latex.ts";
+import type { MermaidCache } from "./mermaid.tsx";
+import type { Thumbnails } from "../images.ts";
+import {
+	MarkdownEntry,
+	type TextEntry,
+	TranscriptMarkdown,
+	TranscriptText,
+	WorkGroup,
+	WorkGroupRows,
+} from "./work.tsx";
+import { DisclosureState, type MediaEntry, ToolGroup, type ToolCall, TranscriptMedia } from "./tools.tsx";
+import { markdownImageResolver, type TranscriptAttachmentView } from "./attachments.tsx";
+import { ChildReply, ChildReplyRows } from "./replies.tsx";
 import {
 	agentLabel,
 	attachmentKey,
@@ -30,10 +37,10 @@ import {
 	originOf,
 	parseDelivery,
 	speakerOf,
-} from "./layout.js";
-import { handoffSummary } from "../handoff.js";
-import { messageBody } from "../messages.js";
-import { COLORS, type ColorName, type Selectable } from "./style.js";
+} from "./layout.ts";
+import { handoffSummary } from "../handoff.ts";
+import { messageBody } from "../messages.ts";
+import { COLORS, type ColorName, type Selectable } from "./style.ts";
 
 export type { Selectable };
 type Item = Selectable | TranscriptLink;

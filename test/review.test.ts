@@ -3,9 +3,9 @@ import { test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findEntries, gitReview } from "../src/review.js";
-import { clock } from "../src/tui/layout.js";
-import type { TranscriptEntry } from "../src/domain.js";
+import { findEntries, gitReview } from "../src/review.ts";
+import { clock } from "../src/tui/layout.ts";
+import type { TranscriptEntry } from "../src/domain.ts";
 
 test("gitReview separates staged and unstaged diffs and reports /changes", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pirex-review-"));

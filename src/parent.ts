@@ -18,13 +18,13 @@ import {
 	parseAgentRef,
 	resolveAgentRef,
 	startAgent,
-} from "./agents/registry.js";
-import type { Access, AgentSession, FailureKind, TurnOutcome } from "./agents/types.js";
-import { pendingApprovals } from "./approvals.js";
-import { importFile } from "./attachments.js";
-import { childUsage, describeChildUsage, hasOutstandingChildren, listChildren } from "./children.js";
-import { attachmentsDir, Conversation, resumeLabel } from "./conversation.js";
-import { endsBusy, outcomeFromIdle, readTranscript } from "./transcript.js";
+} from "./agents/registry.ts";
+import type { Access, AgentSession, FailureKind, TurnOutcome } from "./agents/types.ts";
+import { pendingApprovals } from "./approvals.ts";
+import { importFile } from "./attachments.ts";
+import { childUsage, describeChildUsage, hasOutstandingChildren, listChildren } from "./children.ts";
+import { attachmentsDir, Conversation, resumeLabel } from "./conversation.ts";
+import { endsBusy, outcomeFromIdle, readTranscript } from "./transcript.ts";
 import {
 	type Attachment,
 	type ChildManifest,
@@ -34,7 +34,7 @@ import {
 	Records,
 	type RunManifest,
 	type SessionRecord,
-} from "./domain.js";
+} from "./domain.ts";
 import {
 	appendEvent,
 	appendLog,
@@ -44,26 +44,26 @@ import {
 	requireRecord,
 	sleep,
 	writeJsonAtomic,
-} from "./fsutil.js";
-import { inspectWorktree } from "./worktree.js";
-import { excludeStateDir } from "./git-exclude.js";
-import { hunkDiffLauncher } from "./hunk/launch.js";
-import { type ThreadHistory, workspaceThreads } from "./history.js";
-import { childPaths, defaultStateDir, inboxFiles, isChildId, newRunId, runPaths } from "./layout.js";
-import { currentPaneOwnerInfo, runLineage, stopDescendants, type StopDescendantsResult } from "./lineage.js";
-import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.js";
-import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.js";
-import { agentFiles, awaitingReplies, InboxPump, PARENT, postMessage, readInbox, resultMessageId } from "./messages.js";
-import { reportResume } from "./resume.js";
-import * as rex from "./rex.js";
-import { rebindDeadRexSession, reclaimOrphanedPaneLock, resolveCallerRexSession } from "./rex-session.js";
-import { testHooks } from "./testhooks.js";
-import { type SupervisorOptions, superviseChild } from "./supervise.js";
-export { parseDelivery } from "./tui/layout.js";
-import { clock } from "./tui/layout.js";
-import { handoffAfterReopen, paneModels, readSavedSession, sessionModel, type ModelSource } from "./models.js";
-import { parentTerminalTitle } from "./title.js";
-import { ChatUI, chatTitle } from "./tui/index.js";
+} from "./fsutil.ts";
+import { inspectWorktree } from "./worktree.ts";
+import { excludeStateDir } from "./git-exclude.ts";
+import { hunkDiffLauncher } from "./hunk/launch.ts";
+import { type ThreadHistory, workspaceThreads } from "./history.ts";
+import { childPaths, defaultStateDir, inboxFiles, isChildId, newRunId, runPaths } from "./layout.ts";
+import { currentPaneOwnerInfo, runLineage, stopDescendants, type StopDescendantsResult } from "./lineage.ts";
+import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.ts";
+import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.ts";
+import { agentFiles, awaitingReplies, InboxPump, PARENT, postMessage, readInbox, resultMessageId } from "./messages.ts";
+import { reportResume } from "./resume.ts";
+import * as rex from "./rex.ts";
+import { rebindDeadRexSession, reclaimOrphanedPaneLock, resolveCallerRexSession } from "./rex-session.ts";
+import { testHooks } from "./testhooks.ts";
+import { type SupervisorOptions, superviseChild } from "./supervise.ts";
+export { parseDelivery } from "./tui/layout.ts";
+import { clock } from "./tui/layout.ts";
+import { handoffAfterReopen, paneModels, readSavedSession, sessionModel, type ModelSource } from "./models.ts";
+import { parentTerminalTitle } from "./title.ts";
+import { ChatUI, chatTitle } from "./tui/index.tsx";
 
 export function parentInstructions(run: RunManifest): string {
 	const agents = listAgents()

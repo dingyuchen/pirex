@@ -2,9 +2,9 @@
 // ACP clients may omit the tool result, and image bytes shouldn't make a round trip through the model.
 import fs from "node:fs";
 import path from "node:path";
-import { attachmentsDir, checkToolPath, importFile, LIMITS } from "./attachments.js";
-import { Records, type RunManifest, type TranscriptEntry } from "./domain.js";
-import { readRecordLenient, writeJsonAtomic } from "./fsutil.js";
+import { attachmentsDir, checkToolPath, importFile, LIMITS } from "./attachments.ts";
+import { Records, type RunManifest, type TranscriptEntry } from "./domain.ts";
+import { readRecordLenient, writeJsonAtomic } from "./fsutil.ts";
 
 const inbox = (transcript: string) => path.join(path.dirname(transcript), "display");
 let sequence = 0;

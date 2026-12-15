@@ -8,9 +8,9 @@ import path from "node:path";
 import { useTerminalDimensions } from "@opentui/solid";
 import { type Accessor, batch, createMemo, createSignal, Index, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
-import { displaySafe } from "../attachments.js";
-import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.js";
-import { COLORS } from "./style.js";
+import { displaySafe } from "../attachments.ts";
+import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.tsx";
+import { COLORS } from "./style.ts";
 
 /** Where a command's argument suggestions come from. */
 export type ArgumentSource = "paths" | "transcript" | "tray";

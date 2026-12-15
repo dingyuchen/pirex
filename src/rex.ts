@@ -3,8 +3,8 @@
 // command explicitly asks to focus the new tab. Rex's JSON output is checked against the fields Pirex reads before it
 // is used.
 import { arr, compile, int, nullable, obj, opt, type Schema, type Static, str } from "@earendil-works/pi-schema";
-import { type JsonObject, JsonObjectSchema, parseRecord, recordKind } from "./domain.js";
-import { errorCode, errorMessage } from "./fsutil.js";
+import { type JsonObject, JsonObjectSchema, parseRecord, recordKind } from "./domain.ts";
+import { errorCode, errorMessage } from "./fsutil.ts";
 
 /** The Rex CLI Pirex runs: `$PIREX_REX_BIN`, else `rex` on PATH. */
 export const REX_BIN = (): string => process.env["PIREX_REX_BIN"] || "rex";

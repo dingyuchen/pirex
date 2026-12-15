@@ -1,9 +1,9 @@
 // `pirex inspect`: a read-only view of a run, its parent, and each child, from the files alone (and Rex, for panes).
 import path from "node:path";
 import fs from "node:fs";
-import { readApprovalState } from "./approvals.js";
-import { type ChildUsage, childUsage, describeChildUsage, listChildren } from "./children.js";
-import { endsBusy, readTranscript } from "./transcript.js";
+import { readApprovalState } from "./approvals.ts";
+import { type ChildUsage, childUsage, describeChildUsage, listChildren } from "./children.ts";
+import { endsBusy, readTranscript } from "./transcript.ts";
 import {
 	type ApprovalState,
 	type ChildResult,
@@ -16,12 +16,12 @@ import {
 	type SessionRecord,
 	type StoreOwner,
 	type TranscriptEntry,
-} from "./domain.js";
-import { readEvents, readRecordLenient, requireRecord } from "./fsutil.js";
-import { childPaths, runPaths } from "./layout.js";
-import { PARENT } from "./messages.js";
-import { probeStoreLock } from "./lock.js";
-import * as rex from "./rex.js";
+} from "./domain.ts";
+import { readEvents, readRecordLenient, requireRecord } from "./fsutil.ts";
+import { childPaths, runPaths } from "./layout.ts";
+import { PARENT } from "./messages.ts";
+import { probeStoreLock } from "./lock.ts";
+import * as rex from "./rex.ts";
 
 type LockView = { held: boolean; owner: StoreOwner | null };
 

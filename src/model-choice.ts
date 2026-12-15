@@ -1,5 +1,5 @@
-import type { ModelChoice } from "./agents/types.js";
-import type { Catalog } from "./models.js";
+import type { ModelChoice } from "./agents/types.ts";
+import type { Catalog } from "./models.ts";
 
 /** Direct /model selections prefer an exact ID over a resolved alias. */
 export function directModel(catalog: Catalog, id: string): ModelChoice {

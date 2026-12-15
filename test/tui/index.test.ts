@@ -18,17 +18,17 @@ import {
 	type Renderable,
 } from "@opentui/core";
 import { createMockKeys, createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { type IncomingMedia, type SendOptions, SessionBase } from "../../src/agents/types.js";
-import { Conversation } from "../../src/conversation.js";
-import { readTranscript } from "../../src/transcript.js";
-import type { Attachment } from "../../src/domain.js";
-import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "../../src/images.js";
-import type { ModelSource } from "../../src/models.js";
-import { MAX_MARKDOWN_IMAGES, markdownImageResolver } from "../../src/tui/attachments.js";
-import { ComposerInput } from "../../src/tui/composer.js";
-import { type ChatOptions, chatTitle, ChatUI, COLORS, taskResultLine } from "../../src/tui/index.js";
-import { initMermaidEngine } from "../../src/tui/mermaid.js";
-import { encodePng, redOverBlue } from "../fixtures/png.js";
+import { type IncomingMedia, type SendOptions, SessionBase } from "../../src/agents/types.ts";
+import { Conversation } from "../../src/conversation.ts";
+import { readTranscript } from "../../src/transcript.ts";
+import type { Attachment } from "../../src/domain.ts";
+import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "../../src/images.ts";
+import type { ModelSource } from "../../src/models.ts";
+import { MAX_MARKDOWN_IMAGES, markdownImageResolver } from "../../src/tui/attachments.tsx";
+import { ComposerInput } from "../../src/tui/composer.tsx";
+import { type ChatOptions, chatTitle, ChatUI, COLORS, taskResultLine } from "../../src/tui/index.tsx";
+import { initMermaidEngine } from "../../src/tui/mermaid.tsx";
+import { encodePng, redOverBlue } from "../fixtures/png.ts";
 
 /** An agent that records what it is sent and does nothing until told. */
 class FakeSession extends SessionBase {
@@ -1178,7 +1178,7 @@ async function delivery(
 	answer: string,
 	more: { status?: "done" | "cancelled"; reason?: string; interrupted?: boolean; task?: string } = {},
 ): Promise<string> {
-	const { deliveryText } = await import("../../src/parent.js");
+	const { deliveryText } = await import("../../src/parent.ts");
 	return deliveryText(more.task ?? "check UI", "codex", childId, {
 		childId,
 		agent: "codex",

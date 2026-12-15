@@ -3,12 +3,12 @@
 // only lists, describes and filters.
 import fs from "node:fs";
 import path from "node:path";
-import { Records } from "./domain.js";
-import { realish, readRecordLenient } from "./fsutil.js";
-import { listRuns } from "./inspect.js";
-import { runPaths } from "./layout.js";
-import { probeStoreLock } from "./lock.js";
-import { isLocalInteractiveOwner } from "./rex-session.js";
+import { Records } from "./domain.ts";
+import { realish, readRecordLenient } from "./fsutil.ts";
+import { listRuns } from "./inspect.ts";
+import { runPaths } from "./layout.ts";
+import { probeStoreLock } from "./lock.ts";
+import { isLocalInteractiveOwner } from "./rex-session.ts";
 
 export type HistoryThread = {
 	readonly runId: string;

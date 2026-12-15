@@ -3,8 +3,8 @@ import { type JSX, useTerminalDimensions } from "@opentui/solid";
 import { batch, createMemo, Index, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
 import stringWidth from "string-width";
-import type { Shortcut } from "./keys.js";
-import { COLORS } from "./style.js";
+import type { Shortcut } from "./keys.ts";
+import { COLORS } from "./style.ts";
 
 type Candidate = {
 	key?: string;

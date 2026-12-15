@@ -2,7 +2,7 @@
 // Keep the pane token out of child processes and never embed user prompts or shell code.
 import { writeSync } from "node:fs";
 import path from "node:path";
-import { PIREX_COMMAND } from "./pane.js";
+import { PIREX_COMMAND } from "./pane.ts";
 
 let token: string | undefined;
 export function takeResumeToken(): void {

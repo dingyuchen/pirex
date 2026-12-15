@@ -5,12 +5,12 @@ import { useTerminalDimensions } from "@opentui/solid";
 import { type Accessor, batch, createMemo, createSignal, Index, onCleanup, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
 import stringWidth from "string-width";
-import { displaySafe } from "../attachments.js";
-import { errorMessage } from "../fsutil.js";
-import type { LineageActionResult, LineageNode, LineageSource } from "../lineage.js";
-import type { Shortcut } from "./keys.js";
-import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.js";
-import { COLORS, type ColorName } from "./style.js";
+import { displaySafe } from "../attachments.ts";
+import { errorMessage } from "../fsutil.ts";
+import type { LineageActionResult, LineageNode, LineageSource } from "../lineage.ts";
+import type { Shortcut } from "./keys.ts";
+import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.tsx";
+import { COLORS, type ColorName } from "./style.ts";
 
 export type LineageRow = {
 	readonly node: LineageNode;

@@ -7,15 +7,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
-import { paneMcpServer } from "../src/mcp.js";
-import { AcpSession } from "../src/agents/acp.js";
-import { ClaudeSession, claudeBin } from "../src/agents/claude.js";
-import { CodexSession, codexErrorInfo } from "../src/agents/codex.js";
-import { acpFailure } from "../src/agents/acp.js";
-import { classifyFailure } from "../src/agents/failures.js";
-import { JsonRpcError, JsonRpcProcess } from "../src/agents/jsonrpc.js";
-import { exhaustedReset } from "../src/agents/limits.js";
-import { deliveryText, parseDelivery } from "../src/parent.js";
+import { paneMcpServer } from "../src/mcp.ts";
+import { AcpSession } from "../src/agents/acp.ts";
+import { ClaudeSession, claudeBin } from "../src/agents/claude.ts";
+import { CodexSession, codexErrorInfo } from "../src/agents/codex.ts";
+import { acpFailure } from "../src/agents/acp.ts";
+import { classifyFailure } from "../src/agents/failures.ts";
+import { JsonRpcError, JsonRpcProcess } from "../src/agents/jsonrpc.ts";
+import { exhaustedReset } from "../src/agents/limits.ts";
+import { deliveryText, parseDelivery } from "../src/parent.ts";
 import {
 	defaultModel,
 	parseAgentRef,
@@ -24,20 +24,20 @@ import {
 	resolveAgentRef,
 	startAgent,
 	unregisterAgent,
-} from "../src/agents/registry.js";
-import type { AgentEvent, AgentSession, TurnOutcome } from "../src/agents/types.js";
-import { importFile } from "../src/attachments.js";
-import { Conversation, RECOVERY, type RecoveryEvent, USAGE_RESUME_PROMPT } from "../src/conversation.js";
-import { endsBusy, readTranscript } from "../src/transcript.js";
-import type { Attachment, SessionRecord, TranscriptEntry } from "../src/domain.js";
+} from "../src/agents/registry.ts";
+import type { AgentEvent, AgentSession, TurnOutcome } from "../src/agents/types.ts";
+import { importFile } from "../src/attachments.ts";
+import { Conversation, RECOVERY, type RecoveryEvent, USAGE_RESUME_PROMPT } from "../src/conversation.ts";
+import { endsBusy, readTranscript } from "../src/transcript.ts";
+import type { Attachment, SessionRecord, TranscriptEntry } from "../src/domain.ts";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { parseRecord, recordKind, Records } from "../src/domain.js";
-import { readRecord, writeJsonAtomic } from "../src/fsutil.js";
-import { paneModels } from "../src/models.js";
-import { lastUserBlocks, startFakeMessagesServer } from "./fixtures/fake-messages-server.js";
-import { readPromptLog } from "./fixtures/prompt-log.js";
-import { startFakeResponsesServer } from "./fixtures/fake-responses-server.js";
-import { encodePng, redOverBlue } from "./fixtures/png.js";
+import { parseRecord, recordKind, Records } from "../src/domain.ts";
+import { readRecord, writeJsonAtomic } from "../src/fsutil.ts";
+import { paneModels } from "../src/models.ts";
+import { lastUserBlocks, startFakeMessagesServer } from "./fixtures/fake-messages-server.ts";
+import { readPromptLog } from "./fixtures/prompt-log.ts";
+import { startFakeResponsesServer } from "./fixtures/fake-responses-server.ts";
+import { encodePng, redOverBlue } from "./fixtures/png.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 const fakeAcp = { command: process.execPath, args: [FAKE_ACP], env: {} };

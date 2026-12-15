@@ -11,8 +11,8 @@ import {
 	PickerRows,
 	PickerTitle,
 	WhichKey,
-} from "../../src/tui/picker-list.js";
-import { COLORS } from "../../src/tui/style.js";
+} from "../../src/tui/picker-list.tsx";
+import { COLORS } from "../../src/tui/style.ts";
 
 let setup: TestRendererSetup | undefined;
 afterEach(async () => {

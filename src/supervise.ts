@@ -8,8 +8,8 @@
 //
 // While it waits, the supervisor watches the child's `approval.json`: a child that waits for a `y`/`n` in a pane nobody
 // looks at is reported to the parent (its log: a note in the parent's pane, or stderr) once per request.
-import { childPaneLabel, childWorkspace } from "./children.js";
-import { readApprovalState } from "./approvals.js";
+import { childPaneLabel, childWorkspace } from "./children.ts";
+import { readApprovalState } from "./approvals.ts";
 import {
 	type ChildManifest,
 	type Delivery,
@@ -18,15 +18,15 @@ import {
 	type RunEvent,
 	type RunManifest,
 	type WorkerMissing,
-} from "./domain.js";
-import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
-import { type ChildPaths, childPaths, runPaths } from "./layout.js";
-import { acquireStoreLock, probeStoreLock, StoreLockedError } from "./lock.js";
-import { forwardedEnv, OWNED_PANE_ENV, REX_SESSION_ENV } from "./lineage.js";
-import { workerPaneArgv } from "./pane.js";
-import * as rex from "./rex.js";
-import { rebindDeadRexSession, reclaimOrphanedPaneLock } from "./rex-session.js";
-import { testHooks } from "./testhooks.js";
+} from "./domain.ts";
+import { appendEvent, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.ts";
+import { type ChildPaths, childPaths, runPaths } from "./layout.ts";
+import { acquireStoreLock, probeStoreLock, StoreLockedError } from "./lock.ts";
+import { forwardedEnv, OWNED_PANE_ENV, REX_SESSION_ENV } from "./lineage.ts";
+import { workerPaneArgv } from "./pane.ts";
+import * as rex from "./rex.ts";
+import { rebindDeadRexSession, reclaimOrphanedPaneLock } from "./rex-session.ts";
+import { testHooks } from "./testhooks.ts";
 
 function abortError(signal: AbortSignal): Error {
 	const error = new Error("Supervision cancelled", { cause: signal.reason });

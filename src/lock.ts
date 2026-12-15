@@ -8,8 +8,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import { Database } from "bun:sqlite";
-import { type LockRole, Records, type StoreOwner, type StoreOwnerInfo } from "./domain.js";
-import { errorMessage, readRecordLenient, writeJsonAtomic } from "./fsutil.js";
+import { type LockRole, Records, type StoreOwner, type StoreOwnerInfo } from "./domain.ts";
+import { errorMessage, readRecordLenient, writeJsonAtomic } from "./fsutil.ts";
 
 export class StoreLockedError extends Error {
 	readonly store: string;

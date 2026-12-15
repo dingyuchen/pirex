@@ -6,15 +6,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
-import { approvalBadge, pendingApprovals, readApprovalState, trackApprovals } from "../src/approvals.js";
-import { type ApprovalRequest, SessionBase } from "../src/agents/types.js";
-import { Conversation } from "../src/conversation.js";
-import { type ChildManifest, Records, type RunManifest } from "../src/domain.js";
-import { readEvents, readRecord, sleep, writeJsonAtomic } from "../src/fsutil.js";
-import { formatInspection, inspectRun } from "../src/inspect.js";
-import { childPaths, runPaths } from "../src/layout.js";
-import { acquireStoreLock } from "../src/lock.js";
-import { superviseChild } from "../src/supervise.js";
+import { approvalBadge, pendingApprovals, readApprovalState, trackApprovals } from "../src/approvals.ts";
+import { type ApprovalRequest, SessionBase } from "../src/agents/types.ts";
+import { Conversation } from "../src/conversation.ts";
+import { type ChildManifest, Records, type RunManifest } from "../src/domain.ts";
+import { readEvents, readRecord, sleep, writeJsonAtomic } from "../src/fsutil.ts";
+import { formatInspection, inspectRun } from "../src/inspect.ts";
+import { childPaths, runPaths } from "../src/layout.ts";
+import { acquireStoreLock } from "../src/lock.ts";
+import { superviseChild } from "../src/supervise.ts";
 
 /** An agent that asks for approval when told, and records the answers it gets. */
 class AskingSession extends SessionBase {

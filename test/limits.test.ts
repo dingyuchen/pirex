@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { accountLimits, codexLimits, exhaustedReset } from "../src/agents/limits.js";
+import { accountLimits, codexLimits, exhaustedReset } from "../src/agents/limits.ts";
 
 test("Claude unified windows map to labelled percentages in a fixed order", () => {
 	const info = {

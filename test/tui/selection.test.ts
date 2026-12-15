@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import type { HostClipboardService, RendererClipboardBoundary } from "@opentui/core";
-import { copyText } from "../../src/tui/selection.js";
+import { copyText } from "../../src/tui/selection.ts";
 
 function clipboard(remote: boolean, native = true, osc = true) {
 	const writes: string[] = [];

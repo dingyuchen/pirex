@@ -6,7 +6,7 @@
 import { writeSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { displaySafe } from "./attachments.js";
+import { displaySafe } from "./attachments.ts";
 
 /** Abbreviate a path under `$HOME` with `~`. */
 export function shortWorkspace(workspace: string): string {

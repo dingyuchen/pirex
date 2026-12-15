@@ -1,10 +1,10 @@
 // Read-only account queries. None of these start a turn, read chat history or reuse an earlier reading.
 import path from "node:path";
-import { claudeUsage } from "./agents/claude.js";
-import { codexUsage } from "./agents/codex.js";
-import { accountLimits, type Limit } from "./agents/limits.js";
-import { acpAgents } from "./agents/registry.js";
-import type { ModelChoice } from "./agents/types.js";
+import { claudeUsage } from "./agents/claude.ts";
+import { codexUsage } from "./agents/codex.ts";
+import { accountLimits, type Limit } from "./agents/limits.ts";
+import { acpAgents } from "./agents/registry.ts";
+import type { ModelChoice } from "./agents/types.ts";
 
 export type UsageReport = { label: string; limits: Limit[]; note?: string };
 type Reading = Omit<UsageReport, "label">;

@@ -16,8 +16,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isWithin, randomHex } from "./fsutil.js";
-import type { Attachment, RunManifest } from "./domain.js";
+import { isWithin, randomHex } from "./fsutil.ts";
+import type { Attachment, RunManifest } from "./domain.ts";
 
 export const attachmentsDir = (transcript: string): string => path.join(path.dirname(transcript), "attachments");
 

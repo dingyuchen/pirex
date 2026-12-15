@@ -4,8 +4,8 @@ import { CodeRenderable, MAX_LINK_URL_BYTES, NativeImage, TextAttributes, TextRe
 import { createTestRenderer } from "@opentui/core/testing";
 import { render } from "@opentui/solid";
 import { createSignal } from "solid-js";
-import { FullResolutionLink } from "../../src/tui/attachments.js";
-import { TranscriptLink } from "../../src/tui/links.js";
+import { FullResolutionLink } from "../../src/tui/attachments.tsx";
+import { TranscriptLink } from "../../src/tui/links.tsx";
 import {
 	clean,
 	compactLinkLabel,
@@ -14,9 +14,9 @@ import {
 	type RenderedMarkdown,
 	type RenderMarkdownOptions,
 	safeLinkUrl,
-} from "../../src/tui/markdown.js";
-import { COLORS } from "../../src/tui/style.js";
-import { ScrollableTable } from "../../src/tui/tables.js";
+} from "../../src/tui/markdown.tsx";
+import { COLORS } from "../../src/tui/style.ts";
+import { ScrollableTable } from "../../src/tui/tables.tsx";
 
 type TestSetup = Awaited<ReturnType<typeof createTestRenderer>>;
 
@@ -444,7 +444,7 @@ test("dimmed Markdown renders prose dimmed while preserving focusable links", as
 	assert.deepEqual(checking.fg.buffer, COLORS.dim.buffer);
 });
 
-import { MathCache } from "../../src/tui/latex.js";
+import { MathCache } from "../../src/tui/latex.ts";
 
 test("math delimiters respect escapes, code, URLs and currency", async () => {
 	const math = new MathCache();

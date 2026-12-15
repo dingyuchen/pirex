@@ -4,8 +4,8 @@ import { type MarkdownInlineSpan, OptimizedBuffer } from "@opentui/core";
 import { render } from "@opentui/solid";
 import { createSignal, Show } from "solid-js";
 import { createTestRenderer } from "@opentui/core/testing";
-import { initMathEngine, MathCache } from "../../src/tui/latex.js";
-import { type ChunkLink, linksInChunks } from "../../src/tui/links.js";
+import { initMathEngine, MathCache } from "../../src/tui/latex.ts";
+import { type ChunkLink, linksInChunks } from "../../src/tui/links.tsx";
 import {
 	MarkdownMath,
 	type MarkdownMathOptions,
@@ -14,8 +14,8 @@ import {
 	MathText,
 	type MathTextRenderable,
 	type MathTextRenderableOptions,
-} from "../../src/tui/math.js";
-import { COLORS } from "../../src/tui/style.js";
+} from "../../src/tui/math.tsx";
+import { COLORS } from "../../src/tui/style.ts";
 
 type TestSetup = Awaited<ReturnType<typeof createTestRenderer>>;
 

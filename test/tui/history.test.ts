@@ -8,12 +8,12 @@ import path from "node:path";
 import { afterAll, afterEach, test } from "bun:test";
 import type { CapturedFrame } from "@opentui/core";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { SessionBase } from "../../src/agents/types.js";
-import { Conversation } from "../../src/conversation.js";
-import type { Attachment } from "../../src/domain.js";
-import type { HistoryThread, OpenedThread, ThreadHistory } from "../../src/history.js";
-import type { ModelSource } from "../../src/models.js";
-import { ChatUI, HANDOFF_CONTINUE_PROMPT, chatTitle } from "../../src/tui/index.js";
+import { SessionBase } from "../../src/agents/types.ts";
+import { Conversation } from "../../src/conversation.ts";
+import type { Attachment } from "../../src/domain.ts";
+import type { HistoryThread, OpenedThread, ThreadHistory } from "../../src/history.ts";
+import type { ModelSource } from "../../src/models.ts";
+import { ChatUI, HANDOFF_CONTINUE_PROMPT, chatTitle } from "../../src/tui/index.tsx";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";

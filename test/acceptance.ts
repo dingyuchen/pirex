@@ -15,14 +15,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readTranscript } from "../src/transcript.js";
-import { type ChildResult, type ParentResult, Records } from "../src/domain.js";
-import { errorMessage, readEvents, readRecord, sleep } from "../src/fsutil.js";
-import { childPaths, runPaths } from "../src/layout.js";
-import { PIREX_COMMAND } from "../src/pane.js";
-import * as rex from "../src/rex.js";
-import { encodePng, redOverBlue } from "./fixtures/png.js";
-import { readPromptLog } from "./fixtures/prompt-log.js";
+import { readTranscript } from "../src/transcript.ts";
+import { type ChildResult, type ParentResult, Records } from "../src/domain.ts";
+import { errorMessage, readEvents, readRecord, sleep } from "../src/fsutil.ts";
+import { childPaths, runPaths } from "../src/layout.ts";
+import { PIREX_COMMAND } from "../src/pane.ts";
+import * as rex from "../src/rex.ts";
+import { encodePng, redOverBlue } from "./fixtures/png.ts";
+import { readPromptLog } from "./fixtures/prompt-log.ts";
 
 /** How each scenario starts Pirex: `$PIREX_ACCEPTANCE_BIN` (a compiled binary), else Bun running the sources. */
 const PIREX: readonly string[] = process.env["PIREX_ACCEPTANCE_BIN"]

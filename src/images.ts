@@ -18,10 +18,10 @@ import {
 	imageInfo,
 	NativeImage,
 } from "@opentui/core";
-import { displaySafe, IMAGE_MIMES, LIMITS, readAttachment } from "./attachments.js";
-import type { Attachment } from "./domain.js";
-import { errorMessage } from "./fsutil.js";
-import { testHooks } from "./testhooks.js";
+import { displaySafe, IMAGE_MIMES, LIMITS, readAttachment } from "./attachments.ts";
+import type { Attachment } from "./domain.ts";
+import { errorMessage } from "./fsutil.ts";
+import { testHooks } from "./testhooks.ts";
 
 const PROTOCOLS: readonly ImageRenderProtocol[] = ["auto", "kitty", "sixel", "blocks"];
 

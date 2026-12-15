@@ -4,9 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "bun:test";
-import { runPaths } from "../src/layout.js";
-import { PIREX_COMMAND } from "../src/pane.js";
-import { resumeSequence } from "../src/resume.js";
+import { runPaths } from "../src/layout.ts";
+import { PIREX_COMMAND } from "../src/pane.ts";
+import { resumeSequence } from "../src/resume.ts";
 
 test.skipIf(process.platform === "win32")(
 	"OSC 7577 follows committed thread switches and survives hangup until explicit exit",

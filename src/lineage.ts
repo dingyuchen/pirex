@@ -10,9 +10,9 @@
 // Pirex-owned worker panes, preserving unrelated user shells, siblings, and ancestors.
 import fs from "node:fs";
 import os from "node:os";
-import { pendingApprovals } from "./approvals.js";
-import { callerWorkspace, childPaneLabel, type ChildState, listChildren } from "./children.js";
-import { endsBusy, readTranscript } from "./transcript.js";
+import { pendingApprovals } from "./approvals.ts";
+import { callerWorkspace, childPaneLabel, type ChildState, listChildren } from "./children.ts";
+import { endsBusy, readTranscript } from "./transcript.ts";
 import {
 	type ChildManifest,
 	type ChildResult,
@@ -20,7 +20,7 @@ import {
 	type RunManifest,
 	type StopRequest,
 	type StoreOwnerInfo,
-} from "./domain.js";
+} from "./domain.ts";
 import {
 	appendEvent,
 	errorCode,
@@ -29,14 +29,14 @@ import {
 	requireRecord,
 	sleep,
 	writeJsonAtomic,
-} from "./fsutil.js";
-import { type ChildPaths, childPaths, isChildId, runPaths } from "./layout.js";
-import { acquireStoreLock, probeStoreLock, StoreLockedError } from "./lock.js";
-import { PARENT } from "./messages.js";
-import { PIREX_COMMAND } from "./pane.js";
-import * as rex from "./rex.js";
-import { rebindDeadRexSession } from "./rex-session.js";
-import { HOOKS_ENV } from "./testhooks.js";
+} from "./fsutil.ts";
+import { type ChildPaths, childPaths, isChildId, runPaths } from "./layout.ts";
+import { acquireStoreLock, probeStoreLock, StoreLockedError } from "./lock.ts";
+import { PARENT } from "./messages.ts";
+import { PIREX_COMMAND } from "./pane.ts";
+import * as rex from "./rex.ts";
+import { rebindDeadRexSession } from "./rex-session.ts";
+import { HOOKS_ENV } from "./testhooks.ts";
 
 /** Set on Rex panes Pirex creates for children (supervisor launches and `/lineage` reopens). */
 export const OWNED_PANE_ENV = "PIREX_OWNED_PANE";

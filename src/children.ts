@@ -2,9 +2,9 @@
 // (mcp.ts) creates a child; the parent's supervisor (parent.ts) notices it, launches its worker, and delivers its
 // result. Nothing here needs the parent process, so the tool can run in the MCP server the agent starts.
 import fs from "node:fs";
-import { checkToolPath, displaySafe, importFile, LIMITS } from "./attachments.js";
-import { canonicalProvider, formatAgentRef, parseAgentRef, resolveAgentRef } from "./agents/registry.js";
-import { attachmentsDir } from "./conversation.js";
+import { checkToolPath, displaySafe, importFile, LIMITS } from "./attachments.ts";
+import { canonicalProvider, formatAgentRef, parseAgentRef, resolveAgentRef } from "./agents/registry.ts";
+import { attachmentsDir } from "./conversation.ts";
 import {
 	type CancelRequest,
 	type ChildManifest,
@@ -12,8 +12,8 @@ import {
 	Records,
 	type RunManifest,
 	type UsageWait,
-} from "./domain.js";
-import { createWorktree, removeWorktree } from "./worktree.js";
+} from "./domain.ts";
+import { createWorktree, removeWorktree } from "./worktree.ts";
 import {
 	appendEvent,
 	createJsonExclusive,
@@ -21,9 +21,9 @@ import {
 	readRecord,
 	readRecordLenient,
 	writeJsonAtomic,
-} from "./fsutil.js";
-import { childPaths, isChildId, newChildId, runPaths } from "./layout.js";
-import { PARENT } from "./messages.js";
+} from "./fsutil.ts";
+import { childPaths, isChildId, newChildId, runPaths } from "./layout.ts";
+import { PARENT } from "./messages.ts";
 
 /** Reopened panes may have lost their checkout since the original delegation. */
 export function childWorkspace(run: RunManifest, child?: ChildManifest): string {

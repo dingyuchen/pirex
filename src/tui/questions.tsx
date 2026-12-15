@@ -1,10 +1,10 @@
 import { useTerminalDimensions } from "@opentui/solid";
 import { type Accessor, batch, createSignal, Index, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
-import { displaySafe } from "../attachments.js";
-import type { AsyncQuestion } from "../domain.js";
-import type { PickerViewProps } from "./picker-list.js";
-import { COLORS } from "./style.js";
+import { displaySafe } from "../attachments.ts";
+import type { AsyncQuestion } from "../domain.ts";
+import type { PickerViewProps } from "./picker-list.tsx";
+import { COLORS } from "./style.ts";
 
 /** A live request stays here independently of turn boundaries and transcript scrolling. */
 export class QuestionList {

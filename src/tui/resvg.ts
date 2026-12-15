@@ -4,7 +4,7 @@
 // `resvg.initWasm()` can only be called once per process, so both renderers share this singleton.
 import fs from "node:fs";
 import resvgWasmPath from "@resvg/resvg-wasm/index_bg.wasm" with { type: "file" };
-import { errorMessage } from "../fsutil.js";
+import { errorMessage } from "../fsutil.ts";
 
 export type ResvgModule = typeof import("@resvg/resvg-wasm");
 export type ResvgConstructor = ResvgModule["Resvg"];

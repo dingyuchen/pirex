@@ -10,7 +10,7 @@
 // `resource_link` to Pirex's stored copy, which every ACP agent must accept. Image blocks the agent sends back, in its
 // messages or in tool call content, come back as media.
 import type { ContentBlock } from "@agentclientprotocol/sdk";
-import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.js";
+import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.ts";
 import {
 	acpToolQuestions,
 	buildElicitationResponse,
@@ -18,13 +18,13 @@ import {
 	isQuestionTextDump,
 	parseElicitationForm,
 	type ParsedElicitation,
-} from "./acp/questions.js";
-import type { AsyncQuestion, Attachment } from "../domain.js";
-import { type Obj, obj, str } from "./json.js";
-import { classifyFailure } from "./failures.js";
-import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.js";
-import { type Failure, type ModelChoice, oneLine, type SendOptions, SessionBase, type StartOptions } from "./types.js";
-import { VERSION } from "../version.js";
+} from "./acp/questions.ts";
+import type { AsyncQuestion, Attachment } from "../domain.ts";
+import { type Obj, obj, str } from "./json.ts";
+import { classifyFailure } from "./failures.ts";
+import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.ts";
+import { type Failure, type ModelChoice, oneLine, type SendOptions, SessionBase, type StartOptions } from "./types.ts";
+import { VERSION } from "../version.ts";
 
 /** What an ACP agent said it accepts in prompts, beyond text and resource links. */
 export type AcpPromptCapabilities = { readonly image: boolean; readonly embeddedContext: boolean };

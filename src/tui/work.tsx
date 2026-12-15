@@ -2,9 +2,9 @@ import type { TextRenderable } from "@opentui/core";
 import type { JSX } from "@opentui/solid";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import stringWidth from "string-width";
-import { clean, Markdown, type RenderedMarkdown, type RenderMarkdownOptions } from "./markdown.js";
-import { COLORS } from "./style.js";
-import { DisclosureState, ToolGroup, ToolGroupRows } from "./tools.js";
+import { clean, Markdown, type RenderedMarkdown, type RenderMarkdownOptions } from "./markdown.tsx";
+import { COLORS } from "./style.ts";
+import { DisclosureState, ToolGroup, ToolGroupRows } from "./tools.tsx";
 
 export type TextEntry = {
 	readonly kind: "text";

@@ -10,8 +10,8 @@ import {
 	recolorMathSvg,
 	renderLatex,
 	unpremultiplyRgbaInPlace,
-} from "../../src/tui/latex.js";
-import { COLORS } from "../../src/tui/style.js";
+} from "../../src/tui/latex.ts";
+import { COLORS } from "../../src/tui/style.ts";
 
 describe("tui/latex", () => {
 	test("initializes WASM lazily and notifies ready subscribers once loaded", async () => {

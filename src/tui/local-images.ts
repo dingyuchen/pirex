@@ -6,10 +6,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { imageInfo } from "@opentui/core";
-import { imageSize, isImageMime, LIMITS, safeName, sniffMime, type ImageMime } from "../attachments.js";
-import type { Attachment } from "../domain.js";
-import { errorCode, leavesDir } from "../fsutil.js";
-import { bindEphemeralImage } from "../images.js";
+import { imageSize, isImageMime, LIMITS, safeName, sniffMime, type ImageMime } from "../attachments.ts";
+import type { Attachment } from "../domain.ts";
+import { errorCode, leavesDir } from "../fsutil.ts";
+import { bindEphemeralImage } from "../images.ts";
 
 const URI_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const WIN_DRIVE = /^[a-zA-Z]:[\\/]/;

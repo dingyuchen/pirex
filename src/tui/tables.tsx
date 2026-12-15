@@ -2,9 +2,9 @@ import type { BoxRenderable, MouseEvent, ScrollBoxRenderable, TextRenderable } f
 import type { JSX } from "@opentui/solid";
 import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
 import stringWidth from "string-width";
-import { type ChunkLink, linksInChunks, type TranscriptLink } from "./links.js";
-import { MarkdownInline, type MarkdownTableBlock } from "./markdown.js";
-import { COLORS, isVisible, type Selectable } from "./style.js";
+import { type ChunkLink, linksInChunks, type TranscriptLink } from "./links.tsx";
+import { MarkdownInline, type MarkdownTableBlock } from "./markdown.tsx";
+import { COLORS, isVisible, type Selectable } from "./style.ts";
 
 /** Columns panned per ← / → or Ctrl+B / Ctrl+F press while a table is selected. */
 export const TABLE_PAN_STEP = 6;

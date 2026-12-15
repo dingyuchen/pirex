@@ -6,10 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { SessionBase } from "../../src/agents/types.js";
-import { Conversation } from "../../src/conversation.js";
-import type { Attachment } from "../../src/domain.js";
-import { ChatUI, chatTitle } from "../../src/tui/index.js";
+import { SessionBase } from "../../src/agents/types.ts";
+import { Conversation } from "../../src/conversation.ts";
+import type { Attachment } from "../../src/domain.ts";
+import { ChatUI, chatTitle } from "../../src/tui/index.tsx";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";

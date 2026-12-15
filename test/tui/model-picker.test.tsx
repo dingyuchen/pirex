@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import type { TestRendererSetup } from "@opentui/core/testing";
 import { testRender } from "@opentui/solid";
 import { afterEach, test } from "bun:test";
-import type { ModelChoice } from "../../src/agents/types.js";
-import type { Catalog } from "../../src/models.js";
-import { ModelPicker } from "../../src/tui/models.js";
+import type { ModelChoice } from "../../src/agents/types.ts";
+import type { Catalog } from "../../src/models.ts";
+import { ModelPicker } from "../../src/tui/models.tsx";
 
 let setup: TestRendererSetup | undefined;
 afterEach(async () => {

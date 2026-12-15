@@ -1,6 +1,6 @@
-import type { MathCache } from "./latex.js";
-import { MarkdownMath, MathText, type MarkdownMathView, type MathTextRenderable } from "./math.js";
-import { MarkdownMermaid, type MarkdownMermaidView, type MermaidCache } from "./mermaid.js";
+import type { MathCache } from "./latex.ts";
+import { MarkdownMath, MathText, type MarkdownMathView, type MathTextRenderable } from "./math.tsx";
+import { MarkdownMermaid, type MarkdownMermaidView, type MermaidCache } from "./mermaid.tsx";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -23,10 +23,10 @@ import {
 import { useRenderer, type JSX } from "@opentui/solid";
 import { createEffect, createMemo, createSignal, For, Index, onCleanup, Show, untrack } from "solid-js";
 import stringWidth from "string-width";
-import { MarkdownImage, type MarkdownImageView, type ResolvedMarkdownImage } from "./attachments.js";
-import { type ChunkLink, linksInChunks, type TranscriptLink } from "./links.js";
-import { COLORS } from "./style.js";
-import { MarkdownTable, type ScrollableTable } from "./tables.js";
+import { MarkdownImage, type MarkdownImageView, type ResolvedMarkdownImage } from "./attachments.tsx";
+import { type ChunkLink, linksInChunks, type TranscriptLink } from "./links.tsx";
+import { COLORS } from "./style.ts";
+import { MarkdownTable, type ScrollableTable } from "./tables.tsx";
 
 // Control characters (except tab and newline) and the bidi controls that can make text display as something else.
 export const clean = (text: string): string =>

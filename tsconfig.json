@@ -10,6 +10,7 @@
     "jsx": "preserve",
     "jsxImportSource": "@opentui/solid",
     "noEmit": true,
+    "allowImportingTsExtensions": true,
 
     "strict": true,
     "noUncheckedIndexedAccess": true,

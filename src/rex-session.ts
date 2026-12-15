@@ -10,11 +10,11 @@
 // or exited before terminating the orphaned holder so `/resume` / `attach` / `resume` can take over safely.
 import fs from "node:fs";
 import os from "node:os";
-import { Records, type RunManifest, type StoreOwner } from "./domain.js";
-import { errorCode, requireRecord, sleep, writeJsonAtomic } from "./fsutil.js";
-import { runPaths } from "./layout.js";
-import { probeStoreLock } from "./lock.js";
-import * as rex from "./rex.js";
+import { Records, type RunManifest, type StoreOwner } from "./domain.ts";
+import { errorCode, requireRecord, sleep, writeJsonAtomic } from "./fsutil.ts";
+import { runPaths } from "./layout.ts";
+import { probeStoreLock } from "./lock.ts";
+import * as rex from "./rex.ts";
 
 export type RexSessionDeps = {
 	readonly resolveSession?: typeof rex.resolveSession;

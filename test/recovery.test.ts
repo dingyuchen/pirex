@@ -6,11 +6,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
-import { registerAgent } from "../src/agents/registry.js";
-import { describeChild, listChildren } from "../src/children.js";
-import { Conversation } from "../src/conversation.js";
-import { endsBusy, readTranscript } from "../src/transcript.js";
-import { type ModelChoice, SessionBase } from "../src/agents/types.js";
+import { registerAgent } from "../src/agents/registry.ts";
+import { describeChild, listChildren } from "../src/children.ts";
+import { Conversation } from "../src/conversation.ts";
+import { endsBusy, readTranscript } from "../src/transcript.ts";
+import { type ModelChoice, SessionBase } from "../src/agents/types.ts";
 import {
 	type ChildManifest,
 	type ChildResult,
@@ -18,14 +18,14 @@ import {
 	type RunManifest,
 	type SessionRecord,
 	type UsageWait,
-} from "../src/domain.js";
-import { appendJsonl, readEvents, readRecord, writeJsonAtomic } from "../src/fsutil.js";
-import { childPaths, runPaths } from "../src/layout.js";
-import { probeStoreLock } from "../src/lock.js";
-import { paneModels } from "../src/models.js";
-import { ChildSupervisor, driveParent, openParent } from "../src/parent.js";
-import { runWorker } from "../src/worker.js";
-import { readPromptLog } from "./fixtures/prompt-log.js";
+} from "../src/domain.ts";
+import { appendJsonl, readEvents, readRecord, writeJsonAtomic } from "../src/fsutil.ts";
+import { childPaths, runPaths } from "../src/layout.ts";
+import { probeStoreLock } from "../src/lock.ts";
+import { paneModels } from "../src/models.ts";
+import { ChildSupervisor, driveParent, openParent } from "../src/parent.ts";
+import { runWorker } from "../src/worker.ts";
+import { readPromptLog } from "./fixtures/prompt-log.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";

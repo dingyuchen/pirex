@@ -31,7 +31,7 @@
 //                            as a shell, so the pane's process state says nothing about the worker
 // The records' types are in domain.ts.
 import path from "node:path";
-import { randomHex } from "./fsutil.js";
+import { randomHex } from "./fsutil.ts";
 
 export type RunPaths = {
 	readonly runDir: string;
