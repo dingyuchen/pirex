@@ -2383,6 +2383,7 @@ test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, E
 	await frame(() => text().includes("Account usage unavailable"), "Enter runs /usage");
 	assert.match(composer(), /│ type a message/, "and clears the composer");
 	t.mockInput.pressEscape();
+	await frame(() => !text().includes("Account usage unavailable"), "close usage before typing");
 
 	// Tab completes a command, then its argument from the known set.
 	await t.mockInput.typeText("/to");
