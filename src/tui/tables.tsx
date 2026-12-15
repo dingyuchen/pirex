@@ -5,7 +5,7 @@ import stringWidth from "string-width";
 import { linksIn, type TranscriptLink } from "./links.js";
 import type { MarkdownTableBlock } from "./markdown.js";
 import { Spans } from "./rich-text.js";
-import { COLORS, isVisible, type Selectable, span, type Span } from "./style.js";
+import { COLORS, isVisible, type Selectable, type Span } from "./style.js";
 
 /** Columns panned per ← / → or Ctrl+B / Ctrl+F press while a table is selected. */
 export const TABLE_PAN_STEP = 6;
@@ -128,14 +128,6 @@ export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 		const start = current ? Math.round((current.scrollLeft / current.maxScroll) * travel) : 0;
 		return { track, start, length };
 	});
-	const thumbSpans = createMemo(() => {
-		const { track, start, length } = thumb();
-		return [
-			span("─".repeat(start), "faint"),
-			span("━".repeat(length), selected() ? "blue" : "dim"),
-			span("─".repeat(track - start - length), "faint"),
-		];
-	});
 	const headerText = createMemo(() => {
 		const text = props.table.header.map(part => part.text).join("");
 		return text + " ".repeat(Math.max(0, tableWidth - stringWidth(text)));
@@ -248,7 +240,9 @@ export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 					dragOffset = undefined;
 				}}
 			>
-				<Spans spans={thumbSpans()} />
+				<span style={{ fg: COLORS.faint }}>{"─".repeat(thumb().start)}</span>
+				<span style={{ fg: selected() ? COLORS.blue : COLORS.dim }}>{"━".repeat(thumb().length)}</span>
+				<span style={{ fg: COLORS.faint }}>{"─".repeat(thumb().track - thumb().start - thumb().length)}</span>
 			</text>
 		</box>
 	);

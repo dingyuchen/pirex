@@ -19,7 +19,7 @@ import { cellAspect, cellPixels, fitCells, imageProtocol, type TerminalGeometry,
 import { fileHref } from "./links.js";
 import { loadLocalImage } from "./local-images.js";
 import { Spans } from "./rich-text.js";
-import { COLORS, isVisible, type Selectable, type Span, span } from "./style.js";
+import { COLORS, isVisible, type Selectable, type Span } from "./style.js";
 
 /** Tray thumbnail, in cells. */
 const CHIP_IMAGE = { cols: 10, rows: 3 } as const;
@@ -41,12 +41,17 @@ export function FullResolutionLink(props: { href: string; right?: boolean }) {
 	return (
 		<Show when={Buffer.byteLength(props.href) <= MAX_LINK_URL_BYTES}>
 			<text maxWidth="100%" textAlign={props.right ? "right" : "left"} wrapMode="none" flexShrink={0}>
-				<Spans spans={[{ text: "↗ Open full resolution", color: "blue", href: props.href }]} />
+				<Show when={props.href} fallback={<span style={{ fg: COLORS.blue }}>↗ Open full resolution</span>}>
+					<a href={props.href} style={{ fg: COLORS.blue, underline: true }}>
+						↗ Open full resolution
+					</a>
+				</Show>
 			</text>
 		</Show>
 	);
 }
 
+/** Highlight a label whose normal text comes from preformatted spans. */
 export function SelectionText(props: { selected: boolean; label: string; spans: readonly Span[] }) {
 	return (
 		<Show when={props.selected} fallback={<Spans spans={props.spans} />}>
@@ -357,7 +362,7 @@ export function TranscriptAttachment(
 	const foldedText = () => `[▣ ${tag()} ${joined(name(), dims(attachment()))} ▸]`;
 	const previewFailure = () => {
 		const reason = thumbnail();
-		return typeof reason === "string" ? [span(`  (no preview: ${displaySafe(reason, 120)})`, "faint")] : [];
+		return typeof reason === "string" ? displaySafe(reason, 120) : undefined;
 	};
 
 	return (
@@ -382,16 +387,21 @@ export function TranscriptAttachment(
 				when={image()}
 				fallback={
 					<text maxWidth="100%" textAlign={align()} wrapMode="none" flexShrink={0}>
-						<SelectionText
-							selected={state.selected()}
-							label={`▤ ${tag()} ${joined(name(), fileDetails())}`}
-							spans={[
-								span(`▤ ${tag()} `, "blue"),
-								span(name(), "text"),
-								span(` · ${fileDetails()}`, "dim"),
-								...previewFailure(),
-							]}
-						/>
+						<Show
+							when={state.selected()}
+							fallback={
+								<>
+									<span style={{ fg: COLORS.blue }}>{`▤ ${tag()} `}</span>
+									<span style={{ fg: COLORS.text }}>{name()}</span>
+									<span style={{ fg: COLORS.dim }}>{` · ${fileDetails()}`}</span>
+									<Show when={previewFailure() !== undefined}>
+										<span style={{ fg: COLORS.faint }}>{`  (no preview: ${previewFailure()})`}</span>
+									</Show>
+								</>
+							}
+						>
+							<span style={{ fg: COLORS.bg, bg: COLORS.blue }}>{`▤ ${tag()} ${joined(name(), fileDetails())}`}</span>
+						</Show>
 					</text>
 				}
 			>
@@ -410,11 +420,17 @@ export function TranscriptAttachment(
 							<FullResolutionLink href={href()} right={props.right} />
 							<box flexDirection="column" alignItems={edge()} flexShrink={0} maxWidth={width()} visible={!props.inline}>
 								<text maxWidth="100%" textAlign={align()} wrapMode="none" flexShrink={0}>
-									<SelectionText
-										selected={state.selected() && !state.folded()}
-										label={`▣ ${tag()} ${name()}`}
-										spans={[span(`▣ ${tag()} `, "cyan"), span(name(), "text")]}
-									/>
+									<Show
+										when={state.selected() && !state.folded()}
+										fallback={
+											<>
+												<span style={{ fg: COLORS.cyan }}>{`▣ ${tag()} `}</span>
+												<span style={{ fg: COLORS.text }}>{name()}</span>
+											</>
+										}
+									>
+										<span style={{ fg: COLORS.bg, bg: COLORS.blue }}>{`▣ ${tag()} ${name()}`}</span>
+									</Show>
 								</text>
 								<text fg={COLORS.dim} maxWidth="100%" textAlign={align()} wrapMode="none" flexShrink={0}>
 									{joined(dims(attachment()), formatBytes(attachment().bytes), displaySafe(props.origin))}
@@ -437,7 +453,14 @@ export function TranscriptAttachment(
 							visible={state.folded()}
 							onMouseDown={() => state.setFolded(false)}
 						>
-							<SelectionText selected={state.selected()} label={foldedText()} spans={[span(foldedText(), "cyan")]} />
+							<span
+								style={{
+									fg: state.selected() ? COLORS.bg : COLORS.cyan,
+									bg: state.selected() ? COLORS.blue : undefined,
+								}}
+							>
+								{foldedText()}
+							</span>
 						</text>
 					</>
 				)}
@@ -510,7 +533,11 @@ export function MarkdownImage(props: MarkdownImageOptions & { itemRef?: (item: M
 				visible={state.folded()}
 				onMouseDown={() => state.setFolded(false)}
 			>
-				<SelectionText selected={state.selected()} label={foldedText()} spans={[span(foldedText(), "cyan")]} />
+				<span
+					style={{ fg: state.selected() ? COLORS.bg : COLORS.cyan, bg: state.selected() ? COLORS.blue : undefined }}
+				>
+					{foldedText()}
+				</span>
 			</text>
 		</box>
 	);
@@ -619,12 +646,10 @@ export function TrayItem(props: {
 				fallback={
 					<>
 						<text wrapMode="none" flexShrink={0}>
-							<Spans
-								spans={[
-									isImage() ? span(`▣ #${props.number} `, "cyan") : span(`▤ #${props.number} `, "blue"),
-									span(isImage() ? name() : `${name()} `, "text"),
-								]}
-							/>
+							<span style={{ fg: isImage() ? COLORS.cyan : COLORS.blue }}>
+								{`${isImage() ? "▣" : "▤"} #${props.number} `}
+							</span>
+							<span style={{ fg: COLORS.text }}>{isImage() ? name() : `${name()} `}</span>
 						</text>
 						<Show when={!isImage()}>
 							<text fg={COLORS.red} bg={COLORS.bg} wrapMode="none" flexShrink={0} onMouseDown={() => props.remove()}>
@@ -657,7 +682,8 @@ export function TrayItem(props: {
 							/>
 							<box flexDirection="column" flexShrink={0} marginLeft={2}>
 								<text wrapMode="none">
-									<Spans spans={[span(`#${props.number} `, "cyan"), span(name(), "text")]} />
+									<span style={{ fg: COLORS.cyan }}>{`#${props.number} `}</span>
+									<span style={{ fg: COLORS.text }}>{name()}</span>
 								</text>
 								<text fg={COLORS.dim} wrapMode="none">
 									{joined(trayOrigin(attachment()), dims(attachment()))}

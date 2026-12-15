@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "bun:test";
-import { CodeRenderable, NativeImage, TextAttributes, TextRenderable } from "@opentui/core";
+import { CodeRenderable, MAX_LINK_URL_BYTES, NativeImage, TextAttributes, TextRenderable } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { render } from "@opentui/solid";
 import { createSignal } from "solid-js";
+import { FullResolutionLink } from "../../src/tui/attachments.js";
 import { TranscriptLink } from "../../src/tui/links.js";
 import {
 	clean,
@@ -268,6 +269,31 @@ test("Markdown splits resolved inline images in order and keeps unresolved, code
 	} finally {
 		thumb.dispose();
 	}
+});
+
+test("full-resolution image links retarget and respect the URL byte limit", async () => {
+	const setup = await makeRenderer(80, 10, true);
+	const [href, setHref] = createSignal("file:///tmp/first.png");
+	await render(() => <FullResolutionLink href={href()} right />, setup.renderer);
+	const caption = () => setup.renderer.root.getChildren().find(child => child instanceof TextRenderable);
+	await setup.renderOnce();
+	assert.equal(caption()?.textAlign, "right");
+	assert.equal(caption()?.textNode.toChunks()[0]?.link?.url, href());
+	assert.ok((caption()?.textNode.toChunks()[0]?.attributes ?? 0) & TextAttributes.UNDERLINE);
+
+	setHref("file:///tmp/second.png");
+	await setup.renderOnce();
+	assert.equal(caption()?.textNode.toChunks()[0]?.link?.url, href());
+
+	setHref(`file:///${"é".repeat(MAX_LINK_URL_BYTES / 2)}`);
+	await setup.renderOnce();
+	assert.equal(caption(), undefined);
+
+	setHref("");
+	await setup.renderOnce();
+	const plain = caption()?.textNode.toChunks()[0];
+	assert.equal(plain?.text, "↗ Open full resolution");
+	assert.equal(plain.link, undefined);
 });
 
 test("fenced code blocks apply language-specific Tree-sitter syntax highlighting for TS, JS, and Zig", async () => {

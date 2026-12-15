@@ -887,6 +887,7 @@ function buildTableBlock(
 	};
 	const formatRow = (cells: Span[][]): Span[] =>
 		cells.flatMap((cell, c) => [...(c ? [span(" │ ", "faint")] : []), ...pad(cell, c)]);
+	// Exported plain text and the pannable view share the same formatted columns and row separators.
 	const lines: Span[][] = [
 		formatRow(headerCells),
 		[span(widths.map(w => "─".repeat(w)).join("─┼─"), "faint")],
@@ -1145,12 +1146,9 @@ function Prose(props: {
 }): JSX.Element {
 	const [focus, setFocus] = createSignal<Span["destination"]>();
 	const [chunkFocus, setChunkFocus] = createSignal<ChunkLink>();
-	const chunks = createMemo(() => {
+	const focusedChunks = createMemo(() => {
 		const current = chunkFocus();
-		const base = props.block.inline.chunks;
-		if (!current) return base;
-		const indices = new Set(current.indices);
-		return base.map((chunk, i) => (indices.has(i) ? { ...chunk, fg: COLORS.bg, bg: COLORS.blue } : chunk));
+		return current && new Set(current.indices);
 	});
 	return (
 		<Show
@@ -1171,7 +1169,8 @@ function Prose(props: {
 					cache={cache}
 					width={props.width}
 					dim={props.dim}
-					chunks={chunks()}
+					chunks={props.block.inline.chunks}
+					focusedChunks={focusedChunks()}
 					ref={view =>
 						props.register({
 							items: linksInChunks(view, props.block.inline.links, setChunkFocus),

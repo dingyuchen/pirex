@@ -315,11 +315,8 @@ test("MathTextRenderable preserves math placeholders across linksInChunks select
 				<MathText
 					cache={cache}
 					width={60}
-					chunks={
-						focused()
-							? chunks.map((part, index) => (index === 1 ? { ...part, fg: COLORS.bg, bg: COLORS.blue } : part))
-							: chunks
-					}
+					chunks={chunks}
+					focusedChunks={focused() ? new Set([1]) : undefined}
 					ref={item => {
 						view = item;
 					}}

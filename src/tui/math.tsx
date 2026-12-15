@@ -20,10 +20,9 @@ import {
 	geometryKey,
 	InlineImage,
 	observeRenderState,
-	SelectionText,
 } from "./attachments.js";
 import type { CellPixels, MathCache, RenderedMath } from "./latex.js";
-import { COLORS, span } from "./style.js";
+import { COLORS } from "./style.js";
 
 /**
  * Single-cell invisible placeholder reserved in `StyledText` for each inline math column.
@@ -153,7 +152,7 @@ export function MarkdownMath(props: MarkdownMathOptions & { itemRef?: (item: Mar
 		untrack(() => props.onChange?.());
 	});
 	const label = () => `[∑ ${displaySafe(props.latex.replace(/\s+/g, " ").trim(), 96) || "math"} ▸]`;
-	const color = () => (props.dim ? "dim" : "cyan");
+	const color = () => (props.dim ? COLORS.dim : COLORS.cyan);
 	return (
 		<box
 			ref={box => {
@@ -186,9 +185,11 @@ export function MarkdownMath(props: MarkdownMathOptions & { itemRef?: (item: Mar
 				visible={!!graphic() && state.folded()}
 				onMouseDown={() => state.setFolded(false)}
 			>
-				<SelectionText selected={state.selected()} label={label()} spans={[span(label(), color())]} />
+				<span style={{ fg: state.selected() ? COLORS.bg : color(), bg: state.selected() ? COLORS.blue : undefined }}>
+					{label()}
+				</span>
 			</text>
-			<text fg={COLORS[color()]} maxWidth="100%" wrapMode="word" flexShrink={0} visible={!graphic()}>
+			<text fg={color()} maxWidth="100%" wrapMode="word" flexShrink={0} visible={!graphic()}>
 				{props.latex}
 			</text>
 		</box>
@@ -315,11 +316,11 @@ declare module "@opentui/solid" {
 }
 extend({ math_text: MathTextRenderable });
 
-function chunkStyle(chunk: MathTextChunk, dim: boolean) {
+function chunkStyle(chunk: MathTextChunk, dim: boolean, focused: boolean) {
 	const attributes = chunk.attributes ?? 0;
 	return {
-		fg: chunk.fg ?? (chunk.math ? (dim ? COLORS.dim : COLORS.cyan) : undefined),
-		bg: chunk.bg,
+		fg: focused ? COLORS.bg : (chunk.fg ?? (chunk.math ? (dim ? COLORS.dim : COLORS.cyan) : undefined)),
+		bg: focused ? COLORS.blue : chunk.bg,
 		bold: !!(attributes & TextAttributes.BOLD),
 		dim: !!(attributes & TextAttributes.DIM),
 		italic: !!(attributes & TextAttributes.ITALIC),
@@ -331,14 +332,19 @@ function chunkStyle(chunk: MathTextChunk, dim: boolean) {
 	};
 }
 
-export function MathText(props: MathTextRenderableOptions & { ref?: (node: MathTextRenderable) => void }) {
+export function MathText(
+	props: MathTextRenderableOptions & {
+		readonly focusedChunks?: ReadonlySet<number> | undefined;
+		ref?: (node: MathTextRenderable) => void;
+	},
+) {
 	const renderer = useRenderer();
 	const renderState = observeRenderState(() => `${geometryKey(renderer)}:${props.cache?.color}:${props.cache?.ready}`);
 	const { width, refit } = createRefitWidth(() => {
 		renderState.revision();
 		return props.width ?? Math.max(1, renderer.terminalWidth || 80);
 	}, renderState.sync);
-	// Link focus changes chunk style without changing the text or the cached bitmaps.
+	// Style changes need no new text layout or bitmaps.
 	const source = createMemo(() => props.chunks, undefined, {
 		equals: (previous, next) =>
 			previous.length === next.length &&
@@ -388,7 +394,7 @@ export function MathText(props: MathTextRenderableOptions & { ref?: (node: MathT
 		wasGraphic = active;
 		untrack(() => props.onChange?.());
 	});
-	const [, textOptions] = splitProps(props, ["chunks", "cache", "width", "dim", "onChange", "ref"]);
+	const [, textOptions] = splitProps(props, ["chunks", "cache", "width", "dim", "onChange", "focusedChunks", "ref"]);
 
 	return (
 		<math_text
@@ -403,7 +409,7 @@ export function MathText(props: MathTextRenderableOptions & { ref?: (node: MathT
 		>
 			<Index each={props.chunks}>
 				{(chunk: () => MathTextChunk, index: number) => {
-					const style = () => chunkStyle(chunk(), props.dim ?? false);
+					const style = () => chunkStyle(chunk(), props.dim ?? false, props.focusedChunks?.has(index) ?? false);
 					const href = () => {
 						const url = chunk().link?.url;
 						return url && Buffer.byteLength(url) <= MAX_LINK_URL_BYTES ? url : undefined;

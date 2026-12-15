@@ -22,7 +22,6 @@ import {
 	geometryKey,
 	InlineImage,
 	observeRenderState,
-	SelectionText,
 } from "./attachments.js";
 import type { CellPixels } from "./latex.js";
 import { fileHref } from "./links.js";
@@ -34,7 +33,7 @@ import {
 	type ResvgConstructor,
 	unpremultiplyRgbaInPlace,
 } from "./resvg.js";
-import { COLORS, span } from "./style.js";
+import { COLORS } from "./style.js";
 
 /** Default bounded LRU capacity of `MermaidCache`. */
 export const MERMAID_CACHE_MAX = 32;
@@ -1120,11 +1119,14 @@ export function MarkdownMermaid(props: MarkdownMermaidOptions & { itemRef?: (ite
 				visible={!!graphic() && state.folded()}
 				onMouseDown={() => state.setFolded(false)}
 			>
-				<SelectionText
-					selected={state.selected()}
-					label={label()}
-					spans={[span(label(), props.dim ? "dim" : "cyan")]}
-				/>
+				<span
+					style={{
+						fg: state.selected() ? COLORS.bg : props.dim ? COLORS.dim : COLORS.cyan,
+						bg: state.selected() ? COLORS.blue : undefined,
+					}}
+				>
+					{label()}
+				</span>
 			</text>
 			<text fg={COLORS.faint} wrapMode="none" flexShrink={0} selectable={false} visible={!graphic()}>
 				╭ mermaid
