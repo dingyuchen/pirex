@@ -1,49 +1,39 @@
 import type { MathCache } from "./latex.js";
-import { MarkdownMath, type MathTextChunk, MathTextRenderable } from "./math.js";
-import { MarkdownMermaid, type MermaidCache } from "./mermaid.js";
+import { MarkdownMath, MathText, type MarkdownMathView, type MathTextChunk, type MathTextRenderable } from "./math.js";
+import { MarkdownMermaid, type MarkdownMermaidView, type MermaidCache } from "./mermaid.js";
 import os from "node:os";
 import path from "node:path";
 import {
-	BoxRenderable,
-	CodeRenderable,
+	type BoxRenderable,
+	type CodeRenderable,
 	MAX_LINK_URL_BYTES,
 	MarkdownRenderable,
 	type MarkdownBlock as NativeMarkdownBlock,
-	type MarkdownInlineContext,
 	type MarkdownInlineSpan,
 	type RenderContext,
-	type Renderable,
 	type StyleDefinitionInput,
 	SyntaxStyle,
 	TextAttributes,
 	TextRenderable,
 	TextTableRenderable,
 	TreeSitterClient,
+	Yoga,
+	infoStringToFiletype,
 } from "@opentui/core";
+import { useRenderer, type JSX } from "@opentui/solid";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import stringWidth from "string-width";
-import { MarkdownImage, type ResolvedMarkdownImage } from "./attachments.js";
-import { type ChunkLink, linksInChunks, type TranscriptLink } from "./links.js";
-import { COLORS, type ColorName, span, type Span, styled } from "./style.js";
-import { ScrollableTable } from "./tables.js";
+import { MarkdownImage, type MarkdownImageView, type ResolvedMarkdownImage } from "./attachments.js";
+import { type ChunkLink, linksIn, linksInChunks, type TranscriptLink } from "./links.js";
+import { Spans } from "./rich-text.js";
+import { COLORS, type ColorName, span, type Span } from "./style.js";
+import { MarkdownTable, type ScrollableTable } from "./tables.js";
 
 // Control characters (except tab and newline) and the bidi controls that can make text display as something else.
 export const clean = (text: string): string =>
 	text
 		.replace(/\r\n?/g, "\n")
 		.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
-
-const MAY_CONTAIN_SPECIAL_BLOCK = /\$|\\[([]|(?:`{3,}|~{3,})\s*(?:math|mermaid)\b/i;
-
-/** Whether a fenced code block has a matching closing fence (false while still streaming). */
-function isClosedCodeFence(raw: string): boolean {
-	const lines = raw.replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n");
-	if (lines.length < 2) return false;
-	const open = /^[ ]{0,3}(`{3,}|~{3,})/.exec(lines[0]!);
-	if (!open) return false;
-	const fence = open[1]!;
-	const ch = fence[0]!;
-	return new RegExp(`^[ ]{0,3}${ch}{${fence.length},}[ \\t]*$`).test(lines[lines.length - 1]!);
-}
 
 export type MarkdownTableBlock = {
 	readonly kind: "table";
@@ -55,25 +45,32 @@ export type MarkdownTableBlock = {
 };
 
 export type MarkdownImageRef = {
-	readonly view: MarkdownImage;
+	readonly view: MarkdownImageView;
 	readonly indent: number;
 };
 
 export type RenderMarkdownOptions = {
-	readonly math?: MathCache;
-	readonly mermaid?: MermaidCache;
+	readonly math?: MathCache | undefined;
+	readonly mermaid?: MermaidCache | undefined;
 	readonly width: number;
-	readonly dim?: boolean;
-	readonly resolveImage?: (image: { readonly alt: string; readonly href: string }) => ResolvedMarkdownImage | undefined;
-	readonly openLink?: (href: string) => void;
-	readonly onChange?: () => void;
+	readonly dim?: boolean | undefined;
+	readonly resolveImage?: MarkdownImageResolver | undefined;
+	readonly openLink?: ((href: string) => void) | undefined;
+	readonly onChange?: (() => void) | undefined;
 };
 
+type MarkdownImageResolver = (image: {
+	readonly alt: string;
+	readonly href: string;
+}) => ResolvedMarkdownImage | undefined;
+
+type MarkdownItem = TranscriptLink | ScrollableTable | MarkdownImageView | MarkdownMathView | MarkdownMermaidView;
+
 export type RenderedMarkdown = {
-	readonly math: { view: MarkdownMath | MathTextRenderable; indent: number }[];
-	readonly mermaid: { view: MarkdownMermaid; indent: number }[];
-	readonly root: MarkdownRenderable;
-	readonly items: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath | MarkdownMermaid)[];
+	readonly math: { view: MarkdownMathView | MathTextRenderable; indent: number }[];
+	readonly mermaid: { view: MarkdownMermaidView; indent: number }[];
+	readonly root: BoxRenderable;
+	readonly items: MarkdownItem[];
 	readonly tables: ScrollableTable[];
 	readonly images: MarkdownImageRef[];
 	readonly codeBlocks: CodeRenderable[];
@@ -102,11 +99,7 @@ export function compactLinkLabel(url: URL): string {
 	return chars.length > 44 ? chars.slice(0, 43).join("") + "…" : label;
 }
 
-function markdownStyleDefinitions(options?: {
-	dim?: boolean;
-	quote?: boolean;
-	tableHeaderPlain?: boolean;
-}): Record<string, StyleDefinitionInput> {
+function markdownStyleDefinitions(options?: { dim?: boolean; quote?: boolean }): Record<string, StyleDefinitionInput> {
 	const dim = options?.dim === true;
 	const baseFg = dim || options?.quote ? COLORS.dim : COLORS.text;
 	const headingPrimary = dim ? COLORS.dim : COLORS.blue;
@@ -119,13 +112,13 @@ function markdownStyleDefinitions(options?: {
 
 	return {
 		default: { fg: baseFg },
-		"markup.heading": options?.tableHeaderPlain ? { bold: true } : { fg: headingPrimary, bold: true },
-		"markup.heading.1": options?.tableHeaderPlain ? { bold: true } : { fg: headingPrimary, bold: true },
-		"markup.heading.2": options?.tableHeaderPlain ? { bold: true } : { fg: headingPrimary, bold: true },
-		"markup.heading.3": options?.tableHeaderPlain ? { bold: true } : { fg: headingSecondary, bold: true },
-		"markup.heading.4": options?.tableHeaderPlain ? { bold: true } : { fg: headingSecondary, bold: true },
-		"markup.heading.5": options?.tableHeaderPlain ? { bold: true } : { fg: headingSecondary, bold: true },
-		"markup.heading.6": options?.tableHeaderPlain ? { bold: true } : { fg: headingSecondary, bold: true },
+		"markup.heading": { bold: true },
+		"markup.heading.1": { fg: headingPrimary, bold: true },
+		"markup.heading.2": { fg: headingPrimary, bold: true },
+		"markup.heading.3": { fg: headingSecondary, bold: true },
+		"markup.heading.4": { fg: headingSecondary, bold: true },
+		"markup.heading.5": { fg: headingSecondary, bold: true },
+		"markup.heading.6": { fg: headingSecondary, bold: true },
 		"markup.strong": { bold: true },
 		"markup.italic": { italic: true },
 		"markup.strikethrough": { strikethrough: true },
@@ -207,8 +200,6 @@ export type MarkdownResources = {
 	readonly style: SyntaxStyle;
 	readonly dimStyle: SyntaxStyle;
 	readonly quoteStyle: SyntaxStyle;
-	readonly tableStyle: SyntaxStyle;
-	readonly dimTableStyle: SyntaxStyle;
 	readonly treeSitterClient: TreeSitterClient;
 	dispose(): Promise<void>;
 };
@@ -229,11 +220,6 @@ export function getMarkdownResources(ctx: RenderContext): MarkdownResources {
 	const style = SyntaxStyle.fromStyles(markdownStyleDefinitions(), ctx.nativeScene);
 	const dimStyle = SyntaxStyle.fromStyles(markdownStyleDefinitions({ dim: true }), ctx.nativeScene);
 	const quoteStyle = SyntaxStyle.fromStyles(markdownStyleDefinitions({ quote: true }), ctx.nativeScene);
-	const tableStyle = SyntaxStyle.fromStyles(markdownStyleDefinitions({ tableHeaderPlain: true }), ctx.nativeScene);
-	const dimTableStyle = SyntaxStyle.fromStyles(
-		markdownStyleDefinitions({ dim: true, tableHeaderPlain: true }),
-		ctx.nativeScene,
-	);
 	// Lazy worker startup avoids spawning a worker thread for sessions or tests without highlighted code blocks.
 	const treeSitterClient = new TreeSitterClient({ dataPath: treeSitterDataPath() }, { autoStartWorker: false });
 
@@ -256,7 +242,7 @@ export function getMarkdownResources(ctx: RenderContext): MarkdownResources {
 		if (disposePromise) return disposePromise;
 		disposed = true;
 		resourcesByContext.delete(ctx);
-		for (const s of [style, dimStyle, quoteStyle, tableStyle, dimTableStyle]) {
+		for (const s of [style, dimStyle, quoteStyle]) {
 			try {
 				s.destroy();
 			} catch {}
@@ -273,8 +259,6 @@ export function getMarkdownResources(ctx: RenderContext): MarkdownResources {
 		style,
 		dimStyle,
 		quoteStyle,
-		tableStyle,
-		dimTableStyle,
 		treeSitterClient,
 		dispose,
 	};
@@ -851,9 +835,9 @@ function colorNameFor(rgba: MarkdownInlineSpan["fg"]): ColorName | undefined {
 }
 
 function processedToSpans(processed: ProcessedInline): Span[] {
-	const destinations = new Map<number, { readonly raw: string; readonly href: string }>();
+	const destinations = new Map<number, { href: string; destination: NonNullable<Span["destination"]> }>();
 	for (const entry of processed.links) {
-		const dest = { raw: entry.raw, href: entry.href };
+		const dest = { href: entry.href, destination: { raw: entry.raw } };
 		for (const idx of entry.indices) destinations.set(idx, dest);
 	}
 	return processed.spans.map((s, idx): Span => {
@@ -866,20 +850,8 @@ function processedToSpans(processed: ProcessedInline): Span[] {
 			...(attrs & TextAttributes.BOLD ? { bold: true } : {}),
 			...(attrs & TextAttributes.ITALIC ? { italic: true } : {}),
 			...(attrs & TextAttributes.STRIKETHROUGH ? { strike: true } : {}),
-			...(dest ? { href: dest.href, destination: { raw: dest.raw } } : {}),
+			...dest,
 		};
-	});
-}
-
-function shareDestinations(spans: Span[], processed: ProcessedInline): Span[] {
-	const shared = new Map<number, { readonly raw: string }>();
-	for (const entry of processed.links) {
-		const dest = { raw: entry.raw };
-		for (const idx of entry.indices) shared.set(idx, dest);
-	}
-	return spans.map((s, idx) => {
-		const dest = shared.get(idx);
-		return dest ? { ...s, destination: dest } : s;
 	});
 }
 
@@ -894,52 +866,10 @@ function extractLinkDefinitions(source: string): string {
 	return defs.join("\n");
 }
 
-function buildTableBlockFromMarkdown(
-	ctx: RenderContext,
-	tableRaw: string,
-	linkDefs: string,
-	dim: boolean,
+function buildTableBlock(
+	rows: readonly Span[][][],
+	alignments: readonly ("left" | "center" | "right")[],
 ): { readonly block: MarkdownTableBlock; readonly plainText: string } {
-	const resources = getMarkdownResources(ctx);
-	const cellProcessed: ProcessedInline[] = [];
-	const content = normalizeEmptyImages(tableRaw) + (linkDefs ? `\n\n${linkDefs}` : "");
-	const tmp = new MarkdownRenderable(ctx, {
-		content,
-		syntaxStyle: dim ? resources.dimTableStyle : resources.tableStyle,
-		fg: dim ? COLORS.dim : COLORS.text,
-		conceal: true,
-		extensions: ["math"],
-		inlineHook: (spans, ic) => {
-			if (!ic.tableCell) return spans;
-			const processed = processInlineSpans(spans, ic.source, dim);
-			cellProcessed.push(processed);
-			return processed.spans;
-		},
-	});
-
-	let alignments: ("left" | "center" | "right")[] = [];
-	let rowCount = 0;
-	let colCount = 0;
-	const tableNode = tmp.blocks.find(b => b.kind === "table")?.renderable;
-	if (tableNode instanceof TextTableRenderable) {
-		alignments = [...(tableNode.columnAlignments ?? [])];
-		rowCount = tableNode.content.length;
-		colCount = tableNode.content[0]?.length ?? 0;
-	}
-	tmp.destroyRecursively();
-
-	// Reconstruct rows from the processed cells (each cell called inlineHook in row-major order).
-	const rows: Span[][][] = [];
-	let cellIdx = 0;
-	for (let r = 0; r < rowCount; r++) {
-		const row: Span[][] = [];
-		for (let c = 0; c < colCount; c++) {
-			const processed = cellProcessed[cellIdx++];
-			row.push(processed ? shareDestinations(processedToSpans(processed), processed) : []);
-		}
-		rows.push(row);
-	}
-
 	const headerCells = rows[0] ?? [];
 	const bodyRows = rows.slice(1);
 	// Bound padding so a single long value cannot inflate every other row.
@@ -979,7 +909,7 @@ function buildTableBlockFromMarkdown(
 
 type SplitSegment =
 	| { readonly kind: "prose"; readonly source: string }
-	| { readonly kind: "image"; readonly alt: string; readonly href: string; readonly resolved: ResolvedMarkdownImage };
+	| { readonly kind: "image"; readonly resolved: ResolvedMarkdownImage };
 
 function trimProseAroundImage(text: string, trimStart: boolean, trimEnd: boolean): string {
 	const lines = text.split("\n");
@@ -1010,7 +940,7 @@ function splitParagraphImages(
 		anyResolved = true;
 		const before = trimProseAroundImage(raw.slice(cursor, tok.start), segments.length > 0, true);
 		if (before.trim()) segments.push({ kind: "prose", source: before });
-		segments.push({ kind: "image", alt: tok.alt, href: tok.href, resolved });
+		segments.push({ kind: "image", resolved });
 		cursor = tok.end;
 	}
 
@@ -1020,434 +950,479 @@ function splitParagraphImages(
 	return segments;
 }
 
-function unwrapBlockquote(raw: string): string {
-	return raw
-		.split("\n")
-		.map(line => line.replace(/^[ ]{0,3}> ?/, ""))
+type ListRow = { readonly marker: string; readonly children: readonly DocumentBlock[] };
+
+type DocumentBlock =
+	| { readonly kind: "prose"; readonly inline: ProcessedInline; readonly spans: readonly Span[] }
+	| { readonly kind: "math" | "mermaid" | "html"; readonly text: string }
+	| { readonly kind: "rule" }
+	| { readonly kind: "code"; readonly text: string; readonly lang: string }
+	| { readonly kind: "image"; readonly image: ResolvedMarkdownImage }
+	| { readonly kind: "table"; readonly table: MarkdownTableBlock; readonly text: string }
+	| { readonly kind: "quote" | "imageParagraph"; readonly children: readonly DocumentBlock[] }
+	| { readonly kind: "list"; readonly rows: readonly ListRow[]; readonly gap: number };
+
+type ParseOptions = Pick<RenderMarkdownOptions, "dim" | "resolveImage" | "mermaid">;
+
+/** Read a document snapshot from OpenTUI's native GFM parser. Its temporary tree supplies parser
+ * output and layout metadata and is disposed before Solid renders the document. */
+function parseDocument(
+	ctx: RenderContext,
+	source: string,
+	options: ParseOptions,
+	linkDefs = extractLinkDefinitions(source),
+): DocumentBlock[] {
+	const resources = getMarkdownResources(ctx);
+	const dim = options.dim === true;
+	const parsedBlocks = new Map<number, NativeMarkdownBlock>();
+	const prose: { source: string; inline: ProcessedInline }[] = [];
+	const cells: ProcessedInline[] = [];
+	const parser = new MarkdownRenderable(ctx, {
+		content: normalizeEmptyImages(source),
+		syntaxStyle: dim ? resources.dimStyle : resources.style,
+		fg: dim ? COLORS.dim : COLORS.text,
+		conceal: true,
+		extensions: ["math"],
+		treeSitterClient: resources.treeSitterClient,
+		taskMarkers: { unchecked: "[ ]", checked: "[x]" },
+		renderBlock: block => {
+			parsedBlocks.set(block.index, block);
+			return undefined;
+		},
+		inlineHook: (spans, context) => {
+			const inline = processInlineSpans(spans, context.source, dim);
+			if (context.tableCell) cells.push(inline);
+			else prose.push({ source: context.source, inline });
+			return spans;
+		},
+	});
+	try {
+		const nodes = parser.blocks;
+		let proseIndex = 0;
+		let cellIndex = 0;
+		const convert = (block: NativeMarkdownBlock): DocumentBlock[] => {
+			const node = nodes[block.index]?.renderable;
+			switch (block.kind) {
+				case "paragraph":
+				case "heading": {
+					const parsed = prose[proseIndex++];
+					if (!parsed) return [];
+					const segments = options.resolveImage && splitParagraphImages(parsed.source, options.resolveImage);
+					if (segments) {
+						const prefix = block.kind === "heading" ? `${"#".repeat(block.level ?? 1)} ` : "";
+						const children = segments.flatMap((segment): DocumentBlock[] => {
+							if (segment.kind === "image") return [{ kind: "image", image: segment.resolved }];
+							const childSource = prefix + segment.source + (linkDefs ? `\n\n${linkDefs}` : "");
+							return parseDocument(ctx, childSource, { dim, mermaid: options.mermaid }, linkDefs);
+						});
+						return [{ kind: "imageParagraph", children }];
+					}
+					return [{ kind: "prose", inline: parsed.inline, spans: processedToSpans(parsed.inline) }];
+				}
+				case "html":
+					return [
+						{ kind: "html", text: node instanceof TextRenderable ? node.chunks.map(chunk => chunk.text).join("") : "" },
+					];
+				case "rule":
+					return [{ kind: "rule" }];
+				case "code": {
+					const lang = block.lang ?? "";
+					if (lang === "math") return [{ kind: "math", text: block.text.trim() }];
+					if (options.mermaid && block.closed && lang.toLowerCase() === "mermaid") {
+						return [{ kind: "mermaid", text: block.text }];
+					}
+					return [{ kind: "code", text: block.text, lang }];
+				}
+				case "table": {
+					if (!(node instanceof TextTableRenderable)) return [];
+					const columns = node.content[0]?.length ?? 0;
+					const rows = block.children.map(row =>
+						Array.from({ length: columns }, (_, column) => {
+							if (column >= row.children.length) return [];
+							const inline = cells[cellIndex++];
+							return inline ? processedToSpans(inline) : [];
+						}),
+					);
+					const { block: table, plainText } = buildTableBlock(rows, node.columnAlignments ?? []);
+					return [{ kind: "table", table, text: plainText }];
+				}
+				case "quote":
+					return [{ kind: "quote", children: block.children.flatMap(convert) }];
+				case "list": {
+					const start = block.start ?? 1;
+					const markerWidth = block.ordered ? `${start + Math.max(0, block.children.length - 1)}`.length + 1 : 1;
+					const rows = block.children.map((item, i) => {
+						const task = item.checked === undefined ? "" : item.checked ? " [x]" : " [ ]";
+						const marker = (block.ordered ? `${start + i}.`.padStart(markerWidth) : "-") + task + " ";
+						return { marker, children: item.children.flatMap(convert) };
+					});
+					const gap = node?.getGap(Yoga.Gutter.Row).value;
+					return [{ kind: "list", rows, gap: gap || 0 }];
+				}
+				case "row":
+				case "cell":
+				case "item":
+					return [];
+			}
+		};
+		return [...parsedBlocks.values()].flatMap(block =>
+			nodes[block.index]?.renderable?.parent === parser ? convert(block) : [],
+		);
+	} finally {
+		parser.destroyRecursively();
+	}
+}
+
+function documentText(blocks: readonly DocumentBlock[]): string {
+	return blocks
+		.flatMap(block => {
+			switch (block.kind) {
+				case "prose":
+					return block.inline.plainText;
+				case "math":
+				case "mermaid":
+				case "html":
+				case "code":
+				case "table":
+					return block.text;
+				case "quote":
+				case "imageParagraph":
+					return documentText(block.children);
+				case "list":
+					return block.rows.map(row => documentText(row.children));
+				case "image":
+				case "rule":
+					return [];
+			}
+		})
+		.filter(Boolean)
 		.join("\n");
 }
 
-function unwrapListItem(raw: string): string {
-	const lines = raw.split("\n");
-	const first = lines[0] ?? "";
-	const match = /^([ ]{0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+\[[ xX]\])?[ \t]*)/.exec(first);
-	const prefixLen = match ? match[1]!.length : 0;
-	const strippedFirst = first.slice(prefixLen);
-	const rest = lines.slice(1).map(line => {
-		let cut = 0;
-		while (cut < prefixLen && line[cut] === " ") cut++;
-		return line.slice(cut);
-	});
-	return [strippedFirst, ...rest].join("\n");
+export function markdownPlainText(ctx: RenderContext, text: string, options: ParseOptions = {}): string {
+	return documentText(parseDocument(ctx, clean(text), options));
 }
 
-function listIsLoose(raw: string, itemCount: number): boolean {
-	if (itemCount <= 1) return false;
-	return /\n[ \t]*\n/.test(raw);
-}
+type BlockRefs = Partial<Pick<RenderedMarkdown, "items" | "tables" | "images" | "math" | "mermaid" | "codeBlocks">>;
 
-// --- Code block presentation ---
-
-function wrapCodeBlock(ctx: RenderContext, code: CodeRenderable, lang: string, dim: boolean): BoxRenderable {
-	code.fg = dim ? COLORS.dim : COLORS.green;
-	const outer = new BoxRenderable(ctx, {
-		flexDirection: "column",
-		flexShrink: 0,
-		width: "100%",
-	});
-	if (lang) {
-		outer.add(
-			new TextRenderable(ctx, {
-				content: styled([span(`╭ ${lang}`, "faint")]),
-				wrapMode: "none",
-				flexShrink: 0,
-				selectable: false,
-			}),
-		);
+function collectRefs(
+	blocks: readonly DocumentBlock[],
+	refs: ReadonlyMap<DocumentBlock, BlockRefs>,
+	result: RenderedMarkdown,
+): void {
+	for (const block of blocks) {
+		const entry = refs.get(block);
+		if (entry?.items) result.items.push(...entry.items);
+		if (entry?.tables) result.tables.push(...entry.tables);
+		if (entry?.images) result.images.push(...entry.images);
+		if (entry?.math) result.math.push(...entry.math);
+		if (entry?.mermaid) result.mermaid.push(...entry.mermaid);
+		if (entry?.codeBlocks) result.codeBlocks.push(...entry.codeBlocks);
+		if (block.kind === "quote" || block.kind === "imageParagraph") collectRefs(block.children, refs, result);
+		if (block.kind === "list") {
+			for (const row of block.rows) collectRefs(row.children, refs, result);
+		}
 	}
-	const body = new BoxRenderable(ctx, {
-		flexDirection: "column",
-		flexShrink: 0,
-		width: "100%",
-		border: ["left"],
-		borderColor: COLORS.faint,
-		paddingLeft: 1,
-	});
-	body.add(code);
-	outer.add(body);
-	return outer;
 }
 
-// --- Main Markdown renderer ---
-
-type BlockMeta =
-	| { readonly kind: "code"; readonly code: CodeRenderable; readonly text: string }
-	| { readonly kind: "table"; readonly table: ScrollableTable; readonly plainText: string }
-	| {
-			readonly kind: "composite";
-			readonly items: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath | MarkdownMermaid)[];
-			readonly tables: ScrollableTable[];
-			readonly images: MarkdownImageRef[];
-			readonly codeBlocks: CodeRenderable[];
-			readonly plainText: string;
-	  };
-
-type InternalRenderOptions = RenderMarkdownOptions & {
-	readonly mathRefs?: RenderedMarkdown["math"];
-	readonly mermaidRefs?: RenderedMarkdown["mermaid"];
-	readonly indent?: number;
-	readonly quote?: boolean;
-	readonly linkDefs?: string;
+type BlockProps = {
+	readonly block: DocumentBlock;
+	readonly options: RenderMarkdownOptions;
+	readonly resources: MarkdownResources;
+	readonly width: number;
+	readonly indent: number;
+	readonly quote: boolean;
+	readonly register: (block: DocumentBlock, refs: BlockRefs | undefined) => void;
 };
 
-function renderMarkdownInternal(ctx: RenderContext, source: string, options: InternalRenderOptions): RenderedMarkdown {
-	const resources = getMarkdownResources(ctx);
-	const dim = options.dim === true;
-	const quote = options.quote === true;
-	const indent = options.indent ?? 0;
-	const availableWidth = Math.max(1, options.width);
-	const linkDefs = options.linkDefs ?? extractLinkDefinitions(source);
-	const math = options.mathRefs ?? [];
-	const mermaid = options.mermaidRefs ?? [];
-	const content = normalizeEmptyImages(source);
-	const nested = {
-		mathRefs: math,
-		mermaidRefs: mermaid,
-		...(options.math ? { math: options.math } : {}),
-		...(options.mermaid ? { mermaid: options.mermaid } : {}),
-		...(options.openLink ? { openLink: options.openLink } : {}),
-	};
-
-	const proseQueue: ProcessedInline[] = [];
-	const blockMeta = new Map<Renderable, BlockMeta>();
-
-	const syntaxStyle = dim ? resources.dimStyle : quote ? resources.quoteStyle : resources.style;
-	const baseFg = dim || quote ? COLORS.dim : COLORS.text;
-
-	const md = new MarkdownRenderable(ctx, {
-		content,
-		syntaxStyle,
-		fg: baseFg,
-		conceal: true,
-		concealCode: false,
-		extensions: ["math"],
-		taskMarkers: { unchecked: "[ ]", checked: "[x]" },
-		treeSitterClient: resources.treeSitterClient,
-		flexShrink: 0,
-		width: "100%",
-		inlineHook: (spans: MarkdownInlineSpan[], ic: MarkdownInlineContext) => {
-			const processed = processInlineSpans(spans, ic.source, dim);
-			if (!ic.tableCell) proseQueue.push(processed);
-			return processed.spans;
-		},
-		renderBlock: (block: NativeMarkdownBlock, context) => {
-			if (block.kind === "code") {
-				if (block.lang === "math") {
-					const latex = block.text.trim();
-					const view = options.math
-						? new MarkdownMath(ctx, {
-								latex,
-								cache: options.math,
-								width: availableWidth,
-								...(options.onChange ? { onChange: options.onChange } : {}),
-							})
-						: new TextRenderable(ctx, { content: styled([span(latex, dim ? "dim" : "cyan")]), flexShrink: 0 });
-					if (view instanceof MarkdownMath) math.push({ view, indent });
-					blockMeta.set(view, {
-						kind: "composite",
-						items: view instanceof MarkdownMath ? [view] : [],
-						tables: [],
-						images: [],
-						codeBlocks: [],
-						plainText: latex,
-					});
-					return view;
-				}
-				if (block.lang?.trim().toLowerCase() === "mermaid" && options.mermaid && isClosedCodeFence(block.raw)) {
-					const view = new MarkdownMermaid(ctx, {
-						source: block.text,
-						cache: options.mermaid,
-						width: availableWidth,
-						dim,
-						...(options.openLink ? { openLink: options.openLink } : {}),
-						...(options.onChange ? { onChange: options.onChange } : {}),
-					});
-					mermaid.push({ view, indent });
-					blockMeta.set(view, {
-						kind: "composite",
-						items: [view],
-						tables: [],
-						images: [],
-						codeBlocks: [],
-						plainText: block.text,
-					});
-					return view;
-				}
-				const def = context.defaultRender();
-				if (!(def instanceof CodeRenderable)) return def;
-				const wrapper = wrapCodeBlock(ctx, def, block.lang ?? "", dim);
-				blockMeta.set(wrapper, { kind: "code", code: def, text: block.text });
-				return wrapper;
-			}
-
-			if (block.kind === "table") {
-				const { block: tableBlock, plainText } = buildTableBlockFromMarkdown(ctx, block.raw, linkDefs, dim);
-				const table = new ScrollableTable(ctx, tableBlock, availableWidth, {
-					dim,
-					...(options.onChange ? { onChange: options.onChange } : {}),
-				});
-				blockMeta.set(table, { kind: "table", table, plainText });
-				return table;
-			}
-
-			if (
-				(options.resolveImage && block.raw.includes("![")) ||
-				((block.kind === "list" || block.kind === "quote") && MAY_CONTAIN_SPECIAL_BLOCK.test(block.raw))
-			) {
-				if (options.resolveImage && (block.kind === "paragraph" || block.kind === "heading")) {
-					const prefix = block.kind === "heading" ? `${"#".repeat(block.level ?? 1)} ` : "";
-					const bodyRaw = block.kind === "heading" ? block.raw.replace(/^[ ]{0,3}#{1,6}[ \t]+/, "") : block.raw;
-					const segments = splitParagraphImages(bodyRaw, options.resolveImage);
-					if (segments) {
-						const container = new BoxRenderable(ctx, {
-							flexDirection: "column",
-							flexShrink: 0,
-							width: "100%",
-						});
-						const subItems: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath | MarkdownMermaid)[] = [];
-						const subTables: ScrollableTable[] = [];
-						const subImages: MarkdownImageRef[] = [];
-						const subCodes: CodeRenderable[] = [];
-						const subPlain: string[] = [];
-
-						for (const seg of segments) {
-							if (seg.kind === "prose") {
-								const childSource = prefix + seg.source + (linkDefs ? `\n\n${linkDefs}` : "");
-								const rendered = renderMarkdownInternal(ctx, childSource, {
-									...nested,
-									width: availableWidth,
-									indent,
-									dim,
-									quote,
-									linkDefs,
-									...(options.onChange ? { onChange: options.onChange } : {}),
-								});
-								container.add(rendered.root);
-								subItems.push(...rendered.items);
-								subTables.push(...rendered.tables);
-								subImages.push(...rendered.images);
-								subCodes.push(...rendered.codeBlocks);
-								if (rendered.plainText) subPlain.push(rendered.plainText);
-							} else {
-								const image = new MarkdownImage(ctx, {
-									thumbnail: seg.resolved.thumbnail,
-									source: seg.resolved.source,
-									label: seg.resolved.label,
-									path: seg.resolved.path,
-									...(options.openLink ? { openLink: options.openLink } : {}),
-									width: availableWidth,
-								});
-								container.add(image);
-								subImages.push({ view: image, indent });
-								subItems.push(image);
-							}
-						}
-						blockMeta.set(container, {
-							kind: "composite",
-							items: subItems,
-							tables: subTables,
-							images: subImages,
-							codeBlocks: subCodes,
-							plainText: subPlain.join("\n"),
-						});
-						return container;
-					}
-				}
-
-				if (block.kind === "quote") {
-					const innerSource = unwrapBlockquote(block.raw);
-					const rendered = renderMarkdownInternal(ctx, innerSource, {
-						width: Math.max(1, availableWidth - 2),
-						indent: indent + 2,
-						dim,
-						quote: true,
-						...nested,
-						...(options.resolveImage ? { resolveImage: options.resolveImage } : {}),
-						linkDefs,
-						...(options.onChange ? { onChange: options.onChange } : {}),
-					});
-					const box = new BoxRenderable(ctx, {
-						flexDirection: "column",
-						flexShrink: 0,
-						width: "100%",
-						border: ["left"],
-						borderColor: COLORS.faint,
-						paddingLeft: 1,
-						rowGap: 1,
-					});
-					box.add(rendered.root);
-					blockMeta.set(box, {
-						kind: "composite",
-						items: rendered.items,
-						tables: rendered.tables,
-						images: rendered.images,
-						codeBlocks: rendered.codeBlocks,
-						plainText: rendered.plainText,
-					});
-					return box;
-				}
-
-				if (block.kind === "list") {
-					const ordered = block.ordered === true;
-					const start = block.start ?? 1;
-					const itemCount = block.children.length;
-					const numWidth = ordered ? `${start + Math.max(0, itemCount - 1)}`.length + 1 : 1;
-					const loose = listIsLoose(block.raw, itemCount);
-
-					const listBox = new BoxRenderable(ctx, {
-						flexDirection: "column",
-						flexShrink: 0,
-						width: "100%",
-						rowGap: loose ? 1 : 0,
-					});
-					const subItems: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath | MarkdownMermaid)[] = [];
-					const subTables: ScrollableTable[] = [];
-					const subImages: MarkdownImageRef[] = [];
-					const subCodes: CodeRenderable[] = [];
-					const subPlain: string[] = [];
-
-					for (let i = 0; i < itemCount; i++) {
-						const item = block.children[i]!;
-						const task = item.checked === undefined ? "" : item.checked ? " [x]" : " [ ]";
-						const marker = (ordered ? `${start + i}.`.padStart(numWidth) : "-") + task + " ";
-						const markerWidth = stringWidth(marker);
-						const itemBody = unwrapListItem(item.raw);
-
-						const row = new BoxRenderable(ctx, {
-							flexDirection: "row",
-							flexShrink: 0,
-							width: "100%",
-						});
-						row.add(
-							new TextRenderable(ctx, {
-								content: styled([span(marker, dim ? "dim" : "cyan")]),
-								flexShrink: 0,
-							}),
-						);
-						const contentBox = new BoxRenderable(ctx, {
-							flexDirection: "column",
-							flexGrow: 1,
-							flexShrink: 1,
-						});
-						const rendered = renderMarkdownInternal(ctx, itemBody, {
-							width: Math.max(1, availableWidth - markerWidth),
-							indent: indent + markerWidth,
-							dim,
-							quote,
-							...nested,
-							...(options.resolveImage ? { resolveImage: options.resolveImage } : {}),
-							linkDefs,
-							...(options.onChange ? { onChange: options.onChange } : {}),
-						});
-						contentBox.add(rendered.root);
-						row.add(contentBox);
-						listBox.add(row);
-
-						subItems.push(...rendered.items);
-						subTables.push(...rendered.tables);
-						subImages.push(...rendered.images);
-						subCodes.push(...rendered.codeBlocks);
-						if (rendered.plainText) subPlain.push(marker + rendered.plainText);
-					}
-
-					blockMeta.set(listBox, {
-						kind: "composite",
-						items: subItems,
-						tables: subTables,
-						images: subImages,
-						codeBlocks: subCodes,
-						plainText: subPlain.join("\n"),
-					});
-					return listBox;
-				}
-			}
-
-			return undefined;
-		},
+function Prose(props: {
+	readonly block: Extract<DocumentBlock, { kind: "prose" }>;
+	readonly width: number;
+	readonly indent: number;
+	readonly dim: boolean;
+	readonly cache: MathCache | undefined;
+	readonly register: (refs: BlockRefs) => void;
+}): JSX.Element {
+	const [focus, setFocus] = createSignal<Span["destination"]>();
+	const [chunkFocus, setChunkFocus] = createSignal<ChunkLink>();
+	const chunks = createMemo(() => {
+		const current = chunkFocus();
+		const base = props.block.inline.chunks;
+		if (!current) return base;
+		const indices = new Set(current.indices);
+		return base.map((chunk, i) => (indices.has(i) ? { ...chunk, fg: COLORS.bg, bg: COLORS.blue } : chunk));
 	});
-
-	// Collect selectable items, tables, images, code blocks, and plain text in exact document order.
-	const items: (TranscriptLink | ScrollableTable | MarkdownImage | MarkdownMath | MarkdownMermaid)[] = [];
-	const tables: ScrollableTable[] = [];
-	const images: MarkdownImageRef[] = [];
-	const codeBlocks: CodeRenderable[] = [];
-	const plainParts: string[] = [];
-	const visited = new Set<Renderable>();
-	let proseIdx = 0;
-
-	for (const { kind, renderable } of md.blocks) {
-		if (!renderable || visited.has(renderable)) continue;
-		const meta = blockMeta.get(renderable);
-		if (meta) {
-			visited.add(renderable);
-			if (meta.kind === "code") {
-				codeBlocks.push(meta.code);
-				if (meta.text) plainParts.push(meta.text);
-			} else if (meta.kind === "table") {
-				tables.push(meta.table);
-				items.push(meta.table, ...meta.table.links);
-				if (meta.plainText) plainParts.push(meta.plainText);
-			} else {
-				items.push(...meta.items);
-				tables.push(...meta.tables);
-				images.push(...meta.images);
-				codeBlocks.push(...meta.codeBlocks);
-				if (meta.plainText) plainParts.push(meta.plainText);
+	return (
+		<Show
+			when={props.cache && props.block.inline.chunks.some(chunk => chunk.math !== undefined) ? props.cache : undefined}
+			keyed
+			fallback={
+				<text
+					wrapMode="word"
+					flexShrink={0}
+					ref={node => props.register({ items: linksIn(node, props.block.spans, setFocus) })}
+				>
+					<Spans spans={props.block.spans} color={props.dim ? "dim" : "text"} focus={focus()} />
+				</text>
 			}
-			continue;
-		}
-		if ((kind === "paragraph" || kind === "heading") && renderable instanceof TextRenderable) {
-			visited.add(renderable);
-			const processed = proseQueue[proseIdx++];
-			if (processed) {
-				let line = renderable;
-				if (options.math && processed.chunks.some(chunk => "math" in chunk)) {
-					const view = new MathTextRenderable(ctx, {
-						cache: options.math,
-						width: availableWidth,
-						chunks: processed.chunks,
-					});
-					// OpenTUI runs inlineHook after renderBlock. Only now are styled chunks and link ranges available.
-					const parent = renderable.parent!;
-					parent.add(view, parent.getChildren().indexOf(renderable));
-					renderable.destroyRecursively();
-					math.push({ view, indent });
-					line = view;
-				}
-				items.push(...linksInChunks(line, processed.chunks, processed.links));
-				if (processed.plainText) plainParts.push(processed.plainText);
-			}
-		} else if (kind === "html" && renderable instanceof TextRenderable) {
-			visited.add(renderable);
-			const raw = renderable.chunks.map(c => c.text).join("");
-			if (raw) plainParts.push(raw);
-		}
-	}
-
-	return {
-		root: md,
-		math,
-		mermaid,
-		items,
-		tables,
-		images,
-		codeBlocks,
-		plainText: plainParts.join("\n"),
-	};
+		>
+			{(cache: MathCache) => (
+				<MathText
+					cache={cache}
+					width={props.width}
+					dim={props.dim}
+					chunks={chunks()}
+					ref={view =>
+						props.register({
+							items: linksInChunks(view, props.block.inline.links, setChunkFocus),
+							math: [{ view, indent: props.indent }],
+						})
+					}
+				/>
+			)}
+		</Show>
+	);
 }
 
-/** Render GFM Markdown via OpenTUI's native MarkdownRenderable with syntax highlighting, safe links, tables, and inline images. */
-export function renderMarkdown(ctx: RenderContext, text: string, options: RenderMarkdownOptions): RenderedMarkdown {
-	const source = clean(text);
-	return renderMarkdownInternal(ctx, source, options);
+function MarkdownBlockView(props: BlockProps): JSX.Element {
+	const block = props.block;
+	const options = props.options;
+	const dim = () => options.dim === true;
+	const register = (refs: BlockRefs) => props.register(block, refs);
+	onCleanup(() => props.register(block, undefined));
+	switch (block.kind) {
+		case "prose":
+			return (
+				<Prose
+					block={block}
+					width={props.width}
+					indent={props.indent}
+					dim={dim() || props.quote}
+					cache={options.math}
+					register={register}
+				/>
+			);
+		case "html":
+			return (
+				<text fg={dim() || props.quote ? COLORS.dim : COLORS.text} wrapMode="word" flexShrink={0}>
+					{block.text}
+				</text>
+			);
+		case "rule":
+			return <box width="100%" height={1} border={["top"]} borderColor={COLORS.faint} flexShrink={0} />;
+		case "code": {
+			const filetype = infoStringToFiletype(block.lang);
+			return (
+				<box flexDirection="column" flexShrink={0} width="100%">
+					<Show when={block.lang}>
+						<text fg={COLORS.faint} wrapMode="none" flexShrink={0} selectable={false}>{`╭ ${block.lang}`}</text>
+					</Show>
+					<box
+						flexDirection="column"
+						flexShrink={0}
+						width="100%"
+						border={["left"]}
+						borderColor={COLORS.faint}
+						paddingLeft={1}
+					>
+						<code
+							ref={code => register({ codeBlocks: [code] })}
+							content={block.text}
+							{...(filetype ? { filetype } : {})}
+							fg={dim() ? COLORS.dim : COLORS.green}
+							syntaxStyle={
+								dim() ? props.resources.dimStyle : props.quote ? props.resources.quoteStyle : props.resources.style
+							}
+							treeSitterClient={props.resources.treeSitterClient}
+							conceal={false}
+							width="100%"
+							flexShrink={0}
+							drawUnstyledText
+						/>
+					</box>
+				</box>
+			);
+		}
+		case "math":
+			return (
+				<Show
+					when={options.math}
+					keyed
+					fallback={
+						<text fg={dim() ? COLORS.dim : COLORS.cyan} flexShrink={0}>
+							{block.text}
+						</text>
+					}
+				>
+					{(cache: MathCache) => (
+						<MarkdownMath
+							latex={block.text}
+							cache={cache}
+							width={props.width}
+							onChange={() => options.onChange?.()}
+							itemRef={view => register({ items: [view], math: [{ view, indent: props.indent }] })}
+						/>
+					)}
+				</Show>
+			);
+		case "mermaid":
+			return (
+				<Show when={options.mermaid} keyed>
+					{(cache: MermaidCache) => (
+						<MarkdownMermaid
+							source={block.text}
+							cache={cache}
+							width={props.width}
+							dim={dim()}
+							{...(options.openLink ? { openLink: options.openLink } : {})}
+							onChange={() => options.onChange?.()}
+							itemRef={view => register({ items: [view], mermaid: [{ view, indent: props.indent }] })}
+						/>
+					)}
+				</Show>
+			);
+		case "image":
+			return (
+				<MarkdownImage
+					{...block.image}
+					width={props.width}
+					{...(options.openLink ? { openLink: options.openLink } : {})}
+					itemRef={view => register({ items: [view], images: [{ view, indent: props.indent }] })}
+				/>
+			);
+		case "table":
+			return (
+				<MarkdownTable
+					table={block.table}
+					width={props.width}
+					dim={dim()}
+					onChange={options.onChange}
+					ref={table => register({ tables: [table], items: [table, ...table.links] })}
+				/>
+			);
+		case "quote":
+			return (
+				<box
+					flexDirection="column"
+					flexShrink={0}
+					width="100%"
+					minHeight={1}
+					border={["left"]}
+					borderColor={COLORS.faint}
+					paddingLeft={1}
+					rowGap={1}
+				>
+					<For each={block.children}>
+						{child => (
+							<MarkdownBlockView
+								{...props}
+								block={child}
+								indent={props.indent + 2}
+								width={Math.max(1, props.width - 2)}
+								quote
+							/>
+						)}
+					</For>
+				</box>
+			);
+		case "imageParagraph":
+			return (
+				<box flexDirection="column" flexShrink={0} width="100%">
+					<For each={block.children}>{child => <MarkdownBlockView {...props} block={child} />}</For>
+				</box>
+			);
+		case "list":
+			return (
+				<box flexDirection="column" flexShrink={0} width="100%" rowGap={block.gap}>
+					<For each={block.rows}>
+						{row => {
+							const markerWidth = stringWidth(row.marker);
+							return (
+								<box flexDirection="row" flexShrink={0} width="100%">
+									<text fg={dim() ? COLORS.dim : COLORS.cyan} flexShrink={0}>
+										{row.marker}
+									</text>
+									<box flexDirection="column" flexGrow={1} flexShrink={1} rowGap={block.gap}>
+										<For each={row.children}>
+											{child => (
+												<MarkdownBlockView
+													{...props}
+													block={child}
+													indent={props.indent + markerWidth}
+													width={Math.max(1, props.width - markerWidth)}
+												/>
+											)}
+										</For>
+									</box>
+								</box>
+							);
+						}}
+					</For>
+				</box>
+			);
+	}
+}
+
+export type MarkdownProps = RenderMarkdownOptions & {
+	readonly text: string;
+	readonly ref?: (rendered: RenderedMarkdown) => void;
+};
+
+/** GFM Markdown with native syntax parsing, syntax highlighting, and interactive transcript items. */
+export function Markdown(props: MarkdownProps): JSX.Element {
+	const ctx = useRenderer().root.ctx;
+	const resources = getMarkdownResources(ctx);
+	const blocks = createMemo(() => parseDocument(ctx, clean(props.text), props));
+	const text = createMemo(() => documentText(blocks()));
+	const refs = new Map<DocumentBlock, BlockRefs>();
+	const [revision, setRevision] = createSignal(0);
+	let root!: BoxRenderable;
+	const register = (block: DocumentBlock, entry: BlockRefs | undefined) => {
+		if (entry) refs.set(block, entry);
+		else if (!refs.delete(block)) return;
+		setRevision(value => value + 1);
+	};
+
+	createEffect(() => {
+		const source = blocks();
+		revision();
+		const rendered: RenderedMarkdown = {
+			root,
+			items: [],
+			tables: [],
+			images: [],
+			math: [],
+			mermaid: [],
+			codeBlocks: [],
+			plainText: text(),
+		};
+		collectRefs(source, refs, rendered);
+		untrack(() => props.ref?.(rendered));
+	});
+
+	return (
+		<box
+			ref={node => {
+				root = node;
+			}}
+			flexDirection="column"
+			flexShrink={0}
+			width="100%"
+			rowGap={1}
+		>
+			<For each={blocks()}>
+				{block => (
+					<MarkdownBlockView
+						block={block}
+						options={props}
+						resources={resources}
+						width={Math.max(1, props.width)}
+						indent={0}
+						quote={false}
+						register={register}
+					/>
+				)}
+			</For>
+		</box>
+	);
 }

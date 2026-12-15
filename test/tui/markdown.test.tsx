@@ -2,19 +2,20 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "bun:test";
 import { CodeRenderable, NativeImage, TextAttributes, TextRenderable } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
+import { render } from "@opentui/solid";
+import { createSignal } from "solid-js";
 import { TranscriptLink } from "../../src/tui/links.js";
 import {
 	clean,
 	compactLinkLabel,
 	destroyMarkdownResources,
-	renderMarkdown,
+	Markdown,
 	type RenderedMarkdown,
 	type RenderMarkdownOptions,
 	safeLinkUrl,
 } from "../../src/tui/markdown.js";
 import { COLORS } from "../../src/tui/style.js";
 import { ScrollableTable } from "../../src/tui/tables.js";
-import { MarkdownImage } from "../../src/tui/attachments.js";
 
 type TestSetup = Awaited<ReturnType<typeof createTestRenderer>>;
 
@@ -50,14 +51,21 @@ async function renderOne(
 	const width = options.width ?? 80;
 	const height = options.height ?? 30;
 	const setup = await makeRenderer(width, height, options.hyperlinks ?? false);
-	const rendered = renderMarkdown(setup.renderer.root.ctx, source, {
-		width,
-		...(options.math ? { math: options.math } : {}),
-		...(options.dim !== undefined ? { dim: options.dim } : {}),
-		...(options.resolveImage ? { resolveImage: options.resolveImage } : {}),
-		...(options.onChange ? { onChange: options.onChange } : {}),
-	});
-	setup.renderer.root.add(rendered.root);
+	let rendered!: RenderedMarkdown;
+	await render(
+		() => (
+			<Markdown
+				{...options}
+				text={source}
+				width={width}
+				ref={value => {
+					rendered = value;
+				}}
+			/>
+		),
+		setup.renderer,
+	);
+	assert.ok(rendered);
 	await setup.renderOnce();
 	if (rendered.codeBlocks.length) {
 		await Promise.all(rendered.codeBlocks.map(code => code.highlightingDone));
@@ -153,7 +161,7 @@ test("Markdown links carry a safe target, underlined and hyperlinked when styled
 	const { rendered } = await renderOne("[docs](https://example.org)");
 	const linkItem = rendered.items.find((item): item is TranscriptLink => item instanceof TranscriptLink);
 	assert.ok(linkItem);
-	const linkedChunk = linkItem.parent.chunks.find(c => c.link);
+	const linkedChunk = linkItem.parent.textNode.toChunks().find(c => c.link);
 	assert.equal(linkedChunk?.link?.url, "https://example.org/");
 	assert.ok(((linkedChunk?.attributes ?? 0) & TextAttributes.UNDERLINE) !== 0, "links are underlined");
 
@@ -178,13 +186,16 @@ test("bare links have compact labels and focused styled fragments retain termina
 		const links = rendered.items.filter((item): item is TranscriptLink => item instanceof TranscriptLink);
 		assert.equal(links.length, 2, `expected 2 independent links (hyperlinks=${hyperlinks})`);
 		links[0]!.setSelected(true);
-		const chunks = links[0]!.parent.chunks;
+		const chunks = links[0]!.parent.textNode.toChunks();
 		assert.ok(chunks.every(chunk => chunk.link?.url === "https://example.org/"));
-		assert.ok(chunks[0]?.bg && chunks[1]?.bg && !chunks[2]?.bg);
+		assert.deepEqual(
+			chunks.map(chunk => chunk.bg?.equals(COLORS.blue)),
+			[true, true, false],
+		);
 	}
 });
 
-test("renderMarkdown splits resolved inline images in order and keeps unresolved, code, link and table images inline", async () => {
+test("Markdown splits resolved inline images in order and keeps unresolved, code, link and table images inline", async () => {
 	const seen: string[] = [];
 	const allowed = new Set(["a.png", "b.png", "quote.png", "item.png"]);
 	const thumb = png1x1();
@@ -213,7 +224,9 @@ test("renderMarkdown splits resolved inline images in order and keeps unresolved
 				height: 50,
 				resolveImage: ({ alt, href }) => {
 					seen.push(href);
-					return allowed.has(href) ? { thumbnail: thumb, source: { width: 1, height: 1 }, label: alt, path: href } : undefined;
+					return allowed.has(href)
+						? { thumbnail: thumb, source: { width: 1, height: 1 }, label: alt, path: href }
+						: undefined;
 				},
 			},
 		);
@@ -228,7 +241,7 @@ test("renderMarkdown splits resolved inline images in order and keeps unresolved
 
 		// Verify transcript item order: first image -> fallback link -> second image -> quote image -> list image -> badge link -> table.
 		const itemKinds = rendered.items.map(item =>
-			item instanceof MarkdownImage
+			item.kind === "image"
 				? "image"
 				: item instanceof ScrollableTable
 					? "table"
@@ -379,4 +392,83 @@ test("math in nested quotes and lists retains indentation and raw fallback", asy
 	} finally {
 		math.dispose();
 	}
+});
+
+test("table panning and link identity survive focus and reactive width changes", async () => {
+	const setup = await makeRenderer(28, 12, true);
+	const [width, setWidth] = createSignal(28);
+	const source = [
+		"| A | B | C |",
+		"| --- | --- | --- |",
+		"| [left](https://example.org) | the middle column is quite long | [right **link**](https://example.org) |",
+	].join("\n");
+	let current!: RenderedMarkdown;
+	await render(
+		() => (
+			<Markdown
+				text={source}
+				width={width()}
+				ref={value => {
+					current = value;
+				}}
+			/>
+		),
+		setup.renderer,
+	);
+	await setup.renderOnce();
+
+	const [table] = current.tables;
+	assert.ok(table);
+	assert.ok(table.canSelect());
+	const [left, right] = table.links;
+	assert.ok(left && right);
+	assert.equal(left.href, right.href);
+	// Focus the offscreen occurrence and retain its link, focus and scroll position when refit.
+	right.setSelected(true);
+	await setup.renderOnce();
+	assert.equal(table.scrollLeft, table.maxScroll);
+	assert.equal(table.scrollTarget.scrollLeft, table.scrollLeft);
+	assert.match(setup.captureCharFrame(), /right link/);
+	setWidth(24);
+	setup.resize(24, 12);
+	await setup.renderOnce();
+	assert.equal(current.tables[0], table);
+	assert.equal(current.items.at(-1), right);
+	assert.ok(right.parent.textNode.toChunks().some(chunk => chunk.text === "right " && chunk.bg?.equals(COLORS.blue)));
+	assert.ok(table.scrollTarget.scrollLeft > 0);
+
+	right.setSelected(false);
+	left.setSelected(true);
+	await setup.renderOnce();
+	assert.equal(table.scrollLeft, 0);
+	assert.match(setup.captureCharFrame(), /left/);
+	assert.ok(!right.parent.textNode.toChunks().some(chunk => chunk.text === "right " && chunk.bg?.equals(COLORS.blue)));
+
+	setWidth(100);
+	setup.resize(100, 12);
+	await setup.renderOnce();
+	assert.equal(table.canSelect(), false);
+	assert.equal(current.tables[0], table);
+	assert.doesNotMatch(setup.captureCharFrame(), /━/);
+});
+
+test("nested tables keep alignment and links with missing cells and adjacent tables", async () => {
+	const nested = await renderOne(
+		[
+			"> | Left | Right |",
+			"> | --- | ---: |",
+			"> | x |",
+			"> | [first](https://example.org) | 1 |",
+			"",
+			"| next |",
+			"| --- |",
+			"| [second](https://example.net) |",
+		].join("\n"),
+	);
+	assert.equal(nested.rendered.tables.length, 2);
+	assert.match(nested.text, /│ first │ {5}1/);
+	assert.deepEqual(
+		nested.rendered.tables.map(table => table.links.map(link => link.href)),
+		[["https://example.org/"], ["https://example.net/"]],
+	);
 });
