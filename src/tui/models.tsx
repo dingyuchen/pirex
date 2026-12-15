@@ -1,0 +1,355 @@
+import { useTerminalDimensions } from "@opentui/solid";
+import { type Accessor, batch, createMemo, createSignal, Index, onCleanup, Show } from "solid-js";
+import { createMutable } from "solid-js/store";
+import stringWidth from "string-width";
+import type { Shortcut } from "./keys.js";
+import type { ModelChoice } from "../agents/types.js";
+import { displaySafe } from "../attachments.js";
+import { errorMessage } from "../fsutil.js";
+import { directModel, modelEffort } from "../model-choice.js";
+import type { Catalog, ModelSource } from "../models.js";
+import { PickerFooter, PickerLine, PickerList, PickerRows, PickerTitle, type PickerViewProps } from "./picker-list.js";
+import { span, type Span } from "./style.js";
+
+/** Center each stop over its label, tightening the spacing before falling back to one value. */
+function effortBar(levels: readonly string[], value: string | undefined, width: number): Span[][] {
+	const index = value === undefined ? -1 : levels.indexOf(value);
+	const labels = levels.map(level => displaySafe(level));
+	const sizes = labels.map(label => stringWidth(label));
+	const available = width - 16;
+	let first = 0;
+	let last = levels.length - 1;
+	let total = sizes.reduce((a, b) => a + b, 0);
+	// Keep the active stop in view even for long provider-specific lists.
+	while (first < last && total + (last - first) * 2 > available) {
+		total -= index - first > last - index ? sizes[first++]! : sizes[last--]!;
+	}
+	const gap = Math.min(6, Math.floor((available - total) / Math.max(1, last - first)));
+	const header = [span("  Effort  "), span("◀  ", "blue")];
+	const end = span("  ▶", "blue");
+	if (gap < 1 || (first === last && levels.length > 1)) {
+		return [
+			[span("Effort "), span("◀ ", "blue"), span(displaySafe(value ?? "—"), "red", { bold: true }), span(" ▶", "blue")],
+		];
+	}
+	const track = [...header];
+	const names = [span(" ".repeat(13))];
+	let tail = 0;
+	for (let i = first; i <= last; i++) {
+		const half = Math.floor(sizes[i]! / 2);
+		const filled = i <= index;
+		if (i > first) {
+			track.push(span("─".repeat(tail + gap + half), filled ? "red" : "dim"));
+			names.push(span(" ".repeat(gap)));
+		} else track.push(span(" ".repeat(half)));
+		track.push(span(filled ? "●" : "○", filled ? "red" : "dim"));
+		names.push(span(labels[i]!, i === index ? "red" : "dim", { bold: i === index }));
+		tail = sizes[i]! - half - 1;
+	}
+	track.push(span(" ".repeat(tail)), end);
+	return [track, names];
+}
+
+type Lookup = {
+	provider: string;
+	label: string;
+	controller: AbortController;
+	catalog: Accessor<Catalog | undefined>;
+	setCatalog: (catalog: Catalog) => void;
+	error: string | undefined;
+};
+
+/** A searchable list of live catalogs. Each preview is cancelled independently. */
+export class ModelPicker {
+	#source: ModelSource;
+	#done: (error?: string) => void;
+	#moved = false;
+	#applying = false;
+	#state = createMutable({
+		active: false,
+		lookups: [] as Lookup[],
+		loading: "",
+		filter: "",
+		index: 0,
+		efforts: new Map<ModelChoice, string | undefined>(),
+	});
+	/** `/model PROVIDER --fresh`: switch without handing off the conversation. */
+	#fresh = false;
+
+	constructor(source: ModelSource, done: (error?: string) => void) {
+		this.#source = source;
+		this.#done = done;
+	}
+
+	get active(): boolean {
+		return this.#state.active;
+	}
+
+	show(arg = ""): void {
+		try {
+			this.#state.active = true;
+			this.#cancelLookups();
+			this.#state.efforts = new Map();
+			this.#state.loading = this.#state.filter = "";
+			this.#state.index = 0;
+			this.#moved = false;
+			const words = arg.split(/\s+/).filter(Boolean);
+			this.#fresh = words.includes("--fresh");
+			const unknown = words.find(w => w.startsWith("-") && w !== "--fresh");
+			if (unknown) throw new Error(`Unknown option ${unknown}. Usage: /model [PROVIDER[:MODEL]] [--fresh]`);
+			const [name, ...model] = (words.find(w => !w.startsWith("-")) ?? "").split(":");
+			const providers = this.#source.providers();
+			if (!providers.length) throw new Error("No providers available. See pirex agents");
+			const target = name === "claudecode" ? "claude" : name;
+			this.#state.lookups = providers
+				.filter(p => !target || p.id === target)
+				.map(p => {
+					const [catalog, setCatalog] = createSignal<Catalog>();
+					return {
+						provider: p.id,
+						label: p.label,
+						controller: new AbortController(),
+						catalog,
+						setCatalog,
+						error: undefined,
+					};
+				});
+			if (!this.#state.lookups.length) throw new Error(`Unknown or unavailable provider "${name}". See pirex agents`);
+			for (const lookup of this.#state.lookups) void this.#load(lookup, name ? model.join(":") : "");
+		} catch (error) {
+			this.close(errorMessage(error));
+		}
+	}
+
+	#cancelLookups(): void {
+		for (const lookup of this.#state.lookups) lookup.controller.abort();
+		this.#state.lookups = [];
+	}
+
+	async #load(lookup: Lookup, direct: string): Promise<void> {
+		const { controller, provider } = lookup;
+		const timeout = setTimeout(() => {
+			controller.abort();
+			this.#failed(lookup, provider + " model lookup timed out");
+		}, 15000);
+		controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
+		try {
+			const catalog = await this.#source.open(provider, controller.signal, { fresh: this.#fresh });
+			if (controller.signal.aborted) return;
+			clearTimeout(timeout);
+			if (direct) {
+				await this.#pick(catalog, directModel(catalog, direct));
+				return;
+			}
+			// Preserve the highlighted model when a slower provider inserts rows above it.
+			const selected = this.#matches()[this.#state.index];
+			batch(() => {
+				lookup.setCatalog(catalog);
+				const rows = this.#matches();
+				this.#state.index = Math.max(
+					0,
+					rows.findIndex(({ choice, catalog }) =>
+						this.#moved && selected
+							? choice === selected.choice && catalog === selected.catalog
+							: choice.current && (catalog.context === "active" || this.#state.lookups.length === 1),
+					),
+				);
+			});
+		} catch (error) {
+			if (controller.signal.aborted) return;
+			controller.abort();
+			this.#failed(lookup, errorMessage(error));
+		}
+	}
+
+	#failed(lookup: Lookup, message: string): void {
+		lookup.error = message;
+		if (this.#state.lookups.every(l => l.error)) this.close(this.#state.lookups.map(l => l.error).join(" · "));
+	}
+
+	async #pick(catalog: Catalog, row: ModelChoice): Promise<void> {
+		if (this.#applying) return;
+		this.#applying = true;
+		this.#state.loading = "Selecting " + row.label + "…";
+		try {
+			await catalog.select(row, this.#effort(row));
+			this.close();
+		} catch (error) {
+			this.close(errorMessage(error));
+		}
+	}
+
+	close(error?: string): void {
+		this.#cancelLookups();
+		this.#applying = false;
+		if (!this.active) return;
+		this.#state.active = false;
+		this.#done(error);
+	}
+
+	#matches(): { catalog: Catalog; label: string; choice: ModelChoice }[] {
+		const terms = this.#state.filter.toLowerCase().split(/\s+/);
+		return this.#state.lookups.flatMap(lookup => {
+			const catalog = lookup.catalog();
+			if (!catalog) return [];
+			const { label } = lookup;
+			return catalog.models
+				.filter(row => {
+					const text = `${catalog.provider}:${row.id} ${row.label} ${row.resolved ?? ""} ${label}`.toLowerCase();
+					return terms.every(term => text.includes(term));
+				})
+				.map(choice => ({ catalog, label, choice }));
+		});
+	}
+
+	#effort(row: ModelChoice): string | undefined {
+		return modelEffort(row, this.#state.efforts.get(row));
+	}
+
+	key(key: Shortcut): void {
+		const { name } = key;
+		if (this.#applying) return;
+		if (name === "escape" || (key.ctrl && name === "c")) return this.close();
+		const rows = this.#matches();
+		this.#moved = true;
+		if (name === "up" || name === "down") {
+			if (rows.length) this.#state.index = (this.#state.index + rows.length + (name === "up" ? -1 : 1)) % rows.length;
+		} else if (name === "left" || name === "right") {
+			const row = rows[this.#state.index]?.choice;
+			if (!row?.efforts?.length) return;
+			const levels = row.efforts;
+			const effort = this.#effort(row);
+			const index = effort === undefined ? (name === "left" ? 0 : -1) : levels.indexOf(effort);
+			this.#state.efforts = new Map(this.#state.efforts).set(
+				row,
+				levels[(index + levels.length + (name === "left" ? -1 : 1)) % levels.length],
+			);
+		} else if (name === "return" || name === "enter") {
+			const entry = rows[this.#state.index];
+			if (entry) void this.#pick(entry.catalog, entry.choice);
+			return;
+		} else if (name === "backspace") {
+			batch(() => {
+				this.#state.filter = this.#state.filter.slice(0, -1);
+				this.#state.index = 0;
+			});
+		} else if (!key.ctrl && !key.meta && key.sequence.length === 1 && key.sequence >= " ") {
+			batch(() => {
+				this.#state.filter += key.sequence;
+				this.#state.index = 0;
+			});
+		}
+	}
+
+	readonly View = (props: PickerViewProps) => {
+		const dimensions = useTerminalDimensions();
+		const width = () => Math.max(0, dimensions().width - 1);
+		const rows = createMemo(() => this.#matches());
+		const entry = () => rows()[this.#state.index];
+		const pending = createMemo(() =>
+			this.#state.lookups
+				.filter(lookup => !lookup.catalog() && !lookup.error)
+				.map(lookup => lookup.provider)
+				.join(", "),
+		);
+		const failed = createMemo(() =>
+			this.#state.lookups
+				.filter(lookup => lookup.error)
+				.map(lookup => lookup.provider)
+				.join(", "),
+		);
+		const combined = () => this.#state.lookups.length > 1;
+		const roomy = () => dimensions().height >= 28;
+		const effort = () => entry()?.choice.efforts?.length;
+		const candidates = () =>
+			rows().map(({ catalog, label, choice }) => ({
+				label: displaySafe(choice.label),
+				suffix: choice.current && catalog.context === "active" ? "    (current)" : "",
+				...(combined() ? { group: catalog, heading: displaySafe(label) } : {}),
+			}));
+		onCleanup(() => {
+			this.#state.active = false;
+			this.#cancelLookups();
+		});
+		return (
+			<PickerList visible={this.active} zIndex={props.zIndex ?? 0}>
+				<Show
+					when={this.#state.loading}
+					fallback={
+						<>
+							<PickerTitle
+								title={combined() ? "Switch Model" : "Switch Model · " + this.#state.lookups[0]?.provider}
+								index={this.#state.index}
+								length={rows().length}
+							/>
+							<PickerLine spans={[span("  Search: "), span(this.#state.filter), span("▏", "blue")]} />
+							<Show when={roomy()}>
+								<PickerLine spans={[span("          ────────────────────", "dim")]} />
+							</Show>
+							<Show when={entry()?.catalog.context !== "active" && entry()?.catalog}>
+								{(catalog: Accessor<Catalog>) => <PickerLine spans={[span(catalogHint(catalog()), "yellow")]} />}
+							</Show>
+							<Show when={pending()}>
+								{(providers: Accessor<string>) => <PickerLine spans={[span(`Loading ${providers()}…`, "dim")]} />}
+							</Show>
+							<Show when={failed()}>
+								{(providers: Accessor<string>) => (
+									<PickerLine spans={[span(`Unavailable: ${providers()}`, "yellow")]} />
+								)}
+							</Show>
+							<Show when={!rows().length && !pending()}>
+								<PickerLine spans={[span("No matches · Backspace to edit", "dim")]} />
+							</Show>
+							<PickerRows
+								rows={candidates()}
+								width={width()}
+								index={this.#state.index}
+								budget={Math.max(
+									3,
+									dimensions().height - 14 - (roomy() ? 3 : 0) - Number(!!pending()) - Number(!!failed()),
+								)}
+								onPick={index => {
+									const entry = rows()[index]!;
+									void this.#pick(entry.catalog, entry.choice);
+								}}
+							/>
+							<Show when={entry()?.choice}>
+								{(choice: Accessor<ModelChoice>) => (
+									<Show
+										when={effort()}
+										fallback={
+											<PickerLine spans={[span("Effort  ", "dim"), span("Unavailable for this model", "dim")]} />
+										}
+									>
+										<Show when={roomy()}>
+											<PickerLine spans={[span(" ")]} />
+										</Show>
+										<Index each={effortBar(choice().efforts!, this.#effort(choice()), width())}>
+											{parts => <PickerLine spans={parts()} />}
+										</Index>
+									</Show>
+								)}
+							</Show>
+							<Show when={roomy()}>
+								<PickerLine spans={[span(" ")]} />
+							</Show>
+							<PickerFooter width={width()} effort={!!effort()} />
+						</>
+					}
+				>
+					{(loading: Accessor<string>) => <PickerLine spans={[span(displaySafe(loading()), "yellow")]} />}
+				</Show>
+			</PickerList>
+		);
+	};
+}
+
+function catalogHint(catalog: Catalog): string {
+	const how = catalog.context === "new" ? "New session" : "Resumes this provider’s own session";
+	const handoff = !catalog.handoff
+		? "no handoff (--fresh)"
+		: catalog.handoff === "full_thread_summary"
+			? "the conversation is handed off with your next message"
+			: "what it missed is handed off with your next message";
+	return `${how} · ${handoff}`;
+}
