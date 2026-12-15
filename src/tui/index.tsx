@@ -424,11 +424,8 @@ export class ChatUI {
 	#approvalDraft: ComposerDraft | undefined;
 	/** The line the suggestion list was closed for (Esc, history recall): it stays closed until the line changes. */
 	#dismissed: string | undefined;
-	#usage = new UsagePicker(() => {
-		this.#scheduleDrain();
-		this.#suggest();
-		this.refresh();
-	});
+	readonly #pickers;
+	#usage = new UsagePicker(() => this.#pickerClosed());
 	#history: string[] = [];
 	#historyIndex = 0;
 	#draft = "";
@@ -490,9 +487,7 @@ export class ChatUI {
 				if (renderer.isDestroyed) return;
 				if (error) this.note(displaySafe(error, 300), "yellow");
 				if (!this.#cancellingPicker) this.#sessionChanged();
-				this.#suggest();
-				this.#scheduleDrain();
-				this.refresh();
+				this.#pickerClosed();
 			});
 		}
 		if (options.history) {
@@ -503,9 +498,7 @@ export class ChatUI {
 					if (renderer.isDestroyed) return;
 					if (cancelled) this.#openingThread?.abort();
 					else this.#cancelPrefix();
-					this.#scheduleDrain();
-					this.#suggest();
-					this.refresh();
+					this.#pickerClosed();
 				},
 			);
 		}
@@ -515,11 +508,15 @@ export class ChatUI {
 				if (result) this.#cancelPrefix();
 				if (result?.action === "focused") this.note(`focused ${result.address}`);
 				else if (result?.action === "reopened") this.note(`reopened ${result.address} in a new Rex pane`);
-				this.#scheduleDrain();
-				this.#suggest();
-				this.refresh();
+				this.#pickerClosed();
 			});
 		}
+		this.#pickers = [
+			{ name: "usage", picker: this.#usage },
+			{ name: "model", picker: this.#picker },
+			{ name: "history", picker: this.#threads },
+			{ name: "lineage", picker: this.#lineage },
+		] as const;
 		this.#whichKey = new WhichKey(key => {
 			if (this.#prefix && !this.#covered) this.#bindings.send(key);
 		});
@@ -959,13 +956,21 @@ export class ChatUI {
 		return !this.#startingSession && this.#switching && !this.#openingThread?.signal.aborted;
 	}
 
-	/** Whether a picker owns the keyboard. */
+	#pickerClosed(): void {
+		this.#scheduleDrain();
+		this.#suggest();
+		this.refresh();
+	}
+
+	#closePickers(cancelThread = false): void {
+		this.#picker?.close();
+		this.#threads?.close(cancelThread);
+		this.#lineage?.close();
+		this.#usage.close();
+	}
+
 	get #activePicker() {
-		if (this.#usage.active) return this.#usage;
-		if (this.#picker?.active) return this.#picker;
-		if (this.#threads?.active) return this.#threads;
-		if (this.#lineage?.active) return this.#lineage;
-		return undefined;
+		return this.#pickers.find(({ picker }) => picker?.active);
 	}
 
 	get #overlay(): boolean {
@@ -1061,19 +1066,7 @@ export class ChatUI {
 	#syncPopups(): void {
 		const role = this.#stackedApproval ? "approval" : this.#stackedQuestions.pending ? "question" : "message";
 		const roleChanged = this.#role[0]() !== role;
-		const picker = this.#activePicker;
-		const top =
-			role !== "message"
-				? role
-				: picker === undefined
-					? undefined
-					: picker === this.#picker
-						? "model"
-						: picker === this.#threads
-							? "history"
-							: picker === this.#usage
-								? "usage"
-								: "lineage";
+		const top = role === "message" ? this.#activePicker?.name : role;
 		batch(() => {
 			this.#role[1](role);
 			this.#popup[1](top ?? "prefix");
@@ -1133,7 +1126,7 @@ export class ChatUI {
 			} else return "textarea";
 			return "consume";
 		}
-		const picker = this.#activePicker;
+		const picker = this.#activePicker?.picker;
 		if (picker) {
 			this.#cancellingPicker = input.name === "escape" || (input.ctrl && input.name === "c");
 			try {
@@ -1679,11 +1672,7 @@ ${remove}`;
 	#ask(request: ApprovalRequest): void {
 		const stacked = !!this.#prefix || this.#stackedQuestions.pending || !!this.#stackedApproval;
 		if (!stacked) {
-			this.#picker?.close();
-			// The keys answer the question now; a switch still opening is given up (new work would refuse it anyway).
-			this.#threads?.close(true);
-			this.#lineage?.close();
-			this.#usage.close();
+			this.#closePickers(true);
 		} else if (this.#opening) this.#threads?.close(true);
 		const first = !this.#approvals.length;
 		this.#approvals.push(request);
@@ -2333,12 +2322,16 @@ ${remove}`;
 	}
 
 	/** Why this pane cannot leave its thread for another right now, if it cannot. */
-	#switchRefusal(): string | undefined {
+	#switchRefusal(mode: "resume" | "new" | "starting" = "resume"): string | undefined {
 		const conversation = this.#options.conversation;
-		if (this.#startingSession) return "Wait for the new session to start";
+		if (mode !== "starting" && this.#startingSession) return "Wait for the new session to start";
 		if (this.#approvals.length) return "Answer the pending approval first";
 		if (conversation.usageWait) return "This conversation is waiting for a usage reset: /continue or /cancel it first";
-		if (conversation.busy) return "This conversation is working: wait for it to finish, or /cancel it first";
+		if (conversation.busy)
+			return mode === "resume"
+				? "This conversation is working: wait for it to finish, or /cancel it first"
+				: "Wait for the pane to be idle before starting a new session";
+		if (mode !== "resume" && this.#options.models?.hasQueuedProvider?.()) return "A model switch is queued";
 		if (this.#reviewQueue.length) return "A review for this conversation is waiting to be sent";
 		return undefined;
 	}
@@ -2388,30 +2381,16 @@ ${remove}`;
 		if (!history || !picker || this.#switching) return;
 		const refusal = this.#switchRefusal();
 		if (refusal) return picker.fail(refusal);
-		const switching = this.#openThread(signal => history.open(thread, signal), { picker, thread });
-		this.#switch = switching;
-		await switching;
+		this.#switch = this.#openThread(signal => history.open(thread, signal), { picker, thread });
+		await this.#switch;
 	}
 
 	async #startNewRun(create: (signal: AbortSignal) => Promise<OpenedThread>): Promise<void> {
 		if (this.#switching) return this.note("A thread is already opening", "yellow");
-		const refusal = this.#newRunRefusal();
+		const refusal = this.#switchRefusal("new");
 		if (refusal) return this.note(refusal, "yellow");
-		const starting = this.#openThread(create);
-		this.#switch = starting;
-		await starting;
-	}
-
-	#newRunRefusal(starting = false): string | undefined {
-		const o = this.#options;
-		if (!starting && this.#startingSession) return "Wait for the new session to start";
-		if (this.#approvals.length) return "Answer the pending approval first";
-		if (o.conversation.usageWait)
-			return "This conversation is waiting for a usage reset: /continue or /cancel it first";
-		if (o.conversation.busy) return "Wait for the pane to be idle before starting a new session";
-		if (o.models?.hasQueuedProvider?.()) return "A model switch is queued";
-		if (this.#reviewQueue.length) return "A review for this conversation is waiting to be sent";
-		return undefined;
+		this.#switch = this.#openThread(create);
+		await this.#switch;
 	}
 
 	async #openThread(
@@ -2421,10 +2400,7 @@ ${remove}`;
 		this.#switching = true;
 		if (!resume) {
 			this.#startingSession = true;
-			this.#picker?.close();
-			this.#threads?.close(true);
-			this.#lineage?.close();
-			this.#usage.close();
+			this.#closePickers(true);
 		}
 		const controller = new AbortController();
 		this.#openingThread = controller;
@@ -2454,7 +2430,7 @@ ${remove}`;
 		} catch (error) {
 			return failed(displaySafe(errorMessage(error), 300), true);
 		}
-		const refusal = resume ? this.#switchRefusal() : this.#newRunRefusal(true);
+		const refusal = this.#switchRefusal(resume ? "resume" : "starting");
 		if (this.#renderer.isDestroyed || controller.signal.aborted || refusal) {
 			// Keep switching until the thread is released so another resume cannot race it.
 			await opened.cancel().catch(() => {});
@@ -2499,10 +2475,7 @@ ${remove}`;
 	/** Give the terminal back. Idempotent. */
 	close(): void {
 		if (this.#renderer.isDestroyed) return;
-		this.#picker?.close();
-		this.#threads?.close();
-		this.#lineage?.close();
-		this.#usage.close();
+		this.#closePickers();
 		// OpenTUI destroys the renderer itself on hangup. Keep the record for Rex's shutdown
 		// snapshot in that case, and leave a committed /resume replacement intact.
 		if (this.#options.resume && !this.#renderer.isDestroyed && this.#exitReason !== "switch") reportResume();
