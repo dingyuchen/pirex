@@ -2,31 +2,21 @@ import type { TextRenderable } from "@opentui/core";
 import type { JSX } from "@opentui/solid";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import stringWidth from "string-width";
-import { linksIn, type TranscriptLink } from "./links.js";
 import { clean, Markdown, type RenderedMarkdown, type RenderMarkdownOptions } from "./markdown.js";
-import { Spans } from "./rich-text.js";
-import { COLORS, type Span } from "./style.js";
+import { COLORS } from "./style.js";
 import { DisclosureState, ToolGroup, ToolGroupRows } from "./tools.js";
 
 export type TextEntry = {
 	readonly kind: "text";
 	readonly fullWidth?: boolean;
 	readonly cells?: number;
-	readonly linked?: boolean;
-	items?: TranscriptLink[];
-} & (
-	| { readonly spans: readonly Span[]; readonly render?: never }
-	| { readonly render: () => JSX.Element; readonly spans?: never }
-);
+	readonly render: () => JSX.Element;
+};
 
 export function TranscriptText(props: { entry: TextEntry; right?: boolean; width?: number }) {
 	const entry = props.entry;
-	const [focus, setFocus] = createSignal<Span["destination"]>();
 	return (
 		<text
-			ref={node => {
-				if (entry.linked && entry.spans) entry.items = linksIn(node, entry.spans, setFocus);
-			}}
 			wrapMode="word"
 			flexShrink={0}
 			alignSelf={entry.fullWidth ? "stretch" : "auto"}
@@ -36,7 +26,7 @@ export function TranscriptText(props: { entry: TextEntry; right?: boolean; width
 					: "left"
 			}
 		>
-			{entry.render ? entry.render() : <Spans spans={entry.spans} focus={focus()} />}
+			{entry.render()}
 		</text>
 	);
 }

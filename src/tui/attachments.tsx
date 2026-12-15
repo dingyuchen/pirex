@@ -18,8 +18,7 @@ import type { Attachment } from "../domain.js";
 import { cellAspect, cellPixels, fitCells, imageProtocol, type TerminalGeometry, type Thumbnails } from "../images.js";
 import { fileHref } from "./links.js";
 import { loadLocalImage } from "./local-images.js";
-import { Spans } from "./rich-text.js";
-import { COLORS, isVisible, type Selectable, type Span } from "./style.js";
+import { COLORS, isVisible, type Selectable } from "./style.js";
 
 /** Tray thumbnail, in cells. */
 const CHIP_IMAGE = { cols: 10, rows: 3 } as const;
@@ -47,15 +46,6 @@ export function FullResolutionLink(props: { href: string; right?: boolean }) {
 					</a>
 				</Show>
 			</text>
-		</Show>
-	);
-}
-
-/** Highlight a label whose normal text comes from preformatted spans. */
-export function SelectionText(props: { selected: boolean; label: string; spans: readonly Span[] }) {
-	return (
-		<Show when={props.selected} fallback={<Spans spans={props.spans} />}>
-			<span style={{ fg: COLORS.bg, bg: COLORS.blue }}>{props.label}</span>
 		</Show>
 	);
 }

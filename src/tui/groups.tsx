@@ -33,8 +33,7 @@ import {
 } from "./layout.js";
 import { handoffSummary } from "../handoff.js";
 import { messageBody } from "../messages.js";
-import { COLORS, type ColorName, type Selectable, type Span } from "./style.js";
-import { Spans } from "./rich-text.js";
+import { COLORS, type ColorName, type Selectable } from "./style.js";
 
 export type { Selectable };
 type Item = Selectable | TranscriptLink;
@@ -63,13 +62,6 @@ const clip = (text: string, max: number): string => (text.length > max ? `${text
 
 type GroupRow = TextEntry | MarkdownEntry | WorkGroup | ChildReply | MediaEntry;
 type TranscriptRow = MessageGroup | TextEntry | Disclosure;
-type TextContent = (() => JSX.Element) | readonly Span[];
-
-function textEntry(content: TextContent, options: Pick<TextEntry, "fullWidth" | "cells" | "linked"> = {}): TextEntry {
-	return typeof content === "function"
-		? { kind: "text", render: content, ...options }
-		: { kind: "text", spans: content, ...options };
-}
 
 export class MessageGroup {
 	node!: BoxRenderable;
@@ -94,8 +86,8 @@ export class MessageGroup {
 		this.#rows[1](rows => rows.filter(candidate => candidate !== row));
 	}
 
-	text(content: TextContent, options: Pick<TextEntry, "fullWidth" | "cells" | "linked"> = {}): TextEntry {
-		const line = textEntry(content, options);
+	text(render: () => JSX.Element, options: Pick<TextEntry, "fullWidth" | "cells"> = {}): TextEntry {
+		const line: TextEntry = { kind: "text", render, ...options };
 		this.add(line);
 		return line;
 	}
@@ -156,7 +148,7 @@ function MessageGroupRows(props: { group: MessageGroup; view: TranscriptView }) 
 /** A one-line summary that expands to the full text of a provider handoff. */
 export class Disclosure extends DisclosureState {
 	constructor(
-		readonly label: string | readonly Span[],
+		readonly label: string,
 		readonly text: string,
 		expanded = false,
 		readonly name = "handoff",
@@ -167,22 +159,13 @@ export class Disclosure extends DisclosureState {
 
 function Handoff(props: { disclosure: Disclosure }) {
 	const line = props.disclosure;
-	const label = line.label;
 	return (
 		<box ref={node => (line.node = node)} flexDirection="column" flexShrink={0}>
 			<text wrapMode="word" flexShrink={0} onMouseDown={() => line.toggle()}>
 				<span style={{ fg: line.selected ? COLORS.bg : COLORS.dim, bg: line.selected ? COLORS.blue : undefined }}>
 					{line.expanded ? "▾ " : "▸ "}
-					{typeof label === "string" ? (
-						<>
-							<span style={{ fg: line.selected ? undefined : COLORS.blue }}>{"⇄ "}</span>
-							{label}
-						</>
-					) : (
-						<Show when={!line.selected} fallback={label.map(part => part.text).join("")}>
-							<Spans spans={label} />
-						</Show>
-					)}
+					<span style={{ fg: line.selected ? undefined : COLORS.blue }}>{"⇄ "}</span>
+					{line.label}
 				</span>
 			</text>
 			<text wrapMode="word" flexShrink={0} paddingLeft={2} visible={line.expanded}>
@@ -577,17 +560,13 @@ export class TranscriptView {
 	}
 
 	/** A full-width line with no bar; it ends the current group. */
-	system(content: TextContent): void {
+	system(render: () => JSX.Element): void {
 		this.#endWork();
-		this.#add(textEntry(content, { linked: true }));
+		this.#add({ kind: "text", render });
 		this.#current = undefined;
 	}
 
-	systemContent(content: () => JSX.Element): void {
-		this.system(content);
-	}
-
-	handoff(label: string | readonly Span[], text: string, expanded = false): Disclosure {
+	handoff(label: string, text: string, expanded = false): Disclosure {
 		this.#endWork();
 		const line = new Disclosure(label, text, expanded);
 		this.#add(line);
@@ -596,13 +575,9 @@ export class TranscriptView {
 		return line;
 	}
 
-	approval(content: TextContent): void {
+	approval(render: () => JSX.Element): void {
 		this.#endWork();
-		this.#agentGroup(new Date().toISOString()).text(content, { linked: true });
-	}
-
-	approvalContent(content: () => JSX.Element): void {
-		this.approval(content);
+		this.#agentGroup(new Date().toISOString()).text(render);
 	}
 
 	/** Join chunks per call. Stop processing output after the first omitted line. */
@@ -694,8 +669,6 @@ export class TranscriptView {
 				yield* row.rendered?.items ?? [];
 			} else if ("options" in row) {
 				if (row.view) yield row.view;
-			} else {
-				yield* row.items ?? [];
 			}
 		}
 	}
@@ -704,7 +677,6 @@ export class TranscriptView {
 		for (const row of this.rows) {
 			if (row instanceof MessageGroup) yield* this.#subitems(row.rows);
 			else if (row instanceof Disclosure) yield row;
-			else yield* row.items ?? [];
 		}
 	}
 
