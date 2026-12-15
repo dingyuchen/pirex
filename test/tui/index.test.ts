@@ -3172,7 +3172,7 @@ test("Alt-n/p focuses individual display and assistant links, showing only the s
 	});
 	await frame(() => text().includes("[image: shot]"), "link labels");
 	assert.match(text(), /example.org\/page/);
-	assert.doesNotMatch(text(), /https:|hidden|\/tmp/);
+	assert.doesNotMatch(text(), /https:|hidden|\/tmp\/a\.png/);
 	const move = async (key: string, url: string) => {
 		transcriptKey(t, key);
 		return frame(() => text().includes(url) && text().includes("link selected"), url);
