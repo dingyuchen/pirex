@@ -25,6 +25,7 @@ import type { Attachment } from "../../src/domain.js";
 import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "../../src/images.js";
 import type { ModelSource } from "../../src/models.js";
 import { MAX_MARKDOWN_IMAGES, markdownImageResolver } from "../../src/tui/attachments.js";
+import { ComposerInput } from "../../src/tui/composer.js";
 import { type ChatOptions, ChatUI, COLORS, span } from "../../src/tui/index.js";
 import { initMermaidEngine } from "../../src/tui/mermaid.js";
 import { encodePng, redOverBlue } from "../fixtures/png.js";
@@ -108,7 +109,8 @@ const pixels = (cell: Cell): { top: Rgb; bottom: Rgb } =>
 function imageLinks(node: Renderable): string[] {
 	if (!node.visible) return [];
 	if (node instanceof TextRenderable) {
-		return node.chunks
+		return node.textNode
+			.toChunks()
 			.filter(c => c.text === "↗ Open full resolution")
 			.map(c => {
 				assert.ok(c.link?.url);
@@ -513,7 +515,7 @@ test("an image the agent sends back is shown; reopening shows every picture agai
 	const dir = fs.mkdtempSync(path.join(tmp, "reopen-"));
 	fs.writeFileSync(path.join(dir, "shot.png"), redOverBlue(64, 32));
 	{
-		const { session, frame, type, text, transcript } = await open(dir);
+		const { t, session, frame, type, text, transcript, ui: closing } = await open(dir);
 		await type("/attach shot.png");
 		await type("draw it smaller");
 		await frame(() => session.sent.length === 1, "the send");
@@ -524,13 +526,24 @@ test("an image the agent sends back is shown; reopening shows every picture agai
 		assert.equal(media[0]?.attachments?.[0]?.source, "agent");
 		assert.equal(media[0]?.attachments?.[0]?.width, 16);
 		assert.ok(fs.existsSync(media[0]?.attachments?.[0]?.path ?? ""));
-		ui?.close();
+		const composer = t.renderer.currentFocusedRenderable;
+		assert.ok(composer instanceof ComposerInput);
+		const resizeListeners = t.renderer.listeners("resize");
+		const selectionListeners = t.renderer.listeners("selection");
+		const pasteListeners = t.renderer.keyInput.listeners("paste");
+		closing.close();
 		ui = undefined;
 		await setup?.dispose();
 		setup = undefined;
+		assert.equal(composer.isDestroyed, true);
+		assert.equal(t.renderer.currentFocusedRenderable, null);
+		assert.ok(resizeListeners.every(listener => !t.renderer.listeners("resize").includes(listener)));
+		assert.ok(selectionListeners.every(listener => !t.renderer.listeners("selection").includes(listener)));
+		assert.ok(pasteListeners.every(listener => !t.renderer.keyInput.listeners("paste").includes(listener)));
 	}
 	// Reopen: a new terminal, the same transcript.
 	const { t, frame, text } = await open(dir, { replay: true, height: 60 });
+	assert.ok(t.renderer.currentFocusedRenderable instanceof ComposerInput);
 	let screen = await frame(f => (picture(f)?.rows ?? 0) > 16 + 1, "both pictures again");
 	assert.match(text(), /draw it smaller/);
 	assert.match(text(), /▣ #2/);
@@ -644,7 +657,7 @@ test("inline transcript images fit the group width and preserve their aspect rat
 	conversation.record({ kind: "media", attachments: [square, tiny, tall] });
 	await frame(() => ui.views.length === 4 && text().includes("tall.png"), "all four attachments");
 
-	const [wideImg, squareImg, tinyImg, tallImg] = ui.views.map(v => imagesOf(v)[0]!);
+	const [wideImg, squareImg, tinyImg, tallImg] = ui.views.map(v => imagesOf(v.node)[0]!);
 	assert.deepEqual({ w: wideImg!.width, h: wideImg!.height }, { w: 90, h: 25 }, "16:9 spans 100% width");
 	assert.deepEqual(
 		{ w: squareImg!.width, h: squareImg!.height },
@@ -661,7 +674,7 @@ test("inline transcript images fit the group width and preserve their aspect rat
 	conversation.record({ kind: "tool-done", id: "t1", ok: true });
 	conversation.record({ kind: "tool-done", id: "t2", ok: true });
 	await frame(() => ui.views.length === 5, "tool attachment added");
-	const toolImg = imagesOf(ui.views[4]!)[0]!;
+	const toolImg = imagesOf(ui.views[4]!.node)[0]!;
 	// inner = 90, WorkGroup.body paddingLeft = 2, ToolGroup gutter ("▾ 2 ") = 4, attachment indent = 2 → 82 cols.
 	assert.equal(toolImg.width, 82);
 	assert.equal(toolImg.height, 23);
@@ -1653,6 +1666,16 @@ test("queued approvals own Enter and navigation above a nested which-key selecti
 
 test("a question above which-key owns arrows and Escape, then restores the selection and draft", async () => {
 	const { t, keys, prefix, text, ui, session, conversation } = await openKeymaps();
+	const { renderer } = t;
+	const composer = renderer.currentFocusedRenderable;
+	assert.ok(composer instanceof ComposerInput);
+	function composers(node: Renderable): ComposerInput[] {
+		return node instanceof ComposerInput ? [node] : node.getChildren().flatMap(composers);
+	}
+	const mounted = composers(renderer.root);
+	assert.equal(mounted.length, 3);
+	composer.moveCursorLeft();
+	const cursor = composer.cursorIndex;
 	jest.useFakeTimers();
 	try {
 		prefix();
@@ -1667,6 +1690,18 @@ test("a question above which-key owns arrows and Escape, then restores the selec
 		});
 		await t.renderOnce();
 		assert.match(text(), /› Red.*> +l +Show lineage/s);
+		const questionComposer = renderer.currentFocusedRenderable;
+		assert.ok(questionComposer instanceof ComposerInput && questionComposer !== composer);
+
+		const approval = session.ask("run tests");
+		assert.ok(mounted.includes(renderer.currentFocusedRenderable as ComposerInput));
+		assert.notEqual(renderer.currentFocusedRenderable, questionComposer);
+		assert.notEqual(renderer.currentFocusedRenderable, composer);
+		keys.pressKey("n");
+		keys.pressEnter();
+		assert.equal(await approval, false);
+		assert.equal(renderer.currentFocusedRenderable, questionComposer);
+
 		keys.pressKey("ARROW_DOWN");
 		await t.renderOnce();
 		assert.match(text(), /› Blue.*> +l +Show lineage/s);
@@ -1675,6 +1710,13 @@ test("a question above which-key owns arrows and Escape, then restores the selec
 		await t.renderOnce();
 		assert.doesNotMatch(text(), /Esc dismiss/);
 		assert.match(text(), /M-x +2\/3.*> +l +Show lineage/s);
+		assert.equal(renderer.currentFocusedRenderable, composer);
+		assert.deepEqual(composers(renderer.root), mounted);
+		assert.equal(composer.cursorIndex, cursor);
+		assert.equal(ui.draftText, "my draft");
+		assert.equal(composer.undo(), true);
+		assert.notEqual(ui.draftText, "my draft");
+		assert.equal(composer.redo(), true);
 		assert.equal(ui.draftText, "my draft");
 		assert.deepEqual(session.sent, []);
 	} finally {
@@ -2036,7 +2078,7 @@ test("Rex uses Kitty for the tray and the transcript without an × overlay on im
 		);
 		await type("send");
 		await frame(() => ui.views.length === 1, "kitty picture");
-		const transcriptImg = images(ui.views[0]!)[0]!;
+		const transcriptImg = images(ui.views[0]!.node)[0]!;
 		assert.equal(transcriptImg.effectiveProtocol, "kitty");
 		// Width 80 → transcript 78, gutter 6, inner = 70: full-width inline picture, while tray chip stayed compact (≤10×3).
 		assert.equal(thumb.width, 10);

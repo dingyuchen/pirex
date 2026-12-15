@@ -7,12 +7,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
+import { render } from "@opentui/solid";
 import { createMockKeys, createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 import { SessionBase } from "../../src/agents/types.js";
 import { Conversation } from "../../src/conversation.js";
 import type { Attachment } from "../../src/domain.js";
 import { ChatUI, span } from "../../src/tui/index.js";
-import { ComposerInput, composerMaxLines } from "../../src/tui/composer.js";
+import { type ComposerInput, composerMaxLines } from "../../src/tui/composer.js";
 import { redOverBlue } from "../fixtures/png.js";
 
 class FakeSession extends SessionBase {
@@ -402,11 +403,30 @@ test("preserves paste (multiline text + file paths), attachments, suggestions, q
 	await frame(() => ui.exitReason === "exit", "Ctrl-D exits on empty composer");
 });
 
-test("ComposerInput: Left, Right, Up, and Down never place the cursor inside a pill", async () => {
+test("the JSX composer enforces its input limit and skips atomic pills during cursor movement", async () => {
 	setup = await createTestRenderer({ width: 60, height: 10 });
-	const input = new ComposerInput(setup.renderer.root.ctx, {});
-	setup.renderer.root.add(input);
-	input.focus();
+	let input: ComposerInput | undefined;
+	let changed = "";
+	let submits = 0;
+	await render(
+		() => (
+			<composer
+				ref={node => {
+					input = node;
+				}}
+				maxLength={32}
+				focused
+				onInput={value => {
+					changed = value;
+				}}
+				onSubmit={() => {
+					submits++;
+				}}
+			/>
+		),
+		setup.renderer,
+	);
+	assert.ok(input);
 
 	input.insertText("AB");
 	assert.equal(input.insertPill("p1", "[▣ a.png]"), true);
@@ -446,4 +466,12 @@ test("ComposerInput: Left, Right, Up, and Down never place the cursor inside a p
 	assert.ok(!(input.cursorOffset > p2.start && input.cursorOffset < p2.end), "Up never lands inside pill 2");
 	input.moveCursorDown();
 	assert.equal(input.logicalCursor.row, 1);
+
+	input.gotoBufferEnd();
+	input.insertText("a".repeat(64));
+	assert.equal(input.value.length, 32);
+	assert.equal(changed, input.value);
+	assert.equal(input.insertPill("p3", "[▣ extra.png]"), false);
+	setup.mockInput.pressEnter();
+	assert.equal(submits, 1);
 });

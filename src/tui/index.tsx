@@ -13,16 +13,17 @@
 //
 // OpenTUI loads its native library through Bun's FFI; the compiled `pirex` binary embeds it.
 import {
-	BoxRenderable,
+	type BoxRenderable,
 	type CliRenderer,
 	createCliRenderer,
 	decodePasteBytes,
 	type KeyEvent,
 	type PasteEvent,
 	type RenderContext,
-	ScrollBoxRenderable,
-	TextRenderable,
+	type ScrollBoxRenderable,
 } from "@opentui/core";
+import { render, useTerminalDimensions } from "@opentui/solid";
+import { type Accessor, batch, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { describeAttachment, displaySafe, LIMITS, pastedPaths, shellWords } from "../attachments.js";
 import type { ApprovalRequest } from "../agents/types.js";
 import { type Conversation, resumeLabel } from "../conversation.js";
@@ -47,24 +48,18 @@ import { LineagePicker } from "./lineage.js";
 import { findEntries, gitReview } from "../review.js";
 import type { DiffLauncher } from "../hunk/launch.js";
 import { agentLabel, attachmentKey } from "./layout.js";
-import { MarkdownImage, trayItem, TranscriptAttachment } from "./attachments.js";
+import { TrayItem, type TranscriptAttachmentView } from "./attachments.js";
 import { ScrollableTable, TABLE_PAN_STEP } from "./tables.js";
 import { TranscriptLink, openImage, openLink } from "./links.js";
 import { MathCache, initMathEngine } from "./latex.js";
-import { MarkdownMath } from "./math.js";
-import { MarkdownMermaid, MermaidCache } from "./mermaid.js";
+import { MermaidCache } from "./mermaid.js";
 import { destroyMarkdownResources } from "./markdown.js";
-import { TranscriptView } from "./groups.js";
-import {
-	COMPOSER_MAX_LENGTH,
-	type ComposerDraft,
-	ComposerInput,
-	composerInnerWidth,
-	composerMaxLines,
-} from "./composer.js";
+import { Transcript, TranscriptView } from "./groups.js";
+import { type ComposerDraft, type ComposerInput, composerInnerWidth, composerMaxLines } from "./composer.js";
 import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./commands.js";
 import { findMention, MentionModelCache, suggestMentions } from "./mentions.js";
 import { COLORS, type ColorName, span, type Span, styled } from "./style.js";
+import { Spans } from "./rich-text.js";
 export { COLORS, type ColorName, span, type Span, styled };
 
 export function chatTitle(ref: string, model: string | undefined | null, workspace: string): Span[] {
@@ -89,6 +84,10 @@ export const attachmentCaption = (attachment: Attachment): Span[] => [
 	span(attachment.kind === "image" ? "▣ " : "▤ ", attachment.kind === "image" ? "cyan" : "blue"),
 	span(describeAttachment(attachment), "dim"),
 ];
+
+type ComposerRole = "message" | "approval" | "question";
+type Popup = "approval" | "question" | "model" | "history" | "lineage" | "prefix";
+type ComposerChrome = { title: string; color: ColorName; status: readonly Span[] };
 
 type QueuedSteer = {
 	text: string;
@@ -146,37 +145,43 @@ export class ChatUI {
 	/** The renderer as renderables take it (OpenTUI's own types disagree under exactOptionalPropertyTypes). */
 	#ctx: RenderContext;
 	#options: ChatOptions;
-	#log: ScrollBoxRenderable;
-	#status: TextRenderable;
-	#destination: TextRenderable;
-	#notice: TextRenderable;
+	#log!: ScrollBoxRenderable;
 	#noticeTimer?: ReturnType<typeof setTimeout>;
-	#inputBox: BoxRenderable;
-	#composerHeight = 3;
-	#input: ComposerInput;
-	#tray: BoxRenderable;
-	#queuePanel: TextRenderable;
+	#input!: ComposerInput;
+	#tray!: BoxRenderable;
+	#inputReady = false;
+	readonly #left = createSignal<readonly Span[]>([]);
+	readonly #right = createSignal<readonly Span[]>([]);
+	readonly #notice = createSignal<readonly Span[]>([]);
+	readonly #destination = createSignal("");
+	readonly #queue = createSignal<readonly Span[]>([]);
+	readonly #trayItems = createSignal<readonly Attachment[]>([]);
+	readonly #composerHeight = createSignal(3);
+	readonly #placeholder = createSignal(messagePlaceholder);
+	readonly #chrome = createSignal<ComposerChrome>({ title: " message ", color: "green", status: [] });
+	readonly #role = createSignal<ComposerRole>("message");
+	readonly #popup = createSignal<Popup>("prefix");
+	readonly #shield = createSignal(false);
+	readonly #transcriptState = createSignal<TranscriptView>();
 	#steers: QueuedSteer[] = [];
 	#thumbnails = new Thumbnails();
 	readonly #math = new MathCache();
 	readonly #mermaid = new MermaidCache();
 	/** Attachments waiting in the composer, sent with the next line. */
 	#pending: Attachment[] = [];
-	#chips: BoxRenderable[] = [];
-	#trayNumbers: number[] = [];
+	readonly #chips = new Map<Attachment, BoxRenderable>();
+	readonly #trayNumbers = createSignal<readonly number[]>([]);
 	#nextPillId = 0;
 	#pillAttachments = new Map<string, Attachment>();
 	#attachmentPills = new Map<Attachment, string>();
 	#suppressPillSync = 0;
-	#transcript: TranscriptView;
 	#whichKey: WhichKey;
 	#approvalPicker: ApprovalPicker;
 	#stackedApproval: ApprovalRequest | undefined;
 	#stackedQuestions: QuestionList;
-	#approvalInput: ComposerInput;
-	#questionInput: ComposerInput;
+	#approvalInput!: ComposerInput;
+	#questionInput!: ComposerInput;
 	#sendingAnswer = false;
-	#shield: BoxRenderable;
 	#cancellingPicker = false;
 	#bindings: ReturnType<typeof createBindings>;
 	#prefix: PrefixState | undefined;
@@ -198,10 +203,6 @@ export class ChatUI {
 	#approvalDraft: ComposerDraft | undefined;
 	/** The line the suggestion list was closed for (Esc, history recall): it stays closed until the line changes. */
 	#dismissed: string | undefined;
-	#left: TextRenderable;
-	#right: TextRenderable;
-	#rule: TextRenderable;
-	#timer?: NodeJS.Timeout;
 	#usage: AbortController | undefined;
 	#history: string[] = [];
 	#historyIndex = 0;
@@ -241,7 +242,7 @@ export class ChatUI {
 				} else this.#releaseTranscript();
 			},
 			run: (action, key) => {
-				if (this.#whichKey.panel.visible && opensPicker(action)) {
+				if (this.#whichKey.visible && opensPicker(action)) {
 					this.#runAction(action, shortcut(key).name);
 					if (!this.#overlay) this.#cancelPrefix();
 				} else {
@@ -253,141 +254,16 @@ export class ChatUI {
 		configureSelection(renderer);
 		this.#ctx = renderer.root.ctx;
 		this.#options = options;
-		const r = this.#ctx;
-		const root = new BoxRenderable(r, { width: "100%", height: "100%", flexDirection: "column" });
-		const header = new BoxRenderable(r, { flexDirection: "row", height: 1, flexShrink: 0 });
-		this.#left = new TextRenderable(r, {
-			content: styled(options.header.left),
-			wrapMode: "none",
-			flexShrink: 1,
-			minWidth: 0,
-		});
-		header.add(this.#left);
-		header.add(new BoxRenderable(r, { flexGrow: 1 }));
-		this.#right = new TextRenderable(r, { flexShrink: 0, wrapMode: "none" });
-		header.add(this.#right);
-		this.#rule = new TextRenderable(r, { height: 1, flexShrink: 0, wrapMode: "none", fg: COLORS.faint });
-		this.#log = new ScrollBoxRenderable(r, {
-			flexGrow: 1,
-			flexBasis: 0,
-			minHeight: 0,
-			stickyScroll: true,
-			scrollbarOptions: { visible: false },
-			onMouseDown: event => {
-				event.preventDefault();
-				if (event.button !== 0 || event.modifiers.ctrl) return;
-				if (!event.target?.selectable) this.#transcript.startSelection(event.x, event.y);
-				const selection = renderer.getSelection();
-				if (selection?.isDragging) includeCrossedRows(selection, renderer);
-			},
-			stickyStart: "bottom",
-			paddingLeft: 1,
-			paddingRight: 1,
-		});
-		this.#transcript = new TranscriptView(r, this.#log, {
-			agent: options.conversation.session.agent,
-			child: options.taskLabel !== undefined,
-			width: renderer.width - 2,
-			cwd: options.cwd ?? process.cwd(),
-			thumbnails: this.#thumbnails,
-			math: this.#math,
-			mermaid: this.#mermaid,
-			attach: a => this.#addPending(a),
-			openLink: href => this.#openHref(href, openImage),
-			onSelectionChange: () => {
-				if (!this.#renderer.isDestroyed) this.refresh();
-			},
-		});
-		const status = new BoxRenderable(r, { flexDirection: "row", height: 1, flexShrink: 0 });
-		this.#status = new TextRenderable(r, { flexGrow: 1, flexShrink: 1, minWidth: 0, wrapMode: "none", paddingLeft: 1 });
-		status.add(this.#status);
-		this.#notice = new TextRenderable(r, { flexShrink: 0, wrapMode: "none", selectable: false });
-		status.add(this.#notice);
-		renderer.on("capabilities", () => {
-			this.#transcript.relayout(this.#renderer.width - 2);
-			this.#syncComposerHeight();
-			if (this.#pending.length) this.#renderTray();
-		});
-		// The pixel-size reply can arrive after the resize and capability events.
-		let resolution = r.resolution;
-		renderer.setFrameCallback(async () => {
-			if (resolution === r.resolution) return;
-			resolution = r.resolution;
-			this.#transcript.relayout(renderer.width - 2);
-		});
-		this.#tray = new BoxRenderable(r, {
-			onSizeChange: () => this.#syncComposerHeight(),
-			flexDirection: "row",
-			flexWrap: "wrap",
-			flexShrink: 0,
-			paddingLeft: 1,
-			columnGap: 2,
-			visible: false,
-		});
-		this.#inputBox = new BoxRenderable(r, {
-			borderStyle: "rounded",
-			borderColor: COLORS.green,
-			title: " message ",
-			height: 3,
-			minHeight: 3,
-			flexShrink: 1,
-			paddingLeft: 1,
-			paddingRight: 1,
-		});
-		this.#input = new ComposerInput(r, {
-			placeholder: messagePlaceholder,
-			textColor: COLORS.text,
-			cursorColor: COLORS.text,
-			maxLength: COMPOSER_MAX_LENGTH,
-		});
-		this.#inputBox.add(this.#input);
-		// Keep the chat draft (including cursor, undo history and attachment pills) untouched.
-		this.#approvalInput = new ComposerInput(r, { visible: false, placeholder: "y / n" });
-		this.#questionInput = new ComposerInput(r, { visible: false, placeholder: "type your own answer" });
-		this.#approvalInput.onInput = () => this.#syncComposerHeight();
-		this.#questionInput.onInput = () => {
-			this.#syncComposerHeight();
-			this.refresh();
-		};
-		this.#questionInput.onSubmit = () => void this.#answerQuestion();
-		this.#approvalInput.onSubmit = () => this.#answerStackedApproval();
-		this.#inputBox.add(this.#approvalInput);
-		this.#inputBox.add(this.#questionInput);
-		root.add(header);
-		root.add(this.#rule);
-		root.add(this.#log);
-		this.#destination = new TextRenderable(r, {
-			visible: false,
-			wrapMode: "char",
-			paddingLeft: 1,
-			flexShrink: 0,
-			maxHeight: "30%",
-			fg: COLORS.cyan,
-		});
-		root.add(this.#destination);
-		root.add(status);
-		this.#queuePanel = new TextRenderable(r, {
-			visible: false,
-			wrapMode: "none",
-			paddingLeft: 1,
-			flexShrink: 0,
-			maxHeight: "25%",
-		});
-		root.add(this.#queuePanel);
-		root.add(this.#tray);
-		this.#questions = new QuestionList(r);
-		root.add(this.#questions.panel);
-		this.#suggestions = new SuggestionList(r, index => this.#acceptSuggestion(index, "click"));
+		this.#left[1](options.header.left);
+		this.#questions = new QuestionList();
+		this.#suggestions = new SuggestionList(index => this.#acceptSuggestion(index, "click"));
 		this.#mentions = new MentionModelCache(options.models);
-		root.add(this.#suggestions.panel);
-		this.#approvalPicker = new ApprovalPicker(r, answer => {
+		this.#approvalPicker = new ApprovalPicker(answer => {
 			if (this.#stackedApproval) this.#approvalInput.value = answer;
 		});
-		root.add(this.#approvalPicker.panel);
-		this.#stackedQuestions = new QuestionList(r);
-		root.add(this.#stackedQuestions.panel);
+		this.#stackedQuestions = new QuestionList();
 		if (options.models) {
-			this.#picker = new ModelPicker(r, options.models, error => {
+			this.#picker = new ModelPicker(options.models, error => {
 				if (renderer.isDestroyed) return;
 				if (error) this.note(displaySafe(error, 300), "yellow");
 				if (!this.#cancellingPicker) this.#sessionChanged();
@@ -395,13 +271,10 @@ export class ChatUI {
 				this.#scheduleDrain();
 				this.refresh();
 			});
-			root.add(this.#picker.panel);
 		}
 		if (options.history) {
-			const history = options.history;
 			this.#threads = new HistoryPicker(
-				r,
-				history.threads,
+				options.history.threads,
 				thread => void this.#switchTo(thread),
 				cancelled => {
 					if (renderer.isDestroyed) return;
@@ -412,10 +285,9 @@ export class ChatUI {
 					this.refresh();
 				},
 			);
-			root.add(this.#threads.panel);
 		}
 		if (options.lineage) {
-			this.#lineage = new LineagePicker(r, options.lineage, result => {
+			this.#lineage = new LineagePicker(options.lineage, result => {
 				if (renderer.isDestroyed) return;
 				if (result) this.#cancelPrefix();
 				if (result?.action === "focused") this.note(`focused ${result.address}`);
@@ -424,30 +296,239 @@ export class ChatUI {
 				this.#suggest();
 				this.refresh();
 			});
-			root.add(this.#lineage.panel);
 		}
-		this.#whichKey = new WhichKey(r, key => {
+		this.#whichKey = new WhichKey(key => {
 			if (this.#prefix && !this.#covered) this.#bindings.send(key);
 		});
-		root.add(this.#whichKey.panel);
-		root.add(this.#inputBox);
-		// Transparent hit target between the top popup and every suspended panel.
-		this.#shield = new BoxRenderable(r, {
-			position: "absolute",
-			top: 0,
-			left: 0,
-			width: "100%",
-			height: "100%",
-			zIndex: 1,
-			visible: false,
-			onMouseDown: event => event.preventDefault(),
-		});
-		root.add(this.#shield);
-		renderer.root.add(root);
+		this.#closed = new Promise<void>(resolve => renderer.once("destroy", resolve));
+	}
+
+	get #transcript(): TranscriptView {
+		return this.#transcriptState[0]()!;
+	}
+
+	#setupTranscript(log: ScrollBoxRenderable): void {
+		const options = this.#options;
+		this.#log = log;
+		this.#transcriptState[1](
+			new TranscriptView(this.#ctx, log, {
+				agent: options.conversation.session.agent,
+				child: options.taskLabel !== undefined,
+				width: this.#renderer.width - 2,
+				cwd: options.cwd ?? process.cwd(),
+				thumbnails: this.#thumbnails,
+				math: this.#math,
+				mermaid: this.#mermaid,
+				attach: a => this.#addPending(a),
+				openLink: href => this.#openHref(href, openImage),
+				onSelectionChange: () => this.refresh(),
+			}),
+		);
+	}
+
+	#view() {
+		const dimensions = useTerminalDimensions();
+		const renderer = this.#renderer;
+		const zIndex = (popup: Popup) => (this.#popup[0]() === popup ? 2 : 0);
+		onMount(() => this.#installRendererEffects());
+		const Questions = this.#questions.View;
+		const Suggestions = this.#suggestions.View;
+		const ApprovalPanel = this.#approvalPicker.View;
+		const StackedQuestions = this.#stackedQuestions.View;
+		const Models = this.#picker?.View;
+		const History = this.#threads?.View;
+		const Lineage = this.#lineage?.View;
+		const KeyHints = this.#whichKey.View;
+		return (
+			<box width="100%" height="100%" flexDirection="column">
+				<box flexDirection="row" height={1} flexShrink={0}>
+					<text wrapMode="none" flexShrink={1} minWidth={0}>
+						<Spans spans={this.#left[0]()} />
+					</text>
+					<box flexGrow={1} />
+					<text flexShrink={0} wrapMode="none">
+						<Spans spans={this.#right[0]()} />
+					</text>
+				</box>
+				<text height={1} flexShrink={0} wrapMode="none" fg={COLORS.faint}>
+					{"─".repeat(dimensions().width)}
+				</text>
+				<scrollbox
+					ref={log => this.#setupTranscript(log)}
+					flexGrow={1}
+					flexBasis={0}
+					minHeight={0}
+					stickyScroll
+					stickyStart="bottom"
+					paddingLeft={1}
+					paddingRight={1}
+					scrollbarOptions={{ visible: false }}
+					onMouseDown={event => {
+						event.preventDefault();
+						if (event.button !== 0 || event.modifiers.ctrl) return;
+						if (!event.target?.selectable) this.#transcript.startSelection(event.x, event.y);
+						const selection = renderer.getSelection();
+						if (selection?.isDragging) includeCrossedRows(selection, renderer);
+					}}
+				>
+					<Show when={this.#transcriptState[0]()}>
+						{(view: Accessor<TranscriptView>) => <Transcript view={view()} />}
+					</Show>
+				</scrollbox>
+				<text
+					visible={!!this.#destination[0]()}
+					wrapMode="char"
+					paddingLeft={1}
+					flexShrink={0}
+					maxHeight="30%"
+					fg={COLORS.cyan}
+				>
+					{this.#destination[0]()}
+				</text>
+				<box flexDirection="row" height={1} flexShrink={0}>
+					<text flexGrow={1} flexShrink={1} minWidth={0} wrapMode="none" paddingLeft={1}>
+						<Spans spans={this.#chrome[0]().status} />
+					</text>
+					<text flexShrink={0} wrapMode="none" selectable={false}>
+						<Spans spans={this.#notice[0]()} />
+					</text>
+				</box>
+				<text visible={!!this.#queue[0]().length} wrapMode="none" paddingLeft={1} flexShrink={0} maxHeight="25%">
+					<Spans spans={this.#queue[0]()} />
+				</text>
+				<box
+					ref={node => (this.#tray = node)}
+					onSizeChange={() => this.#syncComposerHeight()}
+					flexDirection="row"
+					flexWrap="wrap"
+					flexShrink={0}
+					paddingLeft={1}
+					columnGap={2}
+					visible={!!this.#trayItems[0]().length}
+				>
+					<Show when={this.#trayItems[0]().length}>
+						<text fg={COLORS.dim}>attached</text>
+						<For each={this.#trayItems[0]()}>
+							{(attachment, index) => (
+								<TrayItem
+									ref={node => this.#chips.set(attachment, node)}
+									attachment={attachment}
+									number={this.#trayNumbers[0]()[index()] ?? index() + 1}
+									thumbnails={this.#thumbnails}
+									remove={() => this.detach(index())}
+								/>
+							)}
+						</For>
+						<box flexGrow={1} />
+						<text textAlign="right" fg={COLORS.dim}>
+							{this.#trayHint()}
+						</text>
+					</Show>
+				</box>
+				<Questions />
+				<Suggestions />
+				<ApprovalPanel zIndex={zIndex("approval")} />
+				<StackedQuestions zIndex={zIndex("question")} />
+				{Models && <Models zIndex={zIndex("model")} />}
+				{History && <History zIndex={zIndex("history")} />}
+				{Lineage && <Lineage zIndex={zIndex("lineage")} />}
+				<KeyHints zIndex={zIndex("prefix")} />
+				<box
+					border
+					borderStyle="rounded"
+					borderColor={COLORS[this.#chrome[0]().color]}
+					title={this.#chrome[0]().title}
+					height={this.#composerHeight[0]()}
+					minHeight={3}
+					flexShrink={1}
+					paddingLeft={1}
+					paddingRight={1}
+					zIndex={this.#role[0]() === "message" ? 0 : 2}
+				>
+					<composer
+						ref={node => (this.#input = node)}
+						visible={this.#role[0]() === "message"}
+						focused={this.#role[0]() === "message"}
+						placeholder={this.#placeholder[0]()}
+						textColor={COLORS.text}
+						cursorColor={COLORS.text}
+						onInput={() => this.#composerChanged()}
+						onCursorChange={() => {
+							if (this.#suggestions.open) this.#suggest();
+						}}
+						onSubmit={() => this.#submitComposer(false)}
+					/>
+					<composer
+						ref={node => (this.#approvalInput = node)}
+						visible={this.#role[0]() === "approval"}
+						focused={this.#role[0]() === "approval"}
+						placeholder="y / n"
+						onInput={() => this.#syncComposerHeight()}
+						onSubmit={() => this.#answerStackedApproval()}
+					/>
+					<composer
+						ref={node => (this.#questionInput = node)}
+						visible={this.#role[0]() === "question"}
+						focused={this.#role[0]() === "question"}
+						placeholder="type your own answer"
+						onInput={() => {
+							this.#syncComposerHeight();
+							this.refresh();
+						}}
+						onSubmit={() => void this.#answerQuestion()}
+					/>
+				</box>
+				<box
+					position="absolute"
+					top={0}
+					left={0}
+					width="100%"
+					height="100%"
+					zIndex={1}
+					visible={this.#shield[0]()}
+					onMouseDown={event => event.preventDefault()}
+				/>
+			</box>
+		);
+	}
+
+	#installRendererEffects(): void {
+		const renderer = this.#renderer;
+		const resize = () => {
+			this.#transcript.relayout(renderer.width - 2);
+			this.#syncComposerHeight();
+			this.refresh();
+		};
+		const capabilities = () => {
+			this.#transcript.relayout(renderer.width - 2);
+			this.#syncComposerHeight();
+		};
+		// The pixel-size reply can arrive after resize and capability events.
+		let resolution = this.#ctx.resolution;
+		const frame = async () => {
+			if (resolution === this.#ctx.resolution) return;
+			resolution = this.#ctx.resolution;
+			this.#transcript.relayout(renderer.width - 2);
+		};
+		const blur = () => this.#cancelPrefix();
+		// Mouse reporting hands drags to OpenTUI, which highlights the text but copies nothing.
+		const selection = () => void this.#copySelection();
+		const paste = (event: PasteEvent) => {
+			if (this.#stackedApproval || this.#sendingAnswer || this.#overlay || this.#prefix) event.preventDefault();
+			else if (!this.#stackedQuestions.pending) this.#paste(event);
+		};
+		renderer.on("resize", resize);
+		renderer.on("capabilities", capabilities);
+		renderer.on("blur", blur);
+		renderer.on("selection", selection);
+		renderer.keyInput.on("paste", paste);
+		renderer.setFrameCallback(frame);
+		const timer = this.#options.header.right ? setInterval(() => this.#updateHeader(), 2000).unref() : undefined;
 		const refitMath = () => {
 			if (!renderer.isDestroyed) this.#transcript.relayout(renderer.width - 2);
 		};
 		const applyPalette = (palette?: { defaultForeground?: string | null; defaultBackground?: string | null }) => {
+			if (renderer.isDestroyed) return;
 			const mode = renderer.themeMode === "light" ? "light" : "dark";
 			const nextFg = palette?.defaultForeground ?? (mode === "light" ? "#1a1b26" : "#c0caf5");
 			const nextBg = palette?.defaultBackground ?? (mode === "light" ? "#ffffff" : "#1a1b26");
@@ -457,10 +538,9 @@ export class ChatUI {
 			if (mathChanged || mermaidChanged) refitMath();
 		};
 		// OpenTUI invalidates and refreshes its palette on theme changes.
-		renderer.on("theme_mode", () => applyPalette());
-		renderer.on("palette", (palette: { defaultForeground: string | null; defaultBackground?: string | null }) =>
-			applyPalette(palette),
-		);
+		const theme = () => applyPalette();
+		renderer.on("theme_mode", theme);
+		renderer.on("palette", applyPalette);
 		applyPalette();
 		void renderer
 			.getPalette()
@@ -469,19 +549,30 @@ export class ChatUI {
 		void initMathEngine()
 			.then(refitMath)
 			.catch(() => {});
-		renderer.on("blur", () => this.#cancelPrefix());
-		renderer.once("destroy", () => {
+		onCleanup(() => {
+			renderer.off("resize", resize);
+			renderer.off("capabilities", capabilities);
+			renderer.off("theme_mode", theme);
+			renderer.off("palette", applyPalette);
+			renderer.off("blur", blur);
+			renderer.off("selection", selection);
+			renderer.keyInput.off("paste", paste);
+			renderer.removeFrameCallback(frame);
+			clearInterval(timer);
 			this.#cancelPrefix();
 			clearTimeout(this.#noticeTimer);
 			this.#openingThread?.abort();
 			this.#usage?.abort();
 			this.#mentions.close();
 			this.#closeReviews();
+			// Unanswered requests are withdrawn when the conversation closes.
+			this.#approvals = [];
+			this.#offConversation();
+			this.#thumbnails.dispose();
 			this.#math.dispose();
 			this.#mermaid.dispose();
 			void destroyMarkdownResources(this.#ctx);
 		});
-		this.#closed = new Promise<void>(resolve => renderer.once("destroy", () => resolve()));
 	}
 
 	/** Take over the terminal (alternate screen) and show the conversation; or use `renderer` (tests). */
@@ -495,6 +586,7 @@ export class ChatUI {
 				})),
 			options,
 		);
+		await render(() => ui.#view(), ui.#renderer);
 		if (!renderer) {
 			const onHangup = () => {
 				if (!ui.#renderer.isDestroyed) ui.#renderer.destroy();
@@ -560,47 +652,20 @@ export class ChatUI {
 				if (event.type === "state") this.#scheduleDrain();
 			}
 		});
-		this.#input.onInput = () => {
-			this.#syncPillsFromComposer();
-			this.#syncComposerHeight();
-			this.#suggest();
-			if (this.#questions.pending) {
-				if (!this.#input.value && !this.#pending.length && !this.#approvals.length) this.#questions.deferred = false;
-				this.refresh();
-			}
-		};
-		this.#input.onCursorChange = () => {
-			if (this.#suggestions.open) this.#suggest();
-		};
-		this.#input.onSubmit = () => this.#submitComposer(false);
-		// Mouse reporting hands drags to OpenTUI, which highlights the text but copies nothing: copy when the drag ends.
-		this.#renderer.on("selection", () => void this.#copySelection());
-		this.#renderer.keyInput.on("paste", (event: PasteEvent) =>
-			this.#stackedApproval || this.#sendingAnswer || this.#overlay || this.#prefix
-				? event.preventDefault()
-				: this.#stackedQuestions.pending
-					? undefined
-					: this.#paste(event),
-		);
-		this.#renderer.on("resize", () => {
-			this.#transcript.relayout(this.#renderer.width - 2);
-			this.#picker?.draw();
-			this.#threads?.draw();
-			this.#lineage?.draw();
-			this.#whichKey.draw();
-			this.#approvalPicker.draw();
-			this.#suggestions.draw();
-			this.#syncComposerHeight();
-			this.refresh();
-			this.#drawRule();
-		});
-		this.#drawRule();
-		if (o.header.right) {
-			this.#timer = setInterval(() => this.#updateHeader(), 2000).unref();
-			this.#renderer.once("destroy", () => clearInterval(this.#timer));
-		}
-		this.#input.focus();
+		this.#inputReady = true;
+		this.#syncComposerHeight();
 		this.refresh();
+	}
+
+	#composerChanged(): void {
+		if (!this.#inputReady) return;
+		this.#syncPillsFromComposer();
+		this.#syncComposerHeight();
+		this.#suggest();
+		if (this.#questions.pending) {
+			if (!this.#input.value && !this.#pending.length && !this.#approvals.length) this.#questions.deferred = false;
+			this.refresh();
+		}
 	}
 
 	/** Show the active session's agent and model (after /model, also a switch queued until the work ended). */
@@ -609,7 +674,7 @@ export class ChatUI {
 		if (this.#renderer.isDestroyed) return;
 		const session = this.#options.conversation.session;
 		this.#transcript.setAgent(session.agent);
-		this.#left.content = styled(chatTitle(session.agent, session.model, this.#options.cwd ?? process.cwd()));
+		this.#left[1](chatTitle(session.agent, session.model, this.#options.cwd ?? process.cwd()));
 		this.refresh();
 	}
 
@@ -617,15 +682,7 @@ export class ChatUI {
 		if (this.#renderer.isDestroyed) return;
 		const lines = this.#activeInput.visualLines(composerInnerWidth(this.#renderer.width));
 		const trayHeight = this.#pending.length ? this.#tray.height : 0;
-		const height = Math.min(lines, composerMaxLines(this.#renderer.height - trayHeight)) + 2;
-		if (this.#composerHeight !== height) {
-			this.#composerHeight = height;
-			this.#inputBox.height = height;
-		}
-	}
-
-	#drawRule(): void {
-		this.#rule.content = "─".repeat(this.#renderer.width);
+		this.#composerHeight[1](Math.min(lines, composerMaxLines(this.#renderer.height - trayHeight)) + 2);
 	}
 
 	#updateHeader(): void {
@@ -638,9 +695,9 @@ export class ChatUI {
 				if (parts.reduce((n, part) => n + part.text.length, label.length) > this.#renderer.width - 16) break;
 				parts.push(span(label, limit.used >= 90 ? "yellow" : "dim"));
 			}
-			this.#right.content = styled(parts);
+			this.#right[1](parts);
 		} catch {
-			this.#right.content = styled([span("status unavailable", "yellow")]);
+			this.#right[1]([span("status unavailable", "yellow")]);
 		}
 	}
 
@@ -748,41 +805,32 @@ export class ChatUI {
 	}
 
 	#syncPopups(): void {
-		const approval = !!this.#stackedApproval;
-		const question = this.#stackedQuestions.pending;
-		const active = this.#activeInput;
-		const top = approval
-			? this.#approvalPicker.panel
-			: question
-				? this.#stackedQuestions.panel
-				: this.#activePicker?.panel;
-		this.#shield.visible = !!top || !!this.#prefix;
-		for (const panel of [
-			this.#approvalPicker.panel,
-			this.#stackedQuestions.panel,
-			this.#picker?.panel,
-			this.#lineage?.panel,
-			this.#threads?.panel,
-			this.#whichKey.panel,
-		]) {
-			if (panel) panel.zIndex = panel === (top ?? this.#whichKey.panel) ? 2 : 0;
-		}
-		this.#inputBox.zIndex = active !== this.#input ? 2 : 0;
-		for (const input of [this.#approvalInput, this.#questionInput, this.#input]) {
-			input.visible = input === active;
-		}
-		if (!active.focused) {
-			active.focus();
-			this.#syncComposerHeight();
-		}
+		const role = this.#stackedApproval ? "approval" : this.#stackedQuestions.pending ? "question" : "message";
+		const roleChanged = this.#role[0]() !== role;
+		const picker = this.#activePicker;
+		const top =
+			role !== "message"
+				? role
+				: picker === undefined
+					? undefined
+					: picker === this.#picker
+						? "model"
+						: picker === this.#threads
+							? "history"
+							: "lineage";
+		batch(() => {
+			this.#role[1](role);
+			this.#popup[1](top ?? "prefix");
+			this.#shield[1](!!top || !!this.#prefix);
+		});
+		if (roleChanged) this.#syncComposerHeight();
 		this.#stackedQuestions.draw(false, !!this.#questionInput.value);
 		if (!this.#prefix) return;
 		if (top) {
 			clearTimeout(this.#hintTimer);
 			this.#hintTimer = undefined;
 		} else if (this.#prefix.owner !== modeOwner(this.#keyContext())) this.#cancelPrefix();
-		else if (!this.#whichKey.panel.visible && !this.#hintTimer)
-			this.#hintTimer = setTimeout(() => this.#showHints(), 350);
+		else if (!this.#whichKey.visible && !this.#hintTimer) this.#hintTimer = setTimeout(() => this.#showHints(), 350);
 	}
 
 	#cancelPrefix(clearSequence = true): void {
@@ -793,7 +841,7 @@ export class ChatUI {
 		this.#prefix = undefined;
 		if (!this.#renderer.isDestroyed) {
 			this.#whichKey.close();
-			this.#shield.visible = this.#covered;
+			this.#shield[1](this.#covered);
 		}
 	}
 
@@ -855,7 +903,7 @@ export class ChatUI {
 		else if (name === "up" || name === "down") {
 			const count = prefix.rows.length;
 			prefix.index = (prefix.index + count + (name === "up" ? -1 : 1)) % count;
-			if (this.#whichKey.panel.visible) this.#showHints();
+			if (this.#whichKey.visible) this.#showHints();
 		} else if (name === "return" || name === "enter" || name === "kpenter") {
 			const pick = prefix.rows[prefix.index];
 			if (pick) this.#bindings.send(pick.key);
@@ -919,7 +967,7 @@ export class ChatUI {
 				this.refresh();
 				break;
 			case "item.attach":
-				if (item instanceof TranscriptAttachment) this.#addPending(item.attachment);
+				if (item?.kind === "attachment" && "attachment" in item) this.#addPending(item.attachment as Attachment);
 				break;
 			case "history.move":
 				this.#recall(step);
@@ -985,7 +1033,7 @@ export class ChatUI {
 			? suggest(cmd.text, {
 					cwd,
 					transcript: () => this.views.map(v => ({ number: v.number, name: v.attachment.name })),
-					tray: () => this.#pending.map((a, i) => ({ number: this.#trayNumbers[i] ?? i + 1, name: a.name })),
+					tray: () => this.#pending.map((a, i) => ({ number: this.#trayNumbers[0]()[i] ?? i + 1, name: a.name })),
 				})
 			: undefined;
 		if (!closed && !found && !cmd) {
@@ -1060,13 +1108,16 @@ export class ChatUI {
 	}
 
 	/** The pictures and files shown in the transcript so far. */
-	get views(): readonly TranscriptAttachment[] {
+	get views(): readonly TranscriptAttachmentView[] {
 		return this.#transcript.views;
 	}
 
 	/** The composer's chips. */
 	get chips(): readonly BoxRenderable[] {
-		return this.#chips;
+		return this.#pending.flatMap(attachment => {
+			const chip = this.#chips.get(attachment);
+			return chip ? [chip] : [];
+		});
 	}
 
 	#withoutPillSync<T>(fn: () => T): T {
@@ -1198,10 +1249,10 @@ export class ChatUI {
 	}
 
 	#showNotice(notice: Span): void {
-		this.#notice.content = styled([notice]);
+		this.#notice[1]([notice]);
 		clearTimeout(this.#noticeTimer);
 		this.#noticeTimer = setTimeout(() => {
-			if (!this.#renderer.isDestroyed) this.#notice.content = "";
+			if (!this.#renderer.isDestroyed) this.#notice[1]([]);
 		}, 1800);
 	}
 
@@ -1255,41 +1306,31 @@ export class ChatUI {
 	}
 
 	#renderTray(): void {
-		for (const item of this.#tray.getChildren()) item.destroyRecursively();
-		this.#tray.visible = this.#pending.length > 0;
 		if (!this.#pending.length && !this.#input.value) this.#questions.deferred = false;
-		this.#chips = [];
-		this.#trayNumbers = [];
-		if (this.#pending.length) {
-			const r = this.#ctx;
-			this.#tray.add(new TextRenderable(r, { content: "attached", fg: COLORS.dim }));
-			let next = this.#transcript.numbers.size + 1;
-			this.#pending.forEach((a, index) => {
-				const n = this.#transcript.numbers.get(attachmentKey(a)) ?? next++;
-				this.#trayNumbers.push(n);
-				const item = trayItem(r, a, n, this.#thumbnails, () => this.detach(index));
-				this.#tray.add(item);
-				this.#chips.push(item);
-			});
-			this.#tray.add(new BoxRenderable(r, { flexGrow: 1 }));
-			const hasImages = this.#pending.some(a => a.kind === "image");
-			const hasFiles = this.#pending.some(a => a.kind !== "image");
-			const removeHint =
-				hasImages && hasFiles
-					? "⌫/Del pill or click × removes"
-					: hasImages
-						? "⌫/Del pill removes"
-						: "⌫ or click × removes";
-			this.#tray.add(
-				new TextRenderable(r, {
-					content: `Ctrl-V paste · /attach #N\n${removeHint}`,
-					textAlign: "right",
-					fg: COLORS.dim,
-				}),
-			);
+		for (const attachment of this.#chips.keys()) {
+			if (!this.#pending.includes(attachment)) this.#chips.delete(attachment);
 		}
+		let next = this.#transcript.numbers.size + 1;
+		batch(() => {
+			this.#trayNumbers[1](this.#pending.map(a => this.#transcript.numbers.get(attachmentKey(a)) ?? next++));
+			this.#trayItems[1]([...this.#pending]);
+		});
 		this.#syncComposerHeight();
 		this.refresh();
+	}
+
+	#trayHint(): string {
+		const items = this.#trayItems[0]();
+		const hasImages = items.some(a => a.kind === "image");
+		const hasFiles = items.some(a => a.kind !== "image");
+		const remove =
+			hasImages && hasFiles
+				? "⌫/Del pill or click × removes"
+				: hasImages
+					? "⌫/Del pill removes"
+					: "⌫ or click × removes";
+		return `Ctrl-V paste · /attach #N
+${remove}`;
 	}
 
 	#show(entry: TranscriptEntry, replay = false): void {
@@ -1450,40 +1491,36 @@ export class ChatUI {
 		const busy = conversation.busy;
 		const wait = conversation.usageWait;
 		this.#updateHeader();
-		this.#input.placeholder = this.#answering ? "type your own answer" : messagePlaceholder;
+		this.#placeholder[1](this.#answering ? "type your own answer" : messagePlaceholder);
 		this.#questions.draw(!!this.#approvals.length || this.#overlay || this.#suggestions.open, !!this.#input.value);
 		if (this.#opening) {
-			this.#inputBox.title = " opening a saved thread… ";
-			this.#inputBox.borderColor = COLORS.yellow;
-			this.#status.content = styled([span("Wait for the thread to open, or Esc to stay here", "yellow")]);
+			this.#chrome[1]({
+				title: " opening a saved thread… ",
+				color: "yellow",
+				status: [span("Wait for the thread to open, or Esc to stay here", "yellow")],
+			});
 			return;
 		}
 		if (this.#startingSession) {
-			this.#inputBox.title = " starting a new session… ";
-			this.#inputBox.borderColor = COLORS.yellow;
-			this.#status.content = styled([span("Wait for the new session before sending", "yellow")]);
+			this.#chrome[1]({
+				title: " starting a new session… ",
+				color: "yellow",
+				status: [span("Wait for the new session before sending", "yellow")],
+			});
 			return;
 		}
-		if (this.#approvals.length) {
-			this.#inputBox.title = " approve? y / n ";
-			this.#inputBox.borderColor = COLORS.yellow;
-		} else if (this.#stackedQuestions.pending || (this.#answering && !this.#suggestions.open)) {
-			this.#inputBox.title = " answer ";
-			this.#inputBox.borderColor = COLORS.cyan;
-		} else if (wait || conversation.retrying) {
-			this.#inputBox.title = " paused: a message goes now · /continue · /cancel ";
-			this.#inputBox.borderColor = COLORS.yellow;
-		} else if (busy) {
-			this.#inputBox.title = " steer: Enter queues · Ctrl+Enter steers now ";
-			this.#inputBox.borderColor = COLORS.yellow;
-		} else {
-			this.#inputBox.title = " message ";
-			this.#inputBox.borderColor = COLORS.green;
-		}
+		const [title, color]: [string, ColorName] = this.#approvals.length
+			? [" approve? y / n ", "yellow"]
+			: this.#stackedQuestions.pending || (this.#answering && !this.#suggestions.open)
+				? [" answer ", "cyan"]
+				: wait || conversation.retrying
+					? [" paused: a message goes now · /continue · /cancel ", "yellow"]
+					: busy
+						? [" steer: Enter queues · Ctrl+Enter steers now ", "yellow"]
+						: [" message ", "green"];
 		const selected = this.#transcript.selected;
 		const picked = selected?.name;
-		this.#destination.visible = selected instanceof TranscriptLink;
-		if (selected instanceof TranscriptLink) this.#destination.content = selected.raw;
+		this.#destination[1](selected instanceof TranscriptLink ? selected.raw : "");
 		const action = this.#answering
 			? "Answer pending"
 			: busy && !wait && !conversation.retrying
@@ -1494,9 +1531,9 @@ export class ChatUI {
 		const itemAction =
 			selected instanceof TranscriptLink
 				? "Enter open"
-				: selected instanceof TranscriptAttachment
+				: selected?.kind === "attachment"
 					? "z fold · a attach"
-					: selected instanceof MarkdownImage || selected instanceof MarkdownMath || selected instanceof MarkdownMermaid
+					: selected?.kind === "image" || selected?.kind === "math" || selected?.kind === "mermaid"
 						? "z fold"
 						: selected instanceof ScrollableTable
 							? this.#renderer.width >= 84
@@ -1506,9 +1543,9 @@ export class ChatUI {
 		const compactAction =
 			selected instanceof TranscriptLink || selected?.openImage
 				? "Enter open"
-				: selected instanceof TranscriptAttachment
+				: selected?.kind === "attachment"
 					? "z/a"
-					: selected instanceof MarkdownImage || selected instanceof MarkdownMath || selected instanceof MarkdownMermaid
+					: selected?.kind === "image" || selected?.kind === "math" || selected?.kind === "mermaid"
 						? "z"
 						: selected instanceof ScrollableTable
 							? "←/→"
@@ -1529,11 +1566,15 @@ export class ChatUI {
 		const checking = this.#usage
 			? span(`${"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[Math.floor(Date.now() / 100) % 10]} Checking usage…  `, "cyan")
 			: undefined;
-		this.#status.content = styled([
-			...(checking ? [checking] : []),
-			state,
-			span("  " + (wait || conversation.retrying ? "/continue now · /cancel" : hint), "dim"),
-		]);
+		this.#chrome[1]({
+			title,
+			color,
+			status: [
+				...(checking ? [checking] : []),
+				state,
+				span("  " + (wait || conversation.retrying ? "/continue now · /cancel" : hint), "dim"),
+			],
+		});
 	}
 
 	async #showUsage(): Promise<void> {
@@ -1667,9 +1708,8 @@ export class ChatUI {
 
 	#renderQueue(): void {
 		const count = this.#steers.length;
-		this.#queuePanel.visible = count > 0;
 		if (!count) {
-			this.#queuePanel.content = "";
+			this.#queue[1]([]);
 			return;
 		}
 		const rows = [span(`queued (${count})`, "cyan"), span(" · Ctrl+Enter send now · Backspace edit last", "dim")];
@@ -1678,7 +1718,7 @@ export class ChatUI {
 			for (const a of item.attachments) rows.push(span(`[${displaySafe(a.name, 22)}] `, "cyan"));
 			rows.push(span(displaySafe(item.text.replace(/\s+/g, " "), 200)));
 		}
-		this.#queuePanel.content = styled(rows);
+		this.#queue[1](rows);
 	}
 
 	async #command(line: string): Promise<void> {
@@ -1718,7 +1758,7 @@ export class ChatUI {
 					this.#pending = [];
 					this.#renderTray();
 					while (this.#questions.pending) this.#questions.dismiss(false);
-					this.#transcript = this.#transcript.clear();
+					this.#transcriptState[1](this.#transcript.clear());
 					this.line([span("── new session · fresh context ──", "cyan")]);
 				} catch (error) {
 					if (!this.#renderer.isDestroyed)
@@ -1775,7 +1815,7 @@ export class ChatUI {
 					this.#renderTray();
 					break;
 				}
-				const index = /^#\d+$/.test(rest) ? this.#trayNumbers.indexOf(Number(rest.slice(1))) : Number(rest) - 1;
+				const index = /^#\d+$/.test(rest) ? this.#trayNumbers[0]().indexOf(Number(rest.slice(1))) : Number(rest) - 1;
 				if (Number.isInteger(index) && this.#pending[index]) this.detach(index);
 				else
 					this.note(
@@ -2193,16 +2233,10 @@ export class ChatUI {
 
 	/** Give the terminal back. Idempotent. */
 	close(): void {
-		clearTimeout(this.#noticeTimer);
-		this.#mentions.close();
-		this.#closeReviews();
-		clearInterval(this.#timer);
+		if (this.#renderer.isDestroyed) return;
 		this.#picker?.close();
 		this.#threads?.close();
 		this.#lineage?.close();
-		this.#offConversation();
-		// Unanswered questions are withdrawn when the conversation closes, right after its UI.
-		this.#approvals = [];
 		// OpenTUI destroys the renderer itself on hangup. Keep the record for Rex's shutdown
 		// snapshot in that case, and leave a committed /resume replacement intact.
 		if (this.#options.resume && !this.#renderer.isDestroyed && this.#exitReason !== "switch") reportResume();
@@ -2212,6 +2246,5 @@ export class ChatUI {
 			} catch {}
 		}
 		this.#renderer.destroy();
-		this.#thumbnails.dispose();
 	}
 }

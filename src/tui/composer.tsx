@@ -10,6 +10,7 @@ import {
 	type TextareaOptions,
 	TextareaRenderable,
 } from "@opentui/core";
+import { extend } from "@opentui/solid";
 import { COLORS } from "./style.js";
 
 export const COMPOSER_MAX_LENGTH = 100_000;
@@ -91,6 +92,7 @@ export type ComposerOptions = Omit<
 	"width" | "height" | "wrapMode" | "keyBindings" | "onContentChange" | "syntaxStyle"
 > & {
 	maxLength?: number;
+	focused?: boolean;
 	onInput?: (value: string) => void;
 };
 
@@ -105,8 +107,8 @@ export class ComposerInput extends TextareaRenderable {
 	#lastNotifiedPills = "";
 	#suppressNotify = false;
 
-	constructor(ctx: RenderContext, options: ComposerOptions) {
-		const { maxLength = COMPOSER_MAX_LENGTH, onInput, ...rest } = options;
+	constructor(ctx: RenderContext, options: ComposerOptions = {}) {
+		const { maxLength = COMPOSER_MAX_LENGTH, focused, onInput, ...rest } = options;
 		const syntaxStyle = SyntaxStyle.fromStyles(
 			{
 				pill: { fg: COLORS.bg, bg: COLORS.cyan, bold: true },
@@ -134,6 +136,7 @@ export class ComposerInput extends TextareaRenderable {
 		this.#onInput = onInput;
 		this.#lastNotified = this.plainText;
 		this.#lastNotifiedPills = this.#pillSignature();
+		if (focused) this.focus();
 	}
 
 	protected override destroyOwnedResources(): void {
@@ -142,6 +145,10 @@ export class ComposerInput extends TextareaRenderable {
 		} finally {
 			this.#syntaxStyle.destroy();
 		}
+	}
+
+	set maxLength(value: number) {
+		this.#maxLength = value;
 	}
 
 	get onInput(): ((value: string) => void) | undefined {
@@ -656,5 +663,15 @@ export class ComposerInput extends TextareaRenderable {
 		this.#lastNotified = value;
 		this.#lastNotifiedPills = pills;
 		this.#onInput?.(value);
+	}
+}
+
+// OpenTUI's Solid renderer owns this native editor. The edit buffer needs a
+// single stable renderable for its cursor, undo history, and extmarks.
+extend({ composer: ComposerInput });
+
+declare module "@opentui/solid" {
+	interface OpenTUIComponents {
+		composer: typeof ComposerInput;
 	}
 }
