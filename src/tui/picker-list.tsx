@@ -175,7 +175,7 @@ export function PickerFooter(props: { width: number; effort?: boolean; compact?:
 						<span style={{ fg: COLORS.blue }}>↑/↓</span>
 						<span style={{ fg: COLORS.dim }}>{props.width >= 65 ? " Navigate  " : " Move  "}</span>
 						<Show when={props.effort}>
-							<span style={{ fg: COLORS.blue }}>←/→</span>
+							<span style={{ fg: COLORS.blue }}>{props.width >= 65 ? "←/→ Ctrl-B/F" : "←/→"}</span>
 							<span style={{ fg: COLORS.dim }}>{" Effort  "}</span>
 						</Show>
 						<span style={{ fg: COLORS.blue }}>enter</span>

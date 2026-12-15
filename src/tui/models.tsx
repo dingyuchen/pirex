@@ -250,6 +250,8 @@ export class ModelPicker {
 		if (key.meta || key.shift || key.super) return "textarea";
 		if (name === "linefeed" || (key.ctrl && (name === "j" || name === "n"))) name = "down";
 		else if (key.ctrl && name === "p") name = "up";
+		else if (key.ctrl && name === "b") name = "left";
+		else if (key.ctrl && name === "f") name = "right";
 		else if (key.ctrl) return "textarea";
 		if (name === "up" || name === "down") {
 			this.#moved = true;

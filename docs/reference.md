@@ -268,7 +268,7 @@ Registered agents are kept in `$PIREX_AGENTS_FILE`, else `$XDG_CONFIG_HOME/pirex
 
 An agent reference is `NAME` or `NAME:MODEL`. For Codex and Claude the model goes to the runtime: `codex:gpt-5.5`, `claude:claude-haiku-5-5`. The interactive `/model` menu lists models from all available providers. Headings separate providers and navigation skips them. Search by provider, model or both. Pirex detects Antigravity through `agy acp` on PATH unless already registered. An executable being present does not guarantee a login or access to every model. The picker starts provider harnesses concurrently to discover models without sending prompts. Selecting a model or cancelling closes unused previews. Use `/model PROVIDER` to query only that provider.
 
-Use ↑/↓ or Ctrl+P/N to move through suggestions, models and prompt history. Ctrl+J also moves down in the model list. For models that offer effort, use ←/→ to cycle levels. Model search uses OpenTUI editing shortcuts, including Ctrl+B/F to move the cursor and Ctrl+K to delete to the end of the line. Enter applies the selection and Esc cancels.
+Use ↑/↓ or Ctrl+P/N to move through suggestions, models and prompt history. Ctrl+J also moves down in the model list. For models that offer effort, use ←/→ or Ctrl+B/F to cycle levels. In model search, Ctrl+K deletes to the end of the line. Enter applies the selection and Esc cancels.
 
 Pirex saves the last applied parent choice in `model.json` beside the agents file. New runs use that provider, model and effort unless you specify `--agent` or `PIREX_AGENT`. Resumed sessions keep their own choices.
 

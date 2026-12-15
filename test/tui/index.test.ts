@@ -1760,7 +1760,7 @@ test("model picker edits the search with OpenTUI bindings and restores composer 
 	assert.deepEqual(session.sent, []);
 });
 
-test("model search reserves Ctrl-B, Ctrl-F and Ctrl-K for editing even when effort is available", async () => {
+test("model picker cycles effort with Ctrl-B and Ctrl-F while keeping Ctrl-K for search editing", async () => {
 	const { t, type, text, frame } = await open(fs.mkdtempSync(path.join(tmp, "model-edit-")), {
 		models: {
 			providers: () => [{ id: "fake", label: "Fake" }],
@@ -1783,16 +1783,14 @@ test("model search reserves Ctrl-B, Ctrl-F and Ctrl-K for editing even when effo
 	keys.pressKey("n", { ctrl: true });
 	keys.pressKey("b", { ctrl: true });
 	await t.renderOnce();
-	assert.match(text(), /> Two.*●─+○/s);
-	keys.pressKey("b", { ctrl: true });
+	assert.match(text(), /Search: fake +\n.*> Two.*●─+●/s);
 	keys.pressKey("f", { ctrl: true });
+	await t.renderOnce();
+	assert.match(text(), /Search: fake +\n.*> Two.*●─+○/s);
+	keys.pressKey("a", { ctrl: true });
 	keys.pressKey("k", { ctrl: true });
 	await t.renderOnce();
-	assert.match(text(), /Search: fak +\n.*> One/s);
-	keys.pressKey("n", { ctrl: true });
-	keys.pressKey("k", { ctrl: true });
-	await t.renderOnce();
-	assert.match(text(), /> Two.*●─+○/s);
+	assert.match(text(), /Search: +\n/);
 });
 
 test("a stacked question returns focus to the model search at its previous cursor", async () => {

@@ -1137,7 +1137,7 @@ export class ChatUI {
 		if (picker) {
 			this.#cancellingPicker = input.name === "escape" || (input.ctrl && input.name === "c");
 			try {
-				// Model search owns Ctrl-B/F/K before the other pickers translate them to arrows.
+				// The model picker handles search editing and effort shortcuts itself.
 				if (picker === this.#picker) return picker.key(key) ?? "consume";
 				if (
 					input.name === "linefeed" ||
