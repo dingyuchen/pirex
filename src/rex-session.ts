@@ -224,27 +224,22 @@ export async function reclaimOrphanedPaneLock(
 	const gone = owner.blockId ? await isOwnerPaneGone(owner.blockId, deps) : terminalGone(owner.pid);
 	if (!gone) return sameOwner(lockBase, owner) === "released";
 	signal?.throwIfAborted();
-	const before = sameOwner(lockBase, owner);
-	if (before === "released") return true;
-	if (before === "changed" || !holdsFile(owner.pid, lockBase) || sameOwner(lockBase, owner) !== "same") return false;
-
-	log?.(`${role} lock held by orphaned pid ${owner.pid} (${owner.blockId ?? "terminal"} is gone); stopping it`);
-	try {
-		process.kill(owner.pid, "SIGTERM");
-	} catch (error) {
-		if (errorCode(error) === "ESRCH") return sameOwner(lockBase, owner) === "released";
-		return false;
+	let state = sameOwner(lockBase, owner);
+	for (const action of ["SIGTERM", "SIGKILL"] as const) {
+		if (state === "released") return true;
+		if (state === "changed" || !holdsFile(owner.pid, lockBase) || sameOwner(lockBase, owner) !== "same") return false;
+		const graceful = action === "SIGTERM";
+		log?.(
+			graceful
+				? `${role} lock held by orphaned pid ${owner.pid} (${owner.blockId ?? "terminal"} is gone); stopping it`
+				: `orphaned pid ${owner.pid} did not exit after SIGTERM; sending SIGKILL`,
+		);
+		try {
+			process.kill(owner.pid, action);
+		} catch (error) {
+			return errorCode(error) === "ESRCH" && sameOwner(lockBase, owner) === "released";
+		}
+		state = await waitForRelease(lockBase, owner, graceful ? termWaitMs : killWaitMs);
 	}
-	const afterTerm = await waitForRelease(lockBase, owner, termWaitMs);
-	if (afterTerm === "released") return true;
-	if (afterTerm === "changed" || !holdsFile(owner.pid, lockBase) || sameOwner(lockBase, owner) !== "same") return false;
-
-	log?.(`orphaned pid ${owner.pid} did not exit after SIGTERM; sending SIGKILL`);
-	try {
-		process.kill(owner.pid, "SIGKILL");
-	} catch (error) {
-		if (errorCode(error) === "ESRCH") return sameOwner(lockBase, owner) === "released";
-		return false;
-	}
-	return (await waitForRelease(lockBase, owner, killWaitMs)) === "released";
+	return state === "released";
 }

@@ -60,28 +60,13 @@ export function agentFiles(
 	runDir: string,
 	address: string,
 ): { inbox: string; transcript: string; session: string; lock: string; manifest: string } {
-	if (address === PARENT) {
-		const paths = runPaths(runDir);
-		return {
-			inbox: paths.inbox,
-			transcript: paths.transcript,
-			session: paths.session,
-			lock: paths.lock,
-			manifest: paths.manifest,
-		};
-	}
-	if (!isChildId(address))
+	if (!isAddress(address))
 		throw new MessageError(
 			`${JSON.stringify(address)} is not an agent of this run: use "parent" or a child ID such as c-1a2b3c4d5e`,
 		);
-	const paths = childPaths(runDir, address);
-	return {
-		inbox: paths.inbox,
-		transcript: paths.transcript,
-		session: paths.session,
-		lock: paths.lock,
-		manifest: paths.manifest,
-	};
+	const { inbox, transcript, session, lock, manifest } =
+		address === PARENT ? runPaths(runDir) : childPaths(runDir, address);
+	return { inbox, transcript, session, lock, manifest };
 }
 
 /** The inbox directory of `address`. */
@@ -139,8 +124,8 @@ export function readInbox(inbox: string): InboxItem[] {
 
 /** Messages agents sent with `send_message` in the run so far (every inbox), for MESSAGE_LIMIT. */
 export function countMessages(runDir: string): number {
-	const inboxes = [runPaths(runDir).inbox];
-	const children = runPaths(runDir).children;
+	const { inbox, children } = runPaths(runDir);
+	const inboxes = [inbox];
 	for (const id of fs.existsSync(children) ? fs.readdirSync(children) : [])
 		if (isChildId(id)) inboxes.push(childPaths(runDir, id).inbox);
 	return inboxes.reduce(
@@ -192,12 +177,8 @@ export type Outgoing = {
 export function postMessage(runDir: string, outgoing: Outgoing): { message: AgentMessage; created: boolean } {
 	const { from, to, id: fixed, ...rest } = outgoing;
 	if (!isAddress(from)) throw new MessageError(`${JSON.stringify(from)} is not an agent of this run`);
-	if (!isAddress(to))
-		throw new MessageError(
-			`${JSON.stringify(to)} is not an agent of this run: use "parent" or a child ID such as c-1a2b3c4d5e`,
-		);
-	if (fixed !== undefined && !isMessageId(fixed)) throw new Error(`invalid message ID ${JSON.stringify(fixed)}`);
 	const inbox = inboxOf(runDir, to);
+	if (fixed !== undefined && !isMessageId(fixed)) throw new Error(`invalid message ID ${JSON.stringify(fixed)}`);
 	for (;;) {
 		const id = fixed ?? newMessageId();
 		const message: AgentMessage = {
@@ -212,7 +193,8 @@ export function postMessage(runDir: string, outgoing: Outgoing): { message: Agen
 			...(rest.status ? { status: rest.status } : {}),
 			sentAt: new Date().toISOString(),
 		};
-		if (createJsonExclusive(inboxFiles(inbox, id).message, message)) {
+		const file = inboxFiles(inbox, id).message;
+		if (createJsonExclusive(file, message)) {
 			appendEvent(runPaths(runDir).events, {
 				at: message.sentAt,
 				type: "message_sent",
@@ -225,7 +207,7 @@ export function postMessage(runDir: string, outgoing: Outgoing): { message: Agen
 			return { message, created: true };
 		}
 		if (fixed !== undefined) {
-			const existing = requireRecord(Records.message, inboxFiles(inbox, id).message);
+			const existing = requireRecord(Records.message, file);
 			return { message: existing, created: false };
 		}
 	}
@@ -248,12 +230,9 @@ export function sendMessage(
 	}: { workspace?: string; from: string; to: string; text: string; attachments?: readonly string[] },
 ): AgentMessage {
 	if (!isAddress(from)) throw new MessageError(`${JSON.stringify(from)} is not an agent of this run`);
-	if (!isAddress(to))
-		throw new MessageError(
-			`${JSON.stringify(to)} is not an agent of this run: use "parent" or a child ID such as c-1a2b3c4d5e`,
-		);
+	const recipient = agentFiles(runDir, to);
 	if (to === from) throw new MessageError("that is your own address; send to another agent of the run");
-	if (!agentExists(runDir, to))
+	if (!fs.existsSync(recipient.manifest))
 		throw new MessageError(`${to} is not an agent of this run (list them with \`children\` or \`agents\`)`);
 	if (!text.trim() && !attachments.length) throw new MessageError("the message is empty");
 	if (attachments.length > LIMITS.maxPerMessage)
@@ -269,9 +248,7 @@ export function sendMessage(
 				"max_messages",
 			);
 		}
-		const stored = attachments.map(spec =>
-			importFile(spec, attachmentsDir(agentFiles(runDir, to).transcript), { cwd: workspace }),
-		);
+		const stored = attachments.map(spec => importFile(spec, attachmentsDir(recipient.transcript), { cwd: workspace }));
 		return postMessage(runDir, { from, to, kind: "message", text, agent: agentOf(runDir, from), attachments: stored })
 			.message;
 	} finally {
@@ -358,7 +335,7 @@ export class InboxPump {
 		return this.#stopped;
 	}
 
-	/** Messages in the inbox not delivered yet, `kinds` only (default: all). */
+	/** Messages in the inbox not delivered yet. */
 	pending(): number {
 		return readInbox(this.#inbox).filter(item => !item.delivered).length;
 	}

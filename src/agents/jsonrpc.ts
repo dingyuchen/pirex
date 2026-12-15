@@ -14,13 +14,13 @@ export type JsonRpcHandlers = {
 };
 
 export class JsonRpcError extends Error {
-	readonly code: number;
-	readonly data: unknown;
-	constructor(message: string, code: number, data?: unknown) {
+	constructor(
+		message: string,
+		readonly code: number,
+		readonly data: unknown = undefined,
+	) {
 		super(message);
 		this.name = "JsonRpcError";
-		this.code = code;
-		this.data = data;
 	}
 }
 
@@ -61,8 +61,7 @@ export class JsonRpcProcess {
 	#exited: string | undefined;
 	#stderrTail: string[] = [];
 	/** Resolves once the process has ended, or could not start (then no `exit` event comes). */
-	#gone: Promise<void>;
-	#markGone!: () => void;
+	#gone = Promise.withResolvers<void>();
 	#version: Record<string, string>;
 
 	/** `jsonrpc2` adds `"jsonrpc": "2.0"` to every message (ACP needs it; Codex leaves it out). */
@@ -77,7 +76,6 @@ export class JsonRpcProcess {
 		}: { cwd: string; env?: NodeJS.ProcessEnv; handlers: JsonRpcHandlers; jsonrpc2?: boolean },
 	) {
 		this.#handlers = handlers;
-		this.#gone = new Promise(resolve => (this.#markGone = resolve));
 		this.#version = jsonrpc2 ? { jsonrpc: "2.0" } : {};
 		let child: Bun.Subprocess<"pipe", "pipe", "pipe">;
 		try {
@@ -90,14 +88,14 @@ export class JsonRpcProcess {
 			});
 		} catch (error) {
 			this.#exit(`could not start ${command}: ${errorMessage(error)}`);
-			this.#markGone();
+			this.#gone.resolve();
 			return;
 		}
 		this.child = child;
 		const outDone = readLines(child.stdout, line => this.#line(line));
 		const errDone = readLines(child.stderr, line => {
 			this.#stderrTail.push(line);
-			if (this.#stderrTail.length > 20) this.#stderrTail.shift();
+			if (this.#stderrTail.length > 5) this.#stderrTail.shift();
 			this.#handlers.log?.(`stderr: ${line}`);
 		});
 		void child.exited.then(async code => {
@@ -112,7 +110,7 @@ export class JsonRpcProcess {
 			clearTimeout(timer);
 			const signal = child.signalCode;
 			this.#exit(`${command} exited (${signal ?? `code ${code}`})${this.#tail()}`);
-			this.#markGone();
+			this.#gone.resolve();
 		});
 	}
 
@@ -121,7 +119,7 @@ export class JsonRpcProcess {
 	}
 
 	#tail(): string {
-		const tail = this.#stderrTail.slice(-5).join("\n").trim();
+		const tail = this.#stderrTail.join("\n").trim();
 		return tail ? `: ${tail}` : "";
 	}
 
@@ -154,7 +152,7 @@ export class JsonRpcProcess {
 	}
 
 	notify(method: string, params?: unknown): void {
-		this.#write(params === undefined ? { method } : { method, params });
+		this.#write({ method, params });
 	}
 
 	#line(line: string): void {
@@ -169,11 +167,12 @@ export class JsonRpcProcess {
 		if (!isObject(message)) return;
 		const id = message["id"];
 		const method = message["method"];
-		if (typeof method === "string" && (typeof id === "number" || typeof id === "string")) {
+		const hasId = typeof id === "number" || typeof id === "string";
+		if (typeof method === "string" && hasId) {
 			void this.#serve(id, method, message["params"]);
 		} else if (typeof method === "string") {
 			this.#handlers.notification?.(method, message["params"]);
-		} else if (typeof id === "number" || typeof id === "string") {
+		} else if (hasId) {
 			const pending = this.#pending.get(id);
 			if (!pending) return;
 			this.#pending.delete(id);
@@ -210,7 +209,7 @@ export class JsonRpcProcess {
 		const term = setTimeout(() => child.kill("SIGTERM"), 1500);
 		const kill = setTimeout(() => child.kill("SIGKILL"), 4000);
 		try {
-			await this.#gone;
+			await this.#gone.promise;
 		} finally {
 			clearTimeout(term);
 			clearTimeout(kill);

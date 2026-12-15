@@ -51,7 +51,7 @@ export type ChildView = {
 	cancelRequested: boolean;
 	/** Approval requests the child's agent waits on (`live` false: left behind by a worker that is gone). */
 	approval: (ApprovalState & { live: boolean }) | null;
-	transcript: { entries: number; working: boolean; lastMessage: string | null };
+	transcript: ReturnType<typeof summary>;
 };
 
 export type RunView = {
@@ -75,12 +75,8 @@ const lockView = (base: string): LockView => {
 	return probe.held ? { held: true, owner: probe.owner ?? null } : { held: false, owner: null };
 };
 
-function summary(entries: readonly TranscriptEntry[]): {
-	entries: number;
-	working: boolean;
-	lastMessage: string | null;
-} {
-	const last = [...entries].reverse().find(entry => entry.kind === "message");
+function summary(entries: readonly TranscriptEntry[]) {
+	const last = entries.findLast(entry => entry.kind === "message");
 	return { entries: entries.length, working: endsBusy(entries), lastMessage: last?.text ?? null };
 }
 
@@ -145,7 +141,7 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 		},
 		children,
 		childLimits: childUsage(states),
-		events: fs.existsSync(paths.events) ? readEvents(paths.events) : [],
+		events: readEvents(paths.events),
 	};
 }
 

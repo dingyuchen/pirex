@@ -1,5 +1,5 @@
 // Pirex host functions run with the calling pane’s workspace and identity.
-import { switchChildModel } from "./child-model.ts";
+import { modelTarget, switchChildModel } from "./child-model.ts";
 import {
 	callerWorkspace,
 	cancelChildren,
@@ -9,6 +9,8 @@ import {
 	currentChoice,
 	describeChild,
 	describeChildUsage,
+	isWorking,
+	type ChildUsage,
 	listChildren,
 	taskPreview,
 } from "./children.ts";
@@ -43,19 +45,11 @@ export type SendMessageData = {
 	readonly message: string;
 };
 
-export type AgentRow = {
+export type AgentRow = Partial<Omit<ChildRow, "child_id" | "cancelRequested">> & {
 	readonly id: string;
-	readonly name?: string;
-	readonly agent?: string;
-	readonly effort?: string;
 	readonly relation: string;
 	readonly parentId?: string;
 	readonly paneOpen: boolean;
-	readonly status?: string;
-	readonly working?: boolean;
-	readonly delivered?: boolean;
-	readonly task?: string;
-	readonly worktree?: WorktreeSummary;
 	readonly summary: string;
 };
 
@@ -99,7 +93,7 @@ export type ChildRow = {
 
 export type ChildrenData = {
 	readonly children: readonly ChildRow[];
-	readonly usage: { readonly started: number; readonly working: number };
+	readonly usage: ChildUsage;
 	readonly text: string;
 };
 
@@ -115,17 +109,6 @@ function pathList(value: unknown): string[] | undefined {
 	if (!Array.isArray(value)) return undefined;
 	const paths = value.filter((item): item is string => typeof item === "string" && item.trim() !== "");
 	return paths.length === value.length ? paths : undefined;
-}
-
-function optionalToken(name: "provider" | "model" | "effort", value: unknown): string | undefined {
-	if (value === undefined) return undefined;
-	if (typeof value !== "string") throw new Error(`delegate's \`${name}\` must be a non-empty string`);
-	const trimmed = value.trim();
-	if (!trimmed || /\s/.test(trimmed))
-		throw new Error(`delegate's \`${name}\` must be a non-empty token without spaces`);
-	if (name === "provider" && trimmed.includes(":"))
-		throw new Error("delegate's `provider` must be a provider name without `:model`; pass `model` separately");
-	return trimmed;
 }
 
 function childStatus(state: ChildState): string {
@@ -185,15 +168,21 @@ export function runSendMessage(ctx: PirexToolContext, args: Record<string, unkno
 		// A status probe cannot undo a send.
 	}
 	const message = `Sent to ${to} (${id}). ${note} Carry on or end your turn. Replies arrive as [Pirex] messages.`;
+	return { ok: true, data: { id, to, ...(paneOpen === undefined ? {} : { paneOpen }), note, message } };
+}
+
+function identity(child: ChildState["child"], { agent, effort }: ReturnType<typeof currentChoice> = child) {
+	return { ...(child.name ? { name: child.name } : {}), agent, ...(effort ? { effort } : {}) };
+}
+
+function statusFields(state: ChildState) {
+	return { status: childStatus(state), working: isWorking(state), delivered: state.delivered };
+}
+
+function taskFields({ task, worktree }: ChildState["child"]) {
 	return {
-		ok: true,
-		data: {
-			id,
-			to,
-			...(paneOpen === undefined ? {} : { paneOpen }),
-			note,
-			message,
-		},
+		task: taskPreview(task),
+		...(worktree ? { worktree: { path: worktree.path, branch: worktree.branch } } : {}),
 	};
 }
 
@@ -202,14 +191,12 @@ export function runAgents(ctx: PirexToolContext): ToolResult<AgentsData> {
 	const openLabel = (paneOpen: boolean) => (paneOpen ? "pane open" : "pane closed");
 	const states = listChildren(ctx.runDir);
 	const owner = states.find(state => state.child.childId === from)?.child.parentId ?? PARENT;
-	const lines: string[] = [];
 	const rows: AgentRow[] = [];
 	if (ctx.childId) {
 		const rootAgent = agentOf(ctx.runDir, PARENT);
 		const paneOpen = isOpen(ctx.runDir, PARENT);
 		const relation = owner === PARENT ? "the coordinator that delegated your task" : "run coordinator";
 		const summary = `parent${rootAgent ? ` [${rootAgent}]` : ""} — ${relation} (${openLabel(paneOpen)})`;
-		lines.push(summary);
 		rows.push({
 			id: PARENT,
 			...(rootAgent ? { agent: rootAgent } : {}),
@@ -233,26 +220,18 @@ export function runAgents(ctx: PirexToolContext): ToolResult<AgentsData> {
 		const choice = currentChoice(ctx.runDir, state.child);
 		const paneOpen = isOpen(ctx.runDir, id);
 		const summary = `${describeChild(state, choice)} (${openLabel(paneOpen)}) — ${relation}`;
-		lines.push(summary);
 		rows.push({
 			id,
-			...(state.child.name ? { name: state.child.name } : {}),
-			agent: choice.agent,
-			...(choice.effort ? { effort: choice.effort } : {}),
+			...identity(state.child, choice),
 			relation,
 			parentId: parent,
 			paneOpen,
-			status: childStatus(state),
-			working: !state.result && !state.delivered,
-			delivered: state.delivered,
-			task: taskPreview(state.child.task),
-			...(state.child.worktree
-				? { worktree: { path: state.child.worktree.path, branch: state.child.worktree.branch } }
-				: {}),
+			...statusFields(state),
+			...taskFields(state.child),
 			summary,
 		});
 	}
-	const text = lines.join("\n") || "No other agents yet.";
+	const text = rows.map(row => row.summary).join("\n") || "No other agents yet.";
 	return { ok: true, data: { agents: rows, text } };
 }
 
@@ -270,15 +249,7 @@ export async function runDelegate(
 		try {
 			const { message, status } = await switchChildModel(ctx.runDir, args, from);
 			const id = typeof args["child_id"] === "string" ? args["child_id"].trim() : "";
-			return {
-				ok: true,
-				data: {
-					action: "switched",
-					child_id: id,
-					status,
-					message,
-				},
-			};
+			return { ok: true, data: { action: "switched", child_id: id, status, message } };
 		} catch (error) {
 			return { ok: false, text: "Model switch failed: " + errorMessage(error) };
 		}
@@ -292,16 +263,13 @@ export async function runDelegate(
 	// Agents used to Agent-style tools sometimes say `prompt`; take it as the task.
 	const given = [args["task"], args["prompt"]].find(value => typeof value === "string" && value.trim());
 	const task = typeof given === "string" ? given.trim() : "";
-	let provider: string | undefined;
-	let model: string | undefined;
-	let effort: string | undefined;
+	let target;
 	try {
-		provider = optionalToken("provider", args["provider"]);
-		model = optionalToken("model", args["model"]);
-		effort = optionalToken("effort", args["effort"]);
+		target = modelTarget(args, "delegate");
 	} catch (error) {
 		return { ok: false, text: `${errorMessage(error)}. Nothing was started.` };
 	}
+	const { provider, model } = target;
 	const attachments = pathList(args["attachments"]);
 	if (!attachments)
 		return { ok: false, text: "delegate's `attachments` is a list of file paths. Nothing was started." };
@@ -319,9 +287,7 @@ export async function runDelegate(
 			parentId: from,
 			name: typeof args["name"] === "string" ? args["name"] : undefined,
 			task,
-			provider,
-			model,
-			effort,
+			...target,
 			attachments,
 		});
 		const files = child.attachments?.length
@@ -337,9 +303,7 @@ export async function runDelegate(
 			data: {
 				action: "delegated",
 				child_id: child.childId,
-				...(child.name ? { name: child.name } : {}),
-				agent: child.agent,
-				...(child.effort ? { effort: child.effort } : {}),
+				...identity(child),
 				workspace: child.workspace,
 				...(child.worktree ? { worktree: { path: child.worktree.path, branch: child.worktree.branch } } : {}),
 				attachments: child.attachments?.length ?? 0,
@@ -369,17 +333,10 @@ export function runChildren(ctx: PirexToolContext): ToolResult<ChildrenData> {
 		const summary = describeChild(state, choice);
 		return {
 			child_id: state.child.childId,
-			...(state.child.name ? { name: state.child.name } : {}),
-			agent: choice.agent,
-			...(choice.effort ? { effort: choice.effort } : {}),
-			status: childStatus(state),
-			working: !state.result && !state.delivered,
-			delivered: state.delivered,
+			...identity(state.child, choice),
+			...statusFields(state),
 			cancelRequested: state.cancelRequested,
-			task: taskPreview(state.child.task),
-			...(state.child.worktree
-				? { worktree: { path: state.child.worktree.path, branch: state.child.worktree.branch } }
-				: {}),
+			...taskFields(state.child),
 			summary,
 		};
 	});

@@ -12,7 +12,6 @@
 // The worker also supervises its direct children and pumps its inbox. Only explicit messages get automatic replies.
 // When the task delegates, its final answer includes the turn that handles the last outstanding result.
 import fs from "node:fs";
-import { startAgent } from "./agents/registry.ts";
 import type { AgentSession, TurnOutcome } from "./agents/types.ts";
 import { approvalSummary, trackApprovals } from "./approvals.ts";
 import { LIMITS } from "./attachments.ts";
@@ -20,14 +19,7 @@ import { isEligibleForAutoClose, SubagentAutoCloser } from "./autoclose.ts";
 import { serveChildModels } from "./child-model.ts";
 import { Conversation, RECOVERY, resumeLabel } from "./conversation.ts";
 import { endsBusy, mediaSince, outcomeFromIdle, readTranscript } from "./transcript.ts";
-import {
-	type ChildManifest,
-	type ChildResult,
-	Records,
-	type SessionRecord,
-	type Started,
-	type TranscriptEntry,
-} from "./domain.ts";
+import { type ChildManifest, type ChildResult, Records, type Started, type TranscriptEntry } from "./domain.ts";
 import { appendEvent, appendLog, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.ts";
 import { hunkDiffLauncher } from "./hunk/launch.ts";
 import { rebindDeadRexSession, reclaimOrphanedPaneLock } from "./rex-session.ts";
@@ -36,10 +28,10 @@ import { currentPaneOwnerInfo, isStopRequested, runLineage, stopDescendants } fr
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.ts";
 import { testHooks } from "./testhooks.ts";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.ts";
-import { ChildSupervisor, finishPane } from "./parent.ts";
+import { ChildSupervisor, finishPane, startPaneAgent, paneSessionRecord, shutdownSignals } from "./parent.ts";
 import { PARENT } from "./messages.ts";
 import { cancelChildren, childWorkspace, hasOutstandingChildren } from "./children.ts";
-import { handoffAfterReopen, paneModels, readSavedSession, sessionModel } from "./models.ts";
+import { paneModels, readSavedSession, sessionModel } from "./models.ts";
 import { childTerminalTitle } from "./title.ts";
 import { ChatUI, chatTitle, taskResultLine, type TaskResult } from "./tui/index.tsx";
 
@@ -230,7 +222,7 @@ async function runWorkerSession(
 		lock.release();
 		return 0;
 	}
-	const task = child.task;
+	const { task } = child;
 	const { earlier } = saved;
 	const agentRef = earlier?.agent ?? child.agent;
 	/** The address of the agent that delegated this task: its result goes there. */
@@ -272,34 +264,31 @@ async function runWorkerSession(
 	};
 	const stopRequested = (): boolean => isStopRequested(paths.stop, workerStartedAt);
 
-	if (stopRequested()) {
+	const cancelStartup = (model: string | null) =>
+		writeResult(
+			{
+				status: "cancelled",
+				answer: "",
+				reason: started ? "parent_exited" : "cancelled_before_start",
+				interrupted: Boolean(started),
+			},
+			model,
+		);
+	const stopped = stopRequested();
+	if (stopped || (!taskDone && !started && cancelRequested())) {
 		if (!taskDone) {
-			log("parent exited before the child started; stopping", { show: false });
-			writeResult(
-				{
-					status: "cancelled",
-					answer: "",
-					reason: started ? "parent_exited" : "cancelled_before_start",
-					interrupted: Boolean(started),
-				},
-				null,
-			);
+			if (stopped) log("parent exited before the child started; stopping", { show: false });
+			else log("cancellation was requested before the child started; nothing was sent", { show: true });
+			cancelStartup(null);
 		}
 		lock.release();
 		return 0;
 	}
-
 	const autoCloseEligible = isEligibleForAutoClose({ interactive, launchArg, taskDoneAtStart: taskDone });
-	if (!taskDone && !started && cancelRequested()) {
-		log("cancellation was requested before the child started; nothing was sent", { show: true });
-		writeResult({ status: "cancelled", answer: "", reason: "cancelled_before_start", interrupted: false }, null);
-		lock.release();
-		return 0;
-	}
 
 	// The agent: the earlier session when there is one (a relaunch, or `attach`), else a new one.
 	let session: AgentSession;
-	let resumed = false;
+	let resumed: boolean;
 	const initialEffort = earlier ? earlier.effort : child.effort;
 	const workspace = childWorkspace(run, child);
 	const checkout = child.worktree && `${child.worktree.branch} at ${child.worktree.path}`;
@@ -318,17 +307,7 @@ async function runWorkerSession(
 		log: (line: string) => log(line, { show: false }),
 	};
 	try {
-		if (earlier && !earlier.unused) {
-			try {
-				session = await startAgent(agentRef, { ...startOptions, resume: earlier.sessionId });
-				resumed = session.sessionId === earlier.sessionId;
-			} catch (error) {
-				log(`could not reopen session ${earlier.sessionId}: ${errorMessage(error)}; starting a new one`, {
-					show: true,
-				});
-				session = await startAgent(agentRef, startOptions);
-			}
-		} else session = await startAgent(agentRef, startOptions);
+		({ session, resumed } = await startPaneAgent(agentRef, startOptions, earlier, line => log(line, { show: true })));
 	} catch (error) {
 		const reason = `agent_start_failed: ${errorMessage(error)}`;
 		console.error(`pirex: ${agentRef} did not start: ${errorMessage(error)}`);
@@ -338,17 +317,7 @@ async function runWorkerSession(
 		return 1;
 	}
 	if (stopRequested()) {
-		if (!taskDone) {
-			writeResult(
-				{
-					status: "cancelled",
-					answer: "",
-					reason: started ? "parent_exited" : "cancelled_before_start",
-					interrupted: Boolean(started),
-				},
-				session.model ?? null,
-			);
-		}
+		if (!taskDone) cancelStartup(session.model ?? null);
 		await finishPane([session.close()]);
 		lock.release();
 		return 0;
@@ -361,25 +330,13 @@ async function runWorkerSession(
 		const current = models?.find(m => m.current);
 		if (current?.explicitEffort) effort = current.effort;
 	}
-	const now = new Date().toISOString();
-	const handoff = handoffAfterReopen(earlier, resumed, replay, agentRef);
-	const sessionRecord: SessionRecord = {
-		agent: session.agent,
-		sessionId: session.sessionId,
-		model: session.model ?? null,
-		...(effort ? { effort } : {}),
-		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
-		updatedAt: now,
-		unused: taskDone && !resumed,
-		...(earlier?.contextStart !== undefined ? { contextStart: earlier.contextStart } : {}),
-		...(earlier?.previous ? { previous: earlier.previous } : {}),
-		...(handoff ? { handoff } : {}),
-	};
+	const sessionRecord = paneSessionRecord(session, agentRef, effort, earlier, replay, resumed, { taskDone });
+	const hasDelegates = () => hasOutstandingChildren(runDir, childId);
 	const openConversation = () => {
 		if (saved.backup) log(`Damaged session saved to ${saved.backup()}. Recovering from transcript.`);
 		writeJsonAtomic(paths.session, sessionRecord);
 		appendEvent(events, {
-			at: now,
+			at: sessionRecord.updatedAt,
 			type: "worker_started",
 			childId,
 			pid: process.pid,
@@ -407,7 +364,7 @@ async function runWorkerSession(
 			sessionFile: paths.session,
 			record: sessionRecord,
 			options: startOptions,
-			hasOutstandingChildren: () => hasOutstandingChildren(runDir, childId),
+			hasOutstandingChildren: hasDelegates,
 		});
 		return { conversation, stopApprovals, models };
 	};
@@ -422,7 +379,7 @@ async function runWorkerSession(
 	const { conversation, stopApprovals, models } = opened;
 	// The child's inbox starts after the task has been sent.
 	let pending = false;
-	const supervisor = new ChildSupervisor(runDir, run, conversation, line => log(line, { show: false }), {
+	const supervisor = new ChildSupervisor(runDir, run, conversation, startOptions.log, {
 		ownerAddress: childId,
 	});
 
@@ -430,7 +387,6 @@ async function runWorkerSession(
 	let closing = false;
 	let stopping = false;
 	let cancelTimer: NodeJS.Timeout | undefined;
-	let stopTimer: NodeJS.Timeout | undefined;
 	const autoCloser = new SubagentAutoCloser({
 		runDir,
 		childId,
@@ -441,15 +397,18 @@ async function runWorkerSession(
 		hasUiInteraction: () => Boolean(ui?.hasPendingInteraction),
 		isStopping: () => stopping || closing,
 		onAutoClose: () => ui?.close(),
-		log: line => log(line, { show: false }),
+		log: startOptions.log,
 	});
-	const finish = async (code: number, stopSubagents = false): Promise<number> => {
-		if (closing) return code;
-		closing = true;
+	const stopWatching = () => {
 		clearInterval(cancelTimer);
 		clearInterval(stopTimer);
 		autoCloser.stop();
 		supervisor.stop();
+	};
+	const finish = async (code: number, stopSubagents = false): Promise<number> => {
+		if (closing) return code;
+		closing = true;
+		stopWatching();
 		stopModels?.();
 		ui?.close();
 		await finishPane([conversation.close(), supervisor.drain()]);
@@ -459,7 +418,7 @@ async function runWorkerSession(
 				await stopDescendants(runDir, {
 					parentId: childId,
 					selfBlockId: process.env["REX_BLOCK"]?.trim() || undefined,
-					log: line => log(line, { show: false }),
+					log: startOptions.log,
 				});
 		} finally {
 			lock.release();
@@ -467,7 +426,7 @@ async function runWorkerSession(
 		return code;
 	};
 	// Headless shutdown must return through runWorker so it can publish the launch exit record.
-	let requestExit: ((code: number) => void) | undefined;
+	const { promise: requested, resolve: requestExit } = Promise.withResolvers<number>();
 
 	// The delegated task: send it (or continue it after a cut-off worker), and record its outcome when the work ends.
 	let initial: Promise<void> = Promise.resolve();
@@ -475,14 +434,11 @@ async function runWorkerSession(
 	const handleStop = async (): Promise<void> => {
 		if (stopping || closing) return;
 		stopping = true;
-		supervisor.stop();
-		clearInterval(stopTimer);
-		clearInterval(cancelTimer);
-		autoCloser.stop();
+		stopWatching();
 		log("parent exited; stopping child worker", { show: false });
 		if (pending) {
-			await Promise.race([conversation.interrupt().catch(() => {}), sleep(1500)]);
-			await Promise.race([initial.catch(() => {}), sleep(500)]);
+			await finishPane([conversation.interrupt()], 1500);
+			await finishPane([initial], 500);
 			if (pending && !readRecord(Records.childResult, paths.result)) {
 				writeResult(
 					{ status: "cancelled", answer: "", reason: "parent_exited", interrupted: Boolean(started) },
@@ -492,25 +448,21 @@ async function runWorkerSession(
 				pending = false;
 			}
 		} else if (conversation.busy) {
-			await Promise.race([conversation.interrupt().catch(() => {}), sleep(1000)]);
+			await finishPane([conversation.interrupt()], 1000);
 		}
 		if (ui) ui.close();
-		else requestExit?.(0);
+		else requestExit(0);
 	};
-	stopTimer = setInterval(() => {
+	const stopTimer = setInterval(() => {
 		if (stopRequested()) void handleStop();
 	}, 150);
 	stopTimer.unref();
-	const requested = new Promise<number>(resolve => {
-		requestExit = resolve;
-	});
-	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 	const onSignal = (signal: NodeJS.Signals) => {
 		log(`${signal}: stopping; a relaunched worker continues this task`);
-		requestExit?.(130);
+		requestExit(130);
 	};
 	// Install handlers before started.json tells the parent that the task is running.
-	if (!interactive) for (const signal of signals) process.once(signal, onSignal);
+	if (!interactive) for (const signal of shutdownSignals) process.once(signal, onSignal);
 	try {
 		if (!taskDone) {
 			const sentAt = taskSentAt(replay);
@@ -541,14 +493,14 @@ async function runWorkerSession(
 					conversation.session.agent,
 				);
 				log(`delegated task ${status}${outcome.text ? `: ${outcome.text}` : ""}`, { show: false });
-				const result = { status, owner, autoCloseEligible } satisfies TaskResult;
+				const result: TaskResult = { status, owner, autoCloseEligible };
 				taskResult = result;
 				// A task can end before the pane's UI is up; the UI then shows this line once it opens.
 				ui?.line(() => taskResultLine(result));
 			};
 			// An idle turn can be the agent yielding while it waits for its own delegates.
 			const complete = async (outcome: TurnOutcome, interrupted: boolean): Promise<void> => {
-				while (outcome.status === "completed" && (conversation.busy || hasOutstandingChildren(runDir, childId))) {
+				while (outcome.status === "completed" && (conversation.busy || hasDelegates())) {
 					if (closing || stopping) return;
 					if (cancelRequested()) {
 						cancelDelegated();
@@ -570,18 +522,12 @@ async function runWorkerSession(
 				// The task's attachments go again with a continuation, in case the agent's session could not be reopened.
 				const attachments = child.attachments ?? [];
 				// A usage wait an earlier worker recorded carries on here; a session that could not be reopened gets the task again.
-				const waiting = started
-					? conversation.restoreWait(
-							resumed
-								? undefined
-								: { text: continuationPrompt(task, hasOutstandingChildren(runDir, childId)), attachments },
-							replay,
-						)
-					: undefined;
-				if (waiting) log(`waiting for the usage reset; resumes ${waiting.resumeAt}`, { show: false });
-				else if (started)
-					conversation.send(continuationPrompt(task, hasOutstandingChildren(runDir, childId)), "pirex", attachments);
-				else {
+				if (started) {
+					const continuation = () => continuationPrompt(task, hasDelegates());
+					const waiting = conversation.restoreWait(resumed ? undefined : { text: continuation(), attachments }, replay);
+					if (waiting) log(`waiting for the usage reset; resumes ${waiting.resumeAt}`, { show: false });
+					else conversation.send(continuation(), "pirex", attachments);
+				} else {
 					writeJsonAtomic(paths.started, { at: new Date().toISOString(), launch, sessionId: session.sessionId });
 					conversation.send(task, "task", attachments);
 				}
@@ -600,7 +546,7 @@ async function runWorkerSession(
 		// After the task, so messages that arrived before it started come after it.
 		supervisor.start();
 		try {
-			stopModels = serveChildModels(paths.dir, lock.owner, models, line => log(line, { show: false }));
+			stopModels = serveChildModels(paths.dir, lock.owner, models, startOptions.log);
 		} catch (error) {
 			log("Remote model selection unavailable: " + errorMessage(error), { show: false });
 		}
@@ -617,7 +563,7 @@ async function runWorkerSession(
 		await finish(1);
 		throw error;
 	} finally {
-		if (!interactive) for (const signal of signals) process.off(signal, onSignal);
+		if (!interactive) for (const signal of shutdownSignals) process.off(signal, onSignal);
 	}
 
 	try {
@@ -646,8 +592,7 @@ async function runWorkerSession(
 			cwd: workspace,
 			diff: hunkDiffLauncher({
 				rexSessionId: () => run.rex.sessionId,
-				rebindRexSession: failed =>
-					rebindDeadRexSession(runDir, run, failed, { log: line => log(line, { show: false }) }),
+				rebindRexSession: failed => rebindDeadRexSession(runDir, run, failed, { log: startOptions.log }),
 				cwd: workspace,
 				inbox: paths.inbox,
 			}),

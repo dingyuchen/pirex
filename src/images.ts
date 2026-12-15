@@ -18,7 +18,7 @@ import {
 	imageInfo,
 	NativeImage,
 } from "@opentui/core";
-import { displaySafe, IMAGE_MIMES, LIMITS, readAttachment } from "./attachments.ts";
+import { displaySafe, IMAGE_MIMES, isImageMime, LIMITS, readAttachment } from "./attachments.ts";
 import type { Attachment } from "./domain.ts";
 import { errorMessage } from "./fsutil.ts";
 import { testHooks } from "./testhooks.ts";
@@ -98,7 +98,6 @@ export const thumbnailMax = (): number => (imageProtocol() === "blocks" ? 512 : 
 export const CACHE_MAX = 32;
 
 type EphemeralEntry = { readonly ref: WeakRef<Attachment>; readonly bytes: number };
-const EPHEMERAL_MAX_ENTRIES = CACHE_MAX;
 const EPHEMERAL_MAX_BYTES = 64 * 1024 * 1024;
 const ephemeralAttachments = new WeakSet<Attachment>();
 const ephemeralBytes = new WeakMap<Attachment, Uint8Array>();
@@ -113,16 +112,10 @@ let ephemeralTotalBytes = 0;
 export function bindEphemeralImage(attachment: Attachment, bytes: Uint8Array): void {
 	for (let i = ephemeralQueue.length - 1; i >= 0; i--) {
 		const entry = ephemeralQueue[i]!;
-		if (entry.ref.deref() === undefined) {
+		const target = entry.ref.deref();
+		if (!target || target === attachment) {
 			ephemeralTotalBytes -= entry.bytes;
 			ephemeralQueue.splice(i, 1);
-		}
-	}
-	if (ephemeralBytes.has(attachment)) {
-		const idx = ephemeralQueue.findIndex(entry => entry.ref.deref() === attachment);
-		if (idx !== -1) {
-			ephemeralTotalBytes -= ephemeralQueue[idx]!.bytes;
-			ephemeralQueue.splice(idx, 1);
 		}
 	}
 	ephemeralAttachments.add(attachment);
@@ -131,7 +124,7 @@ export function bindEphemeralImage(attachment: Attachment, bytes: Uint8Array): v
 	ephemeralTotalBytes += bytes.byteLength;
 	while (
 		ephemeralQueue.length > 1 &&
-		(ephemeralQueue.length > EPHEMERAL_MAX_ENTRIES || ephemeralTotalBytes > EPHEMERAL_MAX_BYTES)
+		(ephemeralQueue.length > CACHE_MAX || ephemeralTotalBytes > EPHEMERAL_MAX_BYTES)
 	) {
 		const oldest = ephemeralQueue.shift()!;
 		ephemeralTotalBytes -= oldest.bytes;
@@ -169,8 +162,7 @@ export class Thumbnails {
 	}
 
 	#make(attachment: Attachment): NativeImage | Error {
-		if (attachment.kind !== "image" || !(IMAGE_MIMES as readonly string[]).includes(attachment.mime))
-			return new Error("not an image Pirex can show");
+		if (attachment.kind !== "image" || !isImageMime(attachment.mime)) return new Error("not an image Pirex can show");
 		try {
 			const bytes = ephemeralAttachments.has(attachment) ? ephemeralBytes.get(attachment) : readAttachment(attachment);
 			if (!bytes) return new Error("image is no longer in memory");
@@ -230,7 +222,7 @@ export async function readClipboardImage(): Promise<ClipboardImage | string> {
 		maxImagePixels: LIMITS.maxImagePixels,
 	});
 	try {
-		const result = await clipboard.read({ preferredTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"] });
+		const result = await clipboard.read({ preferredTypes: [...IMAGE_MIMES] });
 		switch (result.status) {
 			case "read":
 				return { bytes: result.representation.bytes, mime: result.representation.mimeType };

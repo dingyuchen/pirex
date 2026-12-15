@@ -531,6 +531,9 @@ export type RunEvent =
 	| Event<"turn_retried", { childId?: string; attempt: number; delayMs: number; message: string }>;
 export type RunEventType = RunEvent["type"];
 
+/** Event payload before the caller adds the timestamp and child address. */
+export type EventFields<T extends RunEvent> = T extends unknown ? Omit<T, "at" | "childId"> : never;
+
 /** An event line as read back: any JSON object with a `type` (older or foreign lines are kept as they are). */
 export const LoggedEventSchema = obj({ type: str(), at: opt(str()) }, open);
 export const JsonObjectSchema: Schema<JsonObject> = map(JsonValueSchema);

@@ -84,17 +84,15 @@ export function acquireStoreLock(
 		throw error;
 	}
 	held.add(db);
-	let released = false;
+
 	return {
 		owner,
 		release() {
-			if (released) return;
-			released = true;
+			if (!held.delete(db)) return;
 			try {
 				fs.rmSync(ownerPath, { force: true });
 				db.exec("ROLLBACK");
 			} finally {
-				held.delete(db);
 				db.close();
 			}
 		},

@@ -55,24 +55,46 @@ function wrapAsync<T>(fn: (args: Record<string, unknown>) => Promise<ToolResult<
 		}).pipe(Effect.flatMap(result => (result.ok ? Effect.succeed(result.data) : Effect.fail(toolError(result.text)))));
 }
 
-const worktreeSchema = {
-	type: "object",
-	properties: {
-		path: { type: "string" },
-		branch: { type: "string" },
+const string = { type: "string" } as const;
+const boolean = { type: "boolean" } as const;
+const number = { type: "number" } as const;
+const stringInput = (description: string) => ({ type: "string", description }) as const;
+const filePaths = (description: string) => ({ type: "array", items: string, description }) as const;
+function object<const P extends Record<string, unknown>, const K extends keyof P>(properties: P, required: K[]) {
+	return { type: "object", properties, required } as const;
+}
+const identity = { name: string, agent: string, effort: string };
+const statusFields = { status: string, working: boolean, delivered: boolean };
+const details = {
+	task: string,
+	worktree: object({ path: string, branch: string }, ["path", "branch"]),
+	summary: string,
+};
+const agentRow = object(
+	{
+		id: string,
+		...identity,
+		relation: string,
+		parentId: string,
+		paneOpen: boolean,
+		...statusFields,
+		...details,
 	},
-	required: ["path", "branch"],
-} as const;
+	["id", "relation", "paneOpen", "summary"],
+);
+const childRow = object(
+	{
+		child_id: string,
+		...identity,
+		...statusFields,
+		cancelRequested: boolean,
+		...details,
+	},
+	["child_id", "agent", "status", "working", "delivered", "cancelRequested", "task", "summary"],
+);
+const noArgs = { type: "object", properties: {} } as const;
 
-function buildDescription(
-	catalog: ReadonlyArray<CodeMode.ToolDescription>,
-	limits: {
-		readonly maxProgramBytes: number;
-		readonly timeoutMs: number;
-		readonly maxToolCalls: number;
-		readonly maxOutputBytes: number;
-	},
-): string {
+function buildDescription(catalog: ReadonlyArray<CodeMode.ToolDescription>, limits: Required<CodeModeLimits>): string {
 	const signatures = catalog.map(entry => `// ${entry.description}\n${entry.signature}`).join("\n\n");
 	return [
 		"Execute a confined JavaScript (Psychoscript) program with access to Pirex orchestration tools under `tools.pirex.*`.",
@@ -136,164 +158,79 @@ export function createPirexCodeMode(runDir: string, childId?: string, limits?: C
 				input: {
 					type: "object",
 					properties: {
-						name: { type: "string", description: "Distinct 2-4 word task name for a new pane (up to 32 chars)." },
-						task: { type: "string", description: "Complete, self-contained instruction for a new child." },
+						name: stringInput("Distinct 2-4 word task name for a new pane (up to 32 chars)."),
+						task: stringInput("Complete, self-contained instruction for a new child."),
 						worktree: { type: "boolean", description: "Start a new child in an isolated Git worktree from HEAD." },
-						child_id: {
-							type: "string",
-							description: "Existing direct child ID for a model/effort switch (do not combine with task/worktree).",
-						},
-						provider: {
-							type: "string",
-							description: `Optional provider name (available: ${availableProviders.join(", ")}).`,
-						},
-						model: { type: "string", description: "Optional model ID for the provider." },
-						effort: { type: "string", description: "Optional reasoning/thinking effort level." },
-						attachments: {
-							type: "array",
-							items: { type: "string" },
-							description: "Optional file paths to send with a new child task (up to 10, <= 20 MB each).",
-						},
+						child_id: stringInput(
+							"Existing direct child ID for a model/effort switch (do not combine with task/worktree).",
+						),
+						provider: stringInput(`Optional provider name (available: ${availableProviders.join(", ")}).`),
+						model: stringInput("Optional model ID for the provider."),
+						effort: stringInput("Optional reasoning/thinking effort level."),
+						attachments: filePaths("Optional file paths to send with a new child task (up to 10, <= 20 MB each)."),
 					},
 				},
-				output: {
-					type: "object",
-					properties: {
+				output: object(
+					{
 						action: { type: "string", enum: ["delegated", "switched"] },
-						child_id: { type: "string" },
-						name: { type: "string" },
-						agent: { type: "string" },
-						effort: { type: "string" },
-						workspace: { type: "string" },
-						worktree: worktreeSchema,
-						attachments: { type: "number" },
+						child_id: string,
+						...identity,
+						workspace: string,
+						worktree: details.worktree,
+						attachments: number,
 						status: { type: "string", enum: ["applied", "queued"] },
-						message: { type: "string" },
+						message: string,
 					},
-					required: ["action", "child_id", "message"],
-				},
+					["action", "child_id", "message"],
+				),
 				execute: wrapAsync(args => runDelegate(ctx, args)),
 			}),
 			agents: Tool.make({
 				description: "List other agents in this run with structured rows and a 120-character task preview.",
-				input: { type: "object", properties: {} },
-				output: {
-					type: "object",
-					properties: {
-						agents: {
-							type: "array",
-							items: {
-								type: "object",
-								properties: {
-									id: { type: "string" },
-									name: { type: "string" },
-									agent: { type: "string" },
-									effort: { type: "string" },
-									relation: { type: "string" },
-									parentId: { type: "string" },
-									paneOpen: { type: "boolean" },
-									status: { type: "string" },
-									working: { type: "boolean" },
-									delivered: { type: "boolean" },
-									task: { type: "string" },
-									worktree: worktreeSchema,
-									summary: { type: "string" },
-								},
-								required: ["id", "relation", "paneOpen", "summary"],
-							},
-						},
-						text: { type: "string" },
-					},
-					required: ["agents", "text"],
-				},
+				input: noArgs,
+				output: object({ agents: { type: "array", items: agentRow }, text: string }, ["agents", "text"]),
 				execute: wrapSync(() => runAgents(ctx)),
 			}),
 			children: Tool.make({
 				description: "List direct children with status, task previews, worktrees and usage counts.",
-				input: { type: "object", properties: {} },
-				output: {
-					type: "object",
-					properties: {
-						children: {
-							type: "array",
-							items: {
-								type: "object",
-								properties: {
-									child_id: { type: "string" },
-									name: { type: "string" },
-									agent: { type: "string" },
-									effort: { type: "string" },
-									status: { type: "string" },
-									working: { type: "boolean" },
-									delivered: { type: "boolean" },
-									cancelRequested: { type: "boolean" },
-									task: { type: "string" },
-									worktree: worktreeSchema,
-									summary: { type: "string" },
-								},
-								required: ["child_id", "agent", "status", "working", "delivered", "cancelRequested", "task", "summary"],
-							},
-						},
-						usage: {
-							type: "object",
-							properties: {
-								started: { type: "number" },
-								working: { type: "number" },
-							},
-							required: ["started", "working"],
-						},
-						text: { type: "string" },
+				input: noArgs,
+				output: object(
+					{
+						children: { type: "array", items: childRow },
+						usage: object({ started: number, working: number }, ["started", "working"]),
+						text: string,
 					},
-					required: ["children", "usage", "text"],
-				},
+					["children", "usage", "text"],
+				),
 				execute: wrapSync(() => runChildren(ctx)),
 			}),
 			send_message: Tool.make({
 				description: `Send a message to \`parent\` or a child ID (at most ${MESSAGE_LIMIT} messages per run). Returns immediately.`,
-				input: {
-					type: "object",
-					properties: {
-						to: { type: "string", description: "`parent`, or a child ID such as c-1a2b3c4d5e." },
-						text: { type: "string", description: "Self-contained message text." },
-						attachments: {
-							type: "array",
-							items: { type: "string" },
-							description: "Optional file paths (up to 10, <= 20 MB each).",
-						},
+				input: object(
+					{
+						to: stringInput("`parent`, or a child ID such as c-1a2b3c4d5e."),
+						text: stringInput("Self-contained message text."),
+						attachments: filePaths("Optional file paths (up to 10, <= 20 MB each)."),
 					},
-					required: ["to", "text"],
-				},
-				output: {
-					type: "object",
-					properties: {
-						id: { type: "string" },
-						to: { type: "string" },
-						paneOpen: { type: "boolean" },
-						note: { type: "string" },
-						message: { type: "string" },
-					},
-					required: ["id", "to", "note", "message"],
-				},
+					["to", "text"],
+				),
+				output: object({ id: string, to: string, paneOpen: boolean, note: string, message: string }, [
+					"id",
+					"to",
+					"note",
+					"message",
+				]),
 				execute: wrapSync(args => runSendMessage(ctx, args)),
 			}),
 			cancel_child: Tool.make({
 				description: "Stop a direct child that is still working. Its cancelled result arrives later as a message.",
-				input: {
-					type: "object",
-					properties: {
-						child_id: { type: "string", description: "Direct child ID, e.g. c-1a2b3c4d5e." },
+				input: object(
+					{
+						child_id: stringInput("Direct child ID, e.g. c-1a2b3c4d5e."),
 					},
-					required: ["child_id"],
-				},
-				output: {
-					type: "object",
-					properties: {
-						child_id: { type: "string" },
-						cancelled: { type: "boolean" },
-						message: { type: "string" },
-					},
-					required: ["child_id", "cancelled", "message"],
-				},
+					["child_id"],
+				),
+				output: object({ child_id: string, cancelled: boolean, message: string }, ["child_id", "cancelled", "message"]),
 				execute: wrapSync(args => runCancelChild(ctx, args)),
 			}),
 			display: Tool.make({
@@ -301,19 +238,12 @@ export function createPirexCodeMode(runDir: string, childId?: string, limits?: C
 				input: {
 					type: "object",
 					properties: {
-						path: { type: "string", description: "Local PNG, JPEG, GIF, or WebP path." },
-						markdown: { type: "string", description: "Markdown to display above the image or on its own." },
+						path: stringInput("Local PNG, JPEG, GIF, or WebP path."),
+						markdown: stringInput("Markdown to display above the image or on its own."),
 					},
 					additionalProperties: false,
 				},
-				output: {
-					type: "object",
-					properties: {
-						displayed: { type: "boolean" },
-						message: { type: "string" },
-					},
-					required: ["displayed", "message"],
-				},
+				output: object({ displayed: boolean, message: string }, ["displayed", "message"]),
 				execute: wrapSync(args => runDisplay(ctx, args)),
 			}),
 		},

@@ -144,8 +144,7 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 		throw error;
 	}
 
-	let sessionId: string;
-	let created = false;
+	let sessionId: string | undefined;
 	const callerBlock = process.env["REX_BLOCK"]?.trim();
 	if (options.rexSession) sessionId = await rex.resolveSession(options.rexSession);
 	else if (options.sessionOfCaller && callerBlock) {
@@ -153,13 +152,10 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 			sessionId = await rex.resolveSession(callerBlock);
 		} catch (error) {
 			if (!rex.isTargetNotFound(error)) throw error;
-			sessionId = await rex.createSession(`pirex ${runId}`, { cwd: workspace });
-			created = true;
 		}
-	} else {
-		sessionId = await rex.createSession(`pirex ${runId}`, { cwd: workspace });
-		created = true;
 	}
+	const created = sessionId === undefined;
+	sessionId ??= await rex.createSession(`pirex ${runId}`, { cwd: workspace });
 
 	const manifest: RunManifest = {
 		runId,
@@ -189,6 +185,8 @@ export async function createRun(options: CreateRunOptions): Promise<string> {
 	});
 	return runDir;
 }
+
+export const shutdownSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 type Log = (line: string) => void;
 
@@ -260,8 +258,7 @@ export class ChildSupervisor {
 	#run: RunManifest;
 	#log: Log;
 	#options: SupervisorOptions | undefined;
-	#active = new Set<string>();
-	#tasks = new Set<Promise<void>>();
+	#active = new Map<string, Promise<void> | undefined>();
 	/** Children whose result this process posted: their supervision is over, and the inbox pump delivers the result. */
 	#posted = new Set<string>();
 	#inbox: InboxPump;
@@ -331,10 +328,9 @@ export class ChildSupervisor {
 			outstanding++;
 			const id = state.child.childId;
 			if (this.#active.has(id) || this.#posted.has(id)) continue;
-			this.#active.add(id);
-			const task = this.#supervise(state.child);
-			this.#tasks.add(task);
-			void task.finally(() => this.#tasks.delete(task));
+			// Logging during startup can re-enter scan before the promise is returned.
+			this.#active.set(id, undefined);
+			this.#active.set(id, this.#supervise(state.child));
 		}
 		return outstanding + this.#inbox.pending() + awaitingReplies(this.#runDir, this.#owner);
 	}
@@ -350,12 +346,12 @@ export class ChildSupervisor {
 				log: this.#log,
 				options: this.#options,
 			});
-			if (this.#abort.signal.aborted) return;
+			if (this.stopped) return;
 			postResult(this.#runDir, this.#owner, child, result);
 			this.#posted.add(childId);
 			void this.#inbox.pass();
 		} catch (error) {
-			if (this.#abort.signal.aborted) return;
+			if (this.stopped) return;
 			this.#log(`child ${childId}: supervision failed: ${errorMessage(error)}; retrying`);
 			await sleep(2000, this.#abort.signal);
 		} finally {
@@ -371,7 +367,7 @@ export class ChildSupervisor {
 
 	/** Wait for every in-flight supervision call (e.g. a `rex run` placement) to settle after `stop()`. */
 	async drain(): Promise<void> {
-		await Promise.allSettled(this.#tasks);
+		await Promise.allSettled(this.#active.values());
 	}
 }
 
@@ -445,6 +441,54 @@ type OpenParent = {
 	lastOutcome: () => TurnOutcome | undefined;
 	close: (options?: { stopSubagents?: boolean }) => Promise<StopDescendantsResult | undefined>;
 };
+
+/** Reopen an active session when possible. An unused session has no provider history to recover. */
+export async function startPaneAgent(
+	agent: string,
+	options: Parameters<typeof startAgent>[1],
+	earlier: SessionRecord | undefined,
+	log: Log,
+	parent = false,
+) {
+	if (earlier && !earlier.unused) {
+		try {
+			const session = await startAgent(agent, { ...options, resume: earlier.sessionId });
+			return { session, resumed: session.sessionId === earlier.sessionId };
+		} catch (error) {
+			options.signal?.throwIfAborted();
+			log(
+				`could not reopen ${parent ? "the parent's " : ""}session ${earlier.sessionId}: ${errorMessage(error)}; starting a new one`,
+			);
+		}
+	}
+	return { session: await startAgent(agent, options), resumed: false };
+}
+
+/** Carry handoff and context history across relaunches. A worker with a pending task sends it immediately. */
+export function paneSessionRecord(
+	session: AgentSession,
+	agent: string,
+	effort: string | undefined,
+	earlier: SessionRecord | undefined,
+	replay: OpenParent["replay"],
+	resumed: boolean,
+	worker?: { taskDone: boolean },
+): SessionRecord {
+	const now = new Date().toISOString();
+	const handoff = handoffAfterReopen(earlier, resumed, replay, agent);
+	return {
+		agent: worker ? session.agent : agent,
+		sessionId: session.sessionId,
+		model: session.model ?? null,
+		...(effort ? { effort } : {}),
+		startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
+		updatedAt: now,
+		unused: !resumed && (worker?.taskDone ?? true),
+		...(earlier?.contextStart !== undefined ? { contextStart: earlier.contextStart } : {}),
+		...(earlier?.previous ? { previous: earlier.previous } : {}),
+		...(handoff ? { handoff } : {}),
+	};
+}
 
 /** Both panes must give back the writer lock even when an agent or Rex stalls during shutdown. */
 export async function finishPane(tasks: Promise<unknown>[], timeoutMs = 5000): Promise<void> {
@@ -529,41 +573,19 @@ export async function openParent(
 		log: (line: string) => appendLog(path.join(runDir, "parent.log"), `[${new Date().toISOString()}] ${line}\n`),
 	};
 	let session: AgentSession;
-	let resumed = false;
+	let resumed: boolean;
 	// A switch writes session.json first. It is authoritative if a crash leaves the run's default behind.
 	const agent = earlier?.agent ?? run.agent;
 	try {
 		const startup = signal ? { ...options, signal } : options;
-		if (earlier && !earlier.unused) {
-			try {
-				session = await startAgent(agent, { ...startup, resume: earlier.sessionId });
-				resumed = session.sessionId === earlier.sessionId;
-			} catch (error) {
-				signal?.throwIfAborted();
-				log(`could not reopen the parent's session ${earlier.sessionId}: ${errorMessage(error)}; starting a new one`);
-				session = await startAgent(agent, startup);
-			}
-		} else session = await startAgent(agent, startup);
+		({ session, resumed } = await startPaneAgent(agent, startup, earlier, log, true));
 	} catch (error) {
 		lock.release();
 		throw new Error(`${agent} did not start: ${errorMessage(error)}`);
 	}
 	let opened: Conversation | undefined;
 	try {
-		const now = new Date().toISOString();
-		const handoff = handoffAfterReopen(earlier, resumed, replay, agent);
-		const record: SessionRecord = {
-			agent,
-			sessionId: session.sessionId,
-			model: session.model ?? null,
-			...(effort ? { effort } : {}),
-			startedAt: earlier?.sessionId === session.sessionId ? earlier.startedAt : now,
-			updatedAt: now,
-			unused: !resumed,
-			...(earlier?.contextStart !== undefined ? { contextStart: earlier.contextStart } : {}),
-			...(earlier?.previous ? { previous: earlier.previous } : {}),
-			...(handoff ? { handoff } : {}),
-		};
+		const record = paneSessionRecord(session, agent, effort, earlier, replay, resumed);
 		const updateRun = (agent: string, effort?: string, committing = false): void => {
 			const current = requireRecord(Records.run, paths.manifest);
 			if (!committing || !previousRexSession) run.rex = current.rex;
@@ -766,11 +788,7 @@ export async function driveParent(
 		log(`${signal}: stopping; children keep working. Carry on with: pirex resume ${runDir}`);
 		void parent.close().then(() => process.exit(130));
 	};
-	const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(signal => {
-		const handler = (): void => shutdown(signal);
-		process.once(signal, handler);
-		return [signal, handler] as const;
-	});
+	for (const signal of shutdownSignals) process.once(signal, shutdown);
 	parent.conversation.on(event => {
 		if (event.type !== "entry") return;
 		const { entry } = event;
@@ -795,7 +813,7 @@ export async function driveParent(
 			parent.lastOutcome() ?? lastOutcomeFromTranscript(runDir, parent.contextStart),
 		);
 	} finally {
-		for (const [signal, handler] of handlers) process.removeListener(signal, handler);
+		for (const signal of shutdownSignals) process.off(signal, shutdown);
 		await parent.close();
 	}
 }
@@ -909,47 +927,62 @@ async function parentPane(
 	{ task, attach, left, fresh, draft }: PaneStart,
 	supervisorOptions: SupervisorOptions | undefined,
 ): Promise<PaneOutcome> {
-	const runDir = parent.runDir;
+	const { runDir, run, conversation } = parent;
 	const paths = runPaths(runDir);
-	const { run, conversation } = parent;
 	// A thread chosen with /resume takes up its work only now, after the one it replaces was closed.
 	parent.start();
 	let watching = true;
 	let chosen: NextPane | undefined;
 	let ui: ChatUI | undefined;
 	const stateDir = path.dirname(path.dirname(runDir));
+	const preparePane = async (target: string, signal: AbortSignal | undefined, fresh = false, reclaimable = false) => {
+		const nextLog = paneLog();
+		const discard = () => fs.rmSync(target, { recursive: true, force: true });
+		let opened: OpenParent;
+		try {
+			opened = await openParent(target, { log: nextLog.write, interactive: true, supervisorOptions, signal });
+		} catch (error) {
+			if (fresh) {
+				if (!(error instanceof StoreLockedError)) discard();
+			} else if (error instanceof StoreLockedError) {
+				throw new Error(
+					reclaimable
+						? "The other pane is still open or could not be verified. Close it first."
+						: "That thread is open in another Pirex process; leave it there first",
+				);
+			}
+			throw error;
+		}
+		const cancel = async () => {
+			if (chosen?.parent === opened) chosen = undefined;
+			await opened.close();
+			if (fresh) discard();
+		};
+		if (fresh && parentOutstanding(runDir)) {
+			await cancel();
+			throw new Error("Wait for outstanding children before starting a new session");
+		}
+		return {
+			runDir: target,
+			cancel,
+			commit: () => {
+				const pendingDraft = fresh && ui?.draftText;
+				chosen = {
+					parent: opened,
+					log: nextLog,
+					...(fresh ? { fresh } : {}),
+					...(pendingDraft ? { draft: pendingDraft } : {}),
+				};
+				// Closing the old session can take time. Publish the new target before teardown.
+				reportResume({ runDir: opened.runDir, cwd: opened.run.workspace });
+				// Nothing more is delivered here: pending messages wait for this thread to be opened again.
+				parent.supervisor.stop();
+			},
+		};
+	};
 	const history: ThreadHistory = {
 		threads: () => workspaceThreads(stateDir, run.workspace, { current: runDir }),
-		open: async (thread, signal) => {
-			const nextLog = paneLog();
-			let opened: OpenParent;
-			try {
-				opened = await openParent(thread.runDir, { log: nextLog.write, interactive: true, supervisorOptions, signal });
-			} catch (error) {
-				if (error instanceof StoreLockedError) {
-					throw new Error(
-						thread.reclaimable
-							? "The other pane is still open or could not be verified. Close it first."
-							: "That thread is open in another Pirex process; leave it there first",
-					);
-				}
-				throw error;
-			}
-			return {
-				runDir: thread.runDir,
-				commit: () => {
-					chosen = { parent: opened, log: nextLog };
-					// Closing the old session can take time. Publish the new target before teardown.
-					reportResume({ runDir: opened.runDir, cwd: opened.run.workspace });
-					// Nothing more is delivered here: pending messages wait for this thread to be opened again.
-					parent.supervisor.stop();
-				},
-				cancel: async () => {
-					if (chosen?.parent === opened) chosen = undefined;
-					await opened.close();
-				},
-			};
-		},
+		open: (thread, signal) => preparePane(thread.runDir, signal, false, thread.reclaimable),
 	};
 	const newRun = async (signal: AbortSignal) => {
 		if (parentOutstanding(runDir)) throw new Error("Wait for outstanding children before starting a new session");
@@ -967,43 +1000,14 @@ async function parentPane(
 			keepWorkerPanes: run.keepWorkerPanes,
 			autoResume: run.autoResume,
 		});
-		const nextLog = paneLog();
-		let opened: OpenParent;
-		try {
-			opened = await openParent(nextRunDir, { log: nextLog.write, interactive: true, supervisorOptions, signal });
-		} catch (error) {
-			if (!(error instanceof StoreLockedError)) fs.rmSync(nextRunDir, { recursive: true, force: true });
-			throw error;
-		}
-		if (parentOutstanding(runDir)) {
-			await opened.close();
-			fs.rmSync(nextRunDir, { recursive: true, force: true });
-			throw new Error("Wait for outstanding children before starting a new session");
-		}
-		return {
-			runDir: nextRunDir,
-			commit: () => {
-				const pendingDraft = ui?.draftText;
-				chosen = { parent: opened, log: nextLog, fresh: true, ...(pendingDraft ? { draft: pendingDraft } : {}) };
-				reportResume({ runDir: opened.runDir, cwd: opened.run.workspace });
-				parent.supervisor.stop();
-			},
-			cancel: async () => {
-				if (chosen?.parent === opened) chosen = undefined;
-				await opened.close();
-				fs.rmSync(nextRunDir, { recursive: true, force: true });
-			},
-		};
+		return preparePane(nextRunDir, signal, true);
 	};
 	try {
 		const record = (typed: string, attachments: readonly Attachment[]): void => {
 			const text = typed || "(see the attached files)";
-			const manifest = requireRecord(Records.run, paths.manifest);
-			manifest.task = text;
-			if (attachments.length) manifest.taskAttachments = [...attachments];
-			writeJsonAtomic(paths.manifest, manifest);
-			run.task = text;
-			if (attachments.length) run.taskAttachments = [...attachments];
+			const taskFields = { task: text, ...(attachments.length ? { taskAttachments: [...attachments] } : {}) };
+			writeJsonAtomic(paths.manifest, { ...requireRecord(Records.run, paths.manifest), ...taskFields });
+			Object.assign(run, taskFields);
 			conversation.send(text, "task", attachments);
 		};
 		ui = await ChatUI.open({
@@ -1115,7 +1119,6 @@ async function parentPane(
 		})();
 		const next = await ui.run();
 		const explicitExit = !next && ui.exitReason === "exit";
-		log.hide();
 		return { ...(next && chosen ? { next: chosen } : {}), explicitExit };
 	} catch (error) {
 		// The pane failed after a thread was chosen: release that thread too.

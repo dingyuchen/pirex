@@ -1,4 +1,5 @@
 // Read-only account queries. None of these start a turn, read chat history or reuse an earlier reading.
+import { commandOutput } from "./fsutil.ts";
 import path from "node:path";
 import { claudeUsage } from "./agents/claude.ts";
 import { codexUsage } from "./agents/codex.ts";
@@ -91,13 +92,9 @@ export async function queryUsage(providers: ModelChoice[], cwd: string, cancel: 
 						signal,
 						env: { ...process.env, ...command.env },
 					});
-					const [stdout, stderr] = await Promise.all([
-						new Response(proc.stdout).text(),
-						new Response(proc.stderr).text(),
-						proc.exited,
-					]);
+					const { stdout, stderr, ok } = await commandOutput(proc);
 					signal.throwIfAborted();
-					if (proc.exitCode !== 0 || proc.signalCode !== null) {
+					if (!ok) {
 						throw new Error(stderr.trim() || `agy usage failed (${proc.signalCode ?? `code ${proc.exitCode}`})`);
 					}
 					return antigravityPlan(JSON.parse(stdout));

@@ -6,7 +6,6 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServerSpec } from "./agents/types.ts";
 import { CODE_MODE_TOOL_NAME, createPirexCodeMode } from "./code-mode.ts";
-import { isChildId } from "./layout.ts";
 import { PIREX_COMMAND } from "./pane.ts";
 import { VERSION } from "./version.ts";
 
@@ -27,7 +26,6 @@ export const paneMcpServer = (runDir: string, childId?: string): McpServerSpec =
 const text = (value: string, isError = false) => ({ content: [{ type: "text" as const, text: value }], isError });
 
 export async function serveMcp(runDir: string, childId?: string): Promise<number> {
-	if (childId !== undefined && !isChildId(childId)) throw new Error("invalid child ID");
 	const codeMode = createPirexCodeMode(runDir, childId);
 	const server = new Server({ name: MCP_SERVER_NAME, version: VERSION }, { capabilities: { tools: {} } });
 

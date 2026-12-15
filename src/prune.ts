@@ -50,29 +50,25 @@ export type PruneReport = {
 /** Directory where runs being deleted are moved first, outside `runs/`. */
 const pruningDir = (stateDir: string): string => path.join(stateDir, ".pruning");
 
-/** Every regular file directly in `dir` (none when it does not exist). */
-function filesIn(dir: string): string[] {
+function entriesIn(dir: string): fs.Dirent[] {
 	try {
-		return fs
-			.readdirSync(dir, { withFileTypes: true })
-			.filter(entry => entry.isFile())
-			.map(entry => path.join(dir, entry.name));
+		return fs.readdirSync(dir, { withFileTypes: true });
 	} catch {
 		return [];
 	}
 }
 
-/** The child directories of a run, with or without a readable `child.json`. */
-function childDirs(runDir: string): string[] {
-	try {
-		return fs
-			.readdirSync(runPaths(runDir).children, { withFileTypes: true })
-			.filter(entry => entry.isDirectory())
-			.map(entry => entry.name);
-	} catch {
-		return [];
-	}
-}
+/** Every regular file directly in dir (none when it does not exist). */
+const filesIn = (dir: string) =>
+	entriesIn(dir)
+		.filter(entry => entry.isFile())
+		.map(entry => path.join(dir, entry.name));
+
+/** The child directories of a run, with or without a readable child.json. */
+const childDirs = (runDir: string) =>
+	entriesIn(runPaths(runDir).children)
+		.filter(entry => entry.isDirectory())
+		.map(entry => entry.name);
 
 /** Lock files and their owner records change when a run is merely probed or locked, so they are not activity. */
 const isLockFile = (file: string): boolean => /\.lock(-journal)?$|\.owner\.json$/.test(file);

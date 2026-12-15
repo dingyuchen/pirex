@@ -1,5 +1,5 @@
 import { asyncQuestions, type AsyncQuestion } from "../../domain.ts";
-import { type Obj, isObj, obj, str } from "../json.ts";
+import { type Obj, obj, str } from "../json.ts";
 
 const normalizeLabel = (text: string): string => text.replace(/\s+/g, " ").trim();
 
@@ -52,12 +52,7 @@ export function isQuestionTextDump(text: string, questions: readonly AsyncQuesti
 		.split(/\r?\n/)
 		.map(line => line.trim())
 		.filter(Boolean);
-	if (!lines.length) return true;
-	const expected = new Set<string>();
-	for (const q of questions) {
-		expected.add(normalizeLabel(q.title));
-		for (const opt of q.options ?? []) expected.add(normalizeLabel(opt));
-	}
+	const expected = new Set(questions.flatMap(q => [q.title, ...(q.options ?? [])]).map(normalizeLabel));
 	return lines.every(line => {
 		const stripped = normalizeLabel(line.replace(/^(?:-\s*\[\d+\]|\[\d+\]|\d+[.)]|[-*])\s+/, ""));
 		return expected.has(normalizeLabel(line)) || expected.has(stripped);
@@ -83,26 +78,18 @@ export type ParsedElicitation = {
 };
 
 function parseEnumChoices(prop: Obj): ElicitationChoice[] {
-	const choices: ElicitationChoice[] = [];
-	const oneOf = Array.isArray(prop["oneOf"]) ? prop["oneOf"] : Array.isArray(prop["anyOf"]) ? prop["anyOf"] : undefined;
-	if (oneOf) {
-		for (const raw of oneOf) {
-			const item = obj(raw);
-			const value = str(item["const"]);
-			const label = normalizeLabel(str(item["title"]) ?? value ?? "");
-			if (value !== undefined && label) choices.push({ value, label });
-		}
-		return choices;
-	}
-	if (Array.isArray(prop["enum"])) {
-		const names = Array.isArray(prop["enumNames"]) ? prop["enumNames"] : [];
-		prop["enum"].forEach((raw, index) => {
-			const value = str(raw);
-			const label = normalizeLabel(str(names[index]) ?? value ?? "");
-			if (value !== undefined && label) choices.push({ value, label });
-		});
-	}
-	return choices;
+	const variants = Array.isArray(prop["oneOf"]) ? prop["oneOf"] : prop["anyOf"];
+	const names = Array.isArray(prop["enumNames"]) ? prop["enumNames"] : [];
+	const values = Array.isArray(variants)
+		? variants.map(obj)
+		: Array.isArray(prop["enum"])
+			? prop["enum"].map((value, index) => ({ const: value, title: names[index] }))
+			: [];
+	return values.flatMap(item => {
+		const value = str(item["const"]);
+		const label = normalizeLabel(str(item["title"]) ?? value ?? "");
+		return value !== undefined && label ? [{ value, label }] : [];
+	});
 }
 
 /**
@@ -130,50 +117,21 @@ export function parseElicitationForm(params: Obj): ParsedElicitation | undefined
 		const title = normalizeLabel(rawTitle);
 		if (!title) continue;
 
-		const companionKey = `${key}_other`;
-		const companion = isObj(properties[companionKey]) ? obj(properties[companionKey]) : undefined;
-		const hasOther =
-			companion !== undefined &&
-			str(companion["type"]) === "string" &&
-			!Array.isArray(companion["oneOf"]) &&
-			!Array.isArray(companion["enum"]);
-
-		if (type === "string" || (!type && (Array.isArray(prop["oneOf"]) || Array.isArray(prop["enum"])))) {
-			const choices = parseEnumChoices(prop);
-			if (choices.length) {
-				if (hasOther) consumed.add(companionKey);
-				fields.push({ key, ...(hasOther ? { otherKey: companionKey } : {}), title, kind: "single", choices });
-				questions.push({ title, options: choices.map(c => c.label) });
-				continue;
-			}
-			fields.push({ key, title, kind: "text" });
-			questions.push({ title, options: null });
-			continue;
+		const single = type === "string" || (!type && (Array.isArray(prop["oneOf"]) || Array.isArray(prop["enum"])));
+		const choices = single ? parseEnumChoices(prop) : type === "array" ? parseEnumChoices(obj(prop["items"])) : [];
+		if (choices.length) {
+			const otherKey = `${key}_other`;
+			const companion = obj(properties[otherKey]);
+			const hasOther =
+				companion["type"] === "string" && !Array.isArray(companion["oneOf"]) && !Array.isArray(companion["enum"]);
+			if (hasOther) consumed.add(otherKey);
+			fields.push({ key, ...(hasOther ? { otherKey } : {}), title, kind: single ? "single" : "multi", choices });
+			questions.push({ title, options: choices.map(c => c.label) });
+		} else {
+			const kind = type === "boolean" || type === "number" || type === "integer" ? type : "text";
+			fields.push({ key, title, kind });
+			questions.push({ title, options: kind === "boolean" ? ["Yes", "No"] : null });
 		}
-		if (type === "array") {
-			const choices = parseEnumChoices(obj(prop["items"]));
-			if (choices.length) {
-				if (hasOther) consumed.add(companionKey);
-				fields.push({ key, ...(hasOther ? { otherKey: companionKey } : {}), title, kind: "multi", choices });
-				questions.push({ title, options: choices.map(c => c.label) });
-				continue;
-			}
-			fields.push({ key, title, kind: "text" });
-			questions.push({ title, options: null });
-			continue;
-		}
-		if (type === "boolean") {
-			fields.push({ key, title, kind: "boolean" });
-			questions.push({ title, options: ["Yes", "No"] });
-			continue;
-		}
-		if (type === "number" || type === "integer") {
-			fields.push({ key, title, kind: type });
-			questions.push({ title, options: null });
-			continue;
-		}
-		fields.push({ key, title, kind: "text" });
-		questions.push({ title, options: null });
 	}
 	if (!asyncQuestions.check(questions)) return undefined;
 	return { fields, questions };
@@ -182,18 +140,13 @@ export function parseElicitationForm(params: Obj): ParsedElicitation | undefined
 function matchChoice(input: string, choices: readonly ElicitationChoice[]): ElicitationChoice | undefined {
 	const trimmed = input.trim();
 	if (!trimmed) return undefined;
-	const exact = choices.find(c => c.label === trimmed);
-	if (exact) return exact;
 	const lower = trimmed.toLowerCase();
-	const ci = choices.find(c => c.label.toLowerCase() === lower);
-	if (ci) return ci;
-	const byValue = choices.find(c => c.value === trimmed);
-	if (byValue) return byValue;
-	if (/^\d+$/.test(trimmed)) {
-		const idx = Number(trimmed) - 1;
-		if (idx >= 0 && idx < choices.length) return choices[idx];
-	}
-	return undefined;
+	return (
+		choices.find(c => c.label === trimmed) ??
+		choices.find(c => c.label.toLowerCase() === lower) ??
+		choices.find(c => c.value === trimmed) ??
+		(/^\d+$/.test(trimmed) ? choices[Number(trimmed) - 1] : undefined)
+	);
 }
 
 function matchMultiChoices(
@@ -206,8 +159,7 @@ function matchMultiChoices(
 	if (whole) return { selected: [whole.value], others: [] };
 
 	const byLength = [...choices].sort((a, b) => b.label.length - a.label.length);
-	const selected: string[] = [];
-	const seen = new Set<string>();
+	const selected = new Set<string>();
 	const others: string[] = [];
 	let rest = trimmed;
 
@@ -219,10 +171,7 @@ function matchMultiChoices(
 			return next === undefined || next === "," || next === ";";
 		});
 		if (prefix) {
-			if (!seen.has(prefix.value)) {
-				seen.add(prefix.value);
-				selected.push(prefix.value);
-			}
+			selected.add(prefix.value);
 			rest = rest
 				.slice(prefix.label.length)
 				.replace(/^[,;\s]+/, "")
@@ -234,16 +183,10 @@ function matchMultiChoices(
 		rest = sep === -1 ? "" : rest.slice(sep + 1).trim();
 		if (!token) continue;
 		const matched = matchChoice(token, choices);
-		if (matched) {
-			if (!seen.has(matched.value)) {
-				seen.add(matched.value);
-				selected.push(matched.value);
-			}
-		} else {
-			others.push(token);
-		}
+		if (matched) selected.add(matched.value);
+		else others.push(token);
 	}
-	return { selected, others };
+	return { selected: [...selected], others };
 }
 
 function extractAnswers(fields: readonly ElicitationField[], text: string): string[] {
@@ -251,23 +194,15 @@ function extractAnswers(fields: readonly ElicitationField[], text: string): stri
 	// 1. Match `QuestionList` output: `<title> — <answer>`, one per question in order.
 	const matched: string[] = [];
 	let cursor = 0;
-	let allMatched = true;
-	for (let i = 0; i < fields.length; i++) {
-		const prefix = `${fields[i]!.title} — `;
-		if (cursor >= lines.length || !lines[cursor]!.startsWith(prefix)) {
-			allMatched = false;
-			break;
-		}
-		const parts = [lines[cursor]!.slice(prefix.length)];
-		cursor++;
-		const nextPrefix = i + 1 < fields.length ? `${fields[i + 1]!.title} — ` : undefined;
-		while (cursor < lines.length && (!nextPrefix || !lines[cursor]!.startsWith(nextPrefix))) {
-			parts.push(lines[cursor]!);
-			cursor++;
-		}
-		matched.push(parts.join("\n").trim());
+	for (const [i, field] of fields.entries()) {
+		const prefix = `${field.title} — `;
+		if (!lines[cursor]?.startsWith(prefix)) break;
+		const start = cursor++;
+		const next = fields[i + 1];
+		while (cursor < lines.length && (!next || !lines[cursor]!.startsWith(`${next.title} — `))) cursor++;
+		matched.push(lines.slice(start, cursor).join("\n").slice(prefix.length).trim());
 	}
-	if (allMatched && matched.length === fields.length) return matched;
+	if (matched.length === fields.length) return matched;
 
 	const trimmed = text.trim();
 	if (fields.length === 1) return [trimmed];

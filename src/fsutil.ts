@@ -61,17 +61,20 @@ export function createJsonExclusive(file: string, value: unknown): boolean {
 	}
 }
 
+/** Read text, ignoring only missing files. */
+export function readText(file: string): string | undefined {
+	try {
+		return fs.readFileSync(file, "utf8");
+	} catch (error) {
+		if (errorCode(error) !== "ENOENT") throw error;
+		return undefined;
+	}
+}
+
 /** Parsed JSON, or undefined when the file does not exist. Throws on malformed JSON. */
 export function readJson(file: string): unknown {
-	let text: string;
-	try {
-		text = fs.readFileSync(file, "utf8");
-	} catch (error) {
-		if (errorCode(error) === "ENOENT") return undefined;
-		throw error;
-	}
-	const value: unknown = JSON.parse(text);
-	return value;
+	const text = readText(file);
+	return text === undefined ? undefined : JSON.parse(text);
 }
 
 /** The record of `kind` in `file`, or undefined when the file does not exist. Throws when it is not such a record. */
@@ -122,13 +125,7 @@ export const appendEvent = (file: string, event: RunEvent): void => appendJsonl(
 
 /** Every JSON line of `file` (none when it does not exist), each checked as `kind`. */
 export function readJsonl<T>(file: string, kind: RecordKind<T>): T[] {
-	let text: string;
-	try {
-		text = fs.readFileSync(file, "utf8");
-	} catch (error) {
-		if (errorCode(error) === "ENOENT") return [];
-		throw error;
-	}
+	const text = readText(file) ?? "";
 	return text.split("\n").flatMap((line, index) => {
 		if (line.trim() === "") return [];
 		const value: unknown = JSON.parse(line);
@@ -151,6 +148,16 @@ export const sleep = (ms: number, signal?: AbortSignal): Promise<void> => {
 		signal?.addEventListener("abort", done, { once: true });
 	});
 };
+
+/** Drain both pipes concurrently so a full buffer cannot stall the process. */
+export async function commandOutput(proc: Bun.Subprocess<"ignore", "pipe", "pipe">) {
+	const [stdout, stderr] = await Promise.all([
+		new Response(proc.stdout).text(),
+		new Response(proc.stderr).text(),
+		proc.exited,
+	]);
+	return { stdout, stderr, ok: proc.exitCode === 0 && proc.signalCode === null };
+}
 
 /** The absolute path of `command` (a path, or a name on PATH), or undefined when there is none. */
 export function findExecutable(command: string): string | undefined {

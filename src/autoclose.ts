@@ -142,6 +142,7 @@ export class SubagentAutoCloser {
 	constructor(options: SubagentAutoCloserOptions) {
 		this.#options = options;
 		this.#paths = childPaths(options.runDir, options.childId);
+
 		this.#pollMs = options.pollMs ?? 150;
 		this.#settleTicks = Math.max(1, options.settleTicks ?? 2);
 		this.#interactionGraceMs = Math.max(0, options.interactionGraceMs ?? 1500);
@@ -182,12 +183,9 @@ export class SubagentAutoCloser {
 			} else if (event.type === "session") {
 				// `/new` advances `contextStart` on session.json; treat a post-task reset as operator takeover.
 				const nextStart = readRecordLenient(Records.session, this.#paths.session)?.contextStart;
-				if (!this.#options.isTaskPending() && nextStart !== this.#contextStart) {
-					this.#contextStart = nextStart;
-					this.disarm("new session started");
-					return;
-				}
+				const changed = nextStart !== this.#contextStart;
 				this.#contextStart = nextStart;
+				if (!this.#options.isTaskPending() && changed) this.disarm("new session started");
 				this.#cleanTicks = 0;
 			} else if (event.type === "approval") {
 				this.#cleanTicks = 0;
@@ -240,12 +238,10 @@ export class SubagentAutoCloser {
 			this.#cleanTicks = 0;
 			return;
 		}
-		const decision = this.evaluate();
-		if (!decision.shouldClose) {
-			this.#cleanTicks = 0;
-			return;
-		}
-		if (this.#lastUiInteractionAt !== undefined && this.#now() - this.#lastUiInteractionAt < this.#interactionGraceMs) {
+		if (
+			!this.evaluate().shouldClose ||
+			(this.#lastUiInteractionAt !== undefined && this.#now() - this.#lastUiInteractionAt < this.#interactionGraceMs)
+		) {
 			this.#cleanTicks = 0;
 			return;
 		}

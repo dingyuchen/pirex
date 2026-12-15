@@ -1,16 +1,15 @@
-import fs from "node:fs";
 import type { TurnOutcome } from "./agents/types.ts";
 import { LIMITS } from "./attachments.ts";
 import { Records, type Attachment, type TranscriptEntry } from "./domain.ts";
-import { errorCode } from "./fsutil.ts";
+import { readText } from "./fsutil.ts";
 
 /** Every entry of a transcript file (none when it does not exist); malformed lines are skipped. */
 export function readTranscript(file: string, { strict = false } = {}): TranscriptEntry[] {
 	let text: string;
 	try {
-		text = fs.readFileSync(file, "utf8");
+		text = readText(file) ?? "";
 	} catch (error) {
-		if (strict && errorCode(error) !== "ENOENT") throw error;
+		if (strict) throw error;
 		return [];
 	}
 	return text.split("\n").flatMap(line => {

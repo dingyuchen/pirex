@@ -20,7 +20,7 @@ import {
 	type ParsedElicitation,
 } from "./acp/questions.ts";
 import type { AsyncQuestion, Attachment } from "../domain.ts";
-import { type Obj, obj, str } from "./json.ts";
+import { type Obj, list, obj, str } from "./json.ts";
 import { classifyFailure } from "./failures.ts";
 import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.ts";
 import { type Failure, type ModelChoice, oneLine, type SendOptions, SessionBase, type StartOptions } from "./types.ts";
@@ -100,16 +100,16 @@ function imageBytes(value: unknown): Buffer | null | undefined {
 }
 
 function selectOption(response: unknown, category: string): Obj | undefined {
-	const options = obj(response)["configOptions"];
-	if (!Array.isArray(options)) return undefined;
-	return options.map(obj).find(o => o["category"] === category && o["type"] === "select");
+	return list(obj(response)["configOptions"])
+		.map(obj)
+		.find(o => o["category"] === category && o["type"] === "select");
 }
 
 /** ACP select options can be individual values or groups of values. */
 function selectValues(option: Obj): Obj[] {
-	const options = option["options"];
-	if (!Array.isArray(options)) return [];
-	return options.map(obj).flatMap(o => (Array.isArray(o["options"]) ? o["options"].map(obj) : [o]));
+	return list(option["options"])
+		.map(obj)
+		.flatMap(o => (Array.isArray(o["options"]) ? o["options"].map(obj) : [o]));
 }
 
 /**
@@ -130,8 +130,7 @@ export function acpModelCatalog(response: unknown): { configId?: string; models:
 	if (option) return catalog(selectValues(option), "value", str(option["currentValue"]), str(option["id"]));
 
 	const legacy = obj(obj(response)["models"]);
-	const available = legacy["availableModels"];
-	return catalog(Array.isArray(available) ? available.map(obj) : [], "modelId", str(legacy["currentModelId"]));
+	return catalog(list(legacy["availableModels"]).map(obj), "modelId", str(legacy["currentModelId"]));
 }
 
 /** ACP's "authentication required" error code. */
@@ -152,12 +151,7 @@ export function acpFailure(error: unknown): Failure {
 	const reset = [data["resetsAt"], data["resets_at"], data["resetAt"], data["reset_at"]].find(
 		value => typeof value === "number" || typeof value === "string",
 	);
-	return classifyFailure({
-		message,
-		...(typeof status === "number" ? { status } : {}),
-		...(code ? { code } : {}),
-		...(typeof reset === "number" || typeof reset === "string" ? { resetsAt: reset } : {}),
-	});
+	return classifyFailure({ message, status, code, resetsAt: reset });
 }
 
 export class AcpSession extends SessionBase {
@@ -180,14 +174,12 @@ export class AcpSession extends SessionBase {
 	#interrupted = false;
 	/** Cancelling the in-flight prompt to run an immediate steering message next, without ending the busy period. */
 	#redirecting = false;
-	#failure: string | undefined;
-	#failureKind: Failure | undefined;
 	#text = "";
 	#instructionsPending: boolean;
 	#loading = false;
-	#tools = new Map<string, { title: string; shown: number; changedPaths?: Set<string> }>();
+	#tools = new Map<string, { shown: number; changedPaths?: Set<string> }>();
 	/** Suppressed `ask_question` tool calls, keyed by `toolCallId`, so they render via `QuestionList` instead of hanging tool rows. */
-	#questionTools = new Map<string, { questions?: readonly AsyncQuestion[]; emitted: boolean }>();
+	#questionTools = new Map<string, { questions: readonly AsyncQuestion[] | undefined; emitted: boolean }>();
 	/** Pending ACP `elicitation/create` requests waiting for the user's reply. */
 	#pendingElicitations: { parsed: ParsedElicitation; resolve: (response: Obj) => void }[] = [];
 
@@ -304,9 +296,8 @@ export class AcpSession extends SessionBase {
 		model: string | undefined,
 		effort: string | undefined,
 	): { model: string | undefined; effort: string | undefined } {
-		if (!model) return { model, effort };
 		const { models } = this.#catalog;
-		if (!models.length || models.some(m => m.id === model)) return { model, effort };
+		if (!model || !models.length || models.some(m => m.id === model)) return { model, effort };
 		// Antigravity's legacy catalog exposes `<base>-<effort>` variants; map them to base model + thought_level.
 		if (this.#variants?.has(model)) {
 			const sorted = [...models].sort((a, b) => b.id.length - a.id.length);
@@ -344,52 +335,42 @@ export class AcpSession extends SessionBase {
 			const known = before?.levels.length ? ` (known: ${before.levels.join(", ")})` : "";
 			throw new Error(`Unsupported effort "${value}"${known}`);
 		}
-		const response = await this.#rpc.request("session/set_config_option", {
-			sessionId: this.#sessionId,
-			configId: before.id,
-			value,
-		});
-		if (Array.isArray(obj(response)["configOptions"])) {
-			this.#setCatalog(response);
-			if (this.#thought && this.#thought.current !== value) {
-				this.#log(`acp effort mismatch: requested=${value}, active=${this.#thought.current}`);
-				throw new Error(`${this.agent} did not switch to effort "${value}" (active: "${this.#thought.current}")`);
-			}
-			// A response without the option does not say it went away: keep its levels, unconfirmed.
-			if (!this.#thought) {
-				this.#log(`acp effort ${value}: not confirmed (no thought_level option in the response)`);
-				this.#thought = { ...before, current: value };
-			}
-		} else {
-			this.#thought = { ...before, current: value };
-		}
-		this.#log(`acp effort set: ${this.#thought?.current ?? value}`);
+		const response = await this.#configure(before.id, value);
+		// A response without the option does not say it went away: keep its levels, unconfirmed.
+		if (!this.#confirm(response, "effort", value)) this.#thought = { ...before, current: value };
+		this.#log(`acp effort set: ${value}`);
 	}
 
 	async #selectModel(id: string): Promise<void> {
 		const { configId } = this.#catalog;
-		if (configId) {
-			const response = await this.#rpc.request("session/set_config_option", {
-				sessionId: this.#sessionId,
-				configId,
-				value: id,
-			});
-			if (Array.isArray(obj(response)["configOptions"])) {
-				this.#setCatalog(response);
-				if (this.#catalog.current && this.#catalog.current !== id) {
-					this.#log(`acp model mismatch: requested=${id}, active=${this.#catalog.current}`);
-					throw new Error(`${this.agent} did not switch to model "${id}" (active: "${this.#catalog.current}")`);
-				}
-				if (!this.#catalog.current) this.#model = id;
-			} else {
-				this.#model = id;
-			}
-		} else {
+		if (configId) this.#confirm(await this.#configure(configId, id), "model", id);
+		else {
 			// The older, unstable model selection; agents that lack it refuse the request.
 			await this.#rpc.request("session/set_model", { sessionId: this.#sessionId, modelId: id });
-			this.#model = id;
 		}
-		this.#log(`acp model set: ${this.#model ?? id}`);
+		this.#model = id;
+		this.#log(`acp model set: ${id}`);
+	}
+
+	#configure(configId: string, value: string): Promise<unknown> {
+		return this.#rpc.request("session/set_config_option", {
+			sessionId: this.#sessionId,
+			configId,
+			value,
+		});
+	}
+
+	#confirm(response: unknown, kind: "effort" | "model", value: string): boolean {
+		if (!Array.isArray(obj(response)["configOptions"])) return false;
+		this.#setCatalog(response);
+		const active = kind === "model" ? this.#catalog.current : this.#thought?.current;
+		if (active && active !== value) {
+			this.#log(`acp ${kind} mismatch: requested=${value}, active=${active}`);
+			throw new Error(`${this.agent} did not switch to ${kind} "${value}" (active: "${active}")`);
+		}
+		if (!active && kind === "effort")
+			this.#log(`acp effort ${value}: not confirmed (no thought_level option in the response)`);
+		return !!active;
 	}
 
 	/** The models this agent offers (empty when it publishes no catalog), marking the current one. */
@@ -456,10 +437,7 @@ export class AcpSession extends SessionBase {
 			this.#queue.push(prompt);
 			if (options?.immediate) {
 				this.#redirecting = true;
-				this.#cancelElicitations();
-				try {
-					this.#rpc.notify("session/cancel", { sessionId: this.#sessionId });
-				} catch {}
+				this.#cancelPrompt();
 			}
 			return;
 		}
@@ -472,8 +450,8 @@ export class AcpSession extends SessionBase {
 	async #prompt(blocks: ContentBlock[]): Promise<void> {
 		this.#prompting = true;
 		// Each prompt settles on its own outcome: a queued prompt that succeeds after a failed one ends the work well.
-		this.#failure = undefined;
-		this.#failureKind = undefined;
+		let errorText: string | undefined;
+		let failure: Failure | undefined;
 		this.#promptAccepted = false;
 		let prompt = blocks;
 		const [first, ...rest] = blocks;
@@ -490,32 +468,27 @@ export class AcpSession extends SessionBase {
 			const stop = str(response["stopReason"]);
 			if (stop && stop !== "end_turn") this.#log(`acp session/prompt stopReason=${stop}`);
 			if (stop === "cancelled" && !this.#redirecting) this.#interrupted = true;
-			else if (stop === "refusal") this.#failure = "the agent refused";
-			else if (stop === "max_tokens" || stop === "max_turn_requests") this.#failure = `stopped: ${stop}`;
-			if (this.#failure) this.#failureKind = { kind: "other", message: this.#failure };
+			else if (stop === "refusal") errorText = "the agent refused";
+			else if (stop === "max_tokens" || stop === "max_turn_requests") errorText = `stopped: ${stop}`;
+			if (errorText) failure = { kind: "other", message: errorText };
 		} catch (error) {
-			this.#failure = error instanceof Error ? error.message : String(error);
-			this.#failureKind = acpFailure(error);
+			errorText = error instanceof Error ? error.message : String(error);
+			failure = acpFailure(error);
 			this.#log(
-				`acp session/prompt failed (${this.#failureKind.kind}${error instanceof JsonRpcError ? ` code=${error.code}` : ""}): ${this.#failure}`,
+				`acp session/prompt failed (${failure.kind}${error instanceof JsonRpcError ? ` code=${error.code}` : ""}): ${errorText}`,
 			);
-			if (!this.closed && !this.#redirecting) this.emit({ type: "notice", level: "error", text: this.#failure });
+			if (!this.closed && !this.#redirecting) this.emit({ type: "notice", level: "error", text: errorText });
 		}
 		this.#cancelElicitations();
 		this.#flushFallbackQuestions();
 		this.#flushText();
 		this.#prompting = false;
 		if (this.closed) return;
-		if (this.#queue.length && !this.#interrupted) {
-			this.#redirecting = false;
-			void this.#prompt(this.#queue.splice(0).flat());
-			return;
-		}
 		this.#redirecting = false;
+		const queued = this.#queue;
 		this.#queue = [];
-		if (this.#interrupted) this.finish("interrupted");
-		else if (this.#failure) this.finish("failed", this.#failure, this.#failureKind);
-		else this.finish("completed");
+		if (queued.length && !this.#interrupted) void this.#prompt(queued.flat());
+		else this.finishTurn(this.#interrupted, errorText, failure);
 	}
 
 	#cancelElicitations(): void {
@@ -539,7 +512,7 @@ export class AcpSession extends SessionBase {
 	}
 
 	#flushText(): void {
-		if (this.#text.trim()) this.message(this.#text);
+		this.message(this.#text);
 		this.#text = "";
 	}
 
@@ -578,15 +551,14 @@ export class AcpSession extends SessionBase {
 				if (isAskQuestionTool(update)) {
 					const status = str(update["status"]);
 					if (status !== "completed" && status !== "failed") {
-						const questions = acpToolQuestions(update);
-						this.#questionTools.set(id, { ...(questions ? { questions } : {}), emitted: false });
+						this.#questionTools.set(id, { questions: acpToolQuestions(update), emitted: false });
 					}
 					break;
 				}
 				const title = str(update["title"]) ?? "tool";
 				const kind = str(update["kind"]);
 				const edit = kind === "edit" || kind === "delete" || kind === "move";
-				this.#tools.set(id, { title, shown: 0, ...(edit ? { changedPaths: new Set<string>() } : {}) });
+				this.#tools.set(id, { shown: 0, ...(edit ? { changedPaths: new Set<string>() } : {}) });
 				this.emit({
 					type: "tool",
 					id,
@@ -601,10 +573,7 @@ export class AcpSession extends SessionBase {
 				const id = str(update["toolCallId"]) ?? "";
 				const questionTool = this.#questionTools.get(id);
 				if (questionTool) {
-					if (!questionTool.questions) {
-						const parsed = acpToolQuestions(update);
-						if (parsed) questionTool.questions = parsed;
-					}
+					questionTool.questions ??= acpToolQuestions(update);
 					const status = str(update["status"]);
 					if (status === "completed" || status === "failed") this.#questionTools.delete(id);
 					break;
@@ -625,15 +594,12 @@ export class AcpSession extends SessionBase {
 				break;
 			}
 			case "plan": {
-				const entries = Array.isArray(update["entries"]) ? update["entries"] : [];
-				const lines = entries.map(
-					entry => `${str(obj(entry)["status"]) === "completed" ? "✓" : "·"} ${str(obj(entry)["content"]) ?? ""}`,
-				);
+				const lines = list(update["entries"])
+					.map(obj)
+					.map(entry => `${entry["status"] === "completed" ? "✓" : "·"} ${str(entry["content"]) ?? ""}`);
 				if (lines.length) this.emit({ type: "reasoning", text: `plan: ${lines.join("  ")}` });
 				break;
 			}
-			default:
-				break;
 		}
 	}
 
@@ -650,8 +616,8 @@ export class AcpSession extends SessionBase {
 	#toolProgress(id: string, update: Obj): void {
 		const tool = this.#tools.get(id);
 		if (!tool) return;
-		const content = Array.isArray(update["content"]) ? update["content"] : [];
-		for (const item of content.map(obj)) {
+		const content = list(update["content"]).map(obj);
+		for (const item of content) {
 			const path = str(item["path"]);
 			if (item["type"] === "diff" && path) (tool.changedPaths ??= new Set()).add(path);
 		}
@@ -661,14 +627,14 @@ export class AcpSession extends SessionBase {
 				if (path) tool.changedPaths.add(path);
 			}
 		}
-		const text = content.map(contentText).filter(Boolean).join("\n");
 		if (content.length > tool.shown) {
 			// Content is replaced on each update, so only items not seen before are new.
 			const added = content.slice(tool.shown);
 			const fresh = added.map(contentText).filter(Boolean).join("\n");
 			if (fresh) this.emit({ type: "tool-output", id, text: `${fresh}\n` });
 			for (const item of added) {
-				const image = imageBytes(obj(item)["type"] === "content" ? obj(item)["content"] : undefined);
+				if (item["type"] !== "content") continue;
+				const image = imageBytes(item["content"]);
 				if (image !== undefined) this.#media(image, id);
 			}
 			tool.shown = content.length;
@@ -676,13 +642,11 @@ export class AcpSession extends SessionBase {
 		const status = str(update["status"]);
 		if (status === "completed" || status === "failed") {
 			this.#tools.delete(id);
-			// Output already shown isn't repeated as the result.
-			const detail = tool.shown ? undefined : oneLine(text.split("\n")[0] ?? "", 300) || undefined;
 			this.emit({
 				type: "tool-done",
 				id,
 				ok: status === "completed",
-				detail,
+				detail: undefined,
 				...(tool.changedPaths ? { changedPaths: [...tool.changedPaths] } : {}),
 			});
 		}
@@ -691,7 +655,7 @@ export class AcpSession extends SessionBase {
 	async #request(method: string, params: Obj): Promise<unknown> {
 		if (method === "elicitation/create") return this.#handleElicitation(params);
 		if (method !== "session/request_permission") throw new Error(`Pirex does not offer ${method}`);
-		const options = (Array.isArray(params["options"]) ? params["options"] : []).map(obj);
+		const options = list(params["options"]).map(obj);
 		const pick = (kinds: string[]): string | undefined =>
 			kinds
 				.map(kind => options.find(option => option["kind"] === kind))
@@ -740,6 +704,10 @@ export class AcpSession extends SessionBase {
 		this.#interrupted = true;
 		this.#redirecting = false;
 		this.#queue = [];
+		this.#cancelPrompt();
+	}
+
+	#cancelPrompt(): void {
 		this.#cancelElicitations();
 		try {
 			this.#rpc.notify("session/cancel", { sessionId: this.#sessionId });

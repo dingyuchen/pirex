@@ -256,6 +256,12 @@ export abstract class SessionBase implements AgentSession {
 		this.emit({ type: "message", text, ...(phase ? { phase } : {}), ...(questions ? { questions } : {}) });
 	}
 
+	protected finishTurn(interrupted: boolean, error?: string, failure?: Failure): void {
+		if (interrupted) this.finish("interrupted");
+		else if (error) this.finish("failed", error, failure);
+		else this.finish("completed");
+	}
+
 	/** End the busy period. A failure the runtime did not classify is classified from its message. */
 	protected finish(status: TurnOutcome["status"], error?: string, failure?: Failure): void {
 		if (!this.#busy) return;

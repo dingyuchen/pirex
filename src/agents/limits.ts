@@ -49,22 +49,15 @@ export function codexLimits(info: unknown): Limit[] {
 		const parsed = accountLimits("codex", bucket);
 		if (parsed.length) buckets.set(id, parsed);
 	};
-	if ("codex" in byId) add("codex", byId["codex"]);
-	if (raw["rateLimits"] && typeof raw["rateLimits"] === "object") {
-		const top = fields(raw["rateLimits"]);
-		const id = typeof top["limitId"] === "string" && top["limitId"] ? top["limitId"] : "codex";
-		add(id, raw["rateLimits"]);
-	}
+	// Read Codex first so the map already has the display order. A keyed bucket takes priority.
+	add("codex", byId["codex"]);
+	const top = fields(raw["rateLimits"]);
+	const id = top["limitId"];
+	add(typeof id === "string" && id ? id : "codex", top);
 	for (const [id, bucket] of Object.entries(byId)) add(id, bucket);
 	if (!buckets.size) return accountLimits("codex", info);
-	const ordered = buckets.has("codex")
-		? ([["codex", buckets.get("codex")!] as const, ...[...buckets.entries()].filter(([id]) => id !== "codex")] as const)
-		: [...buckets.entries()];
-	return ordered.flatMap(([id, limits]) =>
-		limits.map(limit => ({
-			...limit,
-			window: id === "codex" ? limit.window : `${id} · ${limit.window}`,
-		})),
+	return [...buckets].flatMap(([id, limits]) =>
+		id === "codex" ? limits : limits.map(limit => ({ ...limit, window: `${id} · ${limit.window}` })),
 	);
 }
 

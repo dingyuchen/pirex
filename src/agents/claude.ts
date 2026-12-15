@@ -12,11 +12,9 @@ import { accountLimits } from "./limits.ts";
 import {
 	createSdkMcpServer,
 	tool,
-	type CanUseTool,
 	type EffortLevel,
 	type McpServerConfig,
 	type Options,
-	type PermissionResult,
 	type Query,
 	query,
 	type SDKMessage,
@@ -97,9 +95,7 @@ export function claudeContent(text: string, attachments: readonly Attachment[] =
  * source can use (see `claudeUnavailable`).
  */
 export function claudeBin(): string | undefined {
-	const explicit = process.env["PIREX_CLAUDE_BIN"];
-	if (explicit) return explicit;
-	return findExecutable("claude");
+	return process.env["PIREX_CLAUDE_BIN"] || findExecutable("claude");
 }
 
 /**
@@ -178,8 +174,6 @@ export class ClaudeSession extends SessionBase {
 	#interrupted = false;
 	/** Interrupting the active turn to run an immediate steering message next, without ending the busy period. */
 	#redirecting = false;
-	#failure: string | undefined;
-	#failureKind: Failure | undefined;
 	/** The `error` code of the last assistant message that carried one (`rate_limit`, `authentication_failed`, ...). */
 	#errorCode: string | undefined;
 	/** When the usage limit that rejected requests resets (Unix seconds), from the last rejecting rate-limit event. */
@@ -226,10 +220,15 @@ export class ClaudeSession extends SessionBase {
 				? { permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true }
 				: {
 						permissionMode: "default",
-						canUseTool: (name, input, context) => {
-							if (options.mcpServers?.some(server => server.codeMode && name === `mcp__${server.name}__pirex_execute`))
-								return Promise.resolve({ behavior: "allow" as const, updatedInput: input });
-							return this.#canUseTool(name, input, context);
+						canUseTool: async (name, input) => {
+							const native = options.mcpServers?.some(
+								server => server.codeMode && name === `mcp__${server.name}__pirex_execute`,
+							);
+							const allow =
+								native || (await this.requestApproval({ title: `${name} ${describeInput(input)}`, tool: name }));
+							return allow
+								? { behavior: "allow", updatedInput: input }
+								: { behavior: "deny", message: "The person declined this in Pirex." };
 						},
 					}),
 		};
@@ -279,13 +278,6 @@ export class ClaudeSession extends SessionBase {
 		return Promise.resolve(new ClaudeSession(agent, options));
 	}
 
-	#canUseTool: CanUseTool = async (toolName, input): Promise<PermissionResult> => {
-		const allow = await this.requestApproval({ title: `${toolName} ${describeInput(input)}`, tool: toolName });
-		return allow
-			? { behavior: "allow", updatedInput: input }
-			: { behavior: "deny", message: "The person declined this in Pirex." };
-	};
-
 	send(text: string, attachments: readonly Attachment[] = [], options?: SendOptions): void {
 		if (this.closed) throw new Error("the Claude session is closed");
 		const content = claudeContent(text, attachments);
@@ -293,8 +285,6 @@ export class ClaudeSession extends SessionBase {
 		if (!steer) {
 			this.#interrupted = false;
 			this.#redirecting = false;
-			this.#failure = undefined;
-			this.#failureKind = undefined;
 			this.#errorCode = undefined;
 			this.#rejectedUntil = undefined;
 			this.begin();
@@ -392,7 +382,7 @@ export class ClaudeSession extends SessionBase {
 					const text = resultText(block["content"]).trim();
 					this.emit({
 						type: "tool-done",
-						id: String(block["tool_use_id"]),
+						id: toolId,
 						ok: block["is_error"] !== true,
 						detail: oneLine(text.split("\n")[0] ?? "", 300),
 						...(text ? { output: text } : {}),
@@ -400,23 +390,23 @@ export class ClaudeSession extends SessionBase {
 				}
 				break;
 			}
-			case "result":
+			case "result": {
 				// Each result settles its own turn: a failed turn followed by a steered one that succeeds ends the work well.
-				this.#failure = undefined;
-				this.#failureKind = undefined;
+				let error: string | undefined;
+				let failure: Failure | undefined;
 				if (message.subtype !== "success") {
-					this.#failure = message.errors.join("; ") || message.subtype;
+					error = message.errors.join("; ") || message.subtype;
 				} else if (message.is_error) {
-					this.#failure = message.result || "Claude ended the turn with an error";
+					error = message.result || "Claude ended the turn with an error";
 				}
-				if (this.#failure) {
+				if (error) {
 					const status = message.subtype === "success" ? (message.api_error_status ?? undefined) : undefined;
 					const apiType =
 						"api_error_type" in message && typeof message.api_error_type === "string"
 							? message.api_error_type
 							: undefined;
-					this.#failureKind = classifyFailure({
-						message: this.#failure,
+					failure = classifyFailure({
+						message: error,
 						status,
 						code: this.#errorCode ?? apiType,
 						resetsAt: this.#rejectedUntil,
@@ -425,13 +415,12 @@ export class ClaudeSession extends SessionBase {
 				}
 				this.#errorCode = undefined;
 				this.#rejectedUntil = undefined;
-				if (this.#failure && !this.#interrupted && !this.#redirecting)
-					this.emit({ type: "notice", level: "error", text: this.#failure });
+				if (error && !this.#interrupted && !this.#redirecting)
+					this.emit({ type: "notice", level: "error", text: error });
 				// The work is over once every input sent has been taken up; otherwise a late one starts the next turn.
-				if (this.#consumed >= this.#sent || this.#interrupted) this.#end();
+				if (this.#consumed >= this.#sent || this.#interrupted) this.finishTurn(this.#interrupted, error, failure);
 				break;
-			default:
-				break;
+			}
 		}
 	}
 
@@ -443,12 +432,6 @@ export class ClaudeSession extends SessionBase {
 		if (data)
 			this.emit({ type: "media", media: { data, name: toolId === undefined ? "claude-image" : "tool-image" }, toolId });
 		else this.emit({ type: "notice", level: "warn", text: "an image from Claude was too large to keep" });
-	}
-
-	#end(): void {
-		if (this.#interrupted) this.finish("interrupted");
-		else if (this.#failure) this.finish("failed", this.#failure, this.#failureKind);
-		else this.finish("completed");
 	}
 
 	async interrupt(): Promise<void> {

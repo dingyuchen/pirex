@@ -1,9 +1,9 @@
-import { defaultStateDir } from "./layout.ts";
+import { childPaths, defaultStateDir, runPaths } from "./layout.ts";
 import { displaySafe } from "./attachments.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { AgentRefError } from "./agents/registry.ts";
+import { AgentRefError, listAgents, registerAgent, unregisterAgent, agentsFile } from "./agents/registry.ts";
 import { ACCESS_MODES, type Access } from "./agents/types.ts";
 import { type ParentResult, Records } from "./domain.ts";
 import { errorCode, errorMessage, readRecordLenient } from "./fsutil.ts";
@@ -103,14 +103,12 @@ const runOptions = {
 const isTerminal = (): boolean => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 const isAccess = (value: string): value is Access => (ACCESS_MODES as readonly string[]).includes(value);
 
-async function initialParentTitle(runDir: string): Promise<string | undefined> {
-	const { runPaths } = await import("./layout.ts");
+function initialParentTitle(runDir: string): string | undefined {
 	const run = readRecordLenient(Records.run, runPaths(runDir).manifest);
 	return run ? parentTerminalTitle(run.workspace) : undefined;
 }
 
-async function initialChildTitle(runDir: string, childId: string): Promise<string> {
-	const { childPaths } = await import("./layout.ts");
+function initialChildTitle(runDir: string, childId: string): string {
 	const child = readRecordLenient(Records.child, childPaths(runDir, childId).manifest);
 	return childTerminalTitle(childId, child?.name);
 }
@@ -155,7 +153,7 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 		attachments: interactive ? [] : values.attach,
 	});
 	if (interactive) {
-		const title = await initialParentTitle(runDir);
+		const title = initialParentTitle(runDir);
 		return withTerminalTitle(title, () =>
 			interactiveParent(runDir, {
 				respectTarget: Boolean(values["rex-session"]),
@@ -168,8 +166,7 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 	return printResult(await driveParent(runDir), values.json);
 }
 
-async function agentsCommand(args: string[]): Promise<number> {
-	const { listAgents, registerAgent, unregisterAgent, agentsFile } = await import("./agents/registry.ts");
+function agentsCommand(args: string[]): number {
 	const [sub, ...rest] = args;
 	if (sub === "--help" || sub === "-h" || sub === "help") return (usage(), 0);
 	if (sub === undefined || sub === "list") {
@@ -248,11 +245,11 @@ async function savedRunCommand({ command, values, positionals }: ReturnType<type
 	}
 	if (command === "attach") {
 		if (!values.child) {
-			const title = await initialParentTitle(runDir);
+			const title = initialParentTitle(runDir);
 			return withTerminalTitle(title, () => interactiveParent(runDir));
 		}
 		const { runWorker } = await import("./worker.ts");
-		const title = await initialChildTitle(runDir, values.child);
+		const title = initialChildTitle(runDir, values.child);
 		return withTerminalTitle(title, () => runWorker({ runDir, childId: values.child!, interactive: true }));
 	}
 	const { cancelChildren } = await import("./children.ts");
@@ -342,7 +339,7 @@ async function main(argv: string[]): Promise<number> {
 				return usage("--launch takes a launch number");
 			const { runWorker } = await import("./worker.ts");
 			if (!isTerminal()) return runWorker({ runDir, childId, launch });
-			const title = await initialChildTitle(runDir, childId);
+			const title = initialChildTitle(runDir, childId);
 			return withTerminalTitle(title, () => runWorker({ runDir, childId, launch }));
 		}
 		case "mcp": {
@@ -365,13 +362,9 @@ export async function cli(argv: string[]): Promise<number> {
 	try {
 		return await main(argv);
 	} catch (error) {
-		if (error instanceof StoreLockedError) {
+		if (error instanceof StoreLockedError || error instanceof AgentRefError) {
 			console.error(`pirex: ${error.message}`);
-			return 3;
-		}
-		if (error instanceof AgentRefError) {
-			console.error(`pirex: ${error.message}`);
-			return 2;
+			return error instanceof StoreLockedError ? 3 : 2;
 		}
 		if (errorCode(error)?.startsWith("ERR_PARSE_ARGS")) return usage(errorMessage(error));
 		const debug = process.env["PIREX_DEBUG"] === "1";

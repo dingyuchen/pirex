@@ -4,7 +4,7 @@
 // is used.
 import { arr, compile, int, nullable, obj, opt, type Schema, type Static, str } from "@earendil-works/pi-schema";
 import { type JsonObject, JsonObjectSchema, parseRecord, recordKind } from "./domain.ts";
-import { errorCode, errorMessage } from "./fsutil.ts";
+import { commandOutput, errorCode, errorMessage } from "./fsutil.ts";
 
 /** The Rex CLI Pirex runs: `$PIREX_REX_BIN`, else `rex` on PATH. */
 export const REX_BIN = (): string => process.env["PIREX_REX_BIN"] || "rex";
@@ -33,14 +33,14 @@ export function isTargetNotFound(error: unknown): boolean {
 	return /^(?:Error: )?(?:session|block) target "[^"\n]+" not found\b/im.test(error.stderr ?? "");
 }
 
-async function rex(args: readonly string[], { timeoutMs = 20_000 }: { timeoutMs?: number } = {}): Promise<string> {
+async function rex(args: readonly string[]): Promise<string> {
 	let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
 	try {
 		proc = Bun.spawn([REX_BIN(), ...args], {
 			stdin: "ignore",
 			stdout: "pipe",
 			stderr: "pipe",
-			timeout: timeoutMs,
+			timeout: 20_000,
 			maxBuffer: 16 * 1024 * 1024,
 		});
 	} catch (error) {
@@ -50,12 +50,8 @@ async function rex(args: readonly string[], { timeoutMs = 20_000 }: { timeoutMs?
 			code: errorCode(error) ?? null,
 		});
 	}
-	const [stdout, stderr] = await Promise.all([
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-		proc.exited,
-	]);
-	if (proc.exitCode !== 0 || proc.signalCode !== null) {
+	const { stdout, stderr, ok } = await commandOutput(proc);
+	if (!ok) {
 		const detail =
 			stderr.trim() || (proc.signalCode ? `terminated by ${proc.signalCode}` : `exit code ${proc.exitCode}`);
 		throw new RexError(`rex ${args[0] ?? ""} failed: ${detail}`, {
@@ -153,7 +149,7 @@ export async function blockProcess(sessionId: string, blockId: string): Promise<
 		out = JSON.parse(await rex(["block", "call", "-s", sessionId, "-b", blockId, "process"]));
 	} catch (error) {
 		if (isTargetNotFound(error)) return { state: "gone" };
-		return { state: "unknown", error: error instanceof Error ? error.message : String(error) };
+		return { state: "unknown", error: errorMessage(error) };
 	}
 	if (!processInfo.check(out) || !processDetail.check(out)) {
 		return { state: "unknown", error: `unexpected \`rex block call process\` output: ${JSON.stringify(out)}` };

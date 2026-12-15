@@ -174,7 +174,7 @@ export type ChildState = {
 };
 
 /** A child is working until its result is recorded, or the parent was told it has no worker. */
-const isWorking = (state: ChildState): boolean => !state.result && !state.delivered;
+export const isWorking = (state: ChildState): boolean => !state.result && !state.delivered;
 
 /** Every child of the run, optionally restricted to one direct parent, oldest first. */
 export function listChildren(runDir: string, parentId?: string): ChildState[] {
@@ -239,7 +239,8 @@ export function cancelChildren(
 /** What a child runs on now: its session's agent and effort once its worker started (a switch changes them). */
 export function currentChoice(runDir: string, child: ChildManifest): { agent: string; effort?: string | undefined } {
 	const session = readRecordLenient(Records.session, childPaths(runDir, child.childId).session);
-	return session ? { agent: session.agent, effort: session.effort } : { agent: child.agent, effort: child.effort };
+	const { agent, effort } = session ?? child;
+	return { agent, effort };
 }
 
 export function taskPreview(value: string): string {

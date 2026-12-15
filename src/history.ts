@@ -88,7 +88,7 @@ export function workspaceThreads(
 				{
 					runId: listing.runId,
 					runDir,
-					title: listing.task ? oneLine(listing.task) || "(no task yet)" : "(no task yet)",
+					title: oneLine(listing.task ?? "") || "(no task yet)",
 					agent: listing.agent,
 					status: waiting ? "waiting" : listing.status,
 					createdAt: listing.createdAt,

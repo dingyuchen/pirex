@@ -13,6 +13,7 @@ import { readApprovalState } from "./approvals.ts";
 import {
 	type ChildManifest,
 	type Delivery,
+	type EventFields,
 	type Launch,
 	Records,
 	type RunEvent,
@@ -27,12 +28,6 @@ import { workerPaneArgv } from "./pane.ts";
 import * as rex from "./rex.ts";
 import { rebindDeadRexSession, reclaimOrphanedPaneLock } from "./rex-session.ts";
 import { testHooks } from "./testhooks.ts";
-
-function abortError(signal: AbortSignal): Error {
-	const error = new Error("Supervision cancelled", { cause: signal.reason });
-	error.name = "AbortError";
-	return error;
-}
 
 const LOCKED: unique symbol = Symbol("locked");
 type Locked = typeof LOCKED;
@@ -66,10 +61,8 @@ const countedLaunches = (manifest: ChildManifest): Launch[] =>
 /** Tuning of the supervisor's polling (tests shorten it). */
 export type SupervisorOptions = { pollMs?: number; startupTimeoutMs?: number };
 
-/** Omit `K` from each member of union `T`. */
-type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 /** The fields of an event about one child, without what the supervisor adds itself. */
-type ChildEvent = DistributiveOmit<Extract<RunEvent, { childId: string }>, "at" | "childId">;
+type ChildEvent = EventFields<Extract<RunEvent, { childId: string }>>;
 
 /**
  * Wait for the child's result, launching or relaunching its worker when no live worker exists. Returns the recorded
@@ -94,6 +87,12 @@ export async function superviseChild({
 	log?: (line: string) => void;
 	options?: SupervisorOptions | undefined;
 }): Promise<Delivery> {
+	const checkAbort = () => {
+		if (!signal?.aborted) return;
+		const error = new Error("Supervision cancelled", { cause: signal.reason });
+		error.name = "AbortError";
+		throw error;
+	};
 	const paths = childPaths(runDir, childId);
 	const events = runPaths(runDir).events;
 	const hooks = testHooks();
@@ -126,7 +125,7 @@ export async function superviseChild({
 
 	/** Under the lock: end launch `n` with `reason` unless it already ended. */
 	const endLaunch = (n: number, reason: string, extra: Pick<Partial<Launch>, "placement"> = {}) =>
-		underChildLock(paths, async () => {
+		underChildLock(paths, () => {
 			if (readRecord(Records.childResult, paths.result)) return;
 			const manifest = readManifest();
 			const launch = manifest.launches.find(entry => entry.n === n);
@@ -160,7 +159,7 @@ export async function superviseChild({
 	};
 
 	for (;;) {
-		if (signal?.aborted) throw abortError(signal);
+		checkAbort();
 		const result = readRecord(Records.childResult, paths.result);
 		if (result) return result;
 
@@ -189,7 +188,7 @@ export async function superviseChild({
 			} catch (error) {
 				if (rex.isTargetNotFound(error)) blocks = [];
 			}
-			if (signal?.aborted) throw abortError(signal);
+			checkAbort();
 			const block = blocks?.find(entry => entry.label === last.label);
 			const age = Date.now() - Date.parse(last.at);
 			if (block) {
@@ -219,57 +218,52 @@ export async function superviseChild({
 
 		if (last && last.ended === undefined) {
 			const reason = await missingReason(last);
-			if (signal?.aborted) throw abortError(signal);
+			checkAbort();
 			// A worker that takes the lock after endLaunch sees its launch ended and refuses to run.
 			if (reason === undefined || (await endLaunch(last.n, reason)) === LOCKED) await sleep(pollMs, signal);
 			continue;
 		}
 
-		if (signal?.aborted) throw abortError(signal);
+		checkAbort();
 		// No live launch: give up, or record the next launch before asking Rex to place it.
-		const next = await underChildLock(
-			paths,
-			async (): Promise<{ missing: WorkerMissing } | { launch: Launch } | undefined> => {
-				if (signal?.aborted) throw abortError(signal);
-				if (readRecord(Records.childResult, paths.result)) return undefined;
-				const current = readManifest();
-				if (current.launches.some(launch => launch.ended === undefined)) return undefined; // look again
-				const placed = countedLaunches(current);
-				if (placed.length >= maxLaunches) {
-					return {
-						missing: {
-							status: "worker_missing",
-							childId,
-							reason: `no result after ${placed.length} worker launch(es): ${placed
-								.map(launch => launch.ended?.reason ?? "unknown")
-								.join("; ")}`,
-						},
-					};
-				}
-				const n = current.launches.length + 1;
-				const launch: Launch = {
-					n,
-					at: new Date().toISOString(),
-					sessionId: run.rex.sessionId,
-					label: childPaneLabel(childId, current.name, n),
-					placement: "pending",
+		const next = await underChildLock(paths, (): WorkerMissing | Launch | undefined => {
+			checkAbort();
+			if (readRecord(Records.childResult, paths.result)) return undefined;
+			const current = readManifest();
+			if (current.launches.some(launch => launch.ended === undefined)) return undefined; // look again
+			const placed = countedLaunches(current);
+			if (placed.length >= maxLaunches) {
+				return {
+					status: "worker_missing",
+					childId,
+					reason: `no result after ${placed.length} worker launch(es): ${placed
+						.map(launch => launch.ended?.reason ?? "unknown")
+						.join("; ")}`,
 				};
-				current.launches.push(launch);
-				writeJsonAtomic(paths.manifest, current);
-				return { launch };
-			},
-		);
+			}
+			const n = current.launches.length + 1;
+			const launch: Launch = {
+				n,
+				at: new Date().toISOString(),
+				sessionId: run.rex.sessionId,
+				label: childPaneLabel(childId, current.name, n),
+				placement: "pending",
+			};
+			current.launches.push(launch);
+			writeJsonAtomic(paths.manifest, current);
+			return launch;
+		});
 		if (next === LOCKED || next === undefined) {
 			if (next === LOCKED) await sleep(pollMs, signal);
 			continue;
 		}
-		if ("missing" in next) return next.missing;
-		if (signal?.aborted) throw abortError(signal);
+		if ("status" in next) return next;
+		checkAbort();
 
-		const { n, label } = next.launch;
+		const { n, label } = next;
 		const workspace = childWorkspace(run, manifest);
 		const argv = workerPaneArgv({ runDir, childId, n });
-		let sessionId = next.launch.sessionId;
+		let sessionId = next.sessionId;
 		const place = (targetSessionId: string) =>
 			rex.runInSession(targetSessionId, argv, {
 				cwd: workspace,
@@ -287,7 +281,7 @@ export async function superviseChild({
 			} catch (error) {
 				if (signal?.aborted || !rex.isTargetNotFound(error)) throw error;
 				sessionId = await rebindDeadRexSession(runDir, run, sessionId, { log });
-				if (signal?.aborted) throw abortError(signal);
+				checkAbort();
 				// Save the retry target before placement so a restarted supervisor can adopt the pane.
 				const current = readManifest();
 				const retry = current.launches.find(entry => entry.n === n);
@@ -297,11 +291,11 @@ export async function superviseChild({
 				placed = await place(sessionId);
 			}
 		} catch (error) {
-			if (signal?.aborted) throw abortError(signal);
+			checkAbort();
 			await endLaunch(n, `placement failed: ${errorMessage(error)}`, { placement: "failed" });
 			throw error;
 		}
-		if (signal?.aborted) throw abortError(signal);
+		checkAbort();
 		if (hooks.crashAfterPlacement) process.kill(process.pid, "SIGKILL");
 		// Only this supervisor writes child.json, and a worker never depends on the block ID: no lock needed here.
 		const current = readManifest();
@@ -312,7 +306,7 @@ export async function superviseChild({
 		}
 		event({ type: n === 1 ? "worker_launched" : "worker_relaunched", launch: n, ...placed });
 		log(`child ${childId}: worker ${n > 1 ? "re" : ""}launched in Rex block ${placed.blockId}`);
-		if (signal?.aborted) throw abortError(signal);
+		checkAbort();
 		await sleep(pollMs, signal);
 	}
 }

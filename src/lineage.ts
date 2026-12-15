@@ -19,6 +19,7 @@ import {
 	Records,
 	type RunManifest,
 	type StopRequest,
+	type StoreOwner,
 	type StoreOwnerInfo,
 } from "./domain.ts";
 import {
@@ -141,6 +142,35 @@ const oneLine = (text: string | null | undefined): string => (text ?? "").replac
 
 type VerifiedBlocks = ReadonlyMap<string, string>; // blockId -> sessionId
 
+type PaneInfo = Pick<LineageNode, "pane" | "blockId" | "rexSessionId">;
+
+function currentPane(run: RunManifest): PaneInfo {
+	const { blockId, rexSessionId } = currentPaneOwnerInfo(true);
+	const session = rexSessionId ?? run.rex.sessionId;
+	return { pane: "current", ...(blockId ? { blockId } : {}), ...(session ? { rexSessionId: session } : {}) };
+}
+
+/** An unverified launch may have closed. A lock holder is still running even without a focusable pane. */
+function candidatePane(
+	target: PaneTarget | undefined,
+	verified: VerifiedBlocks | undefined,
+	fallback: "running" | "closed",
+): PaneInfo {
+	if (!target) return { pane: fallback };
+	const { blockId, sessionId } = target;
+	const rexSessionId = verified ? verified.get(blockId) : sessionId;
+	if (verified && !rexSessionId) return { pane: fallback };
+	return { pane: "open", blockId, ...(rexSessionId ? { rexSessionId } : {}) };
+}
+
+function ownerTarget(run: RunManifest, owner: StoreOwner, child?: ChildManifest): PaneTarget | undefined {
+	if (owner.interactive === false) return undefined;
+	const launch = child?.launches.find(entry => entry.n === owner.launch && !entry.ended);
+	const blockId = owner.blockId ?? launch?.blockId;
+	if (blockId) return { blockId, sessionId: owner.rexSessionId ?? launch?.sessionId ?? run.rex.sessionId };
+	return undefined;
+}
+
 function parentNode(runDir: string, run: RunManifest, currentAddress: string, verified?: VerifiedBlocks): LineageNode {
 	const paths = runPaths(runDir);
 	const current = currentAddress === PARENT;
@@ -148,7 +178,7 @@ function parentNode(runDir: string, run: RunManifest, currentAddress: string, ve
 	const result = readRecordLenient(Records.parentResult, paths.result);
 	const waiting = fs.existsSync(paths.usageWait);
 	const probe = probeStoreLock(paths.lock);
-	const liveParent = probe.held && probe.owner?.role === "parent";
+	const liveParent = probe.held && probe.owner?.role === "parent" ? probe.owner : undefined;
 	const working = (current || liveParent) && endsBusy(readTranscript(paths.transcript));
 	const status = waiting
 		? "waiting"
@@ -158,34 +188,11 @@ function parentNode(runDir: string, run: RunManifest, currentAddress: string, ve
 				: "idle"
 			: (result?.status ?? "idle");
 
-	const blockId = current
-		? process.env["REX_BLOCK"]?.trim() || undefined
-		: liveParent && probe.owner?.interactive !== false
-			? probe.owner?.blockId
-			: undefined;
-	const candidateSession = (liveParent ? probe.owner?.rexSessionId : undefined) ?? run.rex.sessionId;
-
-	let pane: LineagePaneState;
-	let rexSessionId: string | undefined;
-	if (current) {
-		pane = "current";
-		rexSessionId = process.env[REX_SESSION_ENV]?.trim() || run.rex.sessionId;
-	} else if (liveParent) {
-		if (probe.owner?.interactive !== false && blockId) {
-			if (verified) {
-				const resolved = verified.get(blockId);
-				pane = resolved ? "open" : "running";
-				rexSessionId = resolved;
-			} else {
-				pane = "open";
-				rexSessionId = candidateSession;
-			}
-		} else {
-			pane = "running";
-		}
-	} else {
-		pane = "closed";
-	}
+	const pane: PaneInfo = current
+		? currentPane(run)
+		: liveParent
+			? candidatePane(ownerTarget(run, liveParent), verified, "running")
+			: { pane: "closed" };
 
 	return {
 		address: PARENT,
@@ -196,10 +203,8 @@ function parentNode(runDir: string, run: RunManifest, currentAddress: string, ve
 		status,
 		createdAt: run.createdAt,
 		current,
-		pane,
-		...(blockId && (pane === "open" || pane === "current") ? { blockId } : {}),
-		...(rexSessionId && (pane === "open" || pane === "current") ? { rexSessionId } : {}),
-		...(liveParent && probe.owner?.pid ? { pid: probe.owner.pid } : {}),
+		...pane,
+		...(liveParent?.pid ? { pid: liveParent.pid } : {}),
 	};
 }
 
@@ -223,7 +228,7 @@ function childNode(
 	const current = currentAddress === id;
 	const session = readRecordLenient(Records.session, cp.session);
 	const probe = probeStoreLock(cp.lock);
-	const liveWorker = probe.held && probe.owner?.role === "worker";
+	const liveWorker = probe.held && probe.owner?.role === "worker" ? probe.owner : undefined;
 	const approvals = pendingApprovals(runDir, id);
 
 	const status = approvals.length
@@ -238,63 +243,16 @@ function childNode(
 						? "missing"
 						: "working";
 
-	let pane: LineagePaneState = "closed";
-	let blockId: string | undefined;
-	let rexSessionId: string | undefined;
-	let pid: number | undefined;
-
-	if (current) {
-		pane = "current";
-		blockId = process.env["REX_BLOCK"]?.trim() || undefined;
-		rexSessionId = process.env[REX_SESSION_ENV]?.trim() || run.rex.sessionId;
-	} else if (liveWorker) {
-		pid = probe.owner?.pid;
-		const launchMatch =
-			probe.owner?.launch !== undefined
-				? child.launches.find(launch => launch.n === probe.owner?.launch && !launch.ended)
-				: undefined;
-		const candidateBlock =
-			probe.owner?.interactive !== false ? (probe.owner?.blockId ?? launchMatch?.blockId) : undefined;
-		const candidateSession = probe.owner?.rexSessionId ?? launchMatch?.sessionId ?? run.rex.sessionId;
-		if (candidateBlock) {
-			if (verified) {
-				const resolved = verified.get(candidateBlock);
-				if (resolved) {
-					pane = "open";
-					blockId = candidateBlock;
-					rexSessionId = resolved;
-				} else {
-					pane = "running";
-				}
-			} else {
-				pane = "open";
-				blockId = candidateBlock;
-				rexSessionId = candidateSession;
-			}
-		} else {
-			pane = "running";
-		}
-	} else if (!state.result && !state.delivered) {
-		// Child is still supervised/working: distinguish an actively booting launch from a closed child.
+	let pane: PaneInfo = { pane: "closed" };
+	if (current) pane = currentPane(run);
+	else if (liveWorker) pane = candidatePane(ownerTarget(run, liveWorker, child), verified, "running");
+	else if (!state.result && !state.delivered) {
+		// Distinguish an actively booting launch from a closed child.
 		const starting = startupLaunch(child, cp);
-		if (starting?.blockId) {
-			if (verified) {
-				const resolved = verified.get(starting.blockId);
-				if (resolved) {
-					pane = "open";
-					blockId = starting.blockId;
-					rexSessionId = resolved;
-				} else {
-					pane = "closed";
-				}
-			} else {
-				pane = "open";
-				blockId = starting.blockId;
-				rexSessionId = starting.sessionId;
-			}
-		} else if ((probe.held && probe.owner?.role === "supervisor") || starting?.placement === "pending") {
-			pane = "running";
-		}
+		if (starting?.blockId)
+			pane = candidatePane({ blockId: starting.blockId, sessionId: starting.sessionId }, verified, "closed");
+		else if ((probe.held && probe.owner?.role === "supervisor") || starting?.placement === "pending")
+			pane = { pane: "running" };
 	}
 
 	return {
@@ -307,10 +265,8 @@ function childNode(
 		status,
 		createdAt: child.createdAt,
 		current,
-		pane,
-		...(blockId ? { blockId } : {}),
-		...(rexSessionId ? { rexSessionId } : {}),
-		...(pid ? { pid } : {}),
+		...pane,
+		...(!current && liveWorker?.pid ? { pid: liveWorker.pid } : {}),
 	};
 }
 
@@ -371,24 +327,10 @@ async function verifyCandidateBlocks(
 		candidates.map(async node => {
 			const blockId = node.blockId!;
 			const preferred = node.rexSessionId ?? run.rex.sessionId;
-			if (blocksBySession.get(preferred)?.has(blockId)) {
-				const proc = await rexDeps.blockProcess(preferred, blockId);
-				if (proc.state === "running") {
-					live.set(blockId, preferred);
-					return;
-				}
-			}
-			// If the block wasn't listed in the run's session (e.g. parent attached from another session), resolve it explicitly.
-			if (!blocksBySession.get(preferred)?.has(blockId)) {
-				const found = await verifyRunningBlock(
-					blockId,
-					preferred,
-					run.rex.sessionId,
-					preferred === run.rex.sessionId,
-					rexDeps,
-				);
-				if (found) live.set(blockId, found);
-			}
+			// Only resolve another session when the block was absent from the listing.
+			const unlisted = !blocksBySession.get(preferred)?.has(blockId);
+			const found = await verifyRunningBlock(blockId, preferred, run.rex.sessionId, unlisted, rexDeps);
+			if (found) live.set(blockId, found);
 		}),
 	);
 	return live;
@@ -406,21 +348,25 @@ async function resolveLivePane(
 	address: string,
 	rexDeps: LineageRex,
 ): Promise<ResolvedPane> {
+	const running = async (owner: StoreOwner | undefined, child?: ChildManifest): Promise<ResolvedPane> => {
+		const target = owner?.role === (child ? "worker" : "parent") ? ownerTarget(run, owner, child) : undefined;
+		if (target) {
+			const sessionId = await verifyRunningBlock(
+				target.blockId,
+				target.sessionId,
+				run.rex.sessionId,
+				!owner?.rexSessionId,
+				rexDeps,
+			);
+			if (sessionId) return { kind: "live", sessionId, blockId: target.blockId };
+		}
+		const who = owner ? `${owner.role} pid ${owner.pid}` : "another Pirex process";
+		return { kind: "locked", reason: `${address} is already running without a Rex pane (${who})` };
+	};
 	if (address === PARENT) {
 		const probe = probeStoreLock(runPaths(runDir).lock);
 		if (!probe.held) return { kind: "closed" };
-		if (probe.owner?.role === "parent" && probe.owner.interactive !== false && probe.owner.blockId) {
-			const session = await verifyRunningBlock(
-				probe.owner.blockId,
-				probe.owner.rexSessionId ?? run.rex.sessionId,
-				run.rex.sessionId,
-				!probe.owner.rexSessionId,
-				rexDeps,
-			);
-			if (session) return { kind: "live", sessionId: session, blockId: probe.owner.blockId };
-		}
-		const who = probe.owner ? `${probe.owner.role} pid ${probe.owner.pid}` : "another Pirex process";
-		return { kind: "locked", reason: `parent is already running without a Rex pane (${who})` };
+		return running(probe.owner);
 	}
 
 	if (!isChildId(address)) return { kind: "locked", reason: `unknown instance ${address}` };
@@ -432,26 +378,7 @@ async function resolveLivePane(
 	const probe = probeStoreLock(cp.lock);
 
 	if (probe.held) {
-		if (probe.owner?.role === "worker") {
-			const launchMatch =
-				probe.owner.launch !== undefined
-					? child.launches.find(launch => launch.n === probe.owner?.launch && !launch.ended)
-					: undefined;
-			const blockId = probe.owner.interactive !== false ? (probe.owner.blockId ?? launchMatch?.blockId) : undefined;
-			if (blockId) {
-				const preferred = probe.owner.rexSessionId ?? launchMatch?.sessionId ?? run.rex.sessionId;
-				const session = await verifyRunningBlock(
-					blockId,
-					preferred,
-					run.rex.sessionId,
-					!probe.owner.rexSessionId,
-					rexDeps,
-				);
-				if (session) return { kind: "live", sessionId: session, blockId };
-			}
-			const who = `worker pid ${probe.owner.pid}`;
-			return { kind: "locked", reason: `${address} is already running without a Rex pane (${who})` };
-		}
+		if (probe.owner?.role === "worker") return running(probe.owner, child);
 		if (probe.owner?.role === "supervisor") {
 			return { kind: "locked", reason: `${address} is launching right now; try again in a moment` };
 		}
@@ -621,7 +548,7 @@ function ownedWorkerPane(
 	run: RunManifest,
 	child: ChildManifest,
 	cp: ChildPaths,
-	owner: NonNullable<Extract<ReturnType<typeof probeStoreLock>, { held: true }>["owner"]>,
+	owner: StoreOwner,
 	selfBlockId: string | undefined,
 ): PaneTarget | undefined {
 	if (owner.ownedPane === false) return undefined;
@@ -671,13 +598,11 @@ export async function stopDescendants(runDir: string, options: StopDescendantsOp
 	const now = new Date().toISOString();
 
 	type PendingWorker = {
-		readonly childId: string;
 		readonly child: ChildManifest;
 		readonly cp: ChildPaths;
 		readonly pid: number | undefined;
 		readonly launch: number;
 		readonly hadResult: boolean;
-		readonly pane: PaneTarget | undefined;
 	};
 
 	const pendingWorkers: PendingWorker[] = [];
@@ -685,14 +610,10 @@ export async function stopDescendants(runDir: string, options: StopDescendantsOp
 	const blocksToClose = new Map<string, PaneTarget>(); // keyed by blockId
 	const stopFilesToClean: string[] = [];
 
-	const scheduleLiveWorker = (
-		state: ChildState,
-		cp: ChildPaths,
-		owner: Extract<ReturnType<typeof probeStoreLock>, { held: true }>["owner"],
-	): void => {
+	const scheduleLiveWorker = (state: ChildState, cp: ChildPaths, owner: StoreOwner): void => {
 		const childId = state.child.childId;
-		const pid = owner && owner.host === localHost ? owner.pid : undefined;
-		const pane = owner ? ownedWorkerPane(run, state.child, cp, owner, options.selfBlockId) : undefined;
+		const pid = owner.host === localHost ? owner.pid : undefined;
+		const pane = ownedWorkerPane(run, state.child, cp, owner, options.selfBlockId);
 		if (!state.result && !state.delivered) writeCancelIfMissing(runDir, cp, childId);
 		const stopReq: StopRequest = {
 			requestedAt: now,
@@ -703,13 +624,11 @@ export async function stopDescendants(runDir: string, options: StopDescendantsOp
 		stopFilesToClean.push(cp.stop);
 		if (pane) blocksToClose.set(pane.blockId, pane);
 		pendingWorkers.push({
-			childId,
 			child: state.child,
 			cp,
 			pid,
-			launch: owner?.launch ?? state.child.launches.at(-1)?.n ?? 0,
+			launch: owner.launch ?? state.child.launches.at(-1)?.n ?? 0,
 			hadResult: Boolean(state.result),
-			pane,
 		});
 		stopped.push(childId);
 	};
@@ -765,25 +684,19 @@ export async function stopDescendants(runDir: string, options: StopDescendantsOp
 
 	try {
 		if (pendingWorkers.length) {
-			const graceDeadline = Date.now() + graceMs;
-			while (Date.now() < graceDeadline && stillHeld().length) await sleep(pollMs);
-
-			const afterGrace = stillHeld();
-			if (afterGrace.length) {
-				for (const worker of afterGrace) {
-					if (worker.pid !== undefined) signalPid(worker.pid, "SIGTERM");
-				}
-				const killDeadline = Date.now() + killMs;
-				while (Date.now() < killDeadline && stillHeld().length) await sleep(pollMs);
-			}
-
-			const afterTerm = stillHeld();
-			if (afterTerm.length) {
-				for (const worker of afterTerm) {
-					if (worker.pid !== undefined) signalPid(worker.pid, "SIGKILL");
-				}
-				const finalDeadline = Date.now() + 300;
-				while (Date.now() < finalDeadline && stillHeld().length) await sleep(pollMs);
+			const waitForRelease = async (ms: number) => {
+				const deadline = Date.now() + ms;
+				while (Date.now() < deadline && stillHeld().length) await sleep(pollMs);
+			};
+			await waitForRelease(graceMs);
+			for (const [signal, delay] of [
+				["SIGTERM", killMs],
+				["SIGKILL", 300],
+			] as const) {
+				const remaining = stillHeld();
+				if (!remaining.length) continue;
+				for (const { pid } of remaining) if (pid !== undefined) signalPid(pid, signal);
+				await waitForRelease(delay);
 			}
 
 			// Ensure every unfinished worker that was forced down has a clean cancelled result and no stale approvals.
