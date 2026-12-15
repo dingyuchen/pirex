@@ -26,7 +26,7 @@ import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "../../src/images
 import type { ModelSource } from "../../src/models.js";
 import { MAX_MARKDOWN_IMAGES, markdownImageResolver } from "../../src/tui/attachments.js";
 import { ComposerInput } from "../../src/tui/composer.js";
-import { type ChatOptions, chatTitle, ChatUI, COLORS, span, taskResultLine } from "../../src/tui/index.js";
+import { type ChatOptions, chatTitle, ChatUI, COLORS, taskResultLine } from "../../src/tui/index.js";
 import { initMermaidEngine } from "../../src/tui/mermaid.js";
 import { encodePng, redOverBlue } from "../fixtures/png.js";
 
@@ -201,8 +201,20 @@ async function open(
 	const conversation = new Conversation(session, transcript);
 	ui = await ChatUI.open(
 		{
-			header: { left: [span("pirex  fake")], right: () => [span("✓ 1 done")] },
-			details: [[span("test details")]],
+			header: {
+				left: chatTitle(session.agent, session.model, dir),
+				right: () => ({ kind: "parent", asking: [], working: 0, waiting: 0, done: 1, failed: 0 }),
+			},
+			details: () => ({
+				kind: "parent",
+				runId: "r-test",
+				agent: session.agent,
+				model: session.model,
+				childAgent: "fake",
+				access: "test access",
+				workspace: dir,
+				rexSession: "test session",
+			}),
 			conversation,
 			cwd: dir,
 			...pickers,
@@ -362,7 +374,7 @@ test("transcript: dragging confirms the copy and Cmd-C does not copy again", asy
 	const dir = fs.mkdtempSync(path.join(tmp, "copy-"));
 	const copied: string[] = [];
 	const { t, ui, frame, text } = await open(dir, { copied });
-	ui.line([span("copy this line")]);
+	ui.line(() => "copy this line");
 	await frame(f => f.lines.some(l => l.spans.some(s => s.text.includes("copy this line"))), "the line");
 	const row = text()
 		.split("\n")
@@ -1044,7 +1056,7 @@ test("edge bars, grouping, header, status and prompt history survive resizing", 
 	conversation.record({ kind: "user", text: "again" });
 	conversation.record({ kind: "idle", status: "failed" });
 	await frame(() => text().includes("✗ work failed"), "failure");
-	assert.match(text(), /^pirex  fake +✓ 1 done *\n─{100}/);
+	assert.match(text(), /^pirex  fake  .+✓ 1 done *\n─{100}/);
 	for (const width of [100, 80, 50]) {
 		t.resize(width, 40);
 		await frame(
@@ -1065,7 +1077,7 @@ test("edge bars, grouping, header, status and prompt history survive resizing", 
 		assert.match(text(), /right +▕ *\n *\n ▏ fake/);
 	}
 	await type("/status");
-	await frame(() => text().includes("test details"), "header details");
+	await frame(() => text().includes("Pirex  run r-test"), "header details");
 	await t.mockInput.typeText("draft");
 	t.mockInput.pressKey("p", { ctrl: true });
 	await frame(() => /│ again/.test(text()), "previous message");
@@ -1350,6 +1362,36 @@ test("live images renumber the tray, and usage reports stay local", async () => 
 	await frame(() => /60% left *\n +Resets/.test(text()), "second fresh query in compact layout");
 	assert.equal(reads, 2);
 	assert.deepEqual(session.sent, []);
+});
+
+test.each([48, 100])("/usage shows model scopes, remaining quota and reset times at %i columns", async width => {
+	const dir = fs.mkdtempSync(path.join(tmp, "usage-"));
+	const models: ModelSource = {
+		providers: () => [],
+		open: async () => {
+			throw new Error("no model lookup expected");
+		},
+		usage: async () => [
+			{
+				label: "Antigravity",
+				limits: [
+					{ window: "Gemini · Week", used: 17, reset: Math.floor(Date.now() / 1000) + 3590 },
+					{ window: "Claude and GPT · 5h", used: 100 },
+				],
+			},
+		],
+	};
+	const { type, frame, text } = await open(dir, { width, models });
+	await type("/usage");
+	await frame(() => text().includes("0% left"), "the account usage report");
+	assert.match(text(), /Antigravity/);
+	if (width === 48) {
+		assert.match(text(), /Gemini · Week  █{8}░{2} +83% left *\n +Resets [^\n]+ · in 1h 0m/);
+		assert.match(text(), /Claude and GPT · 5h  ░{10} +0% left/);
+	} else {
+		assert.match(text(), /Gemini · Week +█{13}░{3} +83% left  Resets [^\n]+ · in 1h 0m/);
+		assert.match(text(), /Claude and GPT · 5h  ░{16} +0% left/);
+	}
 });
 
 test("tool rows collapse arguments, output and results without hiding status or stealing input", async () => {
@@ -2332,7 +2374,7 @@ test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, E
 	await t.mockInput.typeText("a");
 	await frame(() => /› \/status/.test(text()), "typing reopens it");
 	t.mockInput.pressEnter();
-	await frame(() => text().includes("test details"), "/sta runs /status");
+	await frame(() => text().includes("Pirex  run r-test"), "/sta runs /status");
 
 	// Unknown commands still say so; aliases resolve through the table.
 	await type("/nope");
@@ -3139,15 +3181,13 @@ test("link focus follows work and child visibility and pans to table links in tr
 test("Enter opens the focused link without sending the draft", async () => {
 	setup = await createTestRenderer({ width: 80, height: 14 });
 	const session = new FakeSession();
-	const conversation = new Conversation(
-		session,
-		path.join(fs.mkdtempSync(path.join(tmp, "open-link-")), "transcript.jsonl"),
-	);
+	const dir = fs.mkdtempSync(path.join(tmp, "open-link-"));
+	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"));
 	const opened: string[] = [];
 	ui = await ChatUI.open(
 		{
 			conversation,
-			header: { left: [] },
+			header: { left: chatTitle(session.agent, session.model, dir) },
 			openLink: async href => {
 				opened.push(href);
 			},
@@ -3469,7 +3509,7 @@ test("queued steers survive approvals and commands, guard thread changes and cle
 		assert.equal(await approval, reply === "y");
 	}
 	await type("/status");
-	await frame(() => text().includes("test details"), "status");
+	await frame(() => text().includes("Pirex  run r-test"), "status");
 	for (const command of ["/new", "/resume"]) {
 		await type(command);
 		await frame(() => text().includes("Send or remove queued steers first"), command);

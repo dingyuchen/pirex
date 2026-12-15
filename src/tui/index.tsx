@@ -23,10 +23,21 @@ import {
 	type ScrollBoxRenderable,
 } from "@opentui/core";
 import { type JSX, render, useTerminalDimensions } from "@opentui/solid";
-import { type Accessor, batch, createMemo, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
+import {
+	type Accessor,
+	batch,
+	createMemo,
+	createSignal,
+	For,
+	Index,
+	onCleanup,
+	onMount,
+	Show,
+	type Signal,
+} from "solid-js";
 import { approvalBadge } from "../approvals.js";
 import type { Limit } from "../agents/limits.js";
-import { describeAttachment, displaySafe, LIMITS, pastedPaths, shellWords } from "../attachments.js";
+import { displaySafe, LIMITS, pastedPaths, shellWords } from "../attachments.js";
 import type { ApprovalRequest } from "../agents/types.js";
 import { type Conversation, resumeLabel } from "../conversation.js";
 import type { ApprovalOutcome, Attachment, TranscriptEntry, UsageWait } from "../domain.js";
@@ -60,9 +71,8 @@ import { Transcript, TranscriptView } from "./groups.js";
 import { type ComposerDraft, type ComposerInput, composerInnerWidth, composerMaxLines } from "./composer.js";
 import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./commands.js";
 import { findMention, MentionModelCache, suggestMentions } from "./mentions.js";
-import { COLORS, type ColorName, span, type Span } from "./style.js";
-import { Spans } from "./rich-text.js";
-export { COLORS, type ColorName, span, type Span };
+import { COLORS, type ColorName } from "./style.js";
+export { COLORS, type ColorName };
 
 type ChatTitle = { agent: string; model: string | null | undefined; workspace: string };
 
@@ -167,40 +177,14 @@ function HeaderLimits(props: { limits: readonly Limit[]; width: number; occupied
 	);
 }
 
-function HeaderRight(props: { summary: HeaderSummary | readonly Span[]; limits: readonly Limit[]; width: number }) {
-	const summary = () => props.summary;
-	const parent = () => {
-		const value = summary();
-		return "kind" in value && value.kind === "parent" ? value : undefined;
-	};
-	const child = () => {
-		const value = summary();
-		return "kind" in value && value.kind === "child" ? value : undefined;
-	};
-	const preformatted = () => {
-		const value = summary();
-		return "kind" in value ? [] : value;
-	};
+function HeaderRight(props: { summary: HeaderSummary; limits: readonly Limit[]; width: number }) {
 	return (
 		<>
-			<Show when={parent()}>
-				{(value: Accessor<Extract<HeaderSummary, { kind: "parent" }>>) => (
-					<ParentHeader summary={value()} limits={props.limits} width={props.width} />
-				)}
-			</Show>
-			<Show when={child()}>
-				{(value: Accessor<Extract<HeaderSummary, { kind: "child" }>>) => (
-					<ChildHeader summary={value()} limits={props.limits} width={props.width} />
-				)}
-			</Show>
-			<Show when={!("kind" in summary())}>
-				<Spans spans={preformatted()} />
-				<HeaderLimits
-					limits={props.limits}
-					width={props.width}
-					occupied={preformatted().reduce((sum, part) => sum + part.text.length, 0)}
-				/>
-			</Show>
+			{props.summary.kind === "parent" ? (
+				<ParentHeader summary={props.summary} limits={props.limits} width={props.width} />
+			) : (
+				<ChildHeader summary={props.summary} limits={props.limits} width={props.width} />
+			)}
 		</>
 	);
 }
@@ -211,12 +195,6 @@ const messagePlaceholder = "type a message, /help for commands";
 export const HANDOFF_CONTINUE_PROMPT =
 	"[Pirex] The previous agent's work was paused because its account hit a usage limit, and the user switched this " +
 	"conversation to you. Continue where it left off.";
-
-/** The line under an attachment in the transcript: `▣ shot.png · 1280×800 · 412 KB`. */
-export const attachmentCaption = (attachment: Attachment): Span[] => [
-	span(attachment.kind === "image" ? "▣ " : "▤ ", attachment.kind === "image" ? "cyan" : "blue"),
-	span(describeAttachment(attachment), "dim"),
-];
 
 type ComposerRole = "message" | "approval" | "question";
 type Popup = "approval" | "question" | "model" | "history" | "lineage" | "prefix";
@@ -366,12 +344,12 @@ type QueuedSteer = {
 };
 
 export type ChatOptions = {
-	header: { left: ChatTitle | readonly Span[]; right?: () => HeaderSummary | readonly Span[] };
+	header: { left: ChatTitle; right?: () => HeaderSummary };
 	/** Terminal window/tab title (OSC 0) set while this pane is open (cleared on exit). */
 	title?: string | undefined;
 	resume?: ResumeTarget;
 	models?: ModelSource;
-	details?: readonly (readonly Span[])[] | (() => PaneDetails | readonly (readonly Span[])[]);
+	details?: () => PaneDetails;
 	conversation: Conversation;
 	/** Earlier entries of this conversation, shown before anything new. */
 	replay?: readonly TranscriptEntry[];
@@ -419,8 +397,8 @@ export class ChatUI {
 	#input!: ComposerInput;
 	#tray!: BoxRenderable;
 	#inputReady = false;
-	readonly #left = createSignal<ChatTitle | readonly Span[]>([]);
-	readonly #right = createSignal<{ summary: HeaderSummary | readonly Span[]; limits: readonly Limit[] } | null>();
+	readonly #left: Signal<ChatTitle>;
+	readonly #right = createSignal<{ summary: HeaderSummary; limits: readonly Limit[] } | null>();
 	readonly #notice = createSignal<Notice>();
 	readonly #destination = createSignal("");
 	readonly #queue = createSignal<readonly QueuedSteer[]>([]);
@@ -521,7 +499,7 @@ export class ChatUI {
 		configureSelection(renderer);
 		this.#ctx = renderer.root.ctx;
 		this.#options = options;
-		this.#left[1](options.header.left);
+		this.#left = createSignal(options.header.left);
 		this.#questions = new QuestionList();
 		this.#suggestions = new SuggestionList(index => this.#acceptSuggestion(index, "click"));
 		this.#mentions = new MentionModelCache(options.models);
@@ -609,22 +587,12 @@ export class ChatUI {
 		const left = this.#left[0];
 		const right = this.#right[0];
 		const queue = this.#queue[0];
-		const title = () => {
-			const value = left();
-			return "agent" in value ? value : undefined;
-		};
-		const preformattedTitle = () => {
-			const value = left();
-			return "agent" in value ? [] : value;
-		};
 		const width = () => dimensions().width;
 		return (
 			<box width="100%" height="100%" flexDirection="column">
 				<box flexDirection="row" height={1} flexShrink={0}>
 					<text wrapMode="none" flexShrink={1} minWidth={0}>
-						<Show when={title()} fallback={<Spans spans={preformattedTitle()} />}>
-							{(title: Accessor<ChatTitle>) => <HeaderTitle title={title()} />}
-						</Show>
+						<HeaderTitle title={left()} />
 					</text>
 					<box flexGrow={1} />
 					<text flexShrink={0} wrapMode="none">
@@ -636,7 +604,7 @@ export class ChatUI {
 								</Show>
 							}
 						>
-							{(content: Accessor<{ summary: HeaderSummary | readonly Span[]; limits: readonly Limit[] }>) => (
+							{(content: Accessor<{ summary: HeaderSummary; limits: readonly Limit[] }>) => (
 								<HeaderRight summary={content().summary} limits={content().limits} width={width()} />
 							)}
 						</Show>
@@ -996,9 +964,8 @@ export class ChatUI {
 		const right = this.#options.header.right;
 		if (!right) return;
 		try {
-			const summary = right();
 			this.#right[1]({
-				summary: "kind" in summary ? summary : [...summary],
+				summary: right(),
 				limits: this.#options.conversation.session.limits ?? [],
 			});
 		} catch {
@@ -1400,9 +1367,9 @@ export class ChatUI {
 		return true;
 	}
 
-	/** Print a native line or externally formatted text in the transcript. */
-	line(content: readonly Span[] | (() => JSX.Element)): void {
-		this.#transcript.system(typeof content === "function" ? content : () => <Spans spans={content} />);
+	/** Print a line in the transcript. */
+	line(content: () => JSX.Element): void {
+		this.#transcript.system(content);
 	}
 
 	/** Print a dim note in the transcript. */
@@ -2321,9 +2288,7 @@ ${remove}`;
 			case "usage":
 				return this.#showUsage();
 			case "status": {
-				const details = typeof o.details === "function" ? o.details() : o.details;
-				if (details && "kind" in details) this.#showDetails(details);
-				else for (const detail of details ?? []) this.line(detail);
+				if (o.details) this.#showDetails(o.details());
 				for (const statusLine of o.status?.() ?? []) this.note(statusLine);
 				this.note(
 					`conversation: ${o.conversation.usageWait ? `waiting for usage reset, resumes ${resumeLabel(o.conversation.usageWait.resumeAt)}` : o.conversation.busy ? "working" : "idle"} (${o.conversation.session.agent}, session ${o.conversation.session.sessionId})`,

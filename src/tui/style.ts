@@ -1,4 +1,4 @@
-import { MAX_LINK_URL_BYTES, RGBA, type Renderable } from "@opentui/core";
+import { RGBA, type Renderable } from "@opentui/core";
 
 // Keep ANSI indices and default color intents intact so live terminal theme changes repaint existing rows.
 // Snapshots are fallbacks for renderers that need RGB (e.g. headless tests).
@@ -15,27 +15,6 @@ export const COLORS = {
 	magenta: RGBA.fromIndex(5, "#bb9af7"),
 } as const;
 export type ColorName = keyof typeof COLORS;
-
-/** A piece of a line: text in a color, with optional text attributes. */
-export type Span = {
-	readonly text: string;
-	readonly color?: ColorName;
-	readonly bold?: boolean;
-	readonly italic?: boolean;
-	readonly strike?: boolean;
-	readonly href?: string;
-	/** Shared by every styled fragment of one Markdown link occurrence. */
-	readonly destination?: { readonly raw: string };
-};
-export const span = (text: string, color?: ColorName, style: Pick<Span, "bold" | "italic" | "strike"> = {}): Span => ({
-	text,
-	...(color ? { color } : {}),
-	...style,
-});
-
-export function spanHref(part: Span): string | undefined {
-	return part.href && Buffer.byteLength(part.href) <= MAX_LINK_URL_BYTES ? part.href : undefined;
-}
 
 /** Whether `node` and every ancestor above it are visible. */
 export function isVisible(node: Renderable): boolean {
