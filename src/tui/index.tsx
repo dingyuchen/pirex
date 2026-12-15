@@ -2388,7 +2388,7 @@ ${remove}`;
 		if (!history || !picker || this.#switching) return;
 		const refusal = this.#switchRefusal();
 		if (refusal) return picker.fail(refusal);
-		const switching = this.#openThread(history, picker, thread);
+		const switching = this.#openThread(signal => history.open(thread, signal), { picker, thread });
 		this.#switch = switching;
 		await switching;
 	}
@@ -2397,7 +2397,7 @@ ${remove}`;
 		if (this.#switching) return this.note("A thread is already opening", "yellow");
 		const refusal = this.#newRunRefusal();
 		if (refusal) return this.note(refusal, "yellow");
-		const starting = this.#openNewRun(create);
+		const starting = this.#openThread(create);
 		this.#switch = starting;
 		await starting;
 	}
@@ -2414,88 +2414,51 @@ ${remove}`;
 		return undefined;
 	}
 
-	async #openNewRun(create: (signal: AbortSignal) => Promise<OpenedThread>): Promise<void> {
-		this.#startingSession = true;
+	async #openThread(
+		open: (signal: AbortSignal) => Promise<OpenedThread>,
+		resume?: { picker: HistoryPicker; thread: HistoryThread },
+	): Promise<void> {
 		this.#switching = true;
-		this.#picker?.close();
-		this.#threads?.close(true);
-		this.#openingThread = new AbortController();
-		this.#lineage?.close();
-		this.#usage.close();
-		this.#suggest();
-		this.refresh();
-		let opened: OpenedThread;
-		try {
-			opened = await create(this.#openingThread.signal);
-		} catch (error) {
-			this.#openingThread = undefined;
-			this.#startingSession = false;
-			this.#switching = false;
-			if (this.#renderer.isDestroyed) return;
-			this.note(`Could not start a new session: ${displaySafe(errorMessage(error), 300)}`, "yellow");
-			this.#suggest();
-			this.refresh();
-			this.#scheduleDrain();
-			return;
+		if (!resume) {
+			this.#startingSession = true;
+			this.#picker?.close();
+			this.#threads?.close(true);
+			this.#lineage?.close();
+			this.#usage.close();
 		}
-		this.#openingThread = undefined;
-		const late = this.#renderer.isDestroyed ? "closed" : this.#newRunRefusal(true);
-		if (late) {
-			await opened.cancel().catch(() => {});
-			this.#startingSession = false;
-			this.#switching = false;
-			if (this.#renderer.isDestroyed) return;
-			if (late !== "closed") this.note(`Could not start a new session: ${late}`, "yellow");
-			this.#suggest();
-			this.refresh();
-			this.#scheduleDrain();
-			return;
-		}
-		this.#closeReviews();
-		opened.commit();
-		this.#exitReason = "switch";
-		this.#leave(opened);
-	}
-
-	async #openThread(history: ThreadHistory, picker: HistoryPicker, thread: HistoryThread): Promise<void> {
-		this.#switching = true;
 		const controller = new AbortController();
 		this.#openingThread = controller;
-		picker.opened(thread);
+		resume?.picker.opened(resume.thread);
 		this.#suggest();
 		this.refresh();
+
+		const failed = (reason: string, error = false) => {
+			this.#openingThread = undefined;
+			this.#switching = false;
+			if (!resume) this.#startingSession = false;
+			if (this.#renderer.isDestroyed) return;
+			if (!resume) this.note(`Could not start a new session: ${reason}`, "yellow");
+			else if (!controller.signal.aborted) {
+				const message = error ? `Could not open that thread: ${reason}` : reason;
+				if (resume.picker.active) resume.picker.fail(message, error ? "red" : undefined);
+				else this.note(message, error ? "red" : "yellow");
+			}
+			this.#suggest();
+			this.refresh();
+			this.#scheduleDrain();
+		};
+
 		let opened: OpenedThread;
 		try {
-			opened = await history.open(thread, controller.signal);
+			opened = await open(controller.signal);
 		} catch (error) {
-			this.#switching = false;
-			if (this.#renderer.isDestroyed) return;
-			this.#openingThread = undefined;
-			const message = `Could not open that thread: ${displaySafe(errorMessage(error), 300)}`;
-			if (!controller.signal.aborted) {
-				if (picker.active) picker.fail(message, "red");
-				else this.note(message, "red");
-			}
-			this.#suggest();
-			this.refresh();
-			this.#scheduleDrain();
-			return;
+			return failed(displaySafe(errorMessage(error), 300), true);
 		}
-		const late = this.#renderer.isDestroyed || controller.signal.aborted ? "abandoned" : this.#switchRefusal();
-		if (late) {
-			// Still switching until the thread is released: a new /resume could not open it (or anything) meanwhile.
+		const refusal = resume ? this.#switchRefusal() : this.#newRunRefusal(true);
+		if (this.#renderer.isDestroyed || controller.signal.aborted || refusal) {
+			// Keep switching until the thread is released so another resume cannot race it.
 			await opened.cancel().catch(() => {});
-			this.#openingThread = undefined;
-			this.#switching = false;
-			if (this.#renderer.isDestroyed) return;
-			if (late !== "abandoned") {
-				if (picker.active) picker.fail(late);
-				else this.note(late, "yellow");
-			}
-			this.#suggest();
-			this.refresh();
-			this.#scheduleDrain();
-			return;
+			return failed(refusal ?? "Cancelled");
 		}
 		this.#openingThread = undefined;
 		this.#closeReviews();

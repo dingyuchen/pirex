@@ -1,7 +1,7 @@
 /** Transcript grouping, stream reduction, selection and the JSX views of the retained entries. */
 import { TranscriptLink } from "./links.tsx";
 import {
-	type BorderCharacters,
+	BorderChars,
 	type BoxRenderable,
 	type OptimizedBuffer,
 	type RenderContext,
@@ -11,7 +11,8 @@ import {
 	TextBufferRenderable,
 } from "@opentui/core";
 import type { JSX } from "@opentui/solid";
-import { type Accessor, createSignal, For, Show } from "solid-js";
+import { createMutable } from "solid-js/store";
+import { createSignal, For, Show } from "solid-js";
 import stringWidth from "string-width";
 import type { Attachment, TranscriptEntry } from "../domain.ts";
 import type { MathCache } from "./latex.ts";
@@ -25,8 +26,8 @@ import {
 	WorkGroup,
 	WorkGroupRows,
 } from "./work.tsx";
-import { DisclosureState, type MediaEntry, ToolGroup, type ToolCall, TranscriptMedia } from "./tools.tsx";
-import { markdownImageResolver, type TranscriptAttachmentView } from "./attachments.tsx";
+import { DisclosureLabel, DisclosureState, MediaEntry, ToolGroup, type ToolCall, TranscriptMedia } from "./tools.tsx";
+import { type MarkdownImageView, markdownImageResolver, type TranscriptAttachmentView } from "./attachments.tsx";
 import { ChildReply, ChildReplyRows } from "./replies.tsx";
 import {
 	agentLabel,
@@ -45,23 +46,12 @@ import { COLORS, type ColorName, type Selectable } from "./style.ts";
 export type { Selectable };
 type Item = Selectable | TranscriptLink;
 
+const isMarkdownImage = (item: Item): item is MarkdownImageView => item.kind === "image";
 const itemNode = (item: Item) => (item instanceof TranscriptLink ? item.parent : item.node);
 
-const bar = (glyph: string): BorderCharacters => ({
-	topLeft: glyph,
-	topRight: glyph,
-	bottomLeft: glyph,
-	bottomRight: glyph,
-	horizontal: glyph,
-	vertical: glyph,
-	topT: glyph,
-	bottomT: glyph,
-	leftT: glyph,
-	rightT: glyph,
-	cross: glyph,
-});
-const LEFT_BAR = bar("▏");
-const RIGHT_BAR = bar("▕");
+// Only the vertical edge is painted.
+const LEFT_BAR = { ...BorderChars.single, vertical: "▏" };
+const RIGHT_BAR = { ...BorderChars.single, vertical: "▕" };
 
 const maxOutputLines = 12;
 const maxOutputLength = 400;
@@ -72,7 +62,7 @@ type TranscriptRow = MessageGroup | TextEntry | Disclosure;
 
 export class MessageGroup {
 	node!: BoxRenderable;
-	readonly #rows = createSignal<readonly GroupRow[]>([]);
+	readonly rows = createMutable<GroupRow[]>([]);
 	constructor(
 		readonly key: string,
 		readonly rightAligned: boolean,
@@ -81,21 +71,14 @@ export class MessageGroup {
 		readonly first: boolean,
 	) {}
 
-	get rows() {
-		return this.#rows[0]();
-	}
-
-	add(row: GroupRow): void {
-		this.#rows[1](rows => [...rows, row]);
-	}
-
 	remove(row: GroupRow): void {
-		this.#rows[1](rows => rows.filter(candidate => candidate !== row));
+		const index = this.rows.indexOf(row);
+		if (index >= 0) this.rows.splice(index, 1);
 	}
 
-	text(render: () => JSX.Element, options: Pick<TextEntry, "fullWidth" | "cells"> = {}): TextEntry {
-		const line: TextEntry = { kind: "text", render, ...options };
-		this.add(line);
+	text(render: () => JSX.Element, cells?: number): TextEntry {
+		const line = createMutable<TextEntry>({ kind: "text", render, cells });
+		this.rows.push(line);
 		return line;
 	}
 }
@@ -144,8 +127,8 @@ function MessageGroupRows(props: { group: MessageGroup; view: TranscriptView }) 
 					if (row instanceof WorkGroup) return <WorkGroupRows work={row} width={props.view.innerWidth} />;
 					if (row instanceof ChildReply) return <ChildReplyRows reply={row} width={props.view.innerWidth} />;
 					if (row instanceof MarkdownEntry) return <TranscriptMarkdown entry={row} width={props.view.innerWidth} />;
-					if ("options" in row) return <TranscriptMedia entry={row} width={props.view.innerWidth} />;
-					return <TranscriptText entry={row} right={right} width={props.view.innerWidth} />;
+					if (row instanceof MediaEntry) return <TranscriptMedia entry={row} width={props.view.innerWidth} />;
+					return <TranscriptText entry={row} width={props.view.innerWidth} />;
 				}}
 			</For>
 		</box>
@@ -153,14 +136,13 @@ function MessageGroupRows(props: { group: MessageGroup; view: TranscriptView }) 
 }
 
 /** A one-line summary that expands to the full text of a provider handoff. */
-export class Disclosure extends DisclosureState {
+class Disclosure extends DisclosureState {
+	readonly name = "handoff";
 	constructor(
 		readonly label: string,
 		readonly text: string,
-		expanded = false,
-		readonly name = "handoff",
 	) {
-		super(expanded);
+		super(false);
 	}
 }
 
@@ -169,13 +151,12 @@ function Handoff(props: { disclosure: Disclosure }) {
 	return (
 		<box ref={node => (line.node = node)} flexDirection="column" flexShrink={0}>
 			<text wrapMode="word" flexShrink={0} onMouseDown={() => line.toggle()}>
-				<span style={{ fg: line.selected ? COLORS.bg : COLORS.dim, bg: line.selected ? COLORS.blue : undefined }}>
-					{line.expanded ? "▾ " : "▸ "}
-					<span style={{ fg: line.selected ? undefined : COLORS.blue }}>{"⇄ "}</span>
+				<DisclosureLabel item={line}>
+					<span style={{ fg: line.state.selected ? undefined : COLORS.blue }}>{"⇄ "}</span>
 					{line.label}
-				</span>
+				</DisclosureLabel>
 			</text>
-			<text wrapMode="word" flexShrink={0} paddingLeft={2} visible={line.expanded}>
+			<text wrapMode="word" flexShrink={0} paddingLeft={2} visible={line.state.expanded}>
 				<span style={{ fg: COLORS.faint }}>{line.text}</span>
 			</text>
 		</box>
@@ -210,14 +191,8 @@ export type TranscriptOptions = {
 /** The log's retained entries and interaction state. JSX owns the corresponding renderables. */
 export class TranscriptView {
 	readonly #media: MediaEntry[] = [];
-	readonly handoffs: Disclosure[] = [];
-	readonly replies: ChildReply[] = [];
 	readonly numbers = new Map<string, number>();
-	readonly #ctx: RenderContext;
-	readonly #log: ScrollBoxRenderable;
-	readonly #opts: TranscriptOptions;
-	readonly #rows = createSignal<readonly TranscriptRow[]>([]);
-	readonly #tools: ToolGroup[] = [];
+	readonly rows = createMutable<TranscriptRow[]>([]);
 	#batch: ToolGroup | undefined;
 	// Only infer progress from later tools when the message has no recognized phase.
 	readonly #pendingMessages: { row: MarkdownEntry; index: number }[] = [];
@@ -225,17 +200,18 @@ export class TranscriptView {
 	readonly #workGroups: WorkGroup[] = [];
 	#active: WorkGroup | undefined;
 	#workMode: "collapse" | "expand" | "auto" = "auto";
-	readonly #running = new Map<string, { call: ToolCall; work: WorkGroup }>();
+	readonly #running = new Map<string, ToolCall>();
 	readonly #output = new Map<string, { shown: number; partial: string }>();
 	#toolMode: "collapse" | "list" | "expand" = "collapse";
 	#current: MessageGroup | undefined;
 	readonly #width;
 	#selected: Item | undefined;
 
-	constructor(ctx: RenderContext, log: ScrollBoxRenderable, opts: TranscriptOptions) {
-		this.#ctx = ctx;
-		this.#log = log;
-		this.#opts = opts;
+	constructor(
+		private readonly ctx: RenderContext,
+		private readonly log: ScrollBoxRenderable,
+		private readonly opts: TranscriptOptions,
+	) {
 		this.#width = createSignal(opts.width);
 	}
 
@@ -245,47 +221,46 @@ export class TranscriptView {
 	get innerWidth() {
 		return Math.max(1, this.width - gutter(this.width) - 2);
 	}
-	get rows() {
-		return this.#rows[0]();
-	}
 	get views(): TranscriptAttachmentView[] {
 		return this.#media.flatMap(entry => (entry.view ? [entry.view] : []));
 	}
 
 	/** Replace all per-entry state while keeping the pane's display preferences. */
 	clear(): TranscriptView {
-		this.#rows[1]([]);
-		const next = new TranscriptView(this.#ctx, this.#log, { ...this.#opts, width: this.width });
+		this.rows.length = 0;
+		const next = new TranscriptView(this.ctx, this.log, { ...this.opts, width: this.width });
 		next.#workMode = this.#workMode;
 		next.#toolMode = this.#toolMode;
 		return next;
-	}
-
-	#add(row: TranscriptRow): void {
-		this.#rows[1](rows => [...rows, row]);
 	}
 
 	#group(key: string, right: boolean, color: ColorName, header: () => JSX.Element): MessageGroup {
 		if (this.#current?.key === key) return this.#current;
 		this.#endWork();
 		const group = new MessageGroup(key, right, color, header, this.rows.length === 0);
-		this.#add(group);
+		this.rows.push(group);
 		this.#current = group;
 		return group;
 	}
 
-	#agentGroup(at: string, agent = this.#opts.agent): MessageGroup {
-		const label = agentLabel(agent);
-		return this.#group("agent:" + agent, false, "cyan", () => (
+	#sender(key: string, color: ColorName, label: string, time: string, agent?: string) {
+		return this.#group(key, false, color, () => (
 			<>
-				<span style={{ fg: COLORS.cyan, bold: true }}>{label}</span>
-				<span style={{ fg: COLORS.dim }}>{` ${clock(at)}`}</span>
+				<span style={{ fg: COLORS[color], bold: true }}>{label}</span>
+				<Show when={agent}>
+					<span style={{ fg: COLORS[color] }}>{` ${agent}`}</span>
+				</Show>
+				<span style={{ fg: COLORS.dim }}>{` ${time}`}</span>
 			</>
 		));
 	}
 
+	#agentGroup(at: string, agent = this.opts.agent): MessageGroup {
+		return this.#sender("agent:" + agent, "cyan", agentLabel(agent), clock(at));
+	}
+
 	#endWork(): void {
-		this.#active?.setLive(false);
+		if (this.#active) this.#active.status.live = false;
 		this.#active = undefined;
 		this.#batch = undefined;
 		this.#divider = undefined;
@@ -294,40 +269,40 @@ export class TranscriptView {
 
 	#work(group: MessageGroup): WorkGroup {
 		if (this.#active) {
-			this.#active.setLive(true);
+			this.#active.status.live = true;
 			return this.#active;
 		}
 		const work = new WorkGroup(this.#workMode === "expand", () => this.#reconcileSelection());
-		group.add(work);
+		group.rows.push(work);
 		this.#workGroups.push(work);
 		this.#active = work;
 		return work;
 	}
 
-	#markdown(group: MessageGroup, text: string, inlineImages = false): MarkdownEntry {
-		const row = new MarkdownEntry(text, {
-			...(this.#opts.math ? { math: this.#opts.math } : {}),
-			...(this.#opts.mermaid ? { mermaid: this.#opts.mermaid } : {}),
-			...(inlineImages ? { resolveImage: markdownImageResolver(this.#opts.cwd, this.#opts.thumbnails) } : {}),
-			...(this.#opts.openLink ? { openLink: this.#opts.openLink } : {}),
+	#markdown(text: string, inlineImages = false): MarkdownEntry {
+		const { math, mermaid, cwd, thumbnails, openLink } = this.opts;
+		return new MarkdownEntry(text, {
+			math,
+			mermaid,
+			openLink,
+			resolveImage: inlineImages ? markdownImageResolver(cwd, thumbnails) : undefined,
 			onChange: () => this.#reconcileSelection(),
 		});
-		group.add(row);
-		return row;
 	}
 
 	#message(group: MessageGroup, entry: TranscriptEntry, text: string): void {
 		if (entry.questions?.length) {
 			this.#endWork();
-			this.#markdown(group, text || entry.questions.map(q => q.title).join("\n"), true);
+			group.rows.push(this.#markdown(text || entry.questions.map(q => q.title).join("\n"), true));
 		} else if (entry.phase === "commentary") {
 			this.#work(group).update(text);
 		} else {
 			if (this.#active) {
-				this.#active.setLive(false);
+				this.#active.status.live = false;
 				this.#divider ??= group.text(() => <span style={{ fg: COLORS.faint }}>────────────</span>);
 			}
-			const row = this.#markdown(group, text, true);
+			const row = this.#markdown(text, true);
+			group.rows.push(row);
 			if (entry.phase === "final_answer") this.#endWork();
 			else this.#pendingMessages.push({ row, index: this.#active?.rows.length ?? 0 });
 		}
@@ -347,17 +322,8 @@ export class TranscriptView {
 		if (removedSelected) {
 			this.#selected = undefined;
 			this.select(work.canSelect() ? work : undefined);
-			this.#opts.onSelectionChange?.();
+			this.opts.onSelectionChange?.();
 		}
-	}
-
-	#finish(id: string, ok: boolean, detail: string): ToolCall | undefined {
-		const running = this.#running.get(id);
-		if (!running) return;
-		this.#running.delete(id);
-		running.call.finish(ok, detail);
-		running.work.finish(running.call.name, ok);
-		return running.call;
 	}
 
 	/** Show one transcript entry: its text in the right group, then its attachments. */
@@ -367,14 +333,15 @@ export class TranscriptView {
 			this.#current = undefined;
 		}
 		if (entry.kind === "idle") {
-			for (const id of this.#running.keys()) this.#finish(id, false, "No result before the turn ended");
+			for (const call of this.#running.values()) call.finish(false, "No result before the turn ended");
+			this.#running.clear();
 			this.#output.clear();
 		}
-		const speaker = speakerOf(entry, { child: this.#opts.child });
+		const speaker = speakerOf(entry, this.opts);
 		if (speaker === "hidden") return;
 		const text = entry.text ?? "";
 		if (speaker === "system") {
-			if (entry.kind === "handoff") this.handoff(handoffSummary(entry), text);
+			if (entry.kind === "handoff") this.#standalone(new Disclosure(handoffSummary(entry), text));
 			else if (entry.kind === "notice")
 				this.system(() => (
 					<span style={{ fg: COLORS[entry.level === "error" ? "red" : entry.level === "warn" ? "yellow" : "dim"] }}>
@@ -390,21 +357,15 @@ export class TranscriptView {
 			else if (text) this.system(() => <span style={{ fg: COLORS.dim }}>{text}</span>);
 			return;
 		}
-		if (entry.kind === "media" && entry.id) {
-			const call = this.#running.get(entry.id)?.call;
-			if (call) {
-				for (const attachment of entry.attachments ?? []) this.#attachment(call, attachment, entry, 2);
-				return;
+		if ((entry.kind === "media" || entry.kind === "tool-done") && entry.id) {
+			const call = this.#running.get(entry.id);
+			if (entry.kind === "tool-done") {
+				if (this.#output.get(entry.id)?.partial) this.toolChunk(entry.id, "\n");
+				this.#output.delete(entry.id);
+				this.#running.delete(entry.id);
+				call?.finish(entry.ok !== false, clip(text, 300));
 			}
-		}
-		if (entry.kind === "tool-done" && entry.id) {
-			if (this.#output.get(entry.id)?.partial) this.toolChunk(entry.id, "\n");
-			this.#output.delete(entry.id);
-			const call = this.#finish(entry.id, entry.ok !== false, clip(text, 300));
-			if (call) {
-				for (const attachment of entry.attachments ?? []) this.#attachment(call, attachment, entry, 2);
-				return;
-			}
+			if (call) return this.#attachments(call, entry);
 		}
 		if (entry.kind !== "tool") this.#batch = undefined;
 		const time = clock(entry.at);
@@ -423,65 +384,47 @@ export class TranscriptView {
 					</>
 				));
 				if (text) {
-					group.text(() => <span style={{ fg: COLORS.text }}>{text}</span>, {
-						fullWidth: true,
-						...(text.includes("\n") ? {} : { cells: stringWidth(text) }),
-					});
+					// Right-align only prompts that fit on one line.
+					const cells = text.includes("\n") ? Infinity : stringWidth(text);
+					group.text(() => <span style={{ fg: COLORS.text }}>{text}</span>, cells);
 				}
 				break;
 			}
 			case "parent":
 			case "pirex":
-				group = this.#group(speaker, false, "blue", () => (
-					<>
-						<span style={{ fg: COLORS.blue, bold: true }}>{speaker}</span>
-						<span style={{ fg: COLORS.dim }}>{` ${time}`}</span>
-					</>
-				));
-				if (text) this.#markdown(group, text);
+				group = this.#sender(speaker, "blue", speaker, time);
+				if (text) group.rows.push(this.#markdown(text));
 				break;
 			case "peer": {
 				// A message or reply from another agent of the run, under its sender: the parent, or a child.
 				const from = entry.from ?? "agent";
 				const color = from === "parent" ? "blue" : "green";
-				group = this.#group(`peer:${from}:${entry.name}`, false, color, () => (
-					<>
-						<span style={{ fg: COLORS[color], bold: true }}>{from}</span>
-						<Show when={entry.agent}>
-							{(agent: Accessor<string>) => <span style={{ fg: COLORS[color] }}>{` ${agentLabel(agent())}`}</span>}
-						</Show>
-						<span style={{ fg: COLORS.dim }}>{` · ${entry.name === "reply" ? "reply" : "message"} · ${time}`}</span>
-					</>
-				));
+				const kind = entry.name === "reply" ? "reply" : "message";
+				group = this.#sender(
+					`peer:${from}:${entry.name}`,
+					color,
+					from,
+					`· ${kind} · ${time}`,
+					entry.agent && agentLabel(entry.agent),
+				);
 				const body = messageBody(text);
-				if (body) this.#markdown(group, body);
+				if (body) group.rows.push(this.#markdown(body));
 				break;
 			}
 			case "child": {
-				const parsed = parseDelivery(entry.text ?? "");
+				const parsed = parseDelivery(text);
 				const from = entry.from ?? parsed?.childId ?? "child";
 				const agent = entry.agent ?? parsed?.agent ?? "";
-				group = this.#group(`child:${from}`, false, "green", () => (
-					<>
-						<span style={{ fg: COLORS.green, bold: true }}>{from}</span>
-						<Show when={agent}>
-							<span style={{ fg: COLORS.green }}>{` ${agent}`}</span>
-						</Show>
-						<span style={{ fg: COLORS.dim }}>{` · ${time}`}</span>
-					</>
-				));
-				// Collapsed to one row; the person's open/closed choice stays with the reply.
-				const reply = new ChildReply(from, parsed, text, () => this.#reconcileSelection(), {
-					cwd: this.#opts.cwd,
-					...(this.#opts.math ? { math: this.#opts.math } : {}),
-					...(this.#opts.mermaid ? { mermaid: this.#opts.mermaid } : {}),
-					thumbnails: this.#opts.thumbnails,
-					...(this.#opts.openLink ? { openLink: this.#opts.openLink } : {}),
-				});
-				group.add(reply);
-				this.replies.push(reply);
-				for (const attachment of entry.attachments ?? []) this.#attachment(reply, attachment, entry, 2);
-				return;
+				group = this.#sender(`child:${from}`, "green", from, `· ${time}`, agent);
+				const reply = new ChildReply(
+					from,
+					parsed,
+					text,
+					source => this.#markdown(source, true),
+					() => this.#reconcileSelection(),
+				);
+				group.rows.push(reply);
+				return this.#attachments(reply, entry);
 			}
 			default: {
 				group = this.#agentGroup(entry.at, entry.agent);
@@ -497,12 +440,11 @@ export class TranscriptView {
 						this.#inferUpdates(group, work);
 						work.start(this.#toolMode !== "collapse" && this.#workMode === "auto");
 						if (!this.#batch) {
-							this.#batch = new ToolGroup(this.#toolMode !== "collapse", () => this.#reconcileSelection());
-							this.#tools.push(this.#batch);
-							work.addTools(this.#batch);
+							this.#batch = new ToolGroup(this.#toolMode !== "collapse", work);
+							work.rows.push(this.#batch);
 						}
 						const call = this.#batch.start(entry.name ?? "tool", clip(text, 400), this.#toolMode === "expand");
-						if (entry.id) this.#running.set(entry.id, { call, work });
+						if (entry.id) this.#running.set(entry.id, call);
 						break;
 					}
 					case "tool-done":
@@ -519,7 +461,7 @@ export class TranscriptView {
 						break;
 					case "media":
 						this.#endWork();
-						if (text) this.#markdown(group, text);
+						if (text) group.rows.push(this.#markdown(text));
 						if (entry.id !== undefined) indent = 2;
 						break;
 					default:
@@ -527,59 +469,49 @@ export class TranscriptView {
 				}
 			}
 		}
-		for (const attachment of entry.attachments ?? []) this.#attachment(group, attachment, entry, indent);
+		this.#attachments(group, entry, indent);
 	}
 
-	#attachment(
-		group: MessageGroup | ToolCall | ChildReply,
-		attachment: Attachment,
-		entry: TranscriptEntry,
-		indent: number,
-	): void {
-		const key = attachmentKey(attachment);
-		let number = this.numbers.get(key);
-		if (number === undefined) {
-			number = this.numbers.size + 1;
+	#attachments(group: MessageGroup | ToolCall | ChildReply, entry: TranscriptEntry, indent = 2): void {
+		for (const attachment of entry.attachments ?? []) {
+			const key = attachmentKey(attachment);
+			const number = this.numbers.get(key) ?? this.numbers.size + 1;
 			this.numbers.set(key, number);
+			const media = new MediaEntry(
+				{
+					attachment,
+					number,
+					origin: originOf(attachment, entry),
+					right: group instanceof MessageGroup && group.rightAligned,
+					indent,
+					folded: foldedByDefault(entry),
+					inline: entry.kind === "media" && entry.id === undefined && (entry.display === true || !!entry.text),
+					width: this.innerWidth,
+					thumbnails: this.opts.thumbnails,
+					attach: () => this.opts.attach(attachment),
+					...(this.opts.openLink ? { openLink: this.opts.openLink } : {}),
+				},
+				group instanceof MessageGroup ? undefined : group,
+			);
+			if (group instanceof MessageGroup) group.rows.push(media);
+			else group.media.push(media);
+			this.#media.push(media);
 		}
-		const media: MediaEntry = {
-			options: {
-				attachment,
-				number,
-				origin: originOf(attachment, entry),
-				right: group instanceof MessageGroup && group.rightAligned,
-				indent,
-				folded: foldedByDefault(entry),
-				inline: entry.kind === "media" && entry.id === undefined && (entry.display === true || !!entry.text),
-				width: this.innerWidth,
-				thumbnails: this.#opts.thumbnails,
-				attach: () => this.#opts.attach(attachment),
-				...(this.#opts.openLink ? { openLink: this.#opts.openLink } : {}),
-			},
-		};
-		if (group instanceof MessageGroup) group.add(media);
-		else group.addMedia(media);
-		this.#media.push(media);
 	}
 
 	setAgent(agent: string): void {
-		this.#opts.agent = agent;
+		this.opts.agent = agent;
 	}
 
-	/** A full-width line with no bar; it ends the current group. */
+	/** A full-width line with no bar ends the current group. */
+	#standalone(row: TextEntry | Disclosure): void {
+		this.#endWork();
+		this.rows.push(row);
+		this.#current = undefined;
+	}
+
 	system(render: () => JSX.Element): void {
-		this.#endWork();
-		this.#add({ kind: "text", render });
-		this.#current = undefined;
-	}
-
-	handoff(label: string, text: string, expanded = false): Disclosure {
-		this.#endWork();
-		const line = new Disclosure(label, text, expanded);
-		this.#add(line);
-		this.#current = undefined;
-		this.handoffs.push(line);
-		return line;
+		this.#standalone({ kind: "text", render });
 	}
 
 	approval(render: () => JSX.Element): void {
@@ -608,17 +540,17 @@ export class TranscriptView {
 
 	/** One line of a tool's live output (already clipped and counted), in the group holding the tool's line. */
 	toolOutput(id: string, line: string): void {
-		const call = this.#running.get(id)?.call;
+		const call = this.#running.get(id);
 		if (call) call.output(line);
 		else this.#agentGroup(new Date().toISOString()).text(() => <span style={{ fg: COLORS.faint }}>{`│ ${line}`}</span>);
 	}
 
 	tools(mode: "collapse" | "list" | "expand" = this.#toolMode === "expand" ? "collapse" : "expand"): void {
 		this.#toolMode = mode;
-		if (mode !== "collapse") {
-			for (const work of this.#workGroups) if (work.hasTools) work.expand(true);
+		for (const work of this.#workGroups) {
+			if (mode !== "collapse" && work.status.calls) work.expand(true);
+			for (const row of work.rows) if (row instanceof ToolGroup) row.expandAll(mode);
 		}
-		for (const group of this.#tools) group.expandAll(mode);
 	}
 
 	work(mode: "collapse" | "expand" | "auto"): void {
@@ -649,7 +581,7 @@ export class TranscriptView {
 			}
 		}
 		visit(group.node);
-		if (nearest && distance > 0) this.#ctx.startSelection(nearest, x, y);
+		if (nearest && distance > 0) this.ctx.startSelection(nearest, x, y);
 	}
 
 	/** Apply the new width to each mounted card without changing its identity. */
@@ -657,33 +589,14 @@ export class TranscriptView {
 		this.#width[1](width);
 	}
 
-	*#subitems(rows: readonly (GroupRow | ToolGroup)[]): Generator<Item> {
+	*#items(rows: readonly (TranscriptRow | GroupRow | ToolGroup | ToolCall)[] = this.rows): Generator<Item> {
 		for (const row of rows) {
-			if (row instanceof WorkGroup) {
-				yield row;
-				yield* this.#subitems(row.rows);
-			} else if (row instanceof ChildReply) {
-				yield row;
-				yield* this.#subitems(row.rows);
-				yield* this.#subitems(row.media);
-			} else if (row instanceof ToolGroup) {
-				yield row;
-				for (const call of row.calls) {
-					yield call;
-					yield* this.#subitems(call.media);
-				}
-			} else if (row instanceof MarkdownEntry) {
-				yield* row.rendered?.items ?? [];
-			} else if ("options" in row) {
-				if (row.view) yield row.view;
-			}
-		}
-	}
-
-	*#items(): Generator<Item> {
-		for (const row of this.rows) {
-			if (row instanceof MessageGroup) yield* this.#subitems(row.rows);
-			else if (row instanceof Disclosure) yield row;
+			if (row instanceof DisclosureState) yield row;
+			if ("rows" in row) yield* this.#items(row.rows);
+			if ("media" in row) yield* this.#items(row.media);
+			if (row instanceof ToolGroup) yield* this.#items(row.calls);
+			if (row instanceof MarkdownEntry) yield* row.rendered?.items ?? [];
+			if (row instanceof MediaEntry && row.view) yield row.view;
 		}
 	}
 
@@ -691,44 +604,20 @@ export class TranscriptView {
 		return [...this.#items()];
 	}
 
-	/** Show a view hidden in a closed tool list or child reply (the person went to it). */
-	#reveal(view: TranscriptAttachmentView): void {
-		for (const work of this.#workGroups) {
-			for (const group of work.rows) {
-				if (!(group instanceof ToolGroup)) continue;
-				const call = group.calls.find(call => call.media.some(media => media.view === view));
-				if (!call) continue;
-				work.expand(true);
-				call.revealMedia();
-				return;
-			}
-		}
-		const reply = this.replies.find(reply => reply.media.some(media => media.view === view));
-		if (reply && !reply.expanded) reply.expand(true);
-	}
-
 	/** Fold or expand attachment number n (undefined: all, including inline Markdown previews). */
 	fold(n: number | undefined, folded: boolean): boolean {
 		let found = false;
-		for (const view of this.views) {
-			if (n !== undefined && view.number !== n) continue;
-			if (!folded) this.#reveal(view);
+		for (const { view, owner } of this.#media) {
+			if (!view || (n !== undefined && view.number !== n)) continue;
+			if (!folded) owner?.revealMedia();
 			view.setFolded(folded);
 			found = true;
 		}
 		if (n === undefined) {
-			for (const row of this.rows) {
-				if (!(row instanceof MessageGroup)) continue;
-				for (const block of row.rows) {
-					const markdown = block instanceof ChildReply ? block.rows : [block];
-					for (const entry of markdown) {
-						if (!(entry instanceof MarkdownEntry)) continue;
-						for (const image of entry.rendered?.images ?? []) {
-							image.view.setFolded(folded);
-							found = true;
-						}
-					}
-				}
+			for (const item of this.#items()) {
+				if (!isMarkdownImage(item)) continue;
+				item.setFolded(folded);
+				found = true;
 			}
 		}
 		return found;
@@ -758,7 +647,7 @@ export class TranscriptView {
 			}
 			this.select(fallback);
 		}
-		this.#opts.onSelectionChange?.();
+		this.opts.onSelectionChange?.();
 	}
 
 	/** The item one step from `from`; hidden items are skipped. */
@@ -777,18 +666,17 @@ export class TranscriptView {
 	select(item: Item | undefined): void {
 		this.#selected?.setSelected(false);
 		this.#selected = item;
-		this.#log.requestRender();
+		this.log.requestRender();
 		if (!item) return;
 		if (item instanceof TranscriptLink) {
 			item.setSelected(true);
-			this.#log.afterLayout(() => {
-				if (this.#selected === item) item.reveal(this.#log);
+			this.log.afterLayout(() => {
+				if (this.#selected === item) item.reveal(this.log);
 			});
 			return;
 		}
-		const view = this.views.find(view => view === item);
-		if (view) this.#reveal(view);
+		this.#media.find(media => media.view === item)?.owner?.revealMedia();
 		item.setSelected(true);
-		this.#log.scrollChildIntoView(item.scrollTarget ?? item.node);
+		this.log.scrollChildIntoView(item.scrollTarget ?? item.node);
 	}
 }

@@ -10,8 +10,8 @@ import type { Shortcut } from "./keys.ts";
 import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.tsx";
 import { COLORS } from "./style.ts";
 
-function UsageReset(props: { reset: number; now: number }) {
-	const time = new Date(props.reset * 1000);
+function resetLabel(reset: number, now: number) {
+	const time = new Date(reset * 1000);
 	const date = time.toLocaleString("en-US", {
 		month: "short",
 		day: "numeric",
@@ -19,7 +19,7 @@ function UsageReset(props: { reset: number; now: number }) {
 		minute: "2-digit",
 		hourCycle: "h23",
 	});
-	const minutes = Math.ceil((time.getTime() - props.now) / 60000);
+	const minutes = Math.ceil((time.getTime() - now) / 60000);
 	const hours = Math.floor(minutes / 60);
 	const remaining =
 		minutes <= 0
@@ -29,18 +29,14 @@ function UsageReset(props: { reset: number; now: number }) {
 				: hours < 24
 					? `in ${hours}h ${minutes % 60}m`
 					: `in ${Math.floor(hours / 24)}d ${hours % 24}h`;
-	return <span style={{ fg: COLORS.dim }}>{`  Resets ${date} · ${remaining}`}</span>;
+	return `  Resets ${date} · ${remaining}`;
 }
 
 function CheckingUsage() {
 	const [frame, setFrame] = createSignal(0);
 	const timer = setInterval(() => setFrame(i => (i + 1) % 10), 100);
 	onCleanup(() => clearInterval(timer));
-	return (
-		<PickerLine>
-			<span style={{ fg: COLORS.cyan }}>{`${"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[frame()]} Checking usage…`}</span>
-		</PickerLine>
-	);
+	return <PickerLine color="cyan">{`${"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[frame()]} Checking usage…`}</PickerLine>;
 }
 
 function Reports(props: { reports: readonly UsageReport[]; width: number }) {
@@ -70,14 +66,12 @@ function Reports(props: { reports: readonly UsageReport[]; width: number }) {
 									<span style={{ fg: color }}>{"█".repeat(filled())}</span>
 									<span style={{ fg: COLORS.dim }}>{"░".repeat(cells() - filled())}</span>
 									<span style={{ fg: color }}>{`  ${String(left).padStart(3)}% left`}</span>
-									{limit.reset ? (
-										<>
-											<Show when={compact()}>
-												<br />
-											</Show>
-											<UsageReset reset={limit.reset} now={now} />
-										</>
-									) : undefined}
+									<Show when={limit.reset}>
+										<Show when={compact()}>
+											<br />
+										</Show>
+										<span style={{ fg: COLORS.dim }}>{resetLabel(limit.reset!, now)}</span>
+									</Show>
 								</text>
 							);
 						}}
@@ -95,11 +89,8 @@ export class UsagePicker {
 	#request = createSignal<AbortController>();
 	#result = createSignal<UsageReport[] | string>();
 	#scroll: ScrollBoxRenderable | undefined;
-	#done: () => void;
 
-	constructor(done: () => void) {
-		this.#done = done;
-	}
+	constructor(private readonly done: () => void) {}
 
 	get active() {
 		return !!this.#request[0]();
@@ -131,7 +122,7 @@ export class UsagePicker {
 	key({ name, ctrl }: Shortcut) {
 		if (name === "escape" || name === "return" || name === "enter" || (ctrl && name === "c")) {
 			this.close();
-			this.#done();
+			this.done();
 		} else if (name === "down" || name === "up") this.#scroll?.scrollBy(name === "down" ? 1 : -1);
 	}
 
@@ -140,7 +131,7 @@ export class UsagePicker {
 		const [rows, setRows] = createSignal(1);
 		const budget = () => Math.max(1, Math.min(12, size().height - 10));
 		return (
-			<PickerList visible={this.active} zIndex={props.zIndex ?? 0}>
+			<PickerList visible={this.active} zIndex={props.zIndex}>
 				<PickerLine>
 					<b>Account usage</b>
 					<span style={{ fg: COLORS.dim }}>{rows() > budget() ? "  ↑↓ scroll · Esc close" : "  Esc close"}</span>

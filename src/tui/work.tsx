@@ -1,30 +1,26 @@
 import type { TextRenderable } from "@opentui/core";
 import type { JSX } from "@opentui/solid";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMutable } from "solid-js/store";
 import stringWidth from "string-width";
 import { clean, Markdown, type RenderedMarkdown, type RenderMarkdownOptions } from "./markdown.tsx";
 import { COLORS } from "./style.ts";
-import { DisclosureState, ToolGroup, ToolGroupRows } from "./tools.tsx";
+import { DisclosureLabel, DisclosureState, ToolGroup, ToolGroupRows } from "./tools.tsx";
 
 export type TextEntry = {
 	readonly kind: "text";
-	readonly fullWidth?: boolean;
-	readonly cells?: number;
+	readonly cells?: number | undefined;
 	readonly render: () => JSX.Element;
 };
 
-export function TranscriptText(props: { entry: TextEntry; right?: boolean; width?: number }) {
+export function TranscriptText(props: { entry: TextEntry; width?: number }) {
 	const entry = props.entry;
 	return (
 		<text
 			wrapMode="word"
 			flexShrink={0}
-			alignSelf={entry.fullWidth ? "stretch" : "auto"}
-			textAlign={
-				props.right && (!entry.fullWidth || (entry.cells !== undefined && entry.cells <= (props.width ?? 0)))
-					? "right"
-					: "left"
-			}
+			alignSelf={entry.cells === undefined ? "auto" : "stretch"}
+			textAlign={entry.cells !== undefined && entry.cells <= (props.width ?? 0) ? "right" : "left"}
 		>
 			{entry.render()}
 		</text>
@@ -52,7 +48,7 @@ export function TranscriptMarkdown(props: { entry: MarkdownEntry; width: number 
 }
 
 const graphemes = new Intl.Segmenter();
-const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+export const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
 function preview(text: string, cells: number): string {
 	if (cells <= 0) return "";
@@ -70,27 +66,22 @@ function preview(text: string, cells: number): string {
 export class WorkGroup extends DisclosureState {
 	readonly name = "work";
 	scrollTarget!: TextRenderable;
-	readonly #rows = createSignal<readonly (TextEntry | MarkdownEntry | ToolGroup)[]>([]);
-	readonly #live = createSignal(true);
-	readonly #status = createSignal({ calls: 0, running: 0, failed: 0, failure: "", thoughts: 0, updates: 0 });
-	readonly #thought = createSignal("∴ Thinking…");
+	readonly rows = createMutable<(TextEntry | MarkdownEntry | ToolGroup)[]>([]);
+	readonly status = createMutable({
+		calls: 0,
+		running: 0,
+		failed: 0,
+		failure: "",
+		thoughts: 0,
+		updates: 0,
+		live: true,
+		thought: "∴ Thinking…",
+	});
 	#manual = false;
 
-	get rows() {
-		return this.#rows[0]();
-	}
-	get live() {
-		return this.#live[0]();
-	}
-	get status() {
-		return this.#status[0]();
-	}
-	get hasTools(): boolean {
-		return this.status.calls > 0;
-	}
 	get preview(): string {
 		const update = this.rows.findLast(row => row instanceof MarkdownEntry);
-		return oneLine(update?.rendered?.plainText ?? "") || this.#thought[0]();
+		return oneLine(update?.rendered?.plainText ?? "") || this.status.thought;
 	}
 
 	override expand(open: boolean, manual = true): void {
@@ -98,70 +89,73 @@ export class WorkGroup extends DisclosureState {
 		super.expand(open);
 	}
 
-	setLive(live: boolean): void {
-		this.#live[1](live);
-	}
-
 	thought(text: string): void {
 		const safe = clean(text);
-		this.#status[1](status => ({ ...status, thoughts: status.thoughts + 1 }));
-		this.#thought[1]("∴ " + (oneLine(safe) || "Thinking…"));
-		this.#rows[1](rows => [
-			...rows,
-			{ kind: "text", render: () => <span style={{ fg: COLORS.faint, italic: true }}>{`∴ ${safe}`}</span> },
-		]);
+		this.status.thoughts++;
+		this.status.thought = "∴ " + (oneLine(safe) || "Thinking…");
+		this.rows.push({
+			kind: "text",
+			render: () => <span style={{ fg: COLORS.faint, italic: true }}>{`∴ ${safe}`}</span>,
+		});
 	}
 
 	/** Inferred updates can arrive retroactively, before more recent thoughts or explicit commentary. */
 	update(text: string, index = this.rows.length): void {
-		this.#status[1](status => ({ ...status, updates: status.updates + 1 }));
-		const row = new MarkdownEntry(text, { dim: true, onChange: this.changed });
-		this.#rows[1](rows => [...rows.slice(0, index), row, ...rows.slice(index)]);
-	}
-
-	addTools(group: ToolGroup): void {
-		this.#rows[1](rows => [...rows, group]);
+		this.status.updates++;
+		this.rows.splice(index, 0, new MarkdownEntry(text, { dim: true, onChange: this.changed }));
 	}
 
 	start(showTools: boolean): void {
-		this.#status[1](status => ({ ...status, calls: status.calls + 1, running: status.running + 1 }));
+		this.status.calls++;
+		this.status.running++;
 		if (showTools && !this.#manual) this.expand(true, false);
 	}
 
 	finish(name: string, ok: boolean): void {
-		this.#status[1](status => ({
-			...status,
-			running: status.running - 1,
-			failed: status.failed + Number(!ok),
-			failure: ok ? status.failure : oneLine(clean(name)),
-		}));
+		this.status.running--;
+		if (!ok) {
+			this.status.failed++;
+			this.status.failure = oneLine(clean(name));
+		}
 	}
+}
+
+export function TranscriptRows(props: { rows: (TextEntry | MarkdownEntry | ToolGroup)[]; width: number }) {
+	const width = () => Math.max(1, props.width - 2);
+	return (
+		<For each={props.rows}>
+			{row => {
+				if (row instanceof ToolGroup) return <ToolGroupRows group={row} width={width()} />;
+				if (row instanceof MarkdownEntry) return <TranscriptMarkdown entry={row} width={width()} />;
+				return <TranscriptText entry={row} />;
+			}}
+		</For>
+	);
 }
 
 const count = (n: number, noun: string) => (n ? ` · ${n} ${noun}${n === 1 ? "" : "s"}` : "");
 
 export function WorkGroupRows(props: { work: WorkGroup; width: number }) {
 	const work = props.work;
-	const width = () => Math.max(1, props.width - 2);
-	const arrow = () => (work.expanded ? "▾ " : "▸ ");
-	const mark = () => (work.status.failed ? "✗ " : work.live ? "⚙ " : "✓ ");
-	const title = () => (work.live ? "Working" : "Work") + count(work.status.calls, "call");
-	const failed = () => (work.status.failed ? ` · ${work.status.failed} failed` : "");
-	const running = () => (work.live && work.status.running ? ` · ${work.status.running} running` : "");
+	const { status } = work;
+
+	const mark = () => (status.failed ? "✗ " : status.live ? "⚙ " : "✓ ");
+	const title = () => (status.live ? "Working" : "Work") + count(status.calls, "call");
+	const failed = () => (status.failed ? ` · ${status.failed} failed` : "");
+	const running = () => (status.live && status.running ? ` · ${status.running} running` : "");
 	const extra = createMemo(() => {
 		const { failure, updates, thoughts } = work.status;
-		let remaining = props.width - stringWidth(arrow() + mark() + title() + failed() + running());
-		const failureWidth = stringWidth(failure) + 3;
-		const showFailure = failure && failureWidth <= remaining;
-		if (showFailure) remaining -= failureWidth;
-		const updateCount = count(updates, "update");
-		const thoughtCount = count(thoughts, "thought");
-		const afterUpdates = remaining - stringWidth(updateCount);
-		return {
-			failure: showFailure ? ` (${failure})` : "",
-			updates: afterUpdates >= 0 ? updateCount : "",
-			thoughts: stringWidth(thoughtCount) <= afterUpdates ? thoughtCount : "",
-		};
+		let remaining = props.width - 2 - stringWidth(mark() + title() + failed() + running());
+		const detail = failure ? ` (${failure})` : "";
+		const showFailure = stringWidth(detail) <= remaining;
+		if (showFailure) remaining -= stringWidth(detail);
+		let counts = "";
+		for (const label of [count(updates, "update"), count(thoughts, "thought")]) {
+			remaining -= stringWidth(label);
+			if (remaining < 0) break;
+			counts += label;
+		}
+		return { failure: showFailure ? detail : "", counts };
 	});
 	return (
 		<box ref={node => (work.node = node)} flexDirection="column" flexShrink={0}>
@@ -172,36 +166,24 @@ export function WorkGroupRows(props: { work: WorkGroup; width: number }) {
 				flexShrink={0}
 				onMouseDown={() => work.toggle()}
 			>
-				<span style={{ fg: work.selected ? COLORS.bg : COLORS.dim, bg: work.selected ? COLORS.blue : undefined }}>
-					{arrow()}
-					<span style={{ fg: !work.selected && work.status.failed ? COLORS.red : undefined }}>{mark()}</span>
+				<DisclosureLabel item={work}>
+					<span style={{ fg: !work.state.selected && status.failed ? COLORS.red : undefined }}>{mark()}</span>
 					{title()}
-					<Show when={work.status.failed}>
-						<span style={{ fg: work.selected ? undefined : COLORS.red }}>{failed()}</span>
+					<Show when={status.failed}>
+						<span style={{ fg: work.state.selected ? undefined : COLORS.red }}>{failed()}</span>
 					</Show>
 					{running()}
 					<Show when={extra().failure}>
-						<span style={{ fg: work.selected ? undefined : COLORS.red }}>{extra().failure}</span>
+						<span style={{ fg: work.state.selected ? undefined : COLORS.red }}>{extra().failure}</span>
 					</Show>
-					{extra().updates}
-					{extra().thoughts}
-				</span>
+					{extra().counts}
+				</DisclosureLabel>
 			</text>
-			<text height={1} wrapMode="none" flexShrink={0} visible={work.live && !work.expanded}>
+			<text height={1} wrapMode="none" flexShrink={0} visible={status.live && !work.state.expanded}>
 				<span style={{ fg: COLORS.dim }}>{`  ${preview(work.preview, props.width - 2)}`}</span>
 			</text>
-			<box flexDirection="column" flexShrink={0} paddingLeft={2} visible={work.expanded}>
-				<For each={work.rows}>
-					{row =>
-						row instanceof ToolGroup ? (
-							<ToolGroupRows group={row} width={width()} />
-						) : row instanceof MarkdownEntry ? (
-							<TranscriptMarkdown entry={row} width={width()} />
-						) : (
-							<TranscriptText entry={row} />
-						)
-					}
-				</For>
+			<box flexDirection="column" flexShrink={0} paddingLeft={2} visible={work.state.expanded}>
+				<TranscriptRows rows={work.rows} width={props.width} />
 			</box>
 		</box>
 	);

@@ -1,5 +1,8 @@
 import type { BoxRenderable, TextRenderable } from "@opentui/core";
-import { createSignal, For, Show } from "solid-js";
+import { createMutable } from "solid-js/store";
+import type { WorkGroup } from "./work.tsx";
+import type { JSX } from "@opentui/solid";
+import { For, Show } from "solid-js";
 import {
 	TranscriptAttachment,
 	type TranscriptAttachmentOptions,
@@ -11,22 +14,13 @@ import { COLORS, isVisible, type Selectable } from "./style.ts";
 export abstract class DisclosureState implements Selectable {
 	abstract readonly name: string;
 	node!: BoxRenderable;
-	private readonly selection = createSignal(false);
-	protected readonly opening;
+	readonly state;
 
 	constructor(
 		open: boolean,
 		readonly changed: () => void = () => {},
 	) {
-		this.opening = createSignal(open);
-	}
-
-	get expanded(): boolean {
-		return this.opening[0]();
-	}
-
-	get selected(): boolean {
-		return this.selection[0]();
+		this.state = createMutable({ expanded: open, selected: false });
 	}
 
 	canSelect(): boolean {
@@ -34,24 +28,67 @@ export abstract class DisclosureState implements Selectable {
 	}
 
 	expand(open: boolean): void {
-		if (this.expanded === open) return;
-		this.opening[1](open);
+		if (this.state.expanded === open) return;
+		this.state.expanded = open;
 		this.changed();
 	}
 
 	toggle(): void {
-		this.expand(!this.expanded);
+		this.expand(!this.state.expanded);
 	}
 
 	setSelected(value: boolean): void {
-		this.selection[1](value);
+		this.state.selected = value;
 	}
 }
 
-export type MediaEntry = {
-	readonly options: TranscriptAttachmentOptions;
+export function DisclosureLabel(props: { item: DisclosureState; children: JSX.Element }) {
+	const item = props.item;
+	return (
+		<span
+			style={{ fg: item.state.selected ? COLORS.bg : COLORS.dim, bg: item.state.selected ? COLORS.blue : undefined }}
+		>
+			{item.state.expanded ? "▾ " : "▸ "}
+			{props.children}
+		</span>
+	);
+}
+
+export class MediaEntry {
 	view?: TranscriptAttachmentView;
-};
+	constructor(
+		readonly options: TranscriptAttachmentOptions,
+		readonly owner?: MediaDisclosure,
+	) {}
+}
+
+export abstract class MediaDisclosure extends DisclosureState {
+	readonly media = createMutable<MediaEntry[]>([]);
+
+	revealMedia() {
+		this.expand(true);
+	}
+}
+
+export function DisclosureBody(props: { item: MediaDisclosure; width: number; children: JSX.Element }) {
+	const item = props.item;
+	return (
+		<>
+			<box flexDirection="column" flexShrink={0} paddingLeft={2} visible={item.state.expanded}>
+				{props.children}
+			</box>
+			<For each={item.media}>
+				{entry => (
+					<TranscriptMedia
+						entry={entry}
+						width={props.width}
+						visible={item.state.expanded || (item instanceof ToolCall && !item.group.multiple)}
+					/>
+				)}
+			</For>
+		</>
+	);
+}
 
 export function TranscriptMedia(props: { entry: MediaEntry; width: number; visible?: boolean }) {
 	return (
@@ -64,15 +101,10 @@ export function TranscriptMedia(props: { entry: MediaEntry; width: number; visib
 	);
 }
 
-type ToolLine =
-	| { readonly kind: "input" | "output"; readonly text: string }
-	| { readonly kind: "result"; readonly text: string; readonly ok: boolean };
-
 /** One compact status row. Streaming output and the result stay attached to their original call. */
-export class ToolCall extends DisclosureState {
-	readonly #lines;
-	readonly #status = createSignal<boolean>();
-	readonly #media = createSignal<readonly MediaEntry[]>([]);
+export class ToolCall extends MediaDisclosure {
+	readonly lines = createMutable<{ text: string; color: keyof typeof COLORS }[]>([]);
+	readonly result = createMutable<{ ok?: boolean }>({});
 
 	constructor(
 		readonly name: string,
@@ -81,42 +113,41 @@ export class ToolCall extends DisclosureState {
 		readonly group: ToolGroup,
 	) {
 		super(expanded, group.changed);
-		this.#lines = createSignal<readonly ToolLine[]>(detail ? [{ kind: "input", text: detail }] : []);
+		if (detail) this.lines.push({ text: detail, color: "dim" });
 	}
 
-	get lines() {
-		return this.#lines[0]();
-	}
-	get status() {
-		return this.#status[0]();
-	}
-	get media() {
-		return this.#media[0]();
-	}
-	get mediaVisible() {
-		return this.expanded || !this.group.multiple;
-	}
-
-	output(line: string): void {
-		this.#lines[1](lines => [...lines, { kind: "output", text: line }]);
-	}
-
-	finish(ok: boolean, detail: string): void {
-		this.#status[1](ok);
-		if (detail) this.#lines[1](lines => [...lines, { kind: "result", text: detail, ok }]);
-		this.group.finished(ok);
-	}
-
-	addMedia(entry: MediaEntry): void {
-		this.#media[1](media => [...media, entry]);
-	}
-
-	revealMedia(): void {
+	override revealMedia() {
+		this.group.work.expand(true);
 		if (this.group.multiple) {
 			this.group.expand(true);
 			this.expand(true);
 		}
 	}
+
+	output(line: string): void {
+		this.lines.push({ text: `│ ${line}`, color: "faint" });
+	}
+
+	finish(ok: boolean, detail: string): void {
+		this.result.ok = ok;
+		if (detail) this.lines.push({ text: detail, color: ok ? "dim" : "red" });
+		this.group.work.finish(this.name, ok);
+		this.group.status.pending--;
+		if (!ok) this.group.status.failed++;
+	}
+}
+
+function ToolLabel(props: { item: ToolGroup | ToolCall; ok: boolean | undefined }) {
+	const item = props.item;
+	const color = () => COLORS[props.ok === undefined ? "yellow" : props.ok ? "green" : "red"];
+	return (
+		<>
+			<span style={{ fg: item.state.selected ? undefined : color() }}>
+				{props.ok === undefined ? "⚙ " : props.ok ? "✓ " : "✗ "}
+			</span>
+			<span style={{ fg: item.state.selected ? undefined : COLORS.text, bold: !item.state.selected }}>{item.name}</span>
+		</>
+	);
 }
 
 function ToolCallRow(props: { call: ToolCall; width: number }) {
@@ -124,41 +155,22 @@ function ToolCallRow(props: { call: ToolCall; width: number }) {
 	return (
 		<box ref={node => (call.node = node)} flexDirection="column" flexShrink={0}>
 			<text height={1} wrapMode="none" onMouseDown={() => call.toggle()}>
-				<span style={{ fg: call.selected ? COLORS.bg : COLORS.dim, bg: call.selected ? COLORS.blue : undefined }}>
-					{call.expanded ? "▾ " : "▸ "}
-					<span
-						style={{
-							fg: call.selected
-								? undefined
-								: COLORS[call.status === undefined ? "yellow" : call.status ? "green" : "red"],
-						}}
-					>
-						{call.status === undefined ? "⚙ " : call.status ? "✓ " : "✗ "}
-					</span>
-					<span style={{ fg: call.selected ? undefined : COLORS.text, bold: !call.selected }}>{call.name}</span>
+				<DisclosureLabel item={call}>
+					<ToolLabel item={call} ok={call.result.ok} />
 					<Show when={call.group.multiple && call.media.length}>
-						<span style={{ fg: call.selected ? undefined : COLORS.cyan }}>{" ▣"}</span>
+						<span style={{ fg: call.state.selected ? undefined : COLORS.cyan }}>{" ▣"}</span>
 					</Show>
-				</span>
+				</DisclosureLabel>
 			</text>
-			<box flexDirection="column" flexShrink={0} paddingLeft={2} visible={call.expanded}>
+			<DisclosureBody item={call} width={props.width}>
 				<For each={call.lines}>
 					{line => (
-						<text wrapMode="word" flexShrink={0}>
-							<span
-								style={{
-									fg: COLORS[line.kind === "output" ? "faint" : line.kind === "result" && !line.ok ? "red" : "dim"],
-								}}
-							>
-								{line.kind === "output" ? `│ ${line.text}` : line.text}
-							</span>
+						<text wrapMode="word" flexShrink={0} fg={COLORS[line.color]}>
+							{line.text}
 						</text>
 					)}
 				</For>
-			</box>
-			<For each={call.media}>
-				{entry => <TranscriptMedia entry={entry} width={props.width} visible={call.mediaVisible} />}
-			</For>
+			</DisclosureBody>
 		</box>
 	);
 }
@@ -166,19 +178,16 @@ function ToolCallRow(props: { call: ToolCall; width: number }) {
 /** Consecutive calls share one summary. In the open list it occupies the left gutter. */
 export class ToolGroup extends DisclosureState {
 	scrollTarget!: TextRenderable;
-	readonly #calls = createSignal<readonly ToolCall[]>([]);
-	readonly #pending = createSignal(0);
-	readonly #failed = createSignal(0);
+	readonly calls = createMutable<ToolCall[]>([]);
+	readonly status = createMutable({ pending: 0, failed: 0 });
 
-	get calls() {
-		return this.#calls[0]();
+	constructor(
+		open: boolean,
+		readonly work: WorkGroup,
+	) {
+		super(open, work.changed);
 	}
-	get pending() {
-		return this.#pending[0]();
-	}
-	get failed() {
-		return this.#failed[0]();
-	}
+
 	get name(): string {
 		return `${this.calls.length} tool calls`;
 	}
@@ -193,17 +202,12 @@ export class ToolGroup extends DisclosureState {
 		return this.multiple && !!this.scrollTarget && !this.scrollTarget.isDestroyed && isVisible(this.scrollTarget);
 	}
 
-	finished(ok: boolean): void {
-		this.#pending[1](pending => pending - 1);
-		if (!ok) this.#failed[1](failed => failed + 1);
-	}
-
 	start(name: string, detail: string, expanded: boolean): ToolCall {
 		const call = new ToolCall(name, detail, expanded, this);
-		this.#pending[1](pending => pending + 1);
+		this.status.pending++;
 		// Keep a call the user already opened visible as the second one arrives.
-		if (this.calls.length === 1 && this.calls[0]?.expanded) this.opening[1](true);
-		this.#calls[1](calls => [...calls, call]);
+		if (this.calls.length === 1 && this.calls[0]?.state.expanded) this.state.expanded = true;
+		this.calls.push(call);
 		this.changed();
 		return call;
 	}
@@ -216,6 +220,7 @@ export class ToolGroup extends DisclosureState {
 
 export function ToolGroupRows(props: { group: ToolGroup; width: number }) {
 	const group = props.group;
+	const { status } = group;
 	return (
 		<box ref={node => (group.node = node)} flexDirection="row" flexShrink={0}>
 			<text
@@ -223,33 +228,27 @@ export function ToolGroupRows(props: { group: ToolGroup; width: number }) {
 				height={1}
 				wrapMode="none"
 				visible={group.multiple}
-				selectable={!group.expanded}
-				flexGrow={group.expanded ? 0 : 1}
-				flexShrink={group.expanded ? 0 : 1}
-				marginRight={group.expanded ? 1 : 0}
+				selectable={!group.state.expanded}
+				flexGrow={group.state.expanded ? 0 : 1}
+				flexShrink={group.state.expanded ? 0 : 1}
+				marginRight={group.state.expanded ? 1 : 0}
 				onMouseDown={() => group.toggle()}
 			>
-				<span style={{ fg: group.selected ? COLORS.bg : COLORS.dim, bg: group.selected ? COLORS.blue : undefined }}>
-					<Show when={!group.expanded} fallback={`▾ ${group.calls.length}`}>
-						{"▸ "}
-						<span
-							style={{
-								fg: group.selected ? undefined : COLORS[group.failed ? "red" : group.pending ? "yellow" : "green"],
-							}}
-						>
-							{group.failed ? "✗ " : group.pending ? "⚙ " : "✓ "}
-						</span>
-						<span style={{ fg: group.selected ? undefined : COLORS.text, bold: !group.selected }}>{group.name}</span>
-						<Show when={group.failed}>
-							<span style={{ fg: group.selected ? undefined : COLORS.red }}>{` · ${group.failed} failed`}</span>
+				<DisclosureLabel item={group}>
+					<Show when={!group.state.expanded} fallback={group.calls.length}>
+						<ToolLabel item={group} ok={status.failed ? false : status.pending ? undefined : true} />
+						<Show when={status.failed}>
+							<span style={{ fg: group.state.selected ? undefined : COLORS.red }}>{` · ${status.failed} failed`}</span>
 						</Show>
-						<Show when={group.pending}>
-							<span style={{ fg: group.selected ? undefined : COLORS.yellow }}>{` · ${group.pending} running`}</span>
+						<Show when={status.pending}>
+							<span
+								style={{ fg: group.state.selected ? undefined : COLORS.yellow }}
+							>{` · ${status.pending} running`}</span>
 						</Show>
 					</Show>
-				</span>
+				</DisclosureLabel>
 			</text>
-			<box flexDirection="column" flexGrow={1} minWidth={0} visible={!group.multiple || group.expanded}>
+			<box flexDirection="column" flexGrow={1} minWidth={0} visible={!group.multiple || group.state.expanded}>
 				<For each={group.calls}>
 					{call => <ToolCallRow call={call} width={Math.max(1, props.width - group.gutter)} />}
 				</For>

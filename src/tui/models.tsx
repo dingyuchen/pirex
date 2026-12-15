@@ -1,39 +1,53 @@
 import { useTerminalDimensions } from "@opentui/solid";
-import { type Accessor, batch, createMemo, createSignal, Index, onCleanup, Show } from "solid-js";
+import { batch, createMemo, createSignal, For, onCleanup, Show, type Signal } from "solid-js";
 import { createMutable } from "solid-js/store";
 import stringWidth from "string-width";
-import type { Shortcut } from "./keys.ts";
+import { shortcut, type Shortcut } from "./keys.ts";
 import type { ModelChoice } from "../agents/types.ts";
 import { displaySafe } from "../attachments.ts";
 import { errorMessage } from "../fsutil.ts";
 import { directModel, modelEffort } from "../model-choice.ts";
 import type { Catalog, ModelSource } from "../models.ts";
-import { PickerFooter, PickerLine, PickerList, PickerRows, PickerTitle, type PickerViewProps } from "./picker-list.tsx";
+import {
+	movePicker,
+	PickerFooter,
+	PickerLine,
+	PickerList,
+	PickerRows,
+	PickerTitle,
+	type PickerViewProps,
+} from "./picker-list.tsx";
 import { COLORS } from "./style.ts";
 
 /** Center each stop over its label, tightening the spacing before falling back to one value. */
 function EffortBar(props: { levels: readonly string[]; value: string | undefined; width: number }) {
-	const index = () => (props.value === undefined ? -1 : props.levels.indexOf(props.value));
-	const labels = createMemo(() => props.levels.map(level => displaySafe(level)));
-	const sizes = createMemo(() => labels().map(label => stringWidth(label)));
-	const layout = createMemo(() => {
+	const stops = createMemo(() => {
+		const labels = props.levels.map(level => displaySafe(level));
+		const sizes = labels.map(label => stringWidth(label));
+		const index = props.value === undefined ? -1 : props.levels.indexOf(props.value);
 		const available = props.width - 16;
 		let first = 0;
-		let last = props.levels.length - 1;
-		let total = sizes().reduce((a, b) => a + b, 0);
+		let last = labels.length - 1;
+		let total = sizes.reduce((a, b) => a + b, 0);
 		// Keep the active stop in view even for long provider-specific lists.
 		while (first < last && total + (last - first) * 2 > available) {
-			total -= index() - first > last - index() ? sizes()[first++]! : sizes()[last--]!;
+			total -= index - first > last - index ? sizes[first++]! : sizes[last--]!;
 		}
 		const gap = Math.min(6, Math.floor((available - total) / Math.max(1, last - first)));
-		return { first, last, gap };
+		if (gap < 1 || (first === last && labels.length > 1)) return [];
+		let tail = 0;
+		return labels.slice(first, last + 1).map((label, offset) => {
+			const i = first + offset;
+			const half = Math.floor(sizes[i]! / 2);
+			const lead = offset ? "─".repeat(tail + gap + half) : " ".repeat(half);
+			tail = sizes[i]! - half - 1;
+			const mark = lead + (i <= index ? "●" : "○") + (i === last ? " ".repeat(tail) : "");
+			return { label: (offset ? " ".repeat(gap) : "") + label, mark, active: i <= index, selected: i === index };
+		});
 	});
-	const shown = () => labels().slice(layout().first, layout().last + 1);
-	const half = (i: number) => Math.floor(sizes()[i]! / 2);
-	const tail = (i: number) => sizes()[i]! - half(i) - 1;
 	return (
 		<Show
-			when={layout().gap >= 1 && (layout().first !== layout().last || props.levels.length === 1)}
+			when={stops().length}
 			fallback={
 				<PickerLine>
 					{"Effort "}
@@ -46,36 +60,18 @@ function EffortBar(props: { levels: readonly string[]; value: string | undefined
 			<PickerLine>
 				{"  Effort  "}
 				<span style={{ fg: COLORS.blue }}>{"◀  "}</span>
-				<Index each={shown()}>
-					{(_, offset) => {
-						const i = () => layout().first + offset;
-						const color = () => (i() <= index() ? COLORS.red : COLORS.dim);
-						return (
-							<>
-								<Show when={offset > 0} fallback={" ".repeat(half(i()))}>
-									<span style={{ fg: color() }}>{"─".repeat(tail(i() - 1) + layout().gap + half(i()))}</span>
-								</Show>
-								<span style={{ fg: color() }}>{i() <= index() ? "●" : "○"}</span>
-							</>
-						);
-					}}
-				</Index>
-				{" ".repeat(tail(layout().last))}
+				<For each={stops()}>
+					{stop => <span style={{ fg: stop.active ? COLORS.red : COLORS.dim }}>{stop.mark}</span>}
+				</For>
 				<span style={{ fg: COLORS.blue }}>{"  ▶"}</span>
 			</PickerLine>
 			<PickerLine>
 				{" ".repeat(13)}
-				<Index each={shown()}>
-					{(label, offset) => {
-						const selected = () => layout().first + offset === index();
-						return (
-							<>
-								<Show when={offset > 0}>{" ".repeat(layout().gap)}</Show>
-								<span style={{ fg: selected() ? COLORS.red : COLORS.dim, bold: selected() }}>{label()}</span>
-							</>
-						);
-					}}
-				</Index>
+				<For each={stops()}>
+					{stop => (
+						<span style={{ fg: stop.selected ? COLORS.red : COLORS.dim, bold: stop.selected }}>{stop.label}</span>
+					)}
+				</For>
 			</PickerLine>
 		</Show>
 	);
@@ -85,15 +81,12 @@ type Lookup = {
 	provider: string;
 	label: string;
 	controller: AbortController;
-	catalog: Accessor<Catalog | undefined>;
-	setCatalog: (catalog: Catalog) => void;
+	catalog: Signal<Catalog | undefined>;
 	error: string | undefined;
 };
 
 /** A searchable list of live catalogs. Each preview is cancelled independently. */
 export class ModelPicker {
-	#source: ModelSource;
-	#done: (error?: string) => void;
 	#moved = false;
 	#applying = false;
 	#state = createMutable({
@@ -107,10 +100,10 @@ export class ModelPicker {
 	/** `/model PROVIDER --fresh`: switch without handing off the conversation. */
 	#fresh = false;
 
-	constructor(source: ModelSource, done: (error?: string) => void) {
-		this.#source = source;
-		this.#done = done;
-	}
+	constructor(
+		private readonly source: ModelSource,
+		private readonly done: (error?: string) => void,
+	) {}
 
 	get active(): boolean {
 		return this.#state.active;
@@ -129,22 +122,18 @@ export class ModelPicker {
 			const unknown = words.find(w => w.startsWith("-") && w !== "--fresh");
 			if (unknown) throw new Error(`Unknown option ${unknown}. Usage: /model [PROVIDER[:MODEL]] [--fresh]`);
 			const [name, ...model] = (words.find(w => !w.startsWith("-")) ?? "").split(":");
-			const providers = this.#source.providers();
+			const providers = this.source.providers();
 			if (!providers.length) throw new Error("No providers available. See pirex agents");
 			const target = name === "claudecode" ? "claude" : name;
 			this.#state.lookups = providers
 				.filter(p => !target || p.id === target)
-				.map(p => {
-					const [catalog, setCatalog] = createSignal<Catalog>();
-					return {
-						provider: p.id,
-						label: p.label,
-						controller: new AbortController(),
-						catalog,
-						setCatalog,
-						error: undefined,
-					};
-				});
+				.map(({ id, label }) => ({
+					provider: id,
+					label,
+					controller: new AbortController(),
+					catalog: createSignal<Catalog>(),
+					error: undefined,
+				}));
 			if (!this.#state.lookups.length) throw new Error(`Unknown or unavailable provider "${name}". See pirex agents`);
 			for (const lookup of this.#state.lookups) void this.#load(lookup, name ? model.join(":") : "");
 		} catch (error) {
@@ -165,7 +154,7 @@ export class ModelPicker {
 		}, 15000);
 		controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
 		try {
-			const catalog = await this.#source.open(provider, controller.signal, { fresh: this.#fresh });
+			const catalog = await this.source.open(provider, controller.signal, { fresh: this.#fresh });
 			if (controller.signal.aborted) return;
 			clearTimeout(timeout);
 			if (direct) {
@@ -175,7 +164,7 @@ export class ModelPicker {
 			// Preserve the highlighted model when a slower provider inserts rows above it.
 			const selected = this.#matches()[this.#state.index];
 			batch(() => {
-				lookup.setCatalog(catalog);
+				lookup.catalog[1](catalog);
 				const rows = this.#matches();
 				this.#state.index = Math.max(
 					0,
@@ -215,13 +204,13 @@ export class ModelPicker {
 		this.#applying = false;
 		if (!this.active) return;
 		this.#state.active = false;
-		this.#done(error);
+		this.done(error);
 	}
 
 	#matches(): { catalog: Catalog; label: string; choice: ModelChoice }[] {
 		const terms = this.#state.filter.toLowerCase().split(/\s+/);
 		return this.#state.lookups.flatMap(lookup => {
-			const catalog = lookup.catalog();
+			const catalog = lookup.catalog[0]();
 			if (!catalog) return [];
 			const { label } = lookup;
 			return catalog.models
@@ -238,7 +227,7 @@ export class ModelPicker {
 	}
 
 	key(key: Shortcut & { super?: boolean }): "textarea" | void {
-		let { name } = key;
+		let { name, ctrl } = shortcut(key);
 		if (this.#applying) return;
 		if (name === "escape" || (key.ctrl && name === "c")) return this.close();
 		if (name === "return" || name === "enter" || name === "kpenter") {
@@ -248,15 +237,11 @@ export class ModelPicker {
 		}
 		// Ctrl-J can arrive as linefeed. Neither form edits a single-line input.
 		if (key.meta || key.shift || key.super) return "textarea";
-		if (name === "linefeed" || (key.ctrl && (name === "j" || name === "n"))) name = "down";
-		else if (key.ctrl && name === "p") name = "up";
-		else if (key.ctrl && name === "b") name = "left";
-		else if (key.ctrl && name === "f") name = "right";
-		else if (key.ctrl) return "textarea";
+		if (name === "linefeed" || (ctrl && name === "j")) name = "down";
+		else if (ctrl) return "textarea";
 		if (name === "up" || name === "down") {
 			this.#moved = true;
-			const rows = this.#matches();
-			if (rows.length) this.#state.index = (this.#state.index + rows.length + (name === "up" ? -1 : 1)) % rows.length;
+			this.#state.index = movePicker(name, this.#state.index, this.#matches().length)!;
 		} else if (name === "left" || name === "right") {
 			this.#moved = true;
 			const row = this.#matches()[this.#state.index]?.choice;
@@ -276,21 +261,18 @@ export class ModelPicker {
 		const width = () => Math.max(0, dimensions().width - 1);
 		const rows = createMemo(() => this.#matches());
 		const entry = () => rows()[this.#state.index];
-		const pending = createMemo(() =>
+		const providers = (include: (lookup: Lookup) => boolean) =>
 			this.#state.lookups
-				.filter(lookup => !lookup.catalog() && !lookup.error)
+				.filter(include)
 				.map(lookup => lookup.provider)
-				.join(", "),
-		);
-		const failed = createMemo(() =>
-			this.#state.lookups
-				.filter(lookup => lookup.error)
-				.map(lookup => lookup.provider)
-				.join(", "),
-		);
+				.join(", ");
+		const pending = createMemo(() => providers(lookup => !lookup.catalog[0]() && !lookup.error));
+		const failed = createMemo(() => providers(lookup => !!lookup.error));
+		const catalog = () => entry()?.catalog;
+		const choice = () => entry()?.choice;
 		const combined = () => this.#state.lookups.length > 1;
 		const roomy = () => dimensions().height >= 28;
-		const effort = () => entry()?.choice.efforts?.length;
+		const effort = () => choice()?.efforts?.length;
 		const candidates = () =>
 			rows().map(({ catalog, label, choice }) => ({
 				label: displaySafe(choice.label),
@@ -302,106 +284,74 @@ export class ModelPicker {
 			this.#cancelLookups();
 		});
 		return (
-			<PickerList visible={this.active} zIndex={props.zIndex ?? 0}>
-				<Show
-					when={this.#state.loading}
-					fallback={
-						<>
-							<PickerTitle
-								title={combined() ? "Switch Model" : "Switch Model · " + this.#state.lookups[0]?.provider}
-								index={this.#state.index}
-								length={rows().length}
-							/>
-							<box flexDirection="row" height={1}>
-								<PickerLine>{"  Search: "}</PickerLine>
-								<input
-									flexGrow={1}
-									focused={props.focused ?? true}
-									textColor={COLORS.text}
-									cursorColor={COLORS.blue}
-									onInput={value => {
-										if (value === this.#state.filter) return;
-										this.#moved = true;
-										batch(() => {
-											this.#state.filter = value;
-											this.#state.index = 0;
-										});
-									}}
-								/>
-							</box>
-							<Show when={roomy()}>
-								<PickerLine>
-									<span style={{ fg: COLORS.dim }}>{"          ────────────────────"}</span>
-								</PickerLine>
-							</Show>
-							<Show when={entry()?.catalog.context !== "active" && entry()?.catalog}>
-								{(catalog: Accessor<Catalog>) => (
-									<PickerLine>
-										<span style={{ fg: COLORS.yellow }}>{catalogHint(catalog())}</span>
-									</PickerLine>
-								)}
-							</Show>
-							<Show when={pending()}>
-								{(providers: Accessor<string>) => (
-									<PickerLine>
-										<span style={{ fg: COLORS.dim }}>{`Loading ${providers()}…`}</span>
-									</PickerLine>
-								)}
-							</Show>
-							<Show when={failed()}>
-								{(providers: Accessor<string>) => (
-									<PickerLine>
-										<span style={{ fg: COLORS.yellow }}>{`Unavailable: ${providers()}`}</span>
-									</PickerLine>
-								)}
-							</Show>
-							<Show when={!rows().length && !pending()}>
-								<PickerLine>
-									<span style={{ fg: COLORS.dim }}>No matches · Backspace to edit</span>
-								</PickerLine>
-							</Show>
-							<PickerRows
-								rows={candidates()}
-								width={width()}
-								index={this.#state.index}
-								budget={Math.max(
-									3,
-									dimensions().height - 14 - (roomy() ? 3 : 0) - Number(!!pending()) - Number(!!failed()),
-								)}
-								onPick={index => {
-									const entry = rows()[index]!;
-									void this.#pick(entry.catalog, entry.choice);
-								}}
-							/>
-							<Show when={entry()?.choice}>
-								{(choice: Accessor<ModelChoice>) => (
-									<Show
-										when={effort()}
-										fallback={
-											<PickerLine>
-												<span style={{ fg: COLORS.dim }}>Effort Unavailable for this model</span>
-											</PickerLine>
-										}
-									>
-										<Show when={roomy()}>
-											<PickerLine> </PickerLine>
-										</Show>
-										<EffortBar levels={choice().efforts!} value={this.#effort(choice())} width={width()} />
-									</Show>
-								)}
-							</Show>
-							<Show when={roomy()}>
-								<PickerLine> </PickerLine>
-							</Show>
-							<PickerFooter width={width()} effort={!!effort()} />
-						</>
-					}
-				>
-					{(loading: Accessor<string>) => (
-						<PickerLine>
-							<span style={{ fg: COLORS.yellow }}>{displaySafe(loading())}</span>
-						</PickerLine>
-					)}
+			<PickerList visible={this.active} zIndex={props.zIndex}>
+				<Show when={this.#state.loading}>
+					<PickerLine color="yellow">{displaySafe(this.#state.loading)}</PickerLine>
+				</Show>
+				<Show when={!this.#state.loading}>
+					<PickerTitle
+						title={combined() ? "Switch Model" : "Switch Model · " + this.#state.lookups[0]?.provider}
+						index={this.#state.index}
+						length={rows().length}
+					/>
+					<box flexDirection="row" height={1}>
+						<PickerLine>{"  Search: "}</PickerLine>
+						<input
+							flexGrow={1}
+							focused={props.focused ?? true}
+							textColor={COLORS.text}
+							cursorColor={COLORS.blue}
+							onInput={value => {
+								if (value === this.#state.filter) return;
+								this.#moved = true;
+								batch(() => {
+									this.#state.filter = value;
+									this.#state.index = 0;
+								});
+							}}
+						/>
+					</box>
+					<Show when={roomy()}>
+						<PickerLine color="dim">{"          ────────────────────"}</PickerLine>
+					</Show>
+					<Show when={catalog() && catalog()?.context !== "active"}>
+						<PickerLine color="yellow">{catalogHint(catalog()!)}</PickerLine>
+					</Show>
+					<Show when={pending()}>
+						<PickerLine color="dim">{`Loading ${pending()}…`}</PickerLine>
+					</Show>
+					<Show when={failed()}>
+						<PickerLine color="yellow">{`Unavailable: ${failed()}`}</PickerLine>
+					</Show>
+					<Show when={!rows().length && !pending()}>
+						<PickerLine color="dim">No matches · Backspace to edit</PickerLine>
+					</Show>
+					<PickerRows
+						rows={candidates()}
+						width={width()}
+						index={this.#state.index}
+						budget={Math.max(
+							3,
+							dimensions().height - 14 - (roomy() ? 3 : 0) - Number(!!pending()) - Number(!!failed()),
+						)}
+						onPick={index => {
+							const entry = rows()[index]!;
+							void this.#pick(entry.catalog, entry.choice);
+						}}
+					/>
+					<Show when={choice() && !effort()}>
+						<PickerLine color="dim">Effort Unavailable for this model</PickerLine>
+					</Show>
+					<Show when={effort()}>
+						<Show when={roomy()}>
+							<PickerLine> </PickerLine>
+						</Show>
+						<EffortBar levels={choice()!.efforts!} value={this.#effort(choice()!)} width={width()} />
+					</Show>
+					<Show when={roomy()}>
+						<PickerLine> </PickerLine>
+					</Show>
+					<PickerFooter width={width()} effort={!!effort()} />
 				</Show>
 			</PickerList>
 		);

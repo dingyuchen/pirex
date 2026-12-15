@@ -1,9 +1,10 @@
 import type { BoxRenderable, MouseEvent, ScrollBoxRenderable, TextRenderable } from "@opentui/core";
 import type { JSX } from "@opentui/solid";
-import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, on, Show } from "solid-js";
 import stringWidth from "string-width";
 import { type ChunkLink, linksInChunks, type TranscriptLink } from "./links.tsx";
-import { MarkdownInline, type MarkdownTableBlock } from "./markdown.tsx";
+import { InlineSpans } from "./math.tsx";
+import type { MarkdownTableBlock } from "./markdown.tsx";
 import { COLORS, isVisible, type Selectable } from "./style.ts";
 
 /** Columns panned per ← / → or Ctrl+B / Ctrl+F press while a table is selected. */
@@ -131,25 +132,27 @@ export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 		return text + " ".repeat(Math.max(0, tableWidth - stringWidth(text)));
 	});
 
-	createEffect(() => {
-		const width = props.width;
-		untrack(() => {
-			const current = table();
-			if (current) {
-				current.refit(width);
-				return;
-			}
-			const reveal = (x: number, columns: number) => table()?.reveal(x, columns);
-			const links = [
-				...linksInChunks(header, props.table.header.links, setHeaderFocus, reveal),
-				...(body ? linksInChunks(body, props.table.body.links, setBodyFocus, reveal) : []),
-			];
-			const handle = new ScrollableTable(root, scroll, tableWidth, width, links, () => props.onChange?.());
-			setTable(handle);
-			props.ref?.(handle);
-		});
-	});
+	createEffect(
+		on(
+			() => props.width,
+			width => {
+				const current = table();
+				if (current) return current.refit(width);
+				const reveal = (x: number, columns: number) => table()?.reveal(x, columns);
+				const links = [
+					...linksInChunks(header, props.table.header.links, setHeaderFocus, reveal),
+					...(body ? linksInChunks(body, props.table.body.links, setBodyFocus, reveal) : []),
+				];
+				const handle = new ScrollableTable(root, scroll, tableWidth, width, links, () => props.onChange?.());
+				setTable(handle);
+				props.ref?.(handle);
+			},
+		),
+	);
 
+	const endDrag = () => {
+		dragOffset = undefined;
+	};
 	const drag = (event: MouseEvent) => {
 		if (!overflows() || dragOffset === undefined) return;
 		event.stopPropagation();
@@ -157,8 +160,8 @@ export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 		const travel = track - length;
 		const current = table();
 		if (travel <= 0 || !current) return;
-		const target = Math.max(0, Math.min(travel, event.x - bar.x - dragOffset));
-		current.scrollTo((target / travel) * current.maxScroll);
+		const offset = event.x - bar.x - dragOffset;
+		current.scrollTo((offset / travel) * current.maxScroll);
 	};
 
 	return (
@@ -194,7 +197,7 @@ export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 				>
 					<Show
 						when={selected()}
-						fallback={<MarkdownInline inline={props.table.header} dim={props.dim} focus={headerFocus()} />}
+						fallback={<InlineSpans spans={props.table.header.spans} dim={props.dim} focus={headerFocus()} />}
 					>
 						<span style={{ fg: COLORS.bg, bg: COLORS.blue }}>{headerText()}</span>
 					</Show>
@@ -209,7 +212,7 @@ export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 						wrapMode="none"
 						flexShrink={0}
 					>
-						<MarkdownInline inline={props.table.body} dim={props.dim} focus={bodyFocus()} />
+						<InlineSpans spans={props.table.body.spans} dim={props.dim} focus={bodyFocus()} />
 					</text>
 				</Show>
 			</scrollbox>
@@ -223,23 +226,19 @@ export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 				flexShrink={0}
 				onMouseDown={event => {
 					if (!overflows()) return;
-					event.stopPropagation();
-					const localX = event.x - bar.x;
 					const { start, length } = thumb();
-					if (localX >= start && localX < start + length) {
-						dragOffset = localX - start;
+					const offset = event.x - bar.x - start;
+					if (offset >= 0 && offset < length) {
+						event.stopPropagation();
+						dragOffset = offset;
 					} else {
 						dragOffset = Math.floor(length / 2);
 						drag(event);
 					}
 				}}
 				onMouseDrag={drag}
-				onMouseUp={() => {
-					dragOffset = undefined;
-				}}
-				onMouseDragEnd={() => {
-					dragOffset = undefined;
-				}}
+				onMouseUp={endDrag}
+				onMouseDragEnd={endDrag}
 			>
 				<span style={{ fg: COLORS.faint }}>{"─".repeat(thumb().start)}</span>
 				<span style={{ fg: selected() ? COLORS.blue : COLORS.dim }}>{"━".repeat(thumb().length)}</span>

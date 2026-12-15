@@ -36,56 +36,35 @@ export const MATH_PLACEHOLDER = "\u2800";
 const CELL_BASELINE_RATIO = 0.78;
 
 /** Pad a rasterized inline math bitmap to `(boxWidth × boxHeight)` with baseline alignment and transparent margins. */
-function prepareInlineBitmap(
-	math: RenderedMath,
-	cell: CellPixels,
-	maxCols: number,
-): { readonly image: NativeImage; readonly cols: number; readonly pixelWidth: number; readonly pixelHeight: number } {
-	const cellHeightPx = Math.max(1, Math.round(cell.height));
+function prepareInlineBitmap(math: RenderedMath, cell: CellPixels, maxCols: number) {
 	const cols = Math.max(1, Math.min(maxCols, Math.ceil(math.width / cell.width)));
-	const boxWidth = Math.max(math.width, Math.round(cols * cell.width));
-	const boxHeight = Math.max(math.height, cellHeightPx);
-
-	const targetBaseline = Math.round(boxHeight * CELL_BASELINE_RATIO);
-	const padTop = Math.max(0, Math.min(boxHeight - math.height, targetBaseline - math.baselinePx));
-	const padBottom = Math.max(0, boxHeight - math.height - padTop);
-	const extraWidth = Math.max(0, boxWidth - math.width);
-	const padLeft = Math.floor(extraWidth / 2);
-	const padRight = extraWidth - padLeft;
-
-	let image: NativeImage;
-	if (padLeft > 0 || padRight > 0 || padTop > 0 || padBottom > 0) {
+	const boxHeight = Math.max(math.height, Math.round(cell.height), 1);
+	const extraWidth = Math.max(0, Math.round(cols * cell.width) - math.width);
+	const extraHeight = boxHeight - math.height;
+	if (extraWidth || extraHeight) {
+		const baseline = Math.round(boxHeight * CELL_BASELINE_RATIO);
+		const top = Math.max(0, Math.min(extraHeight, baseline - math.baselinePx));
+		const left = Math.floor(extraWidth / 2);
 		try {
-			image = math.image.extend({
-				left: padLeft,
-				right: padRight,
-				top: padTop,
-				bottom: padBottom,
+			const image = math.image.extend({
+				left,
+				right: extraWidth - left,
+				top,
+				bottom: extraHeight - top,
 				background: [0, 0, 0, 0],
 			});
+			return { image, cols };
 		} catch {
-			image = math.image.retain();
+			// Native size limits can prevent padding. Use the original bitmap instead.
 		}
-	} else {
-		image = math.image.retain();
 	}
-
-	return {
-		image,
-		cols,
-		pixelWidth: image.width,
-		pixelHeight: image.height,
-	};
+	return { image: math.image.retain(), cols };
 }
 
-/** Advance display column offset across a chunk's text, matching OpenTUI's `lineInfo.lineStartCols`. */
+/** Count each newline as one column in OpenTUI's lineStartCols. */
 function advanceColumn(column: number, text: string): number {
 	const lines = text.split("\n");
-	let next = column + stringWidth(lines[0]!);
-	for (let i = 1; i < lines.length; i++) {
-		next += 1 + stringWidth(lines[i]!);
-	}
-	return next;
+	return lines.reduce((offset, line) => offset + stringWidth(line), column + lines.length - 1);
 }
 
 export type MarkdownMathOptions = {
@@ -196,8 +175,6 @@ type InlineMathSlot = {
 	readonly startCol: number;
 	readonly cols: number;
 	readonly image: NativeImage;
-	readonly pixelWidth: number;
-	readonly pixelHeight: number;
 };
 
 export type MathTextRenderableOptions = Omit<TextOptions, "content"> & {
@@ -226,14 +203,12 @@ export class MathTextRenderable extends TextRenderable {
 		super.renderSelf(buffer);
 		if (this.mathSlots.length === 0) return;
 
-		const cell = cellPixels(this._ctx);
-		if (!cell) return;
+		if (!cellPixels(this._ctx)) return;
 		const paintWidth = this._paintWidth;
 		const paintHeight = this._paintHeight;
 		if (paintWidth <= 0 || paintHeight <= 0) return;
 
 		const { lineStartCols, lineWidthCols } = this.lineInfo;
-		if (lineStartCols.length === 0) return;
 
 		const [originX, originY] = this._paintOrigin(buffer);
 		const scrollX = this.scrollX;
@@ -255,50 +230,30 @@ export class MathTextRenderable extends TextRenderable {
 						: 0;
 
 			const localX = slot.startCol - lineStart + alignOffset - scrollX;
-			if (localX + slot.cols <= 0 || localX >= paintWidth) continue;
 
 			const drawX = Math.max(0, localX);
 			const drawEndX = Math.min(paintWidth, localX + slot.cols);
 			const drawCols = drawEndX - drawX;
 			if (drawCols <= 0) continue;
 
-			if (drawCols === slot.cols) {
-				buffer.drawImage(
-					slot.image,
-					originX + drawX,
-					originY + visualRow,
-					slot.cols,
-					1,
-					slot.pixelWidth,
-					slot.pixelHeight,
-					0,
-					0,
-					slot.image.width,
-					slot.image.height,
-					"kitty",
-				);
-			} else {
-				const leftCrop = Math.round(((drawX - localX) / slot.cols) * slot.image.width);
-				const cropW = Math.max(
-					1,
-					Math.min(slot.image.width - leftCrop, Math.round((drawCols / slot.cols) * slot.image.width)),
-				);
-				const drawPxW = Math.max(1, Math.round((drawCols / slot.cols) * slot.pixelWidth));
-				buffer.drawImage(
-					slot.image,
-					originX + drawX,
-					originY + visualRow,
-					drawCols,
-					1,
-					drawPxW,
-					slot.pixelHeight,
-					leftCrop,
-					0,
-					cropW,
-					slot.image.height,
-					"kitty",
-				);
-			}
+			const { image, cols } = slot;
+			const left = Math.round(((drawX - localX) / cols) * image.width);
+			const width = Math.max(1, Math.round((drawCols / cols) * image.width));
+			const cropWidth = Math.max(1, Math.min(image.width - left, width));
+			buffer.drawImage(
+				image,
+				originX + drawX,
+				originY + visualRow,
+				drawCols,
+				1,
+				width,
+				image.height,
+				left,
+				0,
+				cropWidth,
+				image.height,
+				"kitty",
+			);
 		}
 	}
 }
@@ -312,10 +267,11 @@ declare module "@opentui/solid" {
 }
 extend({ math_text: MathTextRenderable });
 
-function chunkStyle(chunk: MarkdownInlineSpan, dim: boolean, focused: boolean) {
+function chunkStyle(chunk: MarkdownInlineSpan, dim: boolean, focused: boolean, mathLayout: boolean) {
 	const attributes = chunk.attributes ?? 0;
+	const fallback = mathLayout && !chunk.math ? undefined : dim ? COLORS.dim : mathLayout ? COLORS.cyan : COLORS.text;
 	return {
-		fg: focused ? COLORS.bg : (chunk.fg ?? (chunk.math ? (dim ? COLORS.dim : COLORS.cyan) : undefined)),
+		fg: focused ? COLORS.bg : (chunk.fg ?? fallback),
 		bg: focused ? COLORS.blue : chunk.bg,
 		bold: !!(attributes & TextAttributes.BOLD),
 		dim: !!(attributes & TextAttributes.DIM),
@@ -326,6 +282,37 @@ function chunkStyle(chunk: MarkdownInlineSpan, dim: boolean, focused: boolean) {
 		hidden: !!(attributes & TextAttributes.HIDDEN),
 		strikethrough: !!(attributes & TextAttributes.STRIKETHROUGH),
 	};
+}
+
+/** Render native spans with an optional inline math layout and focused link occurrence. */
+export function InlineSpans(props: {
+	spans: readonly MarkdownInlineSpan[];
+	dim?: boolean | undefined;
+	focus?: ChunkLink | undefined;
+	texts?: readonly string[];
+}) {
+	return (
+		<Index each={props.spans}>
+			{(chunk, index) => {
+				const style = () =>
+					chunkStyle(chunk(), props.dim ?? false, props.focus?.indices.includes(index) ?? false, !!props.texts);
+				const href = () => {
+					const url = chunk().link?.url;
+					return url && Buffer.byteLength(url) <= MAX_LINK_URL_BYTES ? url : undefined;
+				};
+				const text = () => (props.texts ? props.texts[index] : chunk().text);
+				return (
+					<Show when={href()} keyed fallback={<span style={style()}>{text()}</span>}>
+						{(url: string) => (
+							<a href={url} style={style()}>
+								{text()}
+							</a>
+						)}
+					</Show>
+				);
+			}}
+		</Index>
+	);
 }
 
 export function MathText(
@@ -403,25 +390,7 @@ export function MathText(
 			refit={refit}
 			ref={node => props.ref?.(node)}
 		>
-			<Index each={props.spans}>
-				{(chunk, index) => {
-					const style = () => chunkStyle(chunk(), props.dim ?? false, props.focus?.indices.includes(index) ?? false);
-					const href = () => {
-						const url = chunk().link?.url;
-						return url && Buffer.byteLength(url) <= MAX_LINK_URL_BYTES ? url : undefined;
-					};
-					const text = () => layout().texts[index];
-					return (
-						<Show when={href()} keyed fallback={<span style={style()}>{text()}</span>}>
-							{(url: string) => (
-								<a href={url} style={style()}>
-									{text()}
-								</a>
-							)}
-						</Show>
-					);
-				}}
-			</Index>
+			<InlineSpans spans={props.spans} dim={props.dim} focus={props.focus} texts={layout().texts} />
 		</math_text>
 	);
 }

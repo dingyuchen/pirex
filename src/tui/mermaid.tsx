@@ -90,23 +90,17 @@ export type MermaidRenderOptions = {
 	readonly dim?: boolean;
 };
 
-/** Successfully rasterized Mermaid diagram bitmap and metadata. */
-export type RenderedMermaid = {
-	/**
-	 * Straight-alpha RGBA `NativeImage`.
-	 * When obtained via `MermaidCache.get`, owned by the cache (LRU-disposed on eviction and on `MermaidCache.dispose`).
-	 */
-	readonly image: NativeImage;
-	/** Rendered pixel width. */
+type DiagramSize = {
 	readonly width: number;
-	/** Rendered pixel height. */
 	readonly height: number;
-	/** Natural SVG width reported by Pele. */
 	readonly svgWidth: number;
-	/** Natural SVG height reported by Pele. */
 	readonly svgHeight: number;
-	/** Diagram type detected by Pele (e.g. `"flowchart"`, `"sequence"`). */
 	readonly diagramType: DiagramType;
+};
+
+export type RenderedMermaid = DiagramSize & {
+	/** Straight-alpha RGBA. The cache owns images obtained via MermaidCache.get. */
+	readonly image: NativeImage;
 };
 
 /** Options for exporting a Mermaid diagram as a full-resolution PNG for external viewing. */
@@ -120,26 +114,15 @@ export type MermaidPngOptions = {
 };
 
 /** Full-resolution PNG output for a Mermaid diagram. */
-export type RenderedMermaidPng = {
-	readonly png: Uint8Array;
-	readonly width: number;
-	readonly height: number;
-	readonly svgWidth: number;
-	readonly svgHeight: number;
-	readonly diagramType: DiagramType;
-};
+export type RenderedMermaidPng = DiagramSize & { readonly png: Uint8Array };
 
-/** Result of a synchronous `renderMermaidPng` call. */
-export type MermaidPngResult =
-	| { readonly status: "ok"; readonly diagram: RenderedMermaidPng }
+type DiagramResult<T> =
+	| { readonly status: "ok"; readonly diagram: T }
 	| { readonly status: "pending" }
 	| { readonly status: "error"; readonly error: Error };
 
-/** Result of a synchronous `renderMermaid` / `MermaidCache.get` call. */
-export type MermaidRenderResult =
-	| { readonly status: "ok"; readonly diagram: RenderedMermaid }
-	| { readonly status: "pending" }
-	| { readonly status: "error"; readonly error: Error };
+export type MermaidPngResult = DiagramResult<RenderedMermaidPng>;
+export type MermaidRenderResult = DiagramResult<RenderedMermaid>;
 
 type PeleModule = typeof import("pele");
 
@@ -226,14 +209,7 @@ function parseHexColor(input: string): RGB | undefined {
 	if (s in NAMED_COLORS) return NAMED_COLORS[s];
 	const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(s);
 	if (hex) {
-		const digits = hex[1]!;
-		if (digits.length === 3) {
-			return [
-				parseInt(digits[0]! + digits[0]!, 16),
-				parseInt(digits[1]! + digits[1]!, 16),
-				parseInt(digits[2]! + digits[2]!, 16),
-			];
-		}
+		const digits = hex[1]!.length === 3 ? hex[1]!.replace(/./g, "$&$&") : hex[1]!;
 		return [parseInt(digits.slice(0, 2), 16), parseInt(digits.slice(2, 4), 16), parseInt(digits.slice(4, 6), 16)];
 	}
 	const rgb = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.exec(s);
@@ -295,14 +271,15 @@ export function resolveMermaidTheme(input?: MermaidTheme | MermaidThemeInput, di
 	const fgRgb = dim ? mixRgb(rawFgRgb, bgRgb, 0.65) : rawFgRgb;
 	const isLight = baseMode ? baseMode === "light" : relativeLuminance(bgRgb) > 0.45;
 
+	const blend = (weight: number) => rgbToHex(mixRgb(fgRgb, bgRgb, weight));
 	return {
 		bg: rgbToHex(bgRgb),
 		fg: rgbToHex(fgRgb),
-		muted: rgbToHex(mixRgb(fgRgb, bgRgb, isLight ? 0.52 : 0.58)),
-		line: rgbToHex(mixRgb(fgRgb, bgRgb, isLight ? 0.72 : 0.72)),
-		surface: rgbToHex(mixRgb(fgRgb, bgRgb, isLight ? 0.05 : 0.09)),
-		surfaceAlt: rgbToHex(mixRgb(fgRgb, bgRgb, isLight ? 0.1 : 0.16)),
-		border: rgbToHex(mixRgb(fgRgb, bgRgb, isLight ? 0.36 : 0.42)),
+		muted: blend(isLight ? 0.52 : 0.58),
+		line: blend(0.72),
+		surface: blend(isLight ? 0.05 : 0.09),
+		surfaceAlt: blend(isLight ? 0.1 : 0.16),
+		border: blend(isLight ? 0.36 : 0.42),
 		accent: isLight ? "#2e7de9" : "#7aa2f7",
 		critical: isLight ? "#f52a65" : "#f7768e",
 		error: isLight ? "#f52a65" : "#f7768e",
@@ -350,16 +327,9 @@ function resolveCssVarsInString(input: string, vars: ReadonlyMap<string, string>
 			}
 			const name = (comma === -1 ? text.slice(idx + 4, end) : text.slice(idx + 4, comma)).trim();
 			const fallback = comma === -1 ? "" : text.slice(comma + 1, end).trim();
-			const resolved = vars.get(name);
-			if (resolved !== undefined) {
-				out += resolved;
-				changed = true;
-			} else if (fallback) {
-				out += fallback;
-				changed = true;
-			} else {
-				out += text.slice(idx, end + 1);
-			}
+			const resolved = vars.get(name) ?? (fallback || undefined);
+			out += resolved ?? text.slice(idx, end + 1);
+			if (resolved !== undefined) changed = true;
 			i = end + 1;
 		}
 		text = out;
@@ -422,24 +392,15 @@ export function themeMermaidSvg(
 	}
 
 	// Extract root `<svg style="...">` custom property definitions (e.g. `--_bg`, `--_fg`, `--_w`, local overrides).
-	const openEnd = svg.indexOf(">");
-	if (openEnd !== -1) {
-		const header = svg.slice(0, openEnd + 1);
-		const styleMatch = /\bstyle="([^"]*)"/.exec(header);
-		if (styleMatch) {
-			for (const decl of styleMatch[1]!.split(";")) {
-				const colon = decl.indexOf(":");
-				if (colon === -1) continue;
-				const prop = decl.slice(0, colon).trim();
-				const val = decl.slice(colon + 1).trim();
-				if (prop.startsWith("--") && val) {
-					// Preserve theme overrides for `--pele-*` unless the diagram sets an internal `--_*` alias.
-					if (prop.startsWith("--_") || !vars.has(prop)) {
-						vars.set(prop, val);
-					}
-				}
-			}
-		}
+	const header = svg.slice(0, svg.indexOf(">") + 1);
+	const style = /\bstyle="([^"]*)"/.exec(header)?.[1];
+	for (const decl of style?.split(";") ?? []) {
+		const colon = decl.indexOf(":");
+		if (colon === -1) continue;
+		const prop = decl.slice(0, colon).trim();
+		const val = decl.slice(colon + 1).trim();
+		// Preserve theme overrides except for internal aliases.
+		if (prop.startsWith("--") && val && (prop.startsWith("--_") || !vars.has(prop))) vars.set(prop, val);
 	}
 
 	// Resolve all `var(...)` references inside the variable map itself first.
@@ -538,42 +499,25 @@ function computeFitTarget(
 	capWidth: number,
 	capHeight: number,
 	maxPixels: number,
-): { readonly fitMode: "width" | "height"; readonly fitValue: number } {
+): { readonly mode: "width" | "height"; readonly value: number } {
 	const naturalWidth = svgWidth * scale;
 	const naturalHeight = svgHeight * scale;
-	let fitScale = 1;
-	let fitMode: "width" | "height" = "width";
-	if (naturalWidth > capWidth) {
-		fitScale = capWidth / naturalWidth;
-		fitMode = "width";
-	}
-	if (naturalHeight * fitScale > capHeight) {
-		fitScale = capHeight / naturalHeight;
-		fitMode = "height";
-	}
+	const widthScale = Math.min(1, capWidth / naturalWidth);
+	const byHeight = naturalHeight * widthScale > capHeight;
+	let fitScale = byHeight ? capHeight / naturalHeight : widthScale;
 	const scaledArea = naturalWidth * fitScale * (naturalHeight * fitScale);
 	if (scaledArea > maxPixels) {
 		fitScale *= Math.sqrt(maxPixels / scaledArea);
 	}
 
-	const scaledWidth = naturalWidth * fitScale;
-	const scaledHeight = naturalHeight * fitScale;
-	let fitValue: number;
-	if (fitMode === "height") {
-		fitValue = Math.max(1, Math.min(capHeight, Math.floor(scaledHeight)));
-		if (Math.ceil((fitValue * svgWidth) / svgHeight) > capWidth) {
-			fitMode = "width";
-			fitValue = Math.max(1, Math.min(capWidth, Math.floor(scaledWidth)));
-		}
-	} else {
-		const rounded = fitScale < 1 ? Math.floor(scaledWidth) : Math.round(scaledWidth);
-		fitValue = Math.max(1, Math.min(capWidth, rounded));
-		if (Math.ceil((fitValue * svgHeight) / svgWidth) > capHeight) {
-			fitMode = "height";
-			fitValue = Math.max(1, Math.min(capHeight, Math.floor(scaledHeight)));
-		}
-	}
-	return { fitMode, fitValue };
+	const width = naturalWidth * fitScale;
+	const rounded = fitScale < 1 || byHeight ? Math.floor(width) : Math.round(width);
+	const fitWidth = Math.max(1, Math.min(capWidth, rounded));
+	const fitHeight = Math.max(1, Math.min(capHeight, Math.floor(naturalHeight * fitScale)));
+	const useHeight = byHeight
+		? Math.ceil((fitHeight * svgWidth) / svgHeight) <= capWidth
+		: Math.ceil((fitWidth * svgHeight) / svgWidth) > capHeight;
+	return useHeight ? { mode: "height", value: fitHeight } : { mode: "width", value: fitWidth };
 }
 
 function resvgFontOptions(fonts: LoadedFonts) {
@@ -591,7 +535,12 @@ function resvgFontOptions(fonts: LoadedFonts) {
 		: { loadSystemFonts: false };
 }
 
-function rasterizeMermaid(source: string, sizing: ResolvedMermaidSizing): MermaidRenderResult {
+function rasterizeMermaid(source: string, sizing: ResolvedMermaidSizing): MermaidRenderResult;
+function rasterizeMermaid(source: string, sizing: { export: MermaidPngOptions }): MermaidPngResult;
+function rasterizeMermaid(
+	source: string,
+	sizing: ResolvedMermaidSizing | { export: MermaidPngOptions },
+): MermaidRenderResult | MermaidPngResult {
 	if (!engine) {
 		const failure = initFailure ?? getResvgInitError();
 		if (failure) return { status: "error", error: failure };
@@ -605,11 +554,28 @@ function rasterizeMermaid(source: string, sizing: ResolvedMermaidSizing): Mermai
 		return { status: "error", error: new Error("Mermaid diagram exceeds length limit") };
 	}
 
-	let peleResult: ReturnType<PeleModule["render"]>;
+	const png = "export" in sizing;
+	const preview = png ? undefined : sizing;
+	const scale = png ? (sizing.export.scale ?? MERMAID_EXPORT_SCALE) : sizing.scale;
+	const padding = png ? (sizing.export.padding ?? MERMAID_EXPORT_PADDING) : 8;
+	if (!Number.isFinite(scale) || scale <= 0) return { status: "error", error: new Error("invalid export scale") };
+	if (!Number.isFinite(padding) || padding < 0) return { status: "error", error: new Error("invalid export padding") };
+
+	const theme = png ? resolveMermaidTheme(sizing.export.theme) : sizing.theme;
+	const capWidth = preview?.capWidth ?? MAX_MERMAID_EXPORT_WIDTH_PX;
+	const capHeight = preview?.capHeight ?? MAX_MERMAID_EXPORT_HEIGHT_PX;
+	const maxPixels = preview ? MAX_MERMAID_PIXELS : MAX_MERMAID_EXPORT_PIXELS;
+	let resvg: InstanceType<ResvgConstructor> | undefined;
+	let rendered: ReturnType<InstanceType<ResvgConstructor>["render"]> | undefined;
 	try {
-		peleResult = engine.pele.render(trimmed, {
-			...(sizing.layoutMaxWidth !== undefined ? { maxWidth: sizing.layoutMaxWidth } : {}),
-			padding: 8,
+		const {
+			width: svgWidth,
+			height: svgHeight,
+			type: diagramType,
+			svg,
+		} = engine.pele.render(trimmed, {
+			...(preview?.layoutMaxWidth !== undefined ? { maxWidth: preview.layoutMaxWidth } : {}),
+			padding,
 			fontSize: 16,
 			limit: MAX_MERMAID_SOURCE_LENGTH,
 			outputLimit: MAX_MERMAID_OUTPUT_BYTES,
@@ -617,73 +583,47 @@ function rasterizeMermaid(source: string, sizing: ResolvedMermaidSizing): Mermai
 			links: false,
 			images: false,
 		});
-	} catch (error) {
-		return { status: "error", error: error instanceof Error ? error : new Error(errorMessage(error)) };
-	}
-
-	const svgWidth = peleResult.width;
-	const svgHeight = peleResult.height;
-	if (!Number.isFinite(svgWidth) || !Number.isFinite(svgHeight) || svgWidth <= 0 || svgHeight <= 0) {
-		return { status: "error", error: new Error("Mermaid produced invalid SVG dimensions") };
-	}
-
-	// If the diagram contains text labels and no system fonts are available, fall back to readable source.
-	if (peleResult.svg.includes("<text") && engine.fonts.buffers.length === 0) {
-		return { status: "error", error: new Error("no system fonts available for Mermaid text rendering") };
-	}
-
-	const themedSvg = themeMermaidSvg(peleResult.svg, sizing.theme, {
-		...(engine.fonts.sansSerifFamily ? { sansSerif: engine.fonts.sansSerifFamily } : {}),
-		...(engine.fonts.monospaceFamily ? { monospace: engine.fonts.monospaceFamily } : {}),
-	});
-
-	const { fitMode, fitValue } = computeFitTarget(
-		svgWidth,
-		svgHeight,
-		sizing.scale,
-		sizing.capWidth,
-		sizing.capHeight,
-		MAX_MERMAID_PIXELS,
-	);
-
-	let resvg: InstanceType<ResvgConstructor> | undefined;
-	let rendered: ReturnType<InstanceType<ResvgConstructor>["render"]> | undefined;
-	try {
-		resvg = new engine.Resvg(themedSvg, {
-			fitTo: { mode: fitMode, value: fitValue },
-			font: resvgFontOptions(engine.fonts),
+		if (!Number.isFinite(svgWidth) || !Number.isFinite(svgHeight) || svgWidth <= 0 || svgHeight <= 0) {
+			throw new Error("Mermaid produced invalid SVG dimensions");
+		}
+		const { fonts } = engine;
+		if (svg.includes("<text") && !fonts.buffers.length) {
+			throw new Error("no system fonts available for Mermaid text rendering");
+		}
+		const themed = themeMermaidSvg(svg, theme, {
+			...(fonts.sansSerifFamily ? { sansSerif: fonts.sansSerifFamily } : {}),
+			...(fonts.monospaceFamily ? { monospace: fonts.monospaceFamily } : {}),
+		});
+		resvg = new engine.Resvg(themed, {
+			...(png ? { background: theme.bg } : {}),
+			fitTo: computeFitTarget(svgWidth, svgHeight, scale, capWidth, capHeight, maxPixels),
+			font: resvgFontOptions(fonts),
 		});
 		rendered = resvg.render();
-		const width = rendered.width;
-		const height = rendered.height;
-		if (width <= 0 || height <= 0 || width * height > MAX_MERMAID_PIXELS) {
-			return {
-				status: "error",
-				error: new Error(`rasterized Mermaid ${width}×${height} exceeds safe pixel limits`),
-			};
+		const { width, height } = rendered;
+		if (width <= 0 || height <= 0 || width * height > maxPixels) {
+			throw new Error(`rasterized Mermaid${png ? " PNG" : ""} ${width}×${height} exceeds safe pixel limits`);
 		}
+		const metadata = { svgWidth, svgHeight, diagramType };
+		if (png) return { status: "ok", diagram: { ...metadata, width, height, png: rendered.asPng() } };
+
 		const pixels = rendered.pixels;
 		unpremultiplyRgbaInPlace(pixels);
 		let image = NativeImage.fromRgba(pixels, width, height);
-		if (width > sizing.capWidth || height > sizing.capHeight) {
-			const clampScale = Math.min(sizing.capWidth / width, sizing.capHeight / height);
-			const nextWidth = Math.max(1, Math.min(sizing.capWidth, Math.floor(width * clampScale)));
-			const nextHeight = Math.max(1, Math.min(sizing.capHeight, Math.floor(height * clampScale)));
-			const resized = image.resize({ width: nextWidth, height: nextHeight, kernel: "area" });
-			image.dispose();
-			image = resized;
+		if (width > capWidth || height > capHeight) {
+			const original = image;
+			const factor = Math.min(capWidth / width, capHeight / height);
+			try {
+				image = original.resize({
+					width: Math.max(1, Math.min(capWidth, Math.floor(width * factor))),
+					height: Math.max(1, Math.min(capHeight, Math.floor(height * factor))),
+					kernel: "area",
+				});
+			} finally {
+				original.dispose();
+			}
 		}
-		return {
-			status: "ok",
-			diagram: {
-				image,
-				width: image.width,
-				height: image.height,
-				svgWidth,
-				svgHeight,
-				diagramType: peleResult.type,
-			},
-		};
+		return { status: "ok", diagram: { ...metadata, image, width: image.width, height: image.height } };
 	} catch (error) {
 		return { status: "error", error: error instanceof Error ? error : new Error(errorMessage(error)) };
 	} finally {
@@ -708,104 +648,7 @@ export function renderMermaid(source: string, options: MermaidRenderOptions = {}
  * with solid theme background) suitable for opening in an external image viewer.
  */
 export function renderMermaidPng(source: string, options: MermaidPngOptions = {}): MermaidPngResult {
-	if (!engine) {
-		const failure = initFailure ?? getResvgInitError();
-		if (failure) return { status: "error", error: failure };
-		void initMermaidEngine().catch(() => {});
-		return { status: "pending" };
-	}
-
-	const trimmed = source.trim();
-	if (!trimmed) return { status: "error", error: new Error("empty Mermaid diagram") };
-	if (trimmed.length > MAX_MERMAID_SOURCE_LENGTH) {
-		return { status: "error", error: new Error("Mermaid diagram exceeds length limit") };
-	}
-
-	const scale = options.scale ?? MERMAID_EXPORT_SCALE;
-	if (!Number.isFinite(scale) || scale <= 0) {
-		return { status: "error", error: new Error("invalid export scale") };
-	}
-	const padding = options.padding ?? MERMAID_EXPORT_PADDING;
-	if (!Number.isFinite(padding) || padding < 0) {
-		return { status: "error", error: new Error("invalid export padding") };
-	}
-
-	const theme = resolveMermaidTheme(options.theme, false);
-
-	let peleResult: ReturnType<PeleModule["render"]>;
-	try {
-		peleResult = engine.pele.render(trimmed, {
-			padding,
-			fontSize: 16,
-			limit: MAX_MERMAID_SOURCE_LENGTH,
-			outputLimit: MAX_MERMAID_OUTPUT_BYTES,
-			maxEdges: MAX_MERMAID_EDGES,
-			links: false,
-			images: false,
-		});
-	} catch (error) {
-		return { status: "error", error: error instanceof Error ? error : new Error(errorMessage(error)) };
-	}
-
-	const svgWidth = peleResult.width;
-	const svgHeight = peleResult.height;
-	if (!Number.isFinite(svgWidth) || !Number.isFinite(svgHeight) || svgWidth <= 0 || svgHeight <= 0) {
-		return { status: "error", error: new Error("Mermaid produced invalid SVG dimensions") };
-	}
-
-	if (peleResult.svg.includes("<text") && engine.fonts.buffers.length === 0) {
-		return { status: "error", error: new Error("no system fonts available for Mermaid text rendering") };
-	}
-
-	const themedSvg = themeMermaidSvg(peleResult.svg, theme, {
-		...(engine.fonts.sansSerifFamily ? { sansSerif: engine.fonts.sansSerifFamily } : {}),
-		...(engine.fonts.monospaceFamily ? { monospace: engine.fonts.monospaceFamily } : {}),
-	});
-
-	const { fitMode, fitValue } = computeFitTarget(
-		svgWidth,
-		svgHeight,
-		scale,
-		MAX_MERMAID_EXPORT_WIDTH_PX,
-		MAX_MERMAID_EXPORT_HEIGHT_PX,
-		MAX_MERMAID_EXPORT_PIXELS,
-	);
-
-	let resvg: InstanceType<ResvgConstructor> | undefined;
-	let rendered: ReturnType<InstanceType<ResvgConstructor>["render"]> | undefined;
-	try {
-		resvg = new engine.Resvg(themedSvg, {
-			background: theme.bg,
-			fitTo: { mode: fitMode, value: fitValue },
-			font: resvgFontOptions(engine.fonts),
-		});
-		rendered = resvg.render();
-		const width = rendered.width;
-		const height = rendered.height;
-		if (width <= 0 || height <= 0 || width * height > MAX_MERMAID_EXPORT_PIXELS) {
-			return {
-				status: "error",
-				error: new Error(`rasterized Mermaid PNG ${width}×${height} exceeds safe pixel limits`),
-			};
-		}
-		const png = rendered.asPng();
-		return {
-			status: "ok",
-			diagram: {
-				png,
-				width,
-				height,
-				svgWidth,
-				svgHeight,
-				diagramType: peleResult.type,
-			},
-		};
-	} catch (error) {
-		return { status: "error", error: error instanceof Error ? error : new Error(errorMessage(error)) };
-	} finally {
-		rendered?.free();
-		resvg?.free();
-	}
+	return rasterizeMermaid(source, { export: options });
 }
 
 let mermaidExportDir: string | undefined;
@@ -868,9 +711,7 @@ export function exportMermaidPng(source: string, options: MermaidPngOptions = {}
 
 // --- Bounded LRU Cache ---
 
-type CacheEntry =
-	| { readonly status: "ok"; readonly diagram: RenderedMermaid }
-	| { readonly status: "error"; readonly error: Error };
+type CacheEntry = Exclude<MermaidRenderResult, { status: "pending" }>;
 
 /**
  * Bounded LRU cache of rasterized Mermaid diagrams keyed by source, theme, scale, and pixel bounds.
@@ -931,18 +772,14 @@ export class MermaidCache {
 	 */
 	onReady(listener: () => void): () => void {
 		if (isMermaidEngineReady()) return () => {};
-		let unsub: (() => void) | undefined;
-		const wrapped = (): void => {
-			if (unsub) this.#unsubs.delete(unsub);
+		const unsub = onMermaidEngineReady(() => {
+			this.#unsubs.delete(unsub);
 			listener();
-		};
-		unsub = onMermaidEngineReady(wrapped);
+		});
 		this.#unsubs.add(unsub);
 		return () => {
-			if (unsub) {
-				this.#unsubs.delete(unsub);
-				unsub();
-			}
+			this.#unsubs.delete(unsub);
+			unsub();
 		};
 	}
 
@@ -955,12 +792,7 @@ export class MermaidCache {
 			options.theme === undefined ? { ...options, theme: this.#theme } : options;
 		const sizing = resolveSizing(effectiveOptions);
 		if (sizing instanceof Error) return { status: "error", error: sizing };
-		if (!engine) {
-			const failure = initFailure ?? getResvgInitError();
-			if (failure) return { status: "error", error: failure };
-			void initMermaidEngine().catch(() => {});
-			return { status: "pending" };
-		}
+		if (!engine) return rasterizeMermaid(source, sizing);
 
 		const key = `${sizing.themeKey}\0${Math.round(sizing.scale * 100)}\0${sizing.capWidth}\0${sizing.capHeight}\0${source.trim()}`;
 		const cached = this.#cache.get(key);

@@ -28,11 +28,23 @@ const dims = (attachment: Attachment): string =>
 	attachment.width && attachment.height ? `${attachment.width}×${attachment.height}` : "";
 const joined = (...parts: string[]): string => parts.filter(Boolean).join(" · ");
 
-/** The decoded thumbnail of an image attachment, or why there is none. */
-function thumbnailOf(attachment: Attachment, thumbnails: Thumbnails): NativeImage | string | undefined {
-	if (attachment.kind !== "image") return undefined;
-	const thumbnail = thumbnails.get(attachment);
-	return thumbnail instanceof NativeImage ? thumbnail : thumbnail.message;
+function imageSize(attachment: Attachment, preview: NativeImage): ImageSize {
+	return { width: attachment.width ?? preview.width, height: attachment.height ?? preview.height };
+}
+
+function createThumbnail(props: { attachment: Attachment; thumbnails: Thumbnails }) {
+	const thumbnail = createMemo(() =>
+		props.attachment.kind === "image" ? props.thumbnails.get(props.attachment) : undefined,
+	);
+	const image = () => {
+		const preview = thumbnail();
+		return preview instanceof NativeImage ? preview : undefined;
+	};
+	const previewFailure = () => {
+		const result = thumbnail();
+		return result && !(result instanceof NativeImage) ? displaySafe(result.message, 120) : undefined;
+	};
+	return { image, previewFailure };
 }
 
 /** Leave activation to the terminal so Rex can open the original on the viewing device. */
@@ -50,21 +62,18 @@ export function FullResolutionLink(props: { href: string; right?: boolean }) {
 	);
 }
 
-type ExactImageOptions = ImageRenderableOptions & { pixels?: (ImageSize & { readonly right: boolean }) | undefined };
+type ImagePixels = ImageSize & { readonly right: boolean };
+type ExactImageOptions = ImageRenderableOptions & { pixels?: ImagePixels | undefined };
 
 /** Paint graphics at exact pixel dimensions in a whole-cell layout rectangle. */
 class ExactImageRenderable extends ImageRenderable {
 	#pixels: ExactImageOptions["pixels"];
-	#padded: NativeImage | undefined;
-	#paddedSource: NativeImage | undefined;
-	#paddedKey = "";
+	#padding: { source: NativeImage; key: string; image: NativeImage | undefined } | undefined;
 
 	set pixels(value: ExactImageOptions["pixels"]) {
 		this.#pixels = value;
-		this.#padded?.dispose();
-		this.#padded = undefined;
-		this.#paddedSource = undefined;
-		this.#paddedKey = "";
+		this.#padding?.image?.dispose();
+		this.#padding = undefined;
 		this.requestRender();
 	}
 
@@ -82,14 +91,13 @@ class ExactImageRenderable extends ImageRenderable {
 			const boxHeight = Math.round(this._paintHeight * cell.height);
 			if (boxWidth > width || boxHeight > height) {
 				const key = `${width}:${height}:${boxWidth}:${boxHeight}:${right}`;
-				if (image !== this.#paddedSource || key !== this.#paddedKey) {
-					this.#padded?.dispose();
-					this.#padded = this.#pad(image, width, height, boxWidth, boxHeight, right);
-					this.#paddedSource = image;
-					this.#paddedKey = key;
+				if (image !== this.#padding?.source || key !== this.#padding.key) {
+					this.#padding?.image?.dispose();
+					const padded = this.#pad(image, this.#pixels, boxWidth, boxHeight);
+					this.#padding = { source: image, key, image: padded };
 				}
-				if (this.#padded) {
-					image = this.#padded;
+				if (this.#padding.image) {
+					image = this.#padding.image;
 					width = image.width;
 					height = image.height;
 				}
@@ -113,14 +121,8 @@ class ExactImageRenderable extends ImageRenderable {
 	}
 
 	/** Kitty scales to the placement's cell rectangle. Fill its fractional edge cells with transparency. */
-	#pad(
-		image: NativeImage,
-		width: number,
-		height: number,
-		boxWidth: number,
-		boxHeight: number,
-		right: boolean,
-	): NativeImage | undefined {
+	#pad(image: NativeImage, pixels: ImagePixels, boxWidth: number, boxHeight: number) {
+		const { width, height, right } = pixels;
 		const extraWidth = Math.max(0, boxWidth - width);
 		const bottom = Math.max(0, boxHeight - height);
 		let resized: NativeImage | undefined;
@@ -140,7 +142,7 @@ class ExactImageRenderable extends ImageRenderable {
 	}
 
 	protected override destroySelf(): void {
-		this.#padded?.dispose();
+		this.#padding?.image?.dispose();
 		super.destroySelf();
 	}
 }
@@ -337,11 +339,7 @@ export function TranscriptAttachment(
 ) {
 	const attachment = () => props.attachment;
 	const name = () => displaySafe(attachment().name, 48);
-	const thumbnail = createMemo(() => thumbnailOf(attachment(), props.thumbnails));
-	const image = () => {
-		const preview = thumbnail();
-		return preview instanceof NativeImage ? preview : undefined;
-	};
+	const { image, previewFailure } = createThumbnail(props);
 	const state = createFoldableState(props, () => !!image());
 	const width = () => Math.max(1, state.width() - props.indent);
 	const edge = () => (props.right ? "flex-end" : "flex-start");
@@ -349,10 +347,31 @@ export function TranscriptAttachment(
 	const tag = () => `#${props.number}`;
 	const href = () => fileHref(attachment().path);
 	const fileDetails = () => joined(attachment().mime, formatBytes(attachment().bytes));
-	const foldedText = () => `[▣ ${tag()} ${joined(name(), dims(attachment()))} ▸]`;
-	const previewFailure = () => {
-		const reason = thumbnail();
-		return typeof reason === "string" ? displaySafe(reason, 120) : undefined;
+	const caption = (picture: boolean) => {
+		const prefix = () => `${picture ? "▣" : "▤"} ${tag()} `;
+		return (
+			<text maxWidth="100%" textAlign={align()} wrapMode="none" flexShrink={0}>
+				<Show
+					when={state.selected() && (!picture || !state.folded())}
+					fallback={
+						<>
+							<span style={{ fg: picture ? COLORS.cyan : COLORS.blue }}>{prefix()}</span>
+							<span style={{ fg: COLORS.text }}>{name()}</span>
+							<Show when={!picture}>
+								<span style={{ fg: COLORS.dim }}>{` · ${fileDetails()}`}</span>
+								<Show when={previewFailure() !== undefined}>
+									<span style={{ fg: COLORS.faint }}>{`  (no preview: ${previewFailure()})`}</span>
+								</Show>
+							</Show>
+						</>
+					}
+				>
+					<span style={{ fg: COLORS.bg, bg: COLORS.blue }}>
+						{prefix() + (picture ? name() : joined(name(), fileDetails()))}
+					</span>
+				</Show>
+			</text>
+		);
 	};
 
 	return (
@@ -373,55 +392,19 @@ export function TranscriptAttachment(
 			paddingLeft={props.right ? 0 : props.indent}
 			paddingRight={props.right ? props.indent : 0}
 		>
-			<Show
-				when={image()}
-				fallback={
-					<text maxWidth="100%" textAlign={align()} wrapMode="none" flexShrink={0}>
-						<Show
-							when={state.selected()}
-							fallback={
-								<>
-									<span style={{ fg: COLORS.blue }}>{`▤ ${tag()} `}</span>
-									<span style={{ fg: COLORS.text }}>{name()}</span>
-									<span style={{ fg: COLORS.dim }}>{` · ${fileDetails()}`}</span>
-									<Show when={previewFailure() !== undefined}>
-										<span style={{ fg: COLORS.faint }}>{`  (no preview: ${previewFailure()})`}</span>
-									</Show>
-								</>
-							}
-						>
-							<span style={{ fg: COLORS.bg, bg: COLORS.blue }}>{`▤ ${tag()} ${joined(name(), fileDetails())}`}</span>
-						</Show>
-					</text>
-				}
-			>
+			<Show when={image()} fallback={caption(false)}>
 				{(preview: Accessor<NativeImage>) => (
 					<>
 						<box flexDirection="column" alignItems={edge()} flexShrink={0} visible={!state.folded()}>
 							<InlineImage
 								image={preview()}
-								source={{
-									width: attachment().width ?? preview().width,
-									height: attachment().height ?? preview().height,
-								}}
+								source={imageSize(attachment(), preview())}
 								maxCols={width()}
 								right={props.right}
 							/>
 							<FullResolutionLink href={href()} right={props.right} />
 							<box flexDirection="column" alignItems={edge()} flexShrink={0} maxWidth={width()} visible={!props.inline}>
-								<text maxWidth="100%" textAlign={align()} wrapMode="none" flexShrink={0}>
-									<Show
-										when={state.selected() && !state.folded()}
-										fallback={
-											<>
-												<span style={{ fg: COLORS.cyan }}>{`▣ ${tag()} `}</span>
-												<span style={{ fg: COLORS.text }}>{name()}</span>
-											</>
-										}
-									>
-										<span style={{ fg: COLORS.bg, bg: COLORS.blue }}>{`▣ ${tag()} ${name()}`}</span>
-									</Show>
-								</text>
+								{caption(true)}
 								<text fg={COLORS.dim} maxWidth="100%" textAlign={align()} wrapMode="none" flexShrink={0}>
 									{joined(dims(attachment()), formatBytes(attachment().bytes), displaySafe(props.origin))}
 								</text>
@@ -435,23 +418,7 @@ export function TranscriptAttachment(
 								</box>
 							</box>
 						</box>
-						<text
-							maxWidth="100%"
-							textAlign={align()}
-							wrapMode="none"
-							flexShrink={0}
-							visible={state.folded()}
-							onMouseDown={() => state.setFolded(false)}
-						>
-							<span
-								style={{
-									fg: state.selected() ? COLORS.bg : COLORS.cyan,
-									bg: state.selected() ? COLORS.blue : undefined,
-								}}
-							>
-								{foldedText()}
-							</span>
-						</text>
+						<FoldedImage state={state} right={props.right} label={`${tag()} ${joined(name(), dims(attachment()))}`} />
 					</>
 				)}
 			</Show>
@@ -459,13 +426,25 @@ export function TranscriptAttachment(
 	);
 }
 
-export type MarkdownImageOptions = {
-	/** Decoded thumbnail from Thumbnails.get. Ephemeral Attachments are discarded by the caller immediately. */
-	thumbnail: NativeImage;
-	/** Natural image dimensions in pixels. */
-	source: { readonly width: number; readonly height: number };
-	/** Display-safe label for the folded chip (alt text or file name). */
-	label: string;
+function FoldedImage(props: { state: ReturnType<typeof createFoldableState>; label: string; right?: boolean }) {
+	const state = props.state;
+	return (
+		<text
+			maxWidth="100%"
+			textAlign={props.right ? "right" : "left"}
+			wrapMode="none"
+			flexShrink={0}
+			visible={state.folded()}
+			onMouseDown={() => state.setFolded(false)}
+		>
+			<span style={{ fg: state.selected() ? COLORS.bg : COLORS.cyan, bg: state.selected() ? COLORS.blue : undefined }}>
+				{`[▣ ${props.label} ▸]`}
+			</span>
+		</text>
+	);
+}
+
+export type MarkdownImageOptions = Omit<ResolvedMarkdownImage, "path"> & {
 	/** Verified local file path for the full-resolution link. */
 	path?: string;
 	/** Open the image in the default viewer (like Markdown links) on Enter. */
@@ -486,10 +465,7 @@ export interface MarkdownImageView extends FoldableView {
 export function MarkdownImage(props: MarkdownImageOptions & { itemRef?: (item: MarkdownImageView) => void }) {
 	const state = createFoldableState(props, () => true);
 	const href = () => (props.path ? fileHref(props.path) : "");
-	const foldedText = () => {
-		const label = displaySafe(props.label, 48) || "image";
-		return `[▣ ${joined(label, `${props.source.width}×${props.source.height}`)} ▸]`;
-	};
+	const label = () => joined(displaySafe(props.label, 48) || "image", `${props.source.width}×${props.source.height}`);
 	return (
 		<box
 			ref={box =>
@@ -516,19 +492,7 @@ export function MarkdownImage(props: MarkdownImageOptions & { itemRef?: (item: M
 			<Show when={href() && !state.folded()}>
 				<FullResolutionLink href={href()} />
 			</Show>
-			<text
-				maxWidth="100%"
-				wrapMode="none"
-				flexShrink={0}
-				visible={state.folded()}
-				onMouseDown={() => state.setFolded(false)}
-			>
-				<span
-					style={{ fg: state.selected() ? COLORS.bg : COLORS.cyan, bg: state.selected() ? COLORS.blue : undefined }}
-				>
-					{foldedText()}
-				</span>
-			</text>
+			<FoldedImage state={state} label={label()} />
 		</box>
 	);
 }
@@ -538,7 +502,7 @@ export const MAX_MARKDOWN_IMAGES = 8;
 
 export type ResolvedMarkdownImage = {
 	readonly thumbnail: NativeImage;
-	readonly source: { readonly width: number; readonly height: number };
+	readonly source: ImageSize;
 	readonly label: string;
 	readonly path: string;
 };
@@ -553,52 +517,27 @@ export function markdownImageResolver(
 	thumbnails: Thumbnails,
 	loader: (href: string, cwd: string) => Attachment | undefined = loadLocalImage,
 ): (image: { readonly alt: string; readonly href: string }) => ResolvedMarkdownImage | undefined {
-	const cache = new Map<
-		string,
-		{
-			readonly thumbnail: NativeImage;
-			readonly source: { readonly width: number; readonly height: number };
-			readonly name: string;
-			readonly path: string;
-		} | null
-	>();
-	let attempts = 0;
+	const cache = new Map<string, ResolvedMarkdownImage | null>();
 	let previews = 0;
 	return ({ alt, href }) => {
 		if (previews >= MAX_MARKDOWN_IMAGES) return undefined;
 		const key = href.trim();
 		if (!key || /^(?:https?|mailto|data):/i.test(key)) return undefined;
-		const cached = cache.get(key);
-		if (cached !== undefined) {
-			if (!cached) return undefined;
-			previews++;
-			return { thumbnail: cached.thumbnail, source: cached.source, label: alt || cached.name, path: cached.path };
+		let image = cache.get(key);
+		if (image === undefined) {
+			// Cache failed loads too. Each distinct key consumes one attempt.
+			if (cache.size >= MAX_MARKDOWN_IMAGES) return undefined;
+			const attachment = loader(href, cwd);
+			const thumbnail = attachment && thumbnails.get(attachment);
+			image =
+				attachment && thumbnail instanceof NativeImage
+					? { thumbnail, source: imageSize(attachment, thumbnail), label: attachment.name, path: attachment.path }
+					: null;
+			cache.set(key, image);
 		}
-		if (attempts >= MAX_MARKDOWN_IMAGES) return undefined;
-		attempts++;
-		const attachment = loader(href, cwd);
-		if (!attachment) {
-			cache.set(key, null);
-			return undefined;
-		}
-		const thumbnail = thumbnails.get(attachment);
-		const width = attachment.width;
-		const height = attachment.height;
-		const name = attachment.name;
-		const filePath = attachment.path;
-		if (!(thumbnail instanceof NativeImage)) {
-			cache.set(key, null);
-			return undefined;
-		}
-		const resolved = {
-			thumbnail,
-			source: { width: width ?? thumbnail.width, height: height ?? thumbnail.height },
-			name,
-			path: filePath,
-		};
-		cache.set(key, resolved);
+		if (!image) return undefined;
 		previews++;
-		return { thumbnail: resolved.thumbnail, source: resolved.source, label: alt || resolved.name, path: resolved.path };
+		return { ...image, label: alt || image.label };
 	};
 }
 
@@ -623,11 +562,7 @@ export function TrayItem(props: {
 	const attachment = () => props.attachment;
 	const name = () => displaySafe(attachment().name, 22);
 	const isImage = () => attachment().kind === "image";
-	const thumbnail = createMemo(() => thumbnailOf(attachment(), props.thumbnails));
-	const image = () => {
-		const preview = thumbnail();
-		return preview instanceof NativeImage ? preview : undefined;
-	};
+	const { image } = createThumbnail(props);
 
 	return (
 		<box ref={node => props.ref?.(node)} flexDirection="row" flexShrink={0} alignItems="flex-start">
@@ -652,13 +587,8 @@ export function TrayItem(props: {
 				{(preview: Accessor<NativeImage>) => {
 					const size = createMemo(() => {
 						geometry.revision();
-						return fitCells(
-							attachment().width ?? preview().width,
-							attachment().height ?? preview().height,
-							CHIP_IMAGE.cols,
-							CHIP_IMAGE.rows,
-							cellAspect(renderer),
-						);
+						const { width, height } = imageSize(attachment(), preview());
+						return fitCells(width, height, CHIP_IMAGE.cols, CHIP_IMAGE.rows, cellAspect(renderer));
 					});
 					return (
 						<>

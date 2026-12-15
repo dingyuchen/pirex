@@ -127,7 +127,7 @@ test("group headers repeat after scrolling without taking a selection index", as
 	const screen = t.captureCharFrame();
 	assert.match(
 		screen,
-		/Switch Model +3\/4\s+First\s+Model 1\s+> Model 2\s+Second\s+Model 3\s+Keyboard: ↑\/↓ Navigate +←\/→ Effort/,
+		/Switch Model +3\/4\s+First\s+Model 1\s+> Model 2\s+Second\s+Model 3\s+Keyboard: ↑\/↓ Navigate +←\/→ Ctrl-B\/F Effort/,
 	);
 	await t.mockMouse.click(4, 6);
 	assert.deepEqual(picked, [3]);

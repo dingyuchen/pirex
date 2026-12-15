@@ -1,5 +1,5 @@
 import type { MathCache } from "./latex.ts";
-import { MarkdownMath, MathText, type MarkdownMathView, type MathTextRenderable } from "./math.tsx";
+import { InlineSpans, MarkdownMath, MathText, type MarkdownMathView, type MathTextRenderable } from "./math.tsx";
 import { MarkdownMermaid, type MarkdownMermaidView, type MermaidCache } from "./mermaid.tsx";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +21,7 @@ import {
 	infoStringToFiletype,
 } from "@opentui/core";
 import { useRenderer, type JSX } from "@opentui/solid";
-import { createEffect, createMemo, createSignal, For, Index, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import stringWidth from "string-width";
 import { MarkdownImage, type MarkdownImageView, type ResolvedMarkdownImage } from "./attachments.tsx";
 import { type ChunkLink, linksInChunks, type TranscriptLink } from "./links.tsx";
@@ -101,92 +101,82 @@ export function compactLinkLabel(url: URL): string {
 function markdownStyleDefinitions(options?: { dim?: boolean; quote?: boolean }): Record<string, StyleDefinitionInput> {
 	const dim = options?.dim === true;
 	const baseFg = dim || options?.quote ? COLORS.dim : COLORS.text;
-	const headingPrimary = dim ? COLORS.dim : COLORS.blue;
-	const headingSecondary = dim ? COLORS.dim : COLORS.cyan;
-	const codeFg = dim ? COLORS.dim : COLORS.cyan;
-	const codeBlockFg = dim ? COLORS.dim : COLORS.green;
-	const linkFg = dim ? COLORS.dim : COLORS.blue;
-	const listFg = dim ? COLORS.dim : COLORS.cyan;
-	const faintFg = COLORS.faint;
+	const styles: Record<string, StyleDefinitionInput> = { default: { fg: baseFg } };
+	function color(fg: typeof COLORS.text, ...scopes: string[]) {
+		for (const scope of scopes) styles[scope] = { fg: dim ? COLORS.dim : fg };
+	}
+
+	color(
+		COLORS.magenta,
+		"keyword",
+		"keyword.return",
+		"keyword.operator",
+		"keyword.function",
+		"keyword.conditional",
+		"keyword.conditional.ternary",
+		"keyword.coroutine",
+		"keyword.directive",
+		"keyword.exception",
+		"keyword.import",
+		"keyword.modifier",
+		"keyword.repeat",
+		"keyword.type",
+	);
+	color(COLORS.green, "markup.raw.block", "markup.list.checked", "string", "character");
+	color(COLORS.blue, "markup.link", "function", "function.call", "function.method", "function.method.call", "label");
+	color(
+		COLORS.cyan,
+		"markup.raw",
+		"markup.list",
+		"markup.list.unchecked",
+		"string.escape",
+		"string.special",
+		"character.special",
+		"function.builtin",
+		"type.builtin",
+		"operator",
+		"variable.member",
+		"property",
+		"module.builtin",
+		"punctuation.special",
+	);
+	color(
+		COLORS.yellow,
+		"string.regexp",
+		"constructor",
+		"type",
+		"number",
+		"number.float",
+		"boolean",
+		"constant",
+		"constant.builtin",
+		"module",
+		"tag.attribute",
+		"attribute",
+	);
+	color(COLORS.red, "variable.builtin", "tag", "tag.builtin");
+	color(COLORS.dim, "markup.quote", "punctuation", "punctuation.bracket", "punctuation.delimiter");
+	for (let level = 1; level <= 6; level++) {
+		styles[`markup.heading.${level}`] = { fg: dim ? COLORS.dim : level <= 2 ? COLORS.blue : COLORS.cyan, bold: true };
+	}
+	const link = { fg: dim ? COLORS.dim : COLORS.blue, underline: true };
 
 	return {
-		default: { fg: baseFg },
+		...styles,
 		"markup.heading": { bold: true },
-		"markup.heading.1": { fg: headingPrimary, bold: true },
-		"markup.heading.2": { fg: headingPrimary, bold: true },
-		"markup.heading.3": { fg: headingSecondary, bold: true },
-		"markup.heading.4": { fg: headingSecondary, bold: true },
-		"markup.heading.5": { fg: headingSecondary, bold: true },
-		"markup.heading.6": { fg: headingSecondary, bold: true },
 		"markup.strong": { bold: true },
 		"markup.italic": { italic: true },
 		"markup.strikethrough": { strikethrough: true },
 		"markup.underline": { underline: true },
-		"markup.raw": { fg: codeFg },
-		"markup.raw.block": { fg: codeBlockFg },
-		"markup.link": { fg: linkFg },
-		"markup.link.label": { fg: linkFg, underline: true },
-		"markup.link.url": { fg: faintFg },
-		"markup.list": { fg: listFg },
-		"markup.list.checked": { fg: dim ? COLORS.dim : COLORS.green },
-		"markup.list.unchecked": { fg: listFg },
-		"markup.quote": { fg: COLORS.dim },
-		conceal: { fg: faintFg },
-
-		// Tree-sitter syntax scopes (JS, TS, TSX, Zig, Markdown, etc.)
-		keyword: { fg: dim ? COLORS.dim : COLORS.magenta },
-		"keyword.return": { fg: dim ? COLORS.dim : COLORS.magenta },
-		"keyword.operator": { fg: dim ? COLORS.dim : COLORS.magenta },
-		"keyword.function": { fg: dim ? COLORS.dim : COLORS.magenta },
-		"keyword.conditional": { fg: dim ? COLORS.dim : COLORS.magenta },
-		"keyword.conditional.ternary": { fg: dim ? COLORS.dim : COLORS.magenta },
-		"keyword.coroutine": { fg: dim ? COLORS.dim : COLORS.magenta },
-		"keyword.directive": { fg: dim ? COLORS.dim : COLORS.magenta },
-		"keyword.exception": { fg: dim ? COLORS.dim : COLORS.magenta },
-		"keyword.import": { fg: dim ? COLORS.dim : COLORS.magenta },
-		"keyword.modifier": { fg: dim ? COLORS.dim : COLORS.magenta },
-		"keyword.repeat": { fg: dim ? COLORS.dim : COLORS.magenta },
-		"keyword.type": { fg: dim ? COLORS.dim : COLORS.magenta },
-		string: { fg: dim ? COLORS.dim : COLORS.green },
-		"string.escape": { fg: dim ? COLORS.dim : COLORS.cyan },
-		"string.regexp": { fg: dim ? COLORS.dim : COLORS.yellow },
-		"string.special": { fg: dim ? COLORS.dim : COLORS.cyan },
-		"string.special.url": { fg: linkFg, underline: true },
-		character: { fg: dim ? COLORS.dim : COLORS.green },
-		"character.special": { fg: dim ? COLORS.dim : COLORS.cyan },
-		comment: { fg: faintFg, italic: true },
+		"markup.link.label": link,
+		"markup.link.url": { fg: COLORS.faint },
+		conceal: { fg: COLORS.faint },
+		"string.special.url": link,
+		comment: { fg: COLORS.faint, italic: true },
 		"comment.documentation": { fg: COLORS.dim, italic: true },
-		function: { fg: dim ? COLORS.dim : COLORS.blue },
-		"function.call": { fg: dim ? COLORS.dim : COLORS.blue },
-		"function.method": { fg: dim ? COLORS.dim : COLORS.blue },
-		"function.method.call": { fg: dim ? COLORS.dim : COLORS.blue },
-		"function.builtin": { fg: dim ? COLORS.dim : COLORS.cyan },
-		constructor: { fg: dim ? COLORS.dim : COLORS.yellow },
-		type: { fg: dim ? COLORS.dim : COLORS.yellow },
-		"type.builtin": { fg: dim ? COLORS.dim : COLORS.cyan },
-		number: { fg: dim ? COLORS.dim : COLORS.yellow },
-		"number.float": { fg: dim ? COLORS.dim : COLORS.yellow },
-		boolean: { fg: dim ? COLORS.dim : COLORS.yellow },
-		constant: { fg: dim ? COLORS.dim : COLORS.yellow },
-		"constant.builtin": { fg: dim ? COLORS.dim : COLORS.yellow },
-		operator: { fg: dim ? COLORS.dim : COLORS.cyan },
 		variable: { fg: baseFg },
-		"variable.builtin": { fg: dim ? COLORS.dim : COLORS.red },
 		"variable.parameter": { fg: baseFg, italic: true },
-		"variable.member": { fg: dim ? COLORS.dim : COLORS.cyan },
-		property: { fg: dim ? COLORS.dim : COLORS.cyan },
-		module: { fg: dim ? COLORS.dim : COLORS.yellow },
-		"module.builtin": { fg: dim ? COLORS.dim : COLORS.cyan },
-		label: { fg: dim ? COLORS.dim : COLORS.blue },
-		tag: { fg: dim ? COLORS.dim : COLORS.red },
-		"tag.builtin": { fg: dim ? COLORS.dim : COLORS.red },
-		"tag.attribute": { fg: dim ? COLORS.dim : COLORS.yellow },
-		"tag.delimiter": { fg: faintFg },
-		attribute: { fg: dim ? COLORS.dim : COLORS.yellow },
-		punctuation: { fg: COLORS.dim },
-		"punctuation.bracket": { fg: COLORS.dim },
-		"punctuation.delimiter": { fg: COLORS.dim },
-		"punctuation.special": { fg: dim ? COLORS.dim : COLORS.cyan },
+		"tag.delimiter": { fg: COLORS.faint },
 	};
 }
 
@@ -275,21 +265,20 @@ export async function destroyMarkdownResources(ctx: RenderContext): Promise<void
 
 const ASCII_PUNCT = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
 
-function skipCodeSpan(src: string, start: number): number {
-	let ticks = 0;
+function codeSpan(src: string, start: number) {
+	let ticks = 1;
 	while (src[start + ticks] === "`") ticks++;
 	let i = start + ticks;
-	while (i < src.length) {
-		if (src[i] === "`") {
-			let run = 0;
-			while (src[i + run] === "`") run++;
-			if (run === ticks) return i + run;
-			i += run;
-			continue;
-		}
-		i++;
+	while ((i = src.indexOf("`", i)) !== -1) {
+		const close = i;
+		while (src[i] === "`") i++;
+		if (i - close === ticks) return { ticks, end: i };
 	}
-	return start + ticks;
+	return { ticks, end: start + ticks };
+}
+
+function escapedPunctuation(src: string, i: number) {
+	return src[i] === "\\" && ASCII_PUNCT.test(src[i + 1] ?? "");
 }
 
 function readBracketed(src: string, open: number): { inner: string; end: number } | undefined {
@@ -298,12 +287,12 @@ function readBracketed(src: string, open: number): { inner: string; end: number 
 	let i = open;
 	while (i < src.length) {
 		const ch = src[i]!;
-		if (ch === "\\" && i + 1 < src.length && ASCII_PUNCT.test(src[i + 1]!)) {
+		if (escapedPunctuation(src, i)) {
 			i += 2;
 			continue;
 		}
 		if (ch === "`") {
-			i = skipCodeSpan(src, i);
+			i = codeSpan(src, i).end;
 			continue;
 		}
 		if (ch === "[") depth++;
@@ -344,7 +333,7 @@ function readParenDest(src: string, open: number): { href: string; end: number }
 		let parens = 0;
 		while (i < src.length) {
 			const ch = src[i]!;
-			if (ch === "\\" && i + 1 < src.length && ASCII_PUNCT.test(src[i + 1]!)) {
+			if (escapedPunctuation(src, i)) {
 				i += 2;
 				continue;
 			}
@@ -380,70 +369,38 @@ function readParenDest(src: string, open: number): { href: string; end: number }
 
 function stripInlineSyntax(raw: string): string {
 	let out = "";
-	let i = 0;
-	while (i < raw.length) {
+	for (let i = 0; i < raw.length; i++) {
 		const ch = raw[i]!;
-		if (ch === "\\" && i + 1 < raw.length && ASCII_PUNCT.test(raw[i + 1]!)) {
-			out += raw[i + 1]!;
-			i += 2;
-			continue;
+		if (escapedPunctuation(raw, i)) {
+			out += raw[++i];
+		} else if (ch === "`") {
+			const { ticks, end } = codeSpan(raw, i);
+			const inner = raw.slice(i + ticks, end - ticks);
+			if (end === i + ticks) out += raw.slice(i, end);
+			else if (inner.startsWith(" ") && inner.endsWith(" ") && inner.trim()) out += inner.slice(1, -1);
+			else out += inner;
+			i = end - 1;
+		} else if (!"*_~".includes(ch)) {
+			out += ch;
 		}
-		if (ch === "`") {
-			let ticks = 0;
-			while (raw[i + ticks] === "`") ticks++;
-			const end = skipCodeSpan(raw, i);
-			if (end > i + ticks) {
-				let inner = raw.slice(i + ticks, end - ticks);
-				if (inner.length >= 2 && inner.startsWith(" ") && inner.endsWith(" ") && inner.trim().length > 0) {
-					inner = inner.slice(1, -1);
-				}
-				out += inner;
-				i = end;
-				continue;
-			}
-			out += raw.slice(i, i + ticks);
-			i += ticks;
-			continue;
-		}
-		if (ch === "*" || ch === "_" || ch === "~") {
-			i++;
-			continue;
-		}
-		out += ch;
-		i++;
 	}
 	return out;
 }
 
-type InlineToken =
-	| {
-			readonly kind: "image";
-			readonly start: number;
-			readonly end: number;
-			readonly alt: string;
-			readonly href: string | undefined;
-	  }
-	| {
-			readonly kind: "linked-image";
-			readonly start: number;
-			readonly end: number;
-			readonly alt: string;
-			readonly imgHref: string;
-			readonly linkHref: string | undefined;
-	  }
-	| {
-			readonly kind: "link";
-			readonly start: number;
-			readonly end: number;
-			readonly plainLabel: string;
-			readonly href: string | undefined;
-	  };
+type InlineToken = {
+	kind: "image" | "linked-image" | "link";
+	start: number;
+	end: number;
+	label: string;
+	href: string | undefined;
+	imgHref?: string;
+};
 
 function parseSingleImage(raw: string): { alt: string; href: string } | undefined {
 	const trimmed = raw.trim();
 	if (!trimmed.startsWith("![")) return undefined;
 	const bracket = readBracketed(trimmed, 1);
-	if (!bracket || trimmed[bracket.end] !== "(") return undefined;
+	if (!bracket) return undefined;
 	const dest = readParenDest(trimmed, bracket.end);
 	if (!dest || dest.end !== trimmed.length) return undefined;
 	return { alt: stripInlineSyntax(bracket.inner), href: dest.href };
@@ -454,12 +411,12 @@ function scanInlineTokens(src: string): InlineToken[] {
 	let i = 0;
 	while (i < src.length) {
 		const ch = src[i]!;
-		if (ch === "\\" && i + 1 < src.length && ASCII_PUNCT.test(src[i + 1]!)) {
+		if (escapedPunctuation(src, i)) {
 			i += 2;
 			continue;
 		}
 		if (ch === "`") {
-			i = skipCodeSpan(src, i);
+			i = codeSpan(src, i).end;
 			continue;
 		}
 		if (ch === "<") {
@@ -469,82 +426,20 @@ function scanInlineTokens(src: string): InlineToken[] {
 				continue;
 			}
 		}
-		if (ch === "!" && src[i + 1] === "[") {
-			const bracket = readBracketed(src, i + 1);
-			if (bracket) {
-				if (src[bracket.end] === "(") {
-					const dest = readParenDest(src, bracket.end);
-					if (dest) {
-						tokens.push({
-							kind: "image",
-							start: i,
-							end: dest.end,
-							alt: stripInlineSyntax(bracket.inner),
-							href: dest.href,
-						});
-						i = dest.end;
-						continue;
-					}
-				} else if (src[bracket.end] === "[") {
-					const ref = readBracketed(src, bracket.end);
-					if (ref) {
-						tokens.push({
-							kind: "image",
-							start: i,
-							end: ref.end,
-							alt: stripInlineSyntax(bracket.inner),
-							href: undefined,
-						});
-						i = ref.end;
-						continue;
-					}
-				}
-			}
-		}
-		if (ch === "[") {
-			const bracket = readBracketed(src, i);
-			if (bracket) {
-				let end = -1;
-				let href: string | undefined;
-				if (src[bracket.end] === "(") {
-					const dest = readParenDest(src, bracket.end);
-					if (dest) {
-						end = dest.end;
-						href = dest.href;
-					}
-				} else if (src[bracket.end] === "[") {
-					const ref = readBracketed(src, bracket.end);
-					if (ref) {
-						end = ref.end;
-						href = undefined;
-					}
-				}
-				if (end >= 0) {
-					const innerImg = parseSingleImage(bracket.inner);
-					if (innerImg) {
-						tokens.push({
-							kind: "linked-image",
-							start: i,
-							end,
-							alt: innerImg.alt,
-							imgHref: innerImg.href,
-							linkHref: href,
-						});
-					} else {
-						tokens.push({
-							kind: "link",
-							start: i,
-							end,
-							plainLabel: stripInlineSyntax(bracket.inner),
-							href,
-						});
-					}
-					i = end;
-					continue;
-				}
-			}
-		}
-		i++;
+		const start = i++;
+		const image = ch === "!";
+		if (!image && ch !== "[") continue;
+		const bracket = readBracketed(src, image ? i : start);
+		if (!bracket) continue;
+		const dest = readParenDest(src, bracket.end);
+		const end = dest?.end ?? readBracketed(src, bracket.end)?.end;
+		if (end === undefined) continue;
+
+		const inner = !image && parseSingleImage(bracket.inner);
+		const target = { start, end, href: dest?.href };
+		if (inner) tokens.push({ ...target, kind: "linked-image", label: inner.alt, imgHref: inner.href });
+		else tokens.push({ ...target, kind: image ? "image" : "link", label: stripInlineSyntax(bracket.inner) });
+		i = end;
 	}
 	return tokens;
 }
@@ -556,10 +451,10 @@ function normalizeEmptyImages(src: string): string {
 	let out = "";
 	let cursor = 0;
 	for (const tok of tokens) {
-		if (tok.kind === "image" && tok.alt === "") {
+		if (tok.kind === "image" && tok.label === "") {
 			out += src.slice(cursor, tok.start) + "![untitled]" + src.slice(tok.start + 3, tok.end);
 			cursor = tok.end;
-		} else if (tok.kind === "linked-image" && tok.alt === "") {
+		} else if (tok.kind === "linked-image" && tok.label === "") {
 			const replaced = src.slice(tok.start, tok.end).replace("![]", "![untitled]");
 			out += src.slice(cursor, tok.start) + replaced;
 			cursor = tok.end;
@@ -576,16 +471,7 @@ type ProcessedInline = {
 	readonly plainText: string;
 };
 
-type SpanGroup =
-	| { readonly kind: "plain"; readonly span: MarkdownInlineSpan }
-	| {
-			readonly kind: "link";
-			readonly url: string;
-			readonly spans: MarkdownInlineSpan[];
-			readonly hasTrailer: boolean;
-	  };
-
-function isUrlTrailer(spans: readonly MarkdownInlineSpan[], index: number, expectedUrl?: string): string | undefined {
+function urlTrailer(spans: readonly MarkdownInlineSpan[], index: number, expectedUrl?: string): string | undefined {
 	const space = spans[index];
 	const open = spans[index + 1];
 	const mid = spans[index + 2];
@@ -605,35 +491,6 @@ function isUrlTrailer(spans: readonly MarkdownInlineSpan[], index: number, expec
 		return url;
 	}
 	return undefined;
-}
-
-function groupLinkedSpans(spans: readonly MarkdownInlineSpan[]): SpanGroup[] {
-	const groups: SpanGroup[] = [];
-	let i = 0;
-	while (i < spans.length) {
-		const cur = spans[i]!;
-		if (cur.link?.url) {
-			const url = cur.link.url;
-			const run: MarkdownInlineSpan[] = [];
-			while (i < spans.length && spans[i]!.link?.url === url) {
-				run.push(spans[i]!);
-				i++;
-			}
-			const hasTrailer = isUrlTrailer(spans, i, url) !== undefined;
-			if (hasTrailer) i += 4;
-			groups.push({ kind: "link", url, spans: run, hasTrailer });
-			continue;
-		}
-		const emptyTrailerUrl = isUrlTrailer(spans, i);
-		if (emptyTrailerUrl) {
-			groups.push({ kind: "link", url: emptyTrailerUrl, spans: [], hasTrailer: true });
-			i += 4;
-			continue;
-		}
-		groups.push({ kind: "plain", span: cur });
-		i++;
-	}
-	return groups;
 }
 
 function sliceSpansByChars(
@@ -658,152 +515,94 @@ function sliceSpansByChars(
 	return { head, tail };
 }
 
-function applyLinkPolicy(
-	labelSpans: readonly MarkdownInlineSpan[],
-	rawHref: string,
-	dim: boolean,
-	isImage: boolean,
-): { readonly spans: MarkdownInlineSpan[]; readonly link?: { readonly href: string; readonly raw: string } } {
-	const url = safeLinkUrl(rawHref);
-	const shown = labelSpans.map(s => s.text).join("");
-	if (!url) {
-		const out: MarkdownInlineSpan[] = labelSpans.map(s => {
-			const next: MarkdownInlineSpan = {
-				text: s.text,
-				code: s.code,
-				attributes: (s.attributes ?? 0) & ~TextAttributes.UNDERLINE,
-			};
-			if (isImage) next.fg = dim ? COLORS.dim : COLORS.magenta;
-			else if (s.fg) next.fg = s.fg;
-			if (s.bg) next.bg = s.bg;
-			if (s.math !== undefined) next.math = s.math;
-			return next;
-		});
-		if (shown !== rawHref) {
-			out.push({ text: ` (${rawHref})`, fg: COLORS.faint, code: false });
-		}
-		return { spans: out };
-	}
-
-	const bare =
-		!isImage &&
-		(!shown.trim() ||
-			shown === rawHref ||
-			URL.parse(shown)?.href === url.href ||
-			`mailto:${shown}` === rawHref ||
-			`http://${shown}` === rawHref);
-
-	let out: MarkdownInlineSpan[];
-	if (bare) {
-		out = [
-			{
-				text: compactLinkLabel(url),
-				fg: dim ? COLORS.dim : COLORS.blue,
-				attributes: (labelSpans[0]?.attributes ?? 0) | TextAttributes.UNDERLINE,
-				link: { url: url.href },
-				code: false,
-			},
-		];
-	} else {
-		out = labelSpans.map(s => {
-			const next: MarkdownInlineSpan = {
-				text: s.text,
-				fg: isImage ? (dim ? COLORS.dim : COLORS.magenta) : dim ? COLORS.dim : s.code ? COLORS.cyan : COLORS.blue,
-				attributes: (s.attributes ?? 0) | TextAttributes.UNDERLINE,
-				link: { url: url.href },
-				code: s.code,
-			};
-			if (s.bg) next.bg = s.bg;
-			if (s.math !== undefined) next.math = s.math;
-			return next;
-		});
-	}
-	return { spans: out, link: { href: url.href, raw: rawHref } };
-}
-
-function processInlineSpans(inputSpans: readonly MarkdownInlineSpan[], source: string, dim: boolean): ProcessedInline {
-	const groups = groupLinkedSpans(inputSpans);
-	const sourceTokens = scanInlineTokens(source);
-	let tokIdx = 0;
-
-	const outSpans: MarkdownInlineSpan[] = [];
+function processInlineSpans(input: readonly MarkdownInlineSpan[], source: string, dim: boolean): ProcessedInline {
+	const tokens = scanInlineTokens(source);
+	let tokenIndex = 0;
+	const spans: MarkdownInlineSpan[] = [];
 	const links: ChunkLink[] = [];
+	const imageColor = dim ? COLORS.dim : COLORS.magenta;
 
-	const emitPolicy = (labelSpans: readonly MarkdownInlineSpan[], rawHref: string, isImage: boolean): void => {
-		const startIdx = outSpans.length;
-		const applied = applyLinkPolicy(labelSpans, rawHref, dim, isImage);
-		outSpans.push(...applied.spans);
-		if (applied.link && applied.spans.length > 0) {
-			const indices: number[] = [];
-			for (let k = startIdx; k < outSpans.length; k++) indices.push(k);
-			links.push({ href: applied.link.href, raw: applied.link.raw, indices });
+	function emit(parts: MarkdownInlineSpan[], raw: string, image = false) {
+		const url = safeLinkUrl(raw);
+		const shown = parts.map(s => s.text).join("");
+		if (!url) {
+			for (const { link: _link, ...part } of parts) {
+				part.attributes = (part.attributes ?? 0) & ~TextAttributes.UNDERLINE;
+				if (image) part.fg = imageColor;
+				spans.push(part);
+			}
+			if (shown !== raw) spans.push({ text: ` (${raw})`, fg: COLORS.faint, code: false });
+			return;
 		}
-	};
 
-	for (const group of groups) {
-		if (group.kind === "plain") {
-			outSpans.push(group.span.math !== undefined ? { ...group.span, fg: dim ? COLORS.dim : COLORS.cyan } : group.span);
+		const bare =
+			!image &&
+			(!shown.trim() ||
+				shown === raw ||
+				URL.parse(shown)?.href === url.href ||
+				`mailto:${shown}` === raw ||
+				`http://${shown}` === raw);
+		if (bare) {
+			parts = [{ text: compactLinkLabel(url), attributes: parts[0]?.attributes ?? 0, code: false }];
+		}
+		const indices: number[] = [];
+		for (const part of parts) {
+			indices.push(spans.length);
+			spans.push({
+				...part,
+				fg: image ? imageColor : dim ? COLORS.dim : part.code ? COLORS.cyan : COLORS.blue,
+				attributes: (part.attributes ?? 0) | TextAttributes.UNDERLINE,
+				link: { url: url.href },
+			});
+		}
+		if (indices.length) links.push({ href: url.href, raw, indices });
+	}
+
+	for (let i = 0; i < input.length;) {
+		const part = input[i]!;
+		const url = part.link?.url || (part.text === " " && urlTrailer(input, i));
+		if (!url) {
+			spans.push(part.math !== undefined ? { ...part, fg: dim ? COLORS.dim : COLORS.cyan } : part);
+			i++;
 			continue;
 		}
+		const start = i;
+		while (input[i]?.link?.url === url) i++;
+		let remaining = input.slice(start, i);
+		const trailer = urlTrailer(input, i, url);
+		if (trailer) i += 4;
 
-		let remaining = group.spans;
-		const url = group.url;
-		let guard = 0;
-
-		while (guard++ < 64) {
-			const remainingText = remaining.map(s => s.text).join("");
-			const tok = sourceTokens[tokIdx];
-
-			if (
-				tok?.kind === "linked-image" &&
-				(tok.linkHref === undefined || tok.linkHref === url) &&
-				remainingText.startsWith(tok.alt)
-			) {
-				tokIdx++;
-				const { tail } = sliceSpansByChars(remaining, tok.alt.length);
-				const label = `[image: ${tok.alt || "untitled"}]`;
-				const innerSpans: MarkdownInlineSpan[] = [{ text: label, fg: dim ? COLORS.dim : COLORS.magenta, code: false }];
-				if (!safeLinkUrl(tok.imgHref) && label !== tok.imgHref) {
-					innerSpans.push({ text: ` (${tok.imgHref})`, fg: COLORS.faint, code: false });
-				}
-				emitPolicy(innerSpans, url, false);
-				if (!tail.length) break;
-				remaining = tail;
-				continue;
-			}
-
-			if (tok?.kind === "image" && (tok.href === undefined || tok.href === url) && remainingText.startsWith(tok.alt)) {
-				tokIdx++;
-				const { tail } = sliceSpansByChars(remaining, tok.alt.length);
-				const label = `[image: ${tok.alt || "untitled"}]`;
-				emitPolicy([{ text: label, fg: dim ? COLORS.dim : COLORS.magenta, code: false }], url, true);
-				if (!tail.length) break;
-				remaining = tail;
-				continue;
-			}
-
-			if (tok?.kind === "link" && (tok.href === undefined || tok.href === url)) {
-				tokIdx++;
-				if (!group.hasTrailer && tok.plainLabel.length > 0 && tok.plainLabel.length < remainingText.length) {
-					if (remainingText.startsWith(tok.plainLabel)) {
-						const { head, tail } = sliceSpansByChars(remaining, tok.plainLabel.length);
-						emitPolicy(head, url, false);
-						remaining = tail;
-						continue;
-					}
-				}
-				emitPolicy(remaining, url, false);
+		// Native runs can merge adjacent links to the same URL. Recover occurrence boundaries from the source.
+		for (let guard = 0; guard < 64; guard++) {
+			const token = tokens[tokenIndex];
+			const text = remaining.map(s => s.text).join("");
+			const matches = token && (token.href === undefined || token.href === url);
+			if (!matches || (token.kind !== "link" && !text.startsWith(token.label))) {
+				emit(remaining, url);
 				break;
 			}
-
-			// Autolink or bare URL (or unmatched reference link): consume the whole run.
-			emitPolicy(remaining, url, false);
-			break;
+			tokenIndex++;
+			const label = token.label;
+			if (token.kind === "link" && (trailer || !label || label.length >= text.length || !text.startsWith(label))) {
+				emit(remaining, url);
+				break;
+			}
+			const { head, tail } = sliceSpansByChars(remaining, label.length);
+			if (token.kind === "link") {
+				emit(head, url);
+			} else {
+				const text = `[image: ${label || "untitled"}]`;
+				const image: MarkdownInlineSpan[] = [{ text, fg: imageColor, code: false }];
+				if (token.imgHref !== undefined && !safeLinkUrl(token.imgHref) && text !== token.imgHref) {
+					image.push({ text: ` (${token.imgHref})`, fg: COLORS.faint, code: false });
+				}
+				emit(image, url, token.kind === "image");
+			}
+			if (!tail.length) break;
+			remaining = tail;
 		}
 	}
-
-	const plainText = outSpans.map(s => s.text).join("");
-	return { spans: outSpans, links, plainText };
+	return { spans, links, plainText: spans.map(s => s.text).join("") };
 }
 
 // --- Table conversion from OpenTUI's native Zig GFM table parser to ScrollableTable ---
@@ -874,16 +673,9 @@ type SplitSegment =
 	| { readonly kind: "image"; readonly resolved: ResolvedMarkdownImage };
 
 function trimProseAroundImage(text: string, trimStart: boolean, trimEnd: boolean): string {
-	const lines = text.split("\n");
-	if (trimStart) {
-		while (lines.length && /^[ \t]*$/.test(lines[0]!)) lines.shift();
-		if (lines.length) lines[0] = lines[0]!.replace(/^[ \t]+/, "");
-	}
-	if (trimEnd) {
-		while (lines.length && /^[ \t]*$/.test(lines.at(-1)!)) lines.pop();
-		if (lines.length) lines[lines.length - 1] = lines.at(-1)!.replace(/[ \t]+$/, "");
-	}
-	return lines.join("\n");
+	if (trimStart) text = text.replace(/^[ \t\n]+/, "");
+	if (trimEnd) text = text.replace(/(?<![ \t\n])[ \t\n]+$/, "");
+	return text;
 }
 
 function splitParagraphImages(
@@ -893,20 +685,18 @@ function splitParagraphImages(
 	const tokens = scanInlineTokens(raw);
 	const segments: SplitSegment[] = [];
 	let cursor = 0;
-	let anyResolved = false;
 
 	for (const tok of tokens) {
 		if (tok.kind !== "image" || tok.href === undefined) continue;
-		const resolved = resolveImage({ alt: tok.alt, href: tok.href });
+		const resolved = resolveImage({ alt: tok.label, href: tok.href });
 		if (!resolved) continue;
-		anyResolved = true;
 		const before = trimProseAroundImage(raw.slice(cursor, tok.start), segments.length > 0, true);
 		if (before.trim()) segments.push({ kind: "prose", source: before });
 		segments.push({ kind: "image", resolved });
 		cursor = tok.end;
 	}
 
-	if (!anyResolved) return undefined;
+	if (!segments.length) return undefined;
 	const after = trimProseAroundImage(raw.slice(cursor), true, false);
 	if (after.trim()) segments.push({ kind: "prose", source: after });
 	return segments;
@@ -1095,44 +885,13 @@ type BlockProps = {
 	readonly register: (block: DocumentBlock, refs: BlockRefs | undefined) => void;
 };
 
-/** Render the native Markdown fragments while highlighting just the focused link occurrence. */
+/** Render native Markdown fragments while highlighting just the focused link occurrence. */
 export function MarkdownInline(props: {
 	readonly inline: ProcessedInline;
 	readonly focus: ChunkLink | undefined;
 	readonly dim?: boolean | undefined;
 }): JSX.Element {
-	return (
-		<Index each={props.inline.spans}>
-			{(part, index) => {
-				const style = () => {
-					const current = part();
-					const focused = props.focus?.indices.includes(index);
-					const attributes = current.attributes ?? 0;
-					return {
-						fg: focused ? COLORS.bg : (current.fg ?? (props.dim ? COLORS.dim : COLORS.text)),
-						bg: focused ? COLORS.blue : current.bg,
-						bold: !!(attributes & TextAttributes.BOLD),
-						dim: !!(attributes & TextAttributes.DIM),
-						italic: !!(attributes & TextAttributes.ITALIC),
-						underline: !!(attributes & TextAttributes.UNDERLINE),
-						blink: !!(attributes & TextAttributes.BLINK),
-						inverse: !!(attributes & TextAttributes.INVERSE),
-						hidden: !!(attributes & TextAttributes.HIDDEN),
-						strikethrough: !!(attributes & TextAttributes.STRIKETHROUGH),
-					};
-				};
-				return (
-					<Show when={part().link?.url} keyed fallback={<span style={style()}>{part().text}</span>}>
-						{(url: string) => (
-							<a href={url} style={style()}>
-								{part().text}
-							</a>
-						)}
-					</Show>
-				);
-			}}
-		</Index>
-	);
+	return <InlineSpans spans={props.inline.spans} dim={props.dim} focus={props.focus} />;
 }
 
 function Prose(props: {

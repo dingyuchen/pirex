@@ -1,10 +1,10 @@
 import type { MouseEvent } from "@opentui/core";
 import { type JSX, useTerminalDimensions } from "@opentui/solid";
-import { batch, createMemo, Index, Show } from "solid-js";
-import { createMutable } from "solid-js/store";
+import { createMemo, createSignal, For, Index, Show } from "solid-js";
 import stringWidth from "string-width";
 import type { Shortcut } from "./keys.ts";
-import { COLORS } from "./style.ts";
+import { displaySafe } from "../attachments.ts";
+import { COLORS, type ColorName } from "./style.ts";
 
 type Candidate = {
 	key?: string;
@@ -28,7 +28,7 @@ function clip(text: string, width: number): string {
 	return result + "…";
 }
 
-export type PickerViewProps = { zIndex?: number };
+export type PickerViewProps = { zIndex?: number | undefined };
 
 export function PickerList(
 	props: PickerViewProps & {
@@ -53,33 +53,129 @@ export function PickerList(
 	);
 }
 
-export function PickerLine(props: { children: JSX.Element; onPick?: (event: MouseEvent) => void }) {
+export function PickerLine(props: { children: JSX.Element; color?: ColorName; onPick?: (event: MouseEvent) => void }) {
 	return (
-		<text height={1} wrapMode="none" fg={COLORS.text} onMouseDown={event => props.onPick?.(event)}>
+		<text height={1} wrapMode="none" fg={COLORS[props.color ?? "text"]} onMouseDown={event => props.onPick?.(event)}>
 			{props.children}
 		</text>
 	);
 }
 
-export function PickerTitle(props: { title: string; index: number; length: number; alignCountInWidth?: number }) {
+export function PickerTitle(props: {
+	title: string;
+	index: number;
+	length: number;
+	alignCountInWidth?: number;
+	detail?: string;
+}) {
+	const aligned = () => props.alignCountInWidth !== undefined;
 	const count = () => `${props.length ? props.index + 1 : 0}/${props.length}`;
 	const room = () => (props.alignCountInWidth ?? 0) - count().length;
-	const label = () => clip(props.title, room() - 1);
+	const label = () => (aligned() ? clip(props.title, room() - 1) : props.title);
+	const gap = () => (aligned() ? Math.max(0, room() - stringWidth(label())) : 2);
 	return (
 		<PickerLine>
-			<Show
-				when={props.alignCountInWidth !== undefined}
-				fallback={
-					<>
-						<span style={{ bold: true }}>{props.title}</span>
-						<span style={{ fg: COLORS.dim }}>{"  " + count()}</span>
-					</>
-				}
-			>
-				<span style={{ fg: COLORS.cyan }}>{label()}</span>
-				<span style={{ fg: COLORS.dim }}>{" ".repeat(Math.max(0, room() - stringWidth(label()))) + count()}</span>
-			</Show>
+			<span style={{ bold: !aligned(), fg: aligned() ? COLORS.cyan : COLORS.text }}>{label()}</span>
+			<span style={{ fg: COLORS.dim }}>{" ".repeat(gap()) + count() + (props.detail ?? "")}</span>
 		</PickerLine>
+	);
+}
+
+export function firstVisible(length: number, index: number, budget: number) {
+	return Math.max(0, Math.min(length - budget, index - Math.floor(budget / 2)));
+}
+
+export function movePicker(name: string, index: number, length: number) {
+	if (name === "up" || name === "down") return length ? (index + length + (name === "up" ? -1 : 1)) % length : index;
+	if (name === "pageup" || name === "pagedown")
+		return Math.max(0, Math.min(length - 1, index + (name === "pageup" ? -8 : 8)));
+	return undefined;
+}
+
+// History and lineage sanitize long titles before clipping them to the remaining cells.
+export function clipTitle(text: string, width: number): string {
+	const safe = displaySafe(text, 400);
+	if (stringWidth(safe) <= width) return safe;
+	let out = "";
+	for (const ch of safe) {
+		if (stringWidth(out + ch) > width - 1) break;
+		out += ch;
+	}
+	return out + "…";
+}
+
+export type PickerMessage = { text: string; color: "yellow" | "red" | "dim" };
+export type PickerField = [text: string, color?: ColorName];
+
+export function fieldWidth(fields: PickerField[]) {
+	return fields.reduce((width, [text]) => width + 3 + stringWidth(text), 0);
+}
+
+export function PickerFields(props: { fields: PickerField[] }) {
+	return (
+		<For each={props.fields}>
+			{([text, color]) => (
+				<>
+					<span style={{ fg: COLORS.faint }}>{" · "}</span>
+					<span style={{ fg: COLORS[color ?? "dim"] }}>{text}</span>
+				</>
+			)}
+		</For>
+	);
+}
+
+/** A centered list with an optional message and a cancellable action in progress. */
+export function BrowserRows<T>(props: {
+	rows: readonly T[];
+	state: { index: number; message: PickerMessage | undefined };
+	budget: number;
+	busy: string;
+	empty: string;
+	hint?: string;
+	action: string;
+	shortcut?: Hint | undefined;
+	primaryOnly?: boolean;
+	pick: (row: T) => void;
+	render: (row: T, selected: boolean) => JSX.Element;
+}) {
+	const first = () => firstVisible(props.rows.length, props.state.index, props.budget);
+	const message = () => (props.state.message ? displaySafe(props.state.message.text, 300) : props.hint);
+	return (
+		<>
+			<Show when={props.busy}>
+				<PickerLine color="yellow">
+					{props.busy}
+					<span style={{ fg: COLORS.dim }}>{"  Esc cancel"}</span>
+				</PickerLine>
+			</Show>
+			<Show when={!props.busy}>
+				<Show when={message() || props.state.message}>
+					<PickerLine color={props.state.message?.color ?? "dim"}>{message()}</PickerLine>
+				</Show>
+				<Index each={props.rows.slice(first(), first() + props.budget)}>
+					{(row, offset) => {
+						const index = () => first() + offset;
+						const selected = () => index() === props.state.index;
+						const pick = (event: MouseEvent) => {
+							if (props.primaryOnly && event.button !== 0) return;
+							const chosen = row();
+							props.state.index = index();
+							props.pick(chosen);
+						};
+						return (
+							<PickerLine onPick={pick}>
+								<span style={{ fg: COLORS.blue }}>{selected() ? "› " : "  "}</span>
+								{props.render(row(), selected())}
+							</PickerLine>
+						);
+					}}
+				</Index>
+				<Show when={props.empty}>
+					<PickerLine color="dim">{props.empty}</PickerLine>
+				</Show>
+				<PickerHints keys={[["↑↓", "move"], props.shortcut, ["enter", props.action], ["esc", "close"]]} />
+			</Show>
+		</>
 	);
 }
 
@@ -162,32 +258,43 @@ export function PickerRows(props: {
 	);
 }
 
-export function PickerFooter(props: { width: number; effort?: boolean; compact?: boolean }) {
+type Hint = [key: string, action: string];
+
+function PickerHints(props: { keys: (Hint | undefined)[]; keyboard?: boolean }) {
 	return (
 		<PickerLine>
-			<Show
-				when={props.compact && props.width < 33}
-				fallback={
-					<>
-						<Show when={props.width >= 78}>
-							<span style={{ bold: true }}>{"Keyboard: "}</span>
-						</Show>
-						<span style={{ fg: COLORS.blue }}>↑/↓</span>
-						<span style={{ fg: COLORS.dim }}>{props.width >= 65 ? " Navigate  " : " Move  "}</span>
-						<Show when={props.effort}>
-							<span style={{ fg: COLORS.blue }}>{props.width >= 65 ? "←/→ Ctrl-B/F" : "←/→"}</span>
-							<span style={{ fg: COLORS.dim }}>{" Effort  "}</span>
-						</Show>
-						<span style={{ fg: COLORS.blue }}>enter</span>
-						<span style={{ fg: COLORS.dim }}>{" Select  "}</span>
-						<span style={{ fg: COLORS.blue }}>esc</span>
-						<span style={{ fg: COLORS.dim }}>{" Close  "}</span>
-					</>
-				}
-			>
-				<span style={{ fg: COLORS.blue }}>{props.width >= 13 ? "↑/↓ enter esc" : "↑↓ ↵ esc"}</span>
+			<Show when={props.keyboard}>
+				<b>{"Keyboard: "}</b>
 			</Show>
+			<For each={props.keys.filter(hint => hint !== undefined)}>
+				{([key, action]) => (
+					<>
+						<span style={{ fg: COLORS.blue }}>{key}</span>
+						<span style={{ fg: COLORS.dim }}>{` ${action}  `}</span>
+					</>
+				)}
+			</For>
 		</PickerLine>
+	);
+}
+
+export function PickerFooter(props: { width: number; effort?: boolean; compact?: boolean }) {
+	const wide = () => props.width >= 65;
+	return (
+		<Show
+			when={!props.compact || props.width >= 33}
+			fallback={<PickerLine color="blue">{props.width >= 13 ? "↑/↓ enter esc" : "↑↓ ↵ esc"}</PickerLine>}
+		>
+			<PickerHints
+				keyboard={props.width >= 78}
+				keys={[
+					["↑/↓", wide() ? "Navigate" : "Move"],
+					props.effort ? [wide() ? "←/→ Ctrl-B/F" : "←/→", "Effort"] : undefined,
+					["enter", "Select"],
+					["esc", "Close"],
+				]}
+			/>
+		</Show>
 	);
 }
 
@@ -195,47 +302,40 @@ type WhichKeyRow = { key: string; label: string; annotation?: string };
 
 /** Non-focusing prefix help. Keyboard and mouse selections go back through the same resolver. */
 export class WhichKey {
-	#state = createMutable({ title: "", rows: [] as readonly WhichKeyRow[], index: 0 });
+	#state = createSignal({ title: "", rows: [] as readonly WhichKeyRow[], index: 0 });
 
-	#pick: (key: string) => void;
-
-	constructor(pick: (key: string) => void) {
-		this.#pick = pick;
-	}
+	constructor(private readonly pick: (key: string) => void) {}
 
 	get visible(): boolean {
-		return this.#state.rows.length > 0;
+		return this.#state[0]().rows.length > 0;
 	}
 
 	show(title: string, rows: readonly WhichKeyRow[], index: number): void {
-		batch(() => {
-			this.#state.title = title;
-			this.#state.rows = rows;
-			this.#state.index = Math.max(0, Math.min(index, rows.length - 1));
-		});
+		this.#state[1]({ title, rows, index: Math.max(0, Math.min(index, rows.length - 1)) });
 	}
 
 	close(): void {
-		this.#state.rows = [];
+		this.show("", [], 0);
 	}
 
 	readonly View = (props: PickerViewProps) => {
+		const [state] = this.#state;
 		const dimensions = useTerminalDimensions();
 		const width = () => Math.max(0, dimensions().width - 1);
 		return (
-			<PickerList visible={this.visible} zIndex={props.zIndex ?? 0}>
+			<PickerList visible={this.visible} zIndex={props.zIndex}>
 				<PickerTitle
-					title={this.#state.title}
-					index={this.#state.index}
-					length={this.#state.rows.length}
+					title={state().title}
+					index={state().index}
+					length={state().rows.length}
 					alignCountInWidth={width()}
 				/>
 				<PickerRows
-					rows={this.#state.rows}
-					index={this.#state.index}
+					rows={state().rows}
+					index={state().index}
 					budget={Math.max(1, dimensions().height - 10)}
 					width={width()}
-					onPick={index => this.#pick(this.#state.rows[index]!.key)}
+					onPick={index => this.pick(state().rows[index]!.key)}
 				/>
 				<PickerFooter width={width()} compact />
 			</PickerList>
@@ -245,63 +345,47 @@ export class WhichKey {
 
 /** Clicks fill the composer. Only submitting the composer answers the request. */
 export class ApprovalPicker {
-	#state = createMutable({ visible: false, title: "", detail: "" });
+	#state = createSignal<{ title: string; detail: string }>();
 
-	#pick: (answer: "y" | "n") => void;
-
-	constructor(pick: (answer: "y" | "n") => void) {
-		this.#pick = pick;
-	}
+	constructor(private readonly pick: (answer: "y" | "n") => void) {}
 
 	show(title: string, detail = ""): void {
-		batch(() => {
-			this.#state.title = title.replace(/[\r\n\t]+/g, " ");
-			this.#state.detail = detail.replace(/[\r\n\t]+/g, " ");
-			this.#state.visible = true;
-		});
+		const clean = (line: string) => line.replace(/[\r\n\t]+/g, " ");
+		this.#state[1]({ title: clean(title), detail: clean(detail) });
 	}
 
 	/** Swallow navigation intended for the underlying menu without choosing an answer. */
-	key(input: Shortcut): boolean {
-		return (
-			this.#state.visible &&
-			!input.ctrl &&
-			!input.meta &&
-			!input.shift &&
-			(input.name === "up" || input.name === "down")
-		);
+	key({ name, ctrl, meta, shift }: Shortcut): boolean {
+		return !!this.#state[0]() && !ctrl && !meta && !shift && (name === "up" || name === "down");
 	}
 
 	close(): void {
-		this.#state.visible = false;
+		this.#state[1](undefined);
 	}
 
 	readonly View = (props: PickerViewProps) => {
+		const [state] = this.#state;
 		const dimensions = useTerminalDimensions();
 		const width = () => dimensions().width - 1;
 		return (
-			<PickerList visible={this.#state.visible} zIndex={props.zIndex ?? 0} color="yellow">
+			<PickerList visible={!!state()} zIndex={props.zIndex} color="yellow">
 				<PickerLine>
 					<span style={{ fg: COLORS.yellow, bold: true }}>
-						{clip((width() >= 24 ? "Approve?  " : "") + this.#state.title, width())}
+						{clip((width() >= 24 ? "Approve?  " : "") + (state()?.title ?? ""), width())}
 					</span>
 				</PickerLine>
-				<Show when={this.#state.detail}>
-					<PickerLine>
-						<span style={{ fg: COLORS.dim }}>{clip(this.#state.detail, width())}</span>
-					</PickerLine>
+				<Show when={state()?.detail}>
+					<PickerLine color="dim">{clip(state()?.detail ?? "", width())}</PickerLine>
 				</Show>
-				<PickerLine onPick={() => this.#pick("y")}>
+				<PickerLine onPick={() => this.pick("y")}>
 					<span style={{ fg: COLORS.blue }}>y</span>
 					{clip("  Allow", width() - 1)}
 				</PickerLine>
-				<PickerLine onPick={() => this.#pick("n")}>
+				<PickerLine onPick={() => this.pick("n")}>
 					<span style={{ fg: COLORS.blue }}>n</span>
 					{clip("  Deny", width() - 1)}
 				</PickerLine>
-				<PickerLine>
-					<span style={{ fg: COLORS.dim }}>{clip(width() >= 16 ? "Enter to confirm" : "Enter", width())}</span>
-				</PickerLine>
+				<PickerLine color="dim">{clip(width() >= 16 ? "Enter to confirm" : "Enter", width())}</PickerLine>
 			</PickerList>
 		);
 	};
