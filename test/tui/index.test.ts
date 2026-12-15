@@ -1358,10 +1358,50 @@ test("live images renumber the tray, and usage reports stay local", async () => 
 	);
 	assert.match(text(), /Usage query timed out/);
 	t.resize(70, 40);
+	await frame(() => /80% left *\n +Resets/.test(text()), "resize the open picker");
+	t.mockInput.pressEscape();
+	await frame(
+		() => !text().includes("% left") && !text().includes("Usage query timed out"),
+		"dismiss without scrollback",
+	);
 	await type("/usage");
 	await frame(() => /60% left *\n +Resets/.test(text()), "second fresh query in compact layout");
 	assert.equal(reads, 2);
 	assert.deepEqual(session.sent, []);
+});
+
+test("/usage cancels dismissed checks and scrolls long reports inside the picker", async () => {
+	const first = Promise.withResolvers<void>();
+	let pending: AbortSignal | undefined;
+	const models: ModelSource = {
+		providers: () => [],
+		open: async () => {
+			throw new Error("no model lookup expected");
+		},
+		usage: async signal => {
+			if (!pending) {
+				pending = signal;
+				await first.promise;
+				return [{ label: "Stale report", limits: [] }];
+			}
+			return Array.from({ length: 8 }, (_, i) => ({ label: "Provider " + i, limits: [] }));
+		},
+	};
+	const { t, frame, type, text } = await open(fs.mkdtempSync(path.join(tmp, "usage-scroll-")), { models, height: 16 });
+	await type("/usage");
+	await frame(() => text().includes("Checking usage"), "pending query");
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("Checking usage"), "query cancelled");
+	assert.ok(pending?.aborted);
+	await type("/usage");
+	await frame(() => text().includes("Provider 0"), "new query");
+	assert.ok(!text().includes("Provider 7"));
+	first.resolve();
+	for (let i = 0; i < 16; i++) t.mockInput.pressKey("ARROW_DOWN");
+	await frame(() => text().includes("Provider 7"), "scroll to last report");
+	assert.ok(!text().includes("Stale report"));
+	t.mockInput.pressEnter();
+	await frame(() => !text().includes("Provider 7"), "close reports");
 });
 
 test.each([48, 100])("/usage shows model scopes, remaining quota and reset times at %i columns", async width => {
@@ -2342,6 +2382,7 @@ test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, E
 	t.mockInput.pressEnter();
 	await frame(() => text().includes("Account usage unavailable"), "Enter runs /usage");
 	assert.match(composer(), /│ type a message/, "and clears the composer");
+	t.mockInput.pressEscape();
 
 	// Tab completes a command, then its argument from the known set.
 	await t.mockInput.typeText("/to");
@@ -2554,7 +2595,9 @@ test("async option navigation leaves slash commands available and submits only o
 	const options = ["one", "two", "three", "four", "five", "six", "/exit"];
 	conversation.record({ kind: "message", text: "Pick a label", questions: [{ title: "Label?", options }] });
 	await type("/usage");
-	await frame(() => text().includes("Account usage unavailable") && text().includes("› one"), "command and options");
+	await frame(() => text().includes("Account usage unavailable"), "usage picker");
+	t.mockInput.pressEscape();
+	await frame(() => text().includes("› one"), "options restored");
 	t.mockInput.pressKey("ARROW_UP");
 	await frame(() => text().includes("› /exit"), "last option visible");
 	assert.equal(session.sent.length, 0);

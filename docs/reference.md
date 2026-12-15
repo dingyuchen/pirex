@@ -282,7 +282,7 @@ An ACP agent without a catalog offers its own default. Selecting a different pro
 
 ### Account usage
 
-Each `/usage` starts parallel account queries and shows a spinner while they run. The meters show percent **left**, local reset times and countdowns. The pane header continues to show percent **used** from the active runtime. Pirex never substitutes a previous reading for a failed query.
+Each `/usage` opens a picker and queries accounts in parallel. Use ↑/↓ to scroll and Esc or Enter to close. Closing cancels pending queries and leaves the transcript unchanged. The meters show percent **left**, local reset times and countdowns. The pane header continues to show percent **used** from the active runtime. Pirex never substitutes a previous reading for a failed query.
 
 Pirex uses the Codex app-server account API, Claude Code’s SDK usage request and `agy usage --json`. These checks send no chat prompts. Generic ACP has no standard account quota request, so other ACP providers are marked unavailable.
 

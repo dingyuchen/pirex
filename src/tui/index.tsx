@@ -48,7 +48,6 @@ import { type ClipboardImage, readClipboardImage, Thumbnails } from "../images.j
 import { reportResume, type ResumeTarget } from "../resume.js";
 import { shortWorkspace, terminalTitle } from "../title.js";
 import type { ModelSource } from "../models.js";
-import type { UsageReport } from "../usage.js";
 import { configureSelection, copyText, includeCrossedRows } from "./selection.js";
 import { shortcut } from "./keys.js";
 
@@ -58,6 +57,7 @@ import { QuestionList } from "./questions.js";
 import { ModelPicker } from "./models.js";
 import { HistoryPicker } from "./history.js";
 import { LineagePicker } from "./lineage.js";
+import { UsagePicker } from "./usage.js";
 import { findEntries, gitReview } from "../review.js";
 import type { DiffLauncher } from "../hunk/launch.js";
 import { agentLabel, attachmentKey } from "./layout.js";
@@ -197,7 +197,7 @@ export const HANDOFF_CONTINUE_PROMPT =
 	"conversation to you. Continue where it left off.";
 
 type ComposerRole = "message" | "approval" | "question";
-type Popup = "approval" | "question" | "model" | "history" | "lineage" | "prefix";
+type Popup = "approval" | "question" | "model" | "history" | "lineage" | "usage" | "prefix";
 type ComposerChrome = { title: string; color: ColorName; status?: ComposerStatus };
 type ComposerStatus =
 	| { kind: "opening" | "starting" }
@@ -207,7 +207,6 @@ type ComposerStatus =
 			retrying: boolean;
 			wait: UsageWait | undefined;
 			hint: string;
-			usageFrame: number | undefined;
 	  };
 type Notice = { kind: "undefined-key"; keys: string } | { kind: "sent" | "copied" | "copy-failed" };
 type PaneDetails =
@@ -267,9 +266,6 @@ function ComposerStatusLine(props: { status: ComposerStatus | undefined }) {
 			<Show when={message()}>
 				{(status: Accessor<Extract<ComposerStatus, { kind: "message" }>>) => (
 					<>
-						<Show when={status().usageFrame !== undefined}>
-							<span style={{ fg: COLORS.cyan }}>{`${"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[status().usageFrame!]} Checking usage…  `}</span>
-						</Show>
 						<Show
 							when={status().wait}
 							fallback={
@@ -312,28 +308,6 @@ function NoticeLine(props: { notice: Notice }) {
 			{label()}
 		</span>
 	);
-}
-
-function UsageReset(props: { reset: number; now: number }) {
-	const time = new Date(props.reset * 1000);
-	const date = time.toLocaleString("en-US", {
-		month: "short",
-		day: "numeric",
-		hour: "2-digit",
-		minute: "2-digit",
-		hourCycle: "h23",
-	});
-	const minutes = Math.ceil((time.getTime() - props.now) / 60000);
-	const hours = Math.floor(minutes / 60);
-	const remaining =
-		minutes <= 0
-			? "reset due"
-			: minutes < 60
-				? `in ${minutes}m`
-				: hours < 24
-					? `in ${hours}h ${minutes % 60}m`
-					: `in ${Math.floor(hours / 24)}d ${hours % 24}h`;
-	return <span style={{ fg: COLORS.dim }}>{`  Resets ${date} · ${remaining}`}</span>;
 }
 
 type QueuedSteer = {
@@ -450,7 +424,11 @@ export class ChatUI {
 	#approvalDraft: ComposerDraft | undefined;
 	/** The line the suggestion list was closed for (Esc, history recall): it stays closed until the line changes. */
 	#dismissed: string | undefined;
-	#usage: AbortController | undefined;
+	#usage = new UsagePicker(() => {
+		this.#scheduleDrain();
+		this.#suggest();
+		this.refresh();
+	});
 	#history: string[] = [];
 	#historyIndex = 0;
 	#draft = "";
@@ -582,6 +560,7 @@ export class ChatUI {
 		const StackedQuestions = this.#stackedQuestions.View;
 		const Models = this.#picker?.View;
 		const History = this.#threads?.View;
+		const Usage = this.#usage.View;
 		const Lineage = this.#lineage?.View;
 		const KeyHints = this.#whichKey.View;
 		const left = this.#left[0];
@@ -706,6 +685,7 @@ export class ChatUI {
 				{Models && <Models zIndex={zIndex("model")} />}
 				{History && <History zIndex={zIndex("history")} />}
 				{Lineage && <Lineage zIndex={zIndex("lineage")} />}
+				<Usage zIndex={zIndex("usage")} />
 				<KeyHints zIndex={zIndex("prefix")} />
 				<box
 					border
@@ -836,7 +816,7 @@ export class ChatUI {
 			this.#cancelPrefix();
 			clearTimeout(this.#noticeTimer);
 			this.#openingThread?.abort();
-			this.#usage?.abort();
+			this.#usage.close();
 			this.#mentions.close();
 			this.#closeReviews();
 			// Unanswered requests are withdrawn when the conversation closes.
@@ -978,8 +958,9 @@ export class ChatUI {
 		return !this.#startingSession && this.#switching && !this.#openingThread?.signal.aborted;
 	}
 
-	/** Whether a picker (models, threads, lineage) owns the keyboard. */
+	/** Whether a picker owns the keyboard. */
 	get #activePicker() {
+		if (this.#usage.active) return this.#usage;
 		if (this.#picker?.active) return this.#picker;
 		if (this.#threads?.active) return this.#threads;
 		if (this.#lineage?.active) return this.#lineage;
@@ -1089,7 +1070,9 @@ export class ChatUI {
 						? "model"
 						: picker === this.#threads
 							? "history"
-							: "lineage";
+							: picker === this.#usage
+								? "usage"
+								: "lineage";
 		batch(() => {
 			this.#role[1](role);
 			this.#popup[1](top ?? "prefix");
@@ -1697,6 +1680,7 @@ ${remove}`;
 			// The keys answer the question now; a switch still opening is given up (new work would refuse it anyway).
 			this.#threads?.close(true);
 			this.#lineage?.close();
+			this.#usage.close();
 		} else if (this.#opening) this.#threads?.close(true);
 		const first = !this.#approvals.length;
 		this.#approvals.push(request);
@@ -1845,7 +1829,6 @@ ${remove}`;
 				retrying: conversation.retrying,
 				wait,
 				hint,
-				usageFrame: this.#usage ? Math.floor(Date.now() / 100) % 10 : undefined,
 			},
 		});
 	}
@@ -1916,66 +1899,6 @@ ${remove}`;
 					<span style={{ fg: COLORS.text }}>{(details.task.split("\n")[0] ?? "").slice(0, 200)}</span>
 				</>
 			));
-		}
-	}
-
-	#showUsageReports(reports: readonly UsageReport[]): void {
-		const now = Date.now();
-		const labelWidth = Math.max(
-			6,
-			...reports.flatMap(report => report.limits.map(limit => displaySafe(limit.window).length)),
-		);
-		const compact = this.#renderer.width < labelWidth + 70;
-		const cells = compact ? 10 : 16;
-		for (const report of reports) {
-			this.#transcript.system(() => <span style={{ fg: COLORS.blue, bold: true }}>{displaySafe(report.label)}</span>);
-			if (!report.limits.length && !report.note) {
-				this.#transcript.system(() => <span style={{ fg: COLORS.dim }}>{"  No plan limits reported"}</span>);
-			}
-			for (const limit of report.limits) {
-				const left = Math.max(0, Math.min(100, 100 - limit.used));
-				const filled = Math.round((left * cells) / 100);
-				const label = displaySafe(limit.window);
-				const reset = limit.reset;
-				this.#transcript.system(() => {
-					const color = left <= 10 ? COLORS.red : left <= 25 ? COLORS.yellow : COLORS.green;
-					return (
-						<>
-							<span style={{ fg: COLORS.text }}>{`  ${label.padEnd(compact ? label.length : labelWidth)}  `}</span>
-							<span style={{ fg: color }}>{"█".repeat(filled)}</span>
-							<span style={{ fg: COLORS.dim }}>{"░".repeat(cells - filled)}</span>
-							<span style={{ fg: color }}>{`  ${String(left).padStart(3)}% left`}</span>
-							{!compact && reset ? <UsageReset reset={reset} now={now} /> : undefined}
-						</>
-					);
-				});
-				if (compact && reset) this.#transcript.system(() => <UsageReset reset={reset} now={now} />);
-			}
-			const note = report.note;
-			if (note) this.#transcript.system(() => <span style={{ fg: COLORS.dim }}>{"  " + displaySafe(note)}</span>);
-		}
-	}
-
-	async #showUsage(): Promise<void> {
-		const read = this.#options.models?.usage;
-		if (!read) return this.note("Account usage unavailable in this pane");
-		this.#usage?.abort();
-		const request = (this.#usage = new AbortController());
-		const timer = setInterval(() => this.refresh(), 100);
-		request.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
-		this.refresh();
-		try {
-			const reports = await read(request.signal);
-			if (request.signal.aborted) return;
-			this.#showUsageReports(reports);
-		} catch (error) {
-			if (!request.signal.aborted) this.note(displaySafe(errorMessage(error)), "yellow");
-		} finally {
-			clearInterval(timer);
-			if (this.#usage === request) {
-				this.#usage = undefined;
-				if (!this.#renderer.isDestroyed) this.refresh();
-			}
 		}
 	}
 
@@ -2100,6 +2023,7 @@ ${remove}`;
 			case "model":
 				// While the pane works, a choice is queued and applies when the work ends.
 				this.#lineage?.close();
+				this.#usage.close();
 				if (this.#picker) {
 					this.#picker.show(rest);
 					this.#suggest();
@@ -2286,7 +2210,10 @@ ${remove}`;
 				break;
 			}
 			case "usage":
-				return this.#showUsage();
+				void this.#usage.show(o.models?.usage);
+				this.#suggest();
+				this.refresh();
+				break;
 			case "status": {
 				if (o.details) this.#showDetails(o.details());
 				for (const statusLine of o.status?.() ?? []) this.note(statusLine);
@@ -2421,6 +2348,7 @@ ${remove}`;
 		if (refusal) return this.note(refusal, "yellow");
 		this.#picker?.close();
 		this.#lineage?.close();
+		this.#usage.close();
 		try {
 			this.#threads.show(query);
 		} catch (error) {
@@ -2435,6 +2363,7 @@ ${remove}`;
 		if (!this.#lineage) return this.note("Lineage is unavailable in this pane", "yellow");
 		this.#picker?.close();
 		this.#threads?.close(true);
+		this.#usage.close();
 		try {
 			this.#lineage.show();
 		} catch (error) {
@@ -2489,6 +2418,7 @@ ${remove}`;
 		this.#threads?.close(true);
 		this.#openingThread = new AbortController();
 		this.#lineage?.close();
+		this.#usage.close();
 		this.#suggest();
 		this.refresh();
 		let opened: OpenedThread;
@@ -2606,6 +2536,7 @@ ${remove}`;
 		this.#picker?.close();
 		this.#threads?.close();
 		this.#lineage?.close();
+		this.#usage.close();
 		// OpenTUI destroys the renderer itself on hangup. Keep the record for Rex's shutdown
 		// snapshot in that case, and leave a committed /resume replacement intact.
 		if (this.#options.resume && !this.#renderer.isDestroyed && this.#exitReason !== "switch") reportResume();
