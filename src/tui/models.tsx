@@ -9,45 +9,76 @@ import { errorMessage } from "../fsutil.js";
 import { directModel, modelEffort } from "../model-choice.js";
 import type { Catalog, ModelSource } from "../models.js";
 import { PickerFooter, PickerLine, PickerList, PickerRows, PickerTitle, type PickerViewProps } from "./picker-list.js";
-import { span, type Span } from "./style.js";
+import { COLORS } from "./style.js";
 
 /** Center each stop over its label, tightening the spacing before falling back to one value. */
-function effortBar(levels: readonly string[], value: string | undefined, width: number): Span[][] {
-	const index = value === undefined ? -1 : levels.indexOf(value);
-	const labels = levels.map(level => displaySafe(level));
-	const sizes = labels.map(label => stringWidth(label));
-	const available = width - 16;
-	let first = 0;
-	let last = levels.length - 1;
-	let total = sizes.reduce((a, b) => a + b, 0);
-	// Keep the active stop in view even for long provider-specific lists.
-	while (first < last && total + (last - first) * 2 > available) {
-		total -= index - first > last - index ? sizes[first++]! : sizes[last--]!;
-	}
-	const gap = Math.min(6, Math.floor((available - total) / Math.max(1, last - first)));
-	const header = [span("  Effort  "), span("◀  ", "blue")];
-	const end = span("  ▶", "blue");
-	if (gap < 1 || (first === last && levels.length > 1)) {
-		return [
-			[span("Effort "), span("◀ ", "blue"), span(displaySafe(value ?? "—"), "red", { bold: true }), span(" ▶", "blue")],
-		];
-	}
-	const track = [...header];
-	const names = [span(" ".repeat(13))];
-	let tail = 0;
-	for (let i = first; i <= last; i++) {
-		const half = Math.floor(sizes[i]! / 2);
-		const filled = i <= index;
-		if (i > first) {
-			track.push(span("─".repeat(tail + gap + half), filled ? "red" : "dim"));
-			names.push(span(" ".repeat(gap)));
-		} else track.push(span(" ".repeat(half)));
-		track.push(span(filled ? "●" : "○", filled ? "red" : "dim"));
-		names.push(span(labels[i]!, i === index ? "red" : "dim", { bold: i === index }));
-		tail = sizes[i]! - half - 1;
-	}
-	track.push(span(" ".repeat(tail)), end);
-	return [track, names];
+function EffortBar(props: { levels: readonly string[]; value: string | undefined; width: number }) {
+	const index = () => (props.value === undefined ? -1 : props.levels.indexOf(props.value));
+	const labels = createMemo(() => props.levels.map(level => displaySafe(level)));
+	const sizes = createMemo(() => labels().map(label => stringWidth(label)));
+	const layout = createMemo(() => {
+		const available = props.width - 16;
+		let first = 0;
+		let last = props.levels.length - 1;
+		let total = sizes().reduce((a, b) => a + b, 0);
+		// Keep the active stop in view even for long provider-specific lists.
+		while (first < last && total + (last - first) * 2 > available) {
+			total -= index() - first > last - index() ? sizes()[first++]! : sizes()[last--]!;
+		}
+		const gap = Math.min(6, Math.floor((available - total) / Math.max(1, last - first)));
+		return { first, last, gap };
+	});
+	const shown = () => labels().slice(layout().first, layout().last + 1);
+	const half = (i: number) => Math.floor(sizes()[i]! / 2);
+	const tail = (i: number) => sizes()[i]! - half(i) - 1;
+	return (
+		<Show
+			when={layout().gap >= 1 && (layout().first !== layout().last || props.levels.length === 1)}
+			fallback={
+				<PickerLine>
+					{"Effort "}
+					<span style={{ fg: COLORS.blue }}>{"◀ "}</span>
+					<span style={{ fg: COLORS.red, bold: true }}>{displaySafe(props.value ?? "—")}</span>
+					<span style={{ fg: COLORS.blue }}>{" ▶"}</span>
+				</PickerLine>
+			}
+		>
+			<PickerLine>
+				{"  Effort  "}
+				<span style={{ fg: COLORS.blue }}>{"◀  "}</span>
+				<Index each={shown()}>
+					{(_, offset) => {
+						const i = () => layout().first + offset;
+						const color = () => (i() <= index() ? COLORS.red : COLORS.dim);
+						return (
+							<>
+								<Show when={offset > 0} fallback={" ".repeat(half(i()))}>
+									<span style={{ fg: color() }}>{"─".repeat(tail(i() - 1) + layout().gap + half(i()))}</span>
+								</Show>
+								<span style={{ fg: color() }}>{i() <= index() ? "●" : "○"}</span>
+							</>
+						);
+					}}
+				</Index>
+				{" ".repeat(tail(layout().last))}
+				<span style={{ fg: COLORS.blue }}>{"  ▶"}</span>
+			</PickerLine>
+			<PickerLine>
+				{" ".repeat(13)}
+				<Index each={shown()}>
+					{(label, offset) => {
+						const selected = () => layout().first + offset === index();
+						return (
+							<>
+								<Show when={offset > 0}>{" ".repeat(layout().gap)}</Show>
+								<span style={{ fg: selected() ? COLORS.red : COLORS.dim, bold: selected() }}>{label()}</span>
+							</>
+						);
+					}}
+				</Index>
+			</PickerLine>
+		</Show>
+	);
 }
 
 type Lookup = {
@@ -282,23 +313,41 @@ export class ModelPicker {
 								index={this.#state.index}
 								length={rows().length}
 							/>
-							<PickerLine spans={[span("  Search: "), span(this.#state.filter), span("▏", "blue")]} />
+							<PickerLine>
+								{"  Search: "}
+								{this.#state.filter}
+								<span style={{ fg: COLORS.blue }}>▏</span>
+							</PickerLine>
 							<Show when={roomy()}>
-								<PickerLine spans={[span("          ────────────────────", "dim")]} />
+								<PickerLine>
+									<span style={{ fg: COLORS.dim }}>{"          ────────────────────"}</span>
+								</PickerLine>
 							</Show>
 							<Show when={entry()?.catalog.context !== "active" && entry()?.catalog}>
-								{(catalog: Accessor<Catalog>) => <PickerLine spans={[span(catalogHint(catalog()), "yellow")]} />}
+								{(catalog: Accessor<Catalog>) => (
+									<PickerLine>
+										<span style={{ fg: COLORS.yellow }}>{catalogHint(catalog())}</span>
+									</PickerLine>
+								)}
 							</Show>
 							<Show when={pending()}>
-								{(providers: Accessor<string>) => <PickerLine spans={[span(`Loading ${providers()}…`, "dim")]} />}
+								{(providers: Accessor<string>) => (
+									<PickerLine>
+										<span style={{ fg: COLORS.dim }}>{`Loading ${providers()}…`}</span>
+									</PickerLine>
+								)}
 							</Show>
 							<Show when={failed()}>
 								{(providers: Accessor<string>) => (
-									<PickerLine spans={[span(`Unavailable: ${providers()}`, "yellow")]} />
+									<PickerLine>
+										<span style={{ fg: COLORS.yellow }}>{`Unavailable: ${providers()}`}</span>
+									</PickerLine>
 								)}
 							</Show>
 							<Show when={!rows().length && !pending()}>
-								<PickerLine spans={[span("No matches · Backspace to edit", "dim")]} />
+								<PickerLine>
+									<span style={{ fg: COLORS.dim }}>No matches · Backspace to edit</span>
+								</PickerLine>
 							</Show>
 							<PickerRows
 								rows={candidates()}
@@ -318,26 +367,30 @@ export class ModelPicker {
 									<Show
 										when={effort()}
 										fallback={
-											<PickerLine spans={[span("Effort  ", "dim"), span("Unavailable for this model", "dim")]} />
+											<PickerLine>
+												<span style={{ fg: COLORS.dim }}>Effort Unavailable for this model</span>
+											</PickerLine>
 										}
 									>
 										<Show when={roomy()}>
-											<PickerLine spans={[span(" ")]} />
+											<PickerLine> </PickerLine>
 										</Show>
-										<Index each={effortBar(choice().efforts!, this.#effort(choice()), width())}>
-											{parts => <PickerLine spans={parts()} />}
-										</Index>
+										<EffortBar levels={choice().efforts!} value={this.#effort(choice())} width={width()} />
 									</Show>
 								)}
 							</Show>
 							<Show when={roomy()}>
-								<PickerLine spans={[span(" ")]} />
+								<PickerLine> </PickerLine>
 							</Show>
 							<PickerFooter width={width()} effort={!!effort()} />
 						</>
 					}
 				>
-					{(loading: Accessor<string>) => <PickerLine spans={[span(displaySafe(loading()), "yellow")]} />}
+					{(loading: Accessor<string>) => (
+						<PickerLine>
+							<span style={{ fg: COLORS.yellow }}>{displaySafe(loading())}</span>
+						</PickerLine>
+					)}
 				</Show>
 			</PickerList>
 		);

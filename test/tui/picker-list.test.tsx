@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "bun:test";
+import { TextAttributes, TextRenderable } from "@opentui/core";
 import type { TestRendererSetup } from "@opentui/core/testing";
 import { testRender } from "@opentui/solid";
 import stringWidth from "string-width";
@@ -11,6 +12,7 @@ import {
 	PickerTitle,
 	WhichKey,
 } from "../../src/tui/picker-list.js";
+import { COLORS } from "../../src/tui/style.js";
 
 let setup: TestRendererSetup | undefined;
 afterEach(async () => {
@@ -51,14 +53,26 @@ test("which-key aligns columns by cell across the full list and clicks the visib
 	];
 	view.show("C-x", rows, 0);
 	const before = await frame();
+	const label = (text: string) =>
+		t.renderer.root
+			.getChildren()
+			.flatMap(picker => picker.getChildren())
+			.flatMap(line => (line instanceof TextRenderable ? line.textNode.toChunks() : []))
+			.find(chunk => chunk.text === text)!;
 	assert.match(before[1]!, /C-x +1\/4$/);
 	assert.match(before[2]!, /> C-x +Long command +one$/);
 	assert.match(before[5]!, /↑\/↓ Navigate +enter Select +esc Close/);
+	assert.deepEqual(label("Long command").fg, COLORS.blue);
+	assert.equal(label("Long command").attributes, TextAttributes.BOLD);
+	assert.deepEqual(label("操作").fg, COLORS.text);
+	assert.equal(label("操作").attributes, 0);
 	view.show("C-x", rows, 3);
 	const after = await frame();
 	assert.match(after[1]!, /C-x +4\/4$/);
 	assert.match(after[4]!, /> y +Run +four$/);
 	assert.ok(!after.join("").includes("Long command"));
+	assert.deepEqual(label("Run").fg, COLORS.blue);
+	assert.equal(label("Run").attributes, TextAttributes.BOLD);
 	for (const [line, row] of [
 		[before[2]!, rows[0]!],
 		[after[2]!, rows[1]!],

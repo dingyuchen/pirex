@@ -1,11 +1,10 @@
 import { useTerminalDimensions } from "@opentui/solid";
-import { batch, createSignal } from "solid-js";
+import { type Accessor, batch, createSignal, Index, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
 import { displaySafe } from "../attachments.js";
 import type { AsyncQuestion } from "../domain.js";
 import type { PickerViewProps } from "./picker-list.js";
-import { Spans } from "./rich-text.js";
-import { span } from "./style.js";
+import { COLORS } from "./style.js";
 
 /** A live request stays here independently of turn boundaries and transcript scrolling. */
 export class QuestionList {
@@ -81,43 +80,43 @@ export class QuestionList {
 		});
 	}
 
-	#spans(height: number) {
-		const question = this.#current;
-		if (!question || this.#state.hidden) return [];
-		const typing = this.#state.typing;
-		const index = this.#state.answers.length + 1;
-		const total = this.#requests[0]()[0]?.length ?? 0;
-		const parts = [span(`? ${index}/${total}  ${displaySafe(question.title, 300)}`, "cyan", { bold: true })];
-		const options = question.options ?? [];
-		const count = Math.min(options.length, 5, Math.max(1, height - 12));
-		const first = Math.max(0, Math.min(options.length - count, this.#state.choice - Math.floor(count / 2)));
-		if (!this.deferred) {
-			options.slice(first, first + count).forEach((option, i) => {
-				const selected = !typing && first + i === this.#state.choice;
-				parts.push(
-					span(`\n${selected ? "›" : " "} ${displaySafe(option, 300)}`, selected ? "blue" : "text", { bold: selected }),
-				);
-			});
-		}
-		const action = index < total ? "next" : "send";
-		const hint = this.deferred
-			? "Finish your message first"
-			: `${count && !typing ? "↑↓ choose or " : ""}type · Enter ${action}`;
-		parts.push(span(`\n${hint} · Esc dismiss`, "dim"));
-		return parts;
-	}
-
 	readonly View = (props: PickerViewProps) => {
 		const dimensions = useTerminalDimensions();
+		const question = () => !this.#state.hidden && this.#current;
+		const index = () => this.#state.answers.length + 1;
+		const total = () => this.#requests[0]()[0]?.length ?? 0;
+		const options = () => this.#current?.options ?? [];
+		const count = () => Math.min(options().length, 5, Math.max(1, dimensions().height - 12));
+		const first = () => Math.max(0, Math.min(options().length - count(), this.#state.choice - Math.floor(count() / 2)));
+		const hint = () => {
+			if (this.deferred) return "Finish your message first";
+			const action = index() < total() ? "next" : "send";
+			return `${count() && !this.#state.typing ? "↑↓ choose or " : ""}type · Enter ${action}`;
+		};
 		return (
-			<text
-				visible={!!this.#current && !this.#state.hidden}
-				zIndex={props.zIndex ?? 0}
-				paddingLeft={1}
-				flexShrink={0}
-				wrapMode="word"
-			>
-				<Spans spans={this.#spans(dimensions().height)} />
+			<text visible={!!question()} zIndex={props.zIndex ?? 0} paddingLeft={1} flexShrink={0} wrapMode="word">
+				<Show when={question()}>
+					{(current: Accessor<AsyncQuestion>) => (
+						<>
+							<span style={{ fg: COLORS.cyan, bold: true }}>
+								{`? ${index()}/${total()}  ${displaySafe(current().title, 300)}`}
+							</span>
+							<Show when={!this.deferred}>
+								<Index each={options().slice(first(), first() + count())}>
+									{(option, offset) => {
+										const selected = () => !this.#state.typing && first() + offset === this.#state.choice;
+										return (
+											<span style={{ fg: selected() ? COLORS.blue : COLORS.text, bold: selected() }}>
+												{`\n${selected() ? "›" : " "} ${displaySafe(option(), 300)}`}
+											</span>
+										);
+									}}
+								</Index>
+							</Show>
+							<span style={{ fg: COLORS.dim }}>{`\n${hint()} · Esc dismiss`}</span>
+						</>
+					)}
+				</Show>
 			</text>
 		);
 	};

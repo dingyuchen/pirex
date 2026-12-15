@@ -1,6 +1,7 @@
 // The `/resume` picker: this workspace's saved threads, most recently active first, filtered as you type. ↑↓ move,
 // Enter (or a click) opens the highlighted thread in this pane, Esc closes. It only lists and draws; ChatUI decides
 // whether a switch may happen and carries it out.
+import type { MouseEvent } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/solid";
 import { type Accessor, batch, createMemo, createSignal, Index, onCleanup, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
@@ -9,7 +10,7 @@ import { displaySafe } from "../attachments.js";
 import { ago, filterThreads, type HistoryThread, unavailable } from "../history.js";
 import type { Shortcut } from "./keys.js";
 import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.js";
-import { span, type Span } from "./style.js";
+import { COLORS } from "./style.js";
 
 type PickerMessage = { text: string; color: "yellow" | "red" | "dim" };
 
@@ -141,13 +142,17 @@ export class HistoryPicker {
 		});
 		return (
 			<PickerList visible={this.active} zIndex={props.zIndex ?? 0}>
-				<PickerLine
-					spans={[
-						span("Resume a thread", "text", { bold: true }),
-						span(`  ${rows().length ? this.index + 1 : 0}/${rows().length} · this workspace, recent first`, "dim"),
-					]}
-				/>
-				<PickerLine spans={[span("  Search: "), span(displaySafe(this.#state.filter, 200)), span("▏", "blue")]} />
+				<PickerLine>
+					<span style={{ bold: true }}>Resume a thread</span>
+					<span style={{ fg: COLORS.dim }}>
+						{`  ${rows().length ? this.index + 1 : 0}/${rows().length} · this workspace, recent first`}
+					</span>
+				</PickerLine>
+				<PickerLine>
+					{"  Search: "}
+					{displaySafe(this.#state.filter, 200)}
+					<span style={{ fg: COLORS.blue }}>▏</span>
+				</PickerLine>
 				<Show
 					when={this.opening}
 					fallback={
@@ -156,37 +161,35 @@ export class HistoryPicker {
 								when={this.#state.message}
 								fallback={
 									<Show when={reclaimable()}>
-										<PickerLine
-											spans={[
-												span(
-													clip("Enter checks the local pane and opens this thread if the pane is gone", width()),
-													"dim",
-												),
-											]}
-										/>
+										<PickerLine>
+											<span style={{ fg: COLORS.dim }}>
+												{clip("Enter checks the local pane and opens this thread if the pane is gone", width())}
+											</span>
+										</PickerLine>
 									</Show>
 								}
 							>
 								{(message: Accessor<PickerMessage>) => (
-									<PickerLine spans={[span(displaySafe(message().text, 300), message().color)]} />
+									<PickerLine>
+										<span style={{ fg: COLORS[message().color] }}>{displaySafe(message().text, 300)}</span>
+									</PickerLine>
 								)}
 							</Show>
 							<Show when={!rows().length}>
-								<PickerLine
-									spans={[
-										span(
-											this.#threads[0]().length
-												? "No matches · Backspace to edit"
-												: "No saved threads in this workspace yet",
-											"dim",
-										),
-									]}
-								/>
+								<PickerLine>
+									<span style={{ fg: COLORS.dim }}>
+										{this.#threads[0]().length
+											? "No matches · Backspace to edit"
+											: "No saved threads in this workspace yet"}
+									</span>
+								</PickerLine>
 							</Show>
 							<Index each={rows().slice(first(), first() + budget())}>
 								{(thread, offset) => (
-									<PickerLine
-										spans={threadSpans(thread(), first() + offset === this.index, width())}
+									<ThreadLine
+										thread={thread()}
+										selected={first() + offset === this.index}
+										width={width()}
 										onPick={event => {
 											if (event.button !== 0) return;
 											const chosen = thread();
@@ -196,52 +199,103 @@ export class HistoryPicker {
 									/>
 								)}
 							</Index>
-							<PickerLine
-								spans={[
-									span("↑↓", "blue"),
-									span(" move  ", "dim"),
-									span("type", "blue"),
-									span(" search  ", "dim"),
-									span("enter", "blue"),
-									span(reclaimable() ? " check and open  " : " open here  ", "dim"),
-									span("esc", "blue"),
-									span(" close", "dim"),
-								]}
-							/>
+							<PickerLine>
+								<span style={{ fg: COLORS.blue }}>↑↓</span>
+								<span style={{ fg: COLORS.dim }}>{" move  "}</span>
+								<span style={{ fg: COLORS.blue }}>type</span>
+								<span style={{ fg: COLORS.dim }}>{" search  "}</span>
+								<span style={{ fg: COLORS.blue }}>enter</span>
+								<span style={{ fg: COLORS.dim }}>{reclaimable() ? " check and open  " : " open here  "}</span>
+								<span style={{ fg: COLORS.blue }}>esc</span>
+								<span style={{ fg: COLORS.dim }}>{" close"}</span>
+							</PickerLine>
 						</>
 					}
 				>
-					{(thread: Accessor<HistoryThread>) => <PickerLine spans={openingSpans(thread(), width())} />}
+					{(thread: Accessor<HistoryThread>) => <OpeningLine thread={thread()} width={width()} />}
 				</Show>
 			</PickerList>
 		);
 	};
 }
 
-function openingSpans(thread: HistoryThread, width: number): Span[] {
-	const action = thread.locked && thread.reclaimable ? "Checking pane for" : "Opening";
-	const label = clip(thread.title, Math.max(4, width - action.length - 16));
-	return [span(`${action} ${label.endsWith("…") ? label : `${label}…`}`, "yellow"), span("  Esc cancel", "dim")];
+function OpeningLine(props: { thread: HistoryThread; width: number }) {
+	const action = () => (props.thread.locked && props.thread.reclaimable ? "Checking pane for" : "Opening");
+	const label = () => clip(props.thread.title, Math.max(4, props.width - action().length - 16));
+	return (
+		<PickerLine>
+			<span style={{ fg: COLORS.yellow }}>{`${action()} ${label()}${label().endsWith("…") ? "" : "…"}`}</span>
+			<span style={{ fg: COLORS.dim }}>{"  Esc cancel"}</span>
+		</PickerLine>
+	);
 }
 
-function threadSpans(thread: HistoryThread, selected: boolean, width: number): Span[] {
-	const tags: Span[] = [];
-	const tag = (text: string, color: "dim" | "yellow" | "green" | "red" | "cyan") =>
-		tags.push(span(" · ", "faint"), span(text, color));
-	tag(ago(thread.activeAt) || "—", "dim");
-	if (thread.agent) tag(displaySafe(thread.agent.split(":")[0] ?? thread.agent, 40), "dim");
-	const status = thread.status;
-	tag(status, status === "done" ? "green" : status === "failed" ? "red" : status === "waiting" ? "yellow" : "dim");
-	if (thread.current) tag("this pane", "cyan");
-	else if (thread.locked) tag(thread.reclaimable ? "check pane" : "open elsewhere", "yellow");
-	const tail = tags.reduce((n, part) => n + stringWidth(part.text), 0);
-	const title = clip(thread.title, Math.max(10, width - 2 - tail));
-	const muted = Boolean(unavailable(thread));
-	return [
-		span(selected ? "› " : "  ", "blue"),
-		span(title, selected ? "blue" : muted ? "dim" : "text", { bold: selected }),
-		...tags,
-	];
+function ThreadLine(props: {
+	thread: HistoryThread;
+	selected: boolean;
+	width: number;
+	onPick: (event: MouseEvent) => void;
+}) {
+	const age = () => ago(props.thread.activeAt) || "—";
+	const agent = () => {
+		const agent = props.thread.agent;
+		return agent ? displaySafe(agent.split(":")[0] ?? agent, 40) : "";
+	};
+	const status = () => props.thread.status;
+	const pane = () => {
+		if (props.thread.current) return "this pane";
+		if (props.thread.locked) return props.thread.reclaimable ? "check pane" : "open elsewhere";
+		return undefined;
+	};
+	const title = () => {
+		const separatorWidth = 3;
+		const paneLabel = pane();
+		const tail =
+			2 * separatorWidth +
+			stringWidth(age()) +
+			stringWidth(status()) +
+			(props.thread.agent ? separatorWidth + stringWidth(agent()) : 0) +
+			(paneLabel ? separatorWidth + stringWidth(paneLabel) : 0);
+		return clip(props.thread.title, Math.max(10, props.width - 2 - tail));
+	};
+	return (
+		<PickerLine onPick={props.onPick}>
+			<span style={{ fg: COLORS.blue }}>{props.selected ? "› " : "  "}</span>
+			<span
+				style={{
+					fg: props.selected ? COLORS.blue : unavailable(props.thread) ? COLORS.dim : COLORS.text,
+					bold: props.selected,
+				}}
+			>
+				{title()}
+			</span>
+			<span style={{ fg: COLORS.faint }}>{" · "}</span>
+			<span style={{ fg: COLORS.dim }}>{age()}</span>
+			<Show when={props.thread.agent}>
+				<span style={{ fg: COLORS.faint }}>{" · "}</span>
+				<span style={{ fg: COLORS.dim }}>{agent()}</span>
+			</Show>
+			<span style={{ fg: COLORS.faint }}>{" · "}</span>
+			<span
+				style={{
+					fg:
+						status() === "done"
+							? COLORS.green
+							: status() === "failed"
+								? COLORS.red
+								: status() === "waiting"
+									? COLORS.yellow
+									: COLORS.dim,
+				}}
+			>
+				{status()}
+			</span>
+			<Show when={pane()}>
+				<span style={{ fg: COLORS.faint }}>{" · "}</span>
+				<span style={{ fg: props.thread.current ? COLORS.cyan : COLORS.yellow }}>{pane()}</span>
+			</Show>
+		</PickerLine>
+	);
 }
 
 /** `text`, made safe and cut to `width` columns with an ellipsis. */

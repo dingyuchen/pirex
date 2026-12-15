@@ -10,7 +10,7 @@ import { type Accessor, batch, createMemo, createSignal, Index, Show } from "sol
 import { createMutable } from "solid-js/store";
 import { displaySafe } from "../attachments.js";
 import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.js";
-import { span, type Span } from "./style.js";
+import { COLORS } from "./style.js";
 
 /** Where a command's argument suggestions come from. */
 export type ArgumentSource = "paths" | "transcript" | "tray";
@@ -447,32 +447,57 @@ export function complete(line: string, found: Suggestions, suggestion: Suggestio
 
 // ── List ──────────────────────────────────────────────────────────────────
 
-function suggestionSpans(row: Suggestion, selected: boolean, width: number, room: number): Span[] {
-	const label = displaySafe(row.label, 200);
-	const parts: Span[] = [span(selected ? "› " : "  ", "blue")];
-	const marked = new Set(row.positions);
-	let run = "";
-	let runMarked = false;
-	const flush = () => {
-		if (run) parts.push(span(run, runMarked ? "cyan" : selected ? "blue" : "text", { bold: runMarked || selected }));
-		run = "";
-	};
-	[...label].forEach((ch, i) => {
-		if (marked.has(i) !== runMarked) flush();
-		runMarked = marked.has(i);
-		run += ch;
+function SuggestionLine(props: {
+	row: Suggestion;
+	selected: boolean;
+	width: number;
+	room: number;
+	onPick: () => void;
+}) {
+	const label = createMemo(() => displaySafe(props.row.label, 200));
+	const characters = createMemo(() => [...label()]);
+	const marked = createMemo(() => new Set(props.row.positions));
+	const runStarts = createMemo(() => {
+		const starts: number[] = [];
+		characters().forEach((_, i) => {
+			if (i === 0 || marked().has(i) !== marked().has(i - 1)) starts.push(i);
+		});
+		return starts;
 	});
-	flush();
-	const hint = row.hint ? " " + row.hint : "";
-	parts.push(span(hint, "dim"));
-	const used = 2 + label.length + hint.length;
-	const pad = " ".repeat(Math.max(2, width - label.length - hint.length + 2));
-	if (row.description) {
-		const text = displaySafe(row.description, 300);
-		const left = room - used - pad.length;
-		if (left > 1) parts.push(span(pad + (text.length > left ? text.slice(0, left - 1) + "…" : text), "dim"));
-	}
-	return parts;
+	const hint = () => (props.row.hint ? " " + props.row.hint : "");
+	const description = () => {
+		if (!props.row.description) return "";
+		const labelWidth = label().length + hint().length;
+		const pad = Math.max(2, props.width - labelWidth + 2);
+		const left = props.room - 2 - labelWidth - pad;
+		if (left <= 1) return "";
+		const text = displaySafe(props.row.description, 300);
+		return " ".repeat(pad) + (text.length > left ? text.slice(0, left - 1) + "…" : text);
+	};
+	return (
+		<PickerLine onPick={props.onPick}>
+			<span style={{ fg: COLORS.blue }}>{props.selected ? "› " : "  "}</span>
+			<Index each={runStarts()}>
+				{(start, i) => {
+					const matched = () => marked().has(start());
+					return (
+						<span
+							style={{
+								fg: matched() ? COLORS.cyan : props.selected ? COLORS.blue : COLORS.text,
+								bold: matched() || props.selected,
+							}}
+						>
+							{characters()
+								.slice(start(), runStarts()[i + 1])
+								.join("")}
+						</span>
+					);
+				}}
+			</Index>
+			<span style={{ fg: COLORS.dim }}>{hint()}</span>
+			<span style={{ fg: COLORS.dim }}>{description()}</span>
+		</PickerLine>
+	);
 }
 
 /** The suggestion list above the composer. ChatUI decides when it shows and handles keys. */
@@ -563,8 +588,12 @@ export class SuggestionList {
 						<Show when={this.found?.loading}>
 							{(loading: Accessor<string>) => (
 								<>
-									<PickerLine spans={[span(`  ${displaySafe(loading(), 200)}`, "dim")]} />
-									<PickerLine spans={[span("Esc close", "faint")]} />
+									<PickerLine>
+										<span style={{ fg: COLORS.dim }}>{`  ${displaySafe(loading(), 200)}`}</span>
+									</PickerLine>
+									<PickerLine>
+										<span style={{ fg: COLORS.faint }}>Esc close</span>
+									</PickerLine>
 								</>
 							)}
 						</Show>
@@ -572,13 +601,18 @@ export class SuggestionList {
 				>
 					<Index each={shown()}>
 						{(row, offset) => (
-							<PickerLine
-								spans={suggestionSpans(row(), first() + offset === this.index, width(), room())}
+							<SuggestionLine
+								row={row()}
+								selected={first() + offset === this.index}
+								width={width()}
+								room={room()}
 								onPick={() => this.#pick(first() + offset)}
 							/>
 						)}
 					</Index>
-					<PickerLine spans={[span(footer(), "faint")]} />
+					<PickerLine>
+						<span style={{ fg: COLORS.faint }}>{footer()}</span>
+					</PickerLine>
 				</Show>
 			</PickerList>
 		);

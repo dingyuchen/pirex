@@ -1,11 +1,10 @@
 import type { MouseEvent } from "@opentui/core";
 import { type JSX, useTerminalDimensions } from "@opentui/solid";
-import { batch, Index, Show } from "solid-js";
+import { batch, createMemo, Index, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
 import stringWidth from "string-width";
 import type { Shortcut } from "./keys.js";
-import { Spans } from "./rich-text.js";
-import { COLORS, span, type Span } from "./style.js";
+import { COLORS } from "./style.js";
 
 type Candidate = {
 	key?: string;
@@ -54,28 +53,38 @@ export function PickerList(
 	);
 }
 
-export function PickerLine(props: { spans: readonly Span[]; onPick?: (event: MouseEvent) => void }) {
+export function PickerLine(props: { children: JSX.Element; onPick?: (event: MouseEvent) => void }) {
 	return (
-		<text height={1} wrapMode="none" onMouseDown={event => props.onPick?.(event)}>
-			<Spans spans={props.spans} />
+		<text height={1} wrapMode="none" fg={COLORS.text} onMouseDown={event => props.onPick?.(event)}>
+			{props.children}
 		</text>
 	);
 }
 
 export function PickerTitle(props: { title: string; index: number; length: number; alignCountInWidth?: number }) {
-	const parts = () => {
-		const count = `${props.length ? props.index + 1 : 0}/${props.length}`;
-		if (props.alignCountInWidth === undefined)
-			return [span(props.title, "text", { bold: true }), span("  " + count, "dim")];
-		const room = props.alignCountInWidth - count.length;
-		const label = clip(props.title, room - 1);
-		return [span(label, "cyan"), span(" ".repeat(Math.max(0, room - stringWidth(label))) + count, "dim")];
-	};
-	return <PickerLine spans={parts()} />;
+	const count = () => `${props.length ? props.index + 1 : 0}/${props.length}`;
+	const room = () => (props.alignCountInWidth ?? 0) - count().length;
+	const label = () => clip(props.title, room() - 1);
+	return (
+		<PickerLine>
+			<Show
+				when={props.alignCountInWidth !== undefined}
+				fallback={
+					<>
+						<span style={{ bold: true }}>{props.title}</span>
+						<span style={{ fg: COLORS.dim }}>{"  " + count()}</span>
+					</>
+				}
+			>
+				<span style={{ fg: COLORS.cyan }}>{label()}</span>
+				<span style={{ fg: COLORS.dim }}>{" ".repeat(Math.max(0, room() - stringWidth(label()))) + count()}</span>
+			</Show>
+		</PickerLine>
+	);
 }
 
-function visibleRows(rows: readonly Candidate[], index: number, budget: number, width: number) {
-	if (!rows.length) return [];
+function visibleRange(rows: readonly Candidate[], index: number, budget: number) {
+	if (!rows.length) return { first: 0, end: 0 };
 	// Headers take screen space but never a selection index. Repeat the first visible group's header.
 	let first = index;
 	let end = first + 1;
@@ -89,40 +98,7 @@ function visibleRows(rows: readonly Candidate[], index: number, budget: number, 
 		if (above) first--;
 		else end++;
 	}
-
-	// Measure the full list so scrolling never moves a column.
-	let keyWidth = 0;
-	let labelWidth = 0;
-	let annotationWidth = 0;
-	for (const row of rows) {
-		if (row.key) keyWidth = Math.max(keyWidth, stringWidth(row.key));
-		if (row.key || row.annotation) labelWidth = Math.max(labelWidth, stringWidth(row.label));
-		if (row.annotation) annotationWidth = Math.max(annotationWidth, stringWidth(row.annotation));
-	}
-	const gap = width >= 2 + keyWidth + 2 + labelWidth ? 2 : 1;
-	const available = width - 2 - (keyWidth ? keyWidth + gap : 0);
-	const annotate = available >= labelWidth + 2 + annotationWidth;
-	const lines: { parts: Span[]; index?: number }[] = [];
-	for (let i = first; i < end; i++) {
-		const row = rows[i]!;
-		if (row.heading && (i === first || rows[i - 1]?.group !== row.group)) {
-			lines.push({ parts: [span(row.heading, "cyan", { bold: true })] });
-		}
-		const selected = i === index;
-		const parts = [span(selected ? "> " : "  ", "blue")];
-		if (keyWidth) {
-			const key = row.key ?? "";
-			parts.push(span(key + " ".repeat(keyWidth - stringWidth(key) + gap), "blue", { bold: selected }));
-		}
-		const label = keyWidth ? clip(row.label, available) : row.label;
-		parts.push(span(label, selected ? "blue" : "text", { bold: selected }));
-		if (annotate && row.annotation) {
-			parts.push(span(" ".repeat(labelWidth - stringWidth(row.label) + 2) + row.annotation, "dim"));
-		}
-		if (row.suffix) parts.push(span(row.suffix, "dim"));
-		lines.push({ parts, index: i });
-	}
-	return lines;
+	return { first, end };
 }
 
 export function PickerRows(props: {
@@ -132,34 +108,87 @@ export function PickerRows(props: {
 	width: number;
 	onPick: (index: number) => void;
 }) {
+	const range = createMemo(() => visibleRange(props.rows, props.index, props.budget));
+	const columns = createMemo(() => {
+		// Measure the full list so scrolling never moves a column.
+		let keyWidth = 0;
+		let labelWidth = 0;
+		let annotationWidth = 0;
+		for (const row of props.rows) {
+			if (row.key) keyWidth = Math.max(keyWidth, stringWidth(row.key));
+			if (row.key || row.annotation) labelWidth = Math.max(labelWidth, stringWidth(row.label));
+			if (row.annotation) annotationWidth = Math.max(annotationWidth, stringWidth(row.annotation));
+		}
+		const gap = props.width >= 2 + keyWidth + 2 + labelWidth ? 2 : 1;
+		const available = props.width - 2 - (keyWidth ? keyWidth + gap : 0);
+		return { keyWidth, labelWidth, gap, available, annotate: available >= labelWidth + 2 + annotationWidth };
+	});
 	return (
-		<Index each={visibleRows(props.rows, props.index, props.budget, props.width)}>
-			{row => (
-				<PickerLine
-					spans={row().parts}
-					onPick={() => {
-						const index = row().index;
-						if (index !== undefined) props.onPick(index);
-					}}
-				/>
-			)}
+		<Index each={props.rows.slice(range().first, range().end)}>
+			{(row, offset) => {
+				const index = () => range().first + offset;
+				const selected = () => index() === props.index;
+				const key = () => row().key ?? "";
+				return (
+					<>
+						<Show when={row().heading && (offset === 0 || props.rows[index() - 1]?.group !== row().group)}>
+							<PickerLine>
+								<span style={{ fg: COLORS.cyan, bold: true }}>{row().heading}</span>
+							</PickerLine>
+						</Show>
+						<PickerLine onPick={() => props.onPick(index())}>
+							<span style={{ fg: COLORS.blue }}>{selected() ? "> " : "  "}</span>
+							<Show when={columns().keyWidth > 0}>
+								<span style={{ fg: COLORS.blue, bold: selected() }}>
+									{key() + " ".repeat(columns().keyWidth - stringWidth(key()) + columns().gap)}
+								</span>
+							</Show>
+							<span style={{ fg: selected() ? COLORS.blue : COLORS.text, bold: selected() }}>
+								{columns().keyWidth ? clip(row().label, columns().available) : row().label}
+							</span>
+							<Show when={columns().annotate && row().annotation}>
+								<span style={{ fg: COLORS.dim }}>
+									{" ".repeat(columns().labelWidth - stringWidth(row().label) + 2) + row().annotation}
+								</span>
+							</Show>
+							<Show when={row().suffix}>
+								<span style={{ fg: COLORS.dim }}>{row().suffix}</span>
+							</Show>
+						</PickerLine>
+					</>
+				);
+			}}
 		</Index>
 	);
 }
 
 export function PickerFooter(props: { width: number; effort?: boolean; compact?: boolean }) {
-	const parts = () => {
-		const width = props.width;
-		if (props.compact && width < 33) return [span(width >= 13 ? "↑/↓ enter esc" : "↑↓ ↵ esc", "blue")];
-		const hints = width >= 78 ? [span("Keyboard: ", "text", { bold: true })] : [];
-		const key = (name: string, action: string) => hints.push(span(name, "blue"), span(" " + action + "  ", "dim"));
-		key("↑/↓", width >= 65 ? "Navigate" : "Move");
-		if (props.effort) key("←/→", "Effort");
-		key("enter", "Select");
-		key("esc", "Close");
-		return hints;
-	};
-	return <PickerLine spans={parts()} />;
+	return (
+		<PickerLine>
+			<Show
+				when={props.compact && props.width < 33}
+				fallback={
+					<>
+						<Show when={props.width >= 78}>
+							<span style={{ bold: true }}>{"Keyboard: "}</span>
+						</Show>
+						<span style={{ fg: COLORS.blue }}>↑/↓</span>
+						<span style={{ fg: COLORS.dim }}>{props.width >= 65 ? " Navigate  " : " Move  "}</span>
+						<Show when={props.effort}>
+							<span style={{ fg: COLORS.blue }}>←/→</span>
+							<span style={{ fg: COLORS.dim }}>{" Effort  "}</span>
+						</Show>
+						<span style={{ fg: COLORS.blue }}>enter</span>
+						<span style={{ fg: COLORS.dim }}>{" Select  "}</span>
+						<span style={{ fg: COLORS.blue }}>esc</span>
+						<span style={{ fg: COLORS.dim }}>{" Close  "}</span>
+					</>
+				}
+			>
+				<span style={{ fg: COLORS.blue }}>{props.width >= 13 ? "↑/↓ enter esc" : "↑↓ ↵ esc"}</span>
+			</Show>
+		</PickerLine>
+	);
 }
 
 type WhichKeyRow = { key: string; label: string; annotation?: string };
@@ -252,17 +281,27 @@ export class ApprovalPicker {
 		const width = () => dimensions().width - 1;
 		return (
 			<PickerList visible={this.#state.visible} zIndex={props.zIndex ?? 0} color="yellow">
-				<PickerLine
-					spans={[
-						span(clip((width() >= 24 ? "Approve?  " : "") + this.#state.title, width()), "yellow", { bold: true }),
-					]}
-				/>
+				<PickerLine>
+					<span style={{ fg: COLORS.yellow, bold: true }}>
+						{clip((width() >= 24 ? "Approve?  " : "") + this.#state.title, width())}
+					</span>
+				</PickerLine>
 				<Show when={this.#state.detail}>
-					<PickerLine spans={[span(clip(this.#state.detail, width()), "dim")]} />
+					<PickerLine>
+						<span style={{ fg: COLORS.dim }}>{clip(this.#state.detail, width())}</span>
+					</PickerLine>
 				</Show>
-				<PickerLine spans={[span("y", "blue"), span(clip("  Allow", width() - 1))]} onPick={() => this.#pick("y")} />
-				<PickerLine spans={[span("n", "blue"), span(clip("  Deny", width() - 1))]} onPick={() => this.#pick("n")} />
-				<PickerLine spans={[span(clip(width() >= 16 ? "Enter to confirm" : "Enter", width()), "dim")]} />
+				<PickerLine onPick={() => this.#pick("y")}>
+					<span style={{ fg: COLORS.blue }}>y</span>
+					{clip("  Allow", width() - 1)}
+				</PickerLine>
+				<PickerLine onPick={() => this.#pick("n")}>
+					<span style={{ fg: COLORS.blue }}>n</span>
+					{clip("  Deny", width() - 1)}
+				</PickerLine>
+				<PickerLine>
+					<span style={{ fg: COLORS.dim }}>{clip(width() >= 16 ? "Enter to confirm" : "Enter", width())}</span>
+				</PickerLine>
 			</PickerList>
 		);
 	};

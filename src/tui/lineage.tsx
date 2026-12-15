@@ -10,7 +10,7 @@ import { errorMessage } from "../fsutil.js";
 import type { LineageActionResult, LineageNode, LineageSource } from "../lineage.js";
 import type { Shortcut } from "./keys.js";
 import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.js";
-import { type ColorName, span, type Span } from "./style.js";
+import { COLORS, type ColorName } from "./style.js";
 
 export type LineageRow = {
 	readonly node: LineageNode;
@@ -60,18 +60,12 @@ function statusColor(status: string): ColorName {
 	return "dim";
 }
 
-function paneTag(node: LineageNode): { text: string; color: ColorName } {
-	switch (node.pane) {
-		case "current":
-			return { text: "this pane", color: "cyan" };
-		case "open":
-			return { text: "open", color: "green" };
-		case "running":
-			return { text: "no pane", color: "yellow" };
-		case "closed":
-			return { text: "closed", color: "dim" };
-	}
-}
+const paneLabels = {
+	current: "this pane",
+	open: "open",
+	running: "no pane",
+	closed: "closed",
+};
 
 type PickerMessage = { text: string; color: "yellow" | "red" | "dim" };
 
@@ -234,28 +228,29 @@ export class LineagePicker {
 		});
 		return (
 			<PickerList visible={this.active} zIndex={props.zIndex ?? 0}>
-				<PickerLine
-					spans={[
-						span("Lineage", "text", { bold: true }),
-						span(
-							`  ${rows().length ? this.index + 1 : 0}/${rows().length} · run ${displaySafe(this.#source.runId, 60)}`,
-							"dim",
-						),
-					]}
-				/>
+				<PickerLine>
+					<span style={{ bold: true }}>Lineage</span>
+					<span style={{ fg: COLORS.dim }}>
+						{`  ${rows().length ? this.index + 1 : 0}/${rows().length} · run ${displaySafe(this.#source.runId, 60)}`}
+					</span>
+				</PickerLine>
 				<Show
 					when={this.#state.acting}
 					fallback={
 						<>
 							<Show when={this.#state.message}>
 								{(message: Accessor<PickerMessage>) => (
-									<PickerLine spans={[span(displaySafe(message().text, 300), message().color)]} />
+									<PickerLine>
+										<span style={{ fg: COLORS[message().color] }}>{displaySafe(message().text, 300)}</span>
+									</PickerLine>
 								)}
 							</Show>
 							<Index each={rows().slice(first(), first() + budget())}>
 								{(row, offset) => (
-									<PickerLine
-										spans={lineageSpans(row(), first() + offset === this.index, width())}
+									<LineageLine
+										row={row()}
+										selected={first() + offset === this.index}
+										width={width()}
 										onPick={() => {
 											const node = row().node;
 											this.#state.index = first() + offset;
@@ -265,51 +260,95 @@ export class LineagePicker {
 								)}
 							</Index>
 							<Show when={this.#nodes[0]().length === 1}>
-								<PickerLine spans={[span("    (no subagents yet)", "dim")]} />
+								<PickerLine>
+									<span style={{ fg: COLORS.dim }}>{"    (no subagents yet)"}</span>
+								</PickerLine>
 							</Show>
-							<PickerLine
-								spans={[
-									span("↑↓", "blue"),
-									span(" move  ", "dim"),
-									...(this.#nodes[0]().length > 1 ? [span("←→", "blue"), span(" fold  ", "dim")] : []),
-									span("enter", "blue"),
-									span(` ${enterVerb()}  `, "dim"),
-									span("esc", "blue"),
-									span(" close", "dim"),
-								]}
-							/>
+							<PickerLine>
+								<span style={{ fg: COLORS.blue }}>↑↓</span>
+								<span style={{ fg: COLORS.dim }}>{" move  "}</span>
+								<Show when={this.#nodes[0]().length > 1}>
+									<span style={{ fg: COLORS.blue }}>←→</span>
+									<span style={{ fg: COLORS.dim }}>{" fold  "}</span>
+								</Show>
+								<span style={{ fg: COLORS.blue }}>enter</span>
+								<span style={{ fg: COLORS.dim }}>{` ${enterVerb()}  `}</span>
+								<span style={{ fg: COLORS.blue }}>esc</span>
+								<span style={{ fg: COLORS.dim }}>{" close"}</span>
+							</PickerLine>
 						</>
 					}
 				>
-					{(acting: Accessor<string>) => <PickerLine spans={[span(acting(), "yellow"), span("  Esc cancel", "dim")]} />}
+					{(acting: Accessor<string>) => (
+						<PickerLine>
+							<span style={{ fg: COLORS.yellow }}>{acting()}</span>
+							<span style={{ fg: COLORS.dim }}>{"  Esc cancel"}</span>
+						</PickerLine>
+					)}
 				</Show>
 			</PickerList>
 		);
 	};
 }
 
-function lineageSpans(row: LineageRow, selected: boolean, width: number): Span[] {
-	const { node } = row;
-	const parts: Span[] = [
-		span(selected ? "› " : "  ", "blue"),
-		span(row.prefix, selected ? "blue" : "faint"),
-		span(displaySafe(node.label, 40), selected ? "blue" : node.current ? "cyan" : "text", {
-			bold: selected || row.depth === 0,
-		}),
-	];
-	const tags: Span[] = [];
-	const tag = (text: string, color: ColorName) => tags.push(span(" · ", "faint"), span(text, color));
-	const provider = displaySafe(node.agent.split(":")[0] ?? node.agent, 30);
-	if (provider) tag(provider, "dim");
-	tag(displaySafe(node.status, 30), statusColor(node.status));
-	const pane = paneTag(node);
-	tag(pane.text, pane.color);
-	const used = parts.reduce((n, p) => n + stringWidth(p.text), 0) + tags.reduce((n, p) => n + stringWidth(p.text), 0);
-	const room = width - used - 3;
-	if (room >= 8 && node.title) {
-		tags.push(span(" · ", "faint"), span(clip(node.title, room), "dim"));
-	}
-	return [...parts, ...tags];
+function LineageLine(props: { row: LineageRow; selected: boolean; width: number; onPick: () => void }) {
+	const node = () => props.row.node;
+	const label = () => displaySafe(node().label, 40);
+	const provider = () => displaySafe(node().agent.split(":")[0] ?? node().agent, 30);
+	const status = () => displaySafe(node().status, 30);
+	const pane = () => node().pane;
+	const paneLabel = () => paneLabels[pane()];
+	const room = () => {
+		const separatorWidth = 3;
+		const used =
+			2 +
+			stringWidth(props.row.prefix) +
+			stringWidth(label()) +
+			(provider() ? separatorWidth + stringWidth(provider()) : 0) +
+			2 * separatorWidth +
+			stringWidth(status()) +
+			stringWidth(paneLabel());
+		return props.width - used - separatorWidth;
+	};
+	return (
+		<PickerLine onPick={props.onPick}>
+			<span style={{ fg: COLORS.blue }}>{props.selected ? "› " : "  "}</span>
+			<span style={{ fg: props.selected ? COLORS.blue : COLORS.faint }}>{props.row.prefix}</span>
+			<span
+				style={{
+					fg: props.selected ? COLORS.blue : node().current ? COLORS.cyan : COLORS.text,
+					bold: props.selected || props.row.depth === 0,
+				}}
+			>
+				{label()}
+			</span>
+			<Show when={provider()}>
+				<span style={{ fg: COLORS.faint }}>{" · "}</span>
+				<span style={{ fg: COLORS.dim }}>{provider()}</span>
+			</Show>
+			<span style={{ fg: COLORS.faint }}>{" · "}</span>
+			<span style={{ fg: COLORS[statusColor(node().status)] }}>{status()}</span>
+			<span style={{ fg: COLORS.faint }}>{" · "}</span>
+			<span
+				style={{
+					fg:
+						pane() === "current"
+							? COLORS.cyan
+							: pane() === "open"
+								? COLORS.green
+								: pane() === "running"
+									? COLORS.yellow
+									: COLORS.dim,
+				}}
+			>
+				{paneLabel()}
+			</span>
+			<Show when={room() >= 8 && node().title}>
+				<span style={{ fg: COLORS.faint }}>{" · "}</span>
+				<span style={{ fg: COLORS.dim }}>{clip(node().title, room())}</span>
+			</Show>
+		</PickerLine>
+	);
 }
 
 /** `text`, made safe and cut to `width` columns with an ellipsis. */
