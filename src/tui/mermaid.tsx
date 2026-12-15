@@ -8,12 +8,22 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { BoxRenderable, NativeImage, type RenderContext, RGBA, type StyledText, TextRenderable } from "@opentui/core";
+import { NativeImage, RGBA } from "@opentui/core";
+import { useRenderer } from "@opentui/solid";
+import { createEffect, createMemo, onCleanup, Show, untrack } from "solid-js";
 import type { DiagramType } from "pele";
 import { displaySafe } from "../attachments.js";
 import { errorMessage } from "../fsutil.js";
 import { cellPixels, type TerminalGeometry } from "../images.js";
-import { fullResolutionLink, InlineImage } from "./attachments.js";
+import {
+	createFoldableState,
+	type FoldableView,
+	FullResolutionLink,
+	geometryKey,
+	InlineImage,
+	observeRenderState,
+	SelectionText,
+} from "./attachments.js";
 import type { CellPixels } from "./latex.js";
 import { fileHref } from "./links.js";
 import {
@@ -24,7 +34,7 @@ import {
 	type ResvgConstructor,
 	unpremultiplyRgbaInPlace,
 } from "./resvg.js";
-import { COLORS, highlight, isVisible, type Selectable, span, styled } from "./style.js";
+import { COLORS, span } from "./style.js";
 
 /** Default bounded LRU capacity of `MermaidCache`. */
 export const MERMAID_CACHE_MAX = 32;
@@ -985,21 +995,6 @@ export class MermaidCache {
 	}
 }
 
-// --- TUI Renderable ---
-
-function renderStateKey(
-	cell: CellPixels | undefined,
-	cache: MermaidCache | undefined,
-	width: number,
-	dim: boolean,
-): string {
-	const cw = cell ? Math.round(cell.width * 100) : 0;
-	const ch = cell ? Math.round(cell.height * 100) : 0;
-	const ready = cache?.ready ? 1 : 0;
-	const theme = cache?.themeKey ?? "";
-	return `${cw}:${ch}:${ready}:${dim ? 1 : 0}:${theme}:${width}`;
-}
-
 export type MarkdownMermaidOptions = {
 	/** Raw Mermaid diagram source (without outer ```mermaid fence delimiters). */
 	readonly source: string;
@@ -1019,276 +1014,134 @@ export type MarkdownMermaidOptions = {
 	readonly openLink?: (href: string) => void;
 };
 
-/**
- * Selectable Mermaid diagram block:
- * - Renders inline Kitty graphics via Pele + resvg when terminal pixel resolution and engine are ready.
- * - Enter opens a full-resolution PNG via `openLink`.
- * - `z` / `Space` folds the graphic to a clickable header chip plus the selectable/copyable raw Mermaid source.
- * - Falls back seamlessly to a selectable/copyable `mermaid` code block on unsupported terminals, errors, or pending init.
- */
-export class MarkdownMermaid extends BoxRenderable implements Selectable {
-	readonly name = "mermaid";
+export interface MarkdownMermaidView extends FoldableView {
+	readonly kind: "mermaid";
 	readonly source: string;
-	readonly #cache: MermaidCache | undefined;
-	readonly #indent: number;
-	readonly #dim: boolean;
-	readonly #onChange: (() => void) | undefined;
-	readonly #openLink: ((href: string) => void) | undefined;
-	readonly #foldedLine: TextRenderable;
-	readonly #fallbackHeader: TextRenderable;
-	readonly #sourceBody: BoxRenderable;
-	readonly #preview: string;
-	#diagramType: string | undefined;
-	#foldedText = "";
-	#foldedContent: StyledText;
-	#image: InlineImage | undefined;
-	#link: TextRenderable | undefined;
-	#exportTheme: MermaidTheme | undefined;
-	#sourceImage: NativeImage | undefined;
-	#sourceDims: { readonly width: number; readonly height: number } | undefined;
-	#width: number;
-	#hasGraphic = false;
-	#folded = false;
-	#selected = false;
-	#stateKey = "";
-	#unsubReady: (() => void) | undefined;
+	readonly diagramType: string | undefined;
+}
 
-	constructor(ctx: RenderContext, options: MarkdownMermaidOptions) {
-		const indent = options.indent ?? 0;
-		const width = Math.max(1, options.width);
-		super(ctx, {
-			flexDirection: "column",
-			flexShrink: 0,
-			maxWidth: width,
-			width: "100%",
-			alignSelf: "flex-start",
-			...(indent ? { paddingLeft: indent } : {}),
-			...(options.marginTop ? { marginTop: options.marginTop } : {}),
-		});
-		this.source = options.source;
-		this.#cache = options.cache;
-		this.#indent = indent;
-		this.#dim = options.dim === true;
-		this.#onChange = options.onChange;
-		this.#openLink = options.openLink;
-		this.#width = width;
+/** Render a diagram when graphics are available, with selectable raw source in fallback and folded modes. */
+export function MarkdownMermaid(props: MarkdownMermaidOptions & { itemRef?: (item: MarkdownMermaidView) => void }) {
+	const renderer = useRenderer();
+	const renderState = observeRenderState(
+		() => `${geometryKey(renderer)}:${props.cache?.ready}:${props.cache?.themeKey}`,
+	);
+	const state = createFoldableState(props, () => !!graphic(), renderState.sync);
+	const maxCols = () => Math.max(1, state.width() - (props.indent ?? 0));
+	const result = createMemo(() => {
+		renderState.revision();
+		const cell = mermaidCellPixels(renderer);
+		const next = cell && props.cache?.get(props.source, { cell, maxCols: maxCols(), dim: props.dim ?? false });
+		if (next?.status !== "ok") return next;
+		// A sibling may evict this cache entry before Solid applies the image source.
+		const image = next.diagram.image.retain();
+		onCleanup(() => image.dispose());
+		return { status: "ok" as const, diagram: { ...next.diagram, image } };
+	});
+	const graphic = createMemo(() => {
+		const next = result();
+		return next?.status === "ok" ? next.diagram : undefined;
+	});
+	createEffect(() => {
+		if (result()?.status === "pending" && props.cache) onCleanup(props.cache.onReady(renderState.refresh));
+	});
+	let wasGraphic = false;
+	createEffect(() => {
+		const active = !!graphic();
+		if (active === wasGraphic) return;
+		wasGraphic = active;
+		untrack(() => props.onChange?.());
+	});
 
+	const exportTheme = createMemo(() => {
+		renderState.revision();
+		return props.cache?.theme;
+	});
+	const canExport = createMemo(() => !!graphic());
+	const href = createMemo(() => {
+		if (!canExport()) return undefined;
+		const theme = exportTheme();
+		const exported = exportMermaidPng(props.source, theme ? { theme } : {});
+		return exported ? fileHref(exported) : undefined;
+	});
+	const label = () => {
 		const firstLine =
-			this.source
+			props.source
 				.split("\n")
 				.map(line => line.trim())
 				.find(Boolean) ?? "mermaid";
-		this.#preview = displaySafe(firstLine, 72) || "mermaid";
-		this.#foldedText = `[◇ ${this.#preview} ▸]`;
-		this.#foldedContent = styled([span(this.#foldedText, this.#dim ? "dim" : "cyan")]);
-
-		this.#foldedLine = new TextRenderable(ctx, {
-			content: this.#foldedContent,
-			maxWidth: "100%",
-			wrapMode: "none",
-			flexShrink: 0,
-			selectable: false,
-			visible: false,
-			onMouseDown: () => this.setFolded(false),
-		});
-
-		this.#fallbackHeader = new TextRenderable(ctx, {
-			content: styled([span("╭ mermaid", "faint")]),
-			wrapMode: "none",
-			flexShrink: 0,
-			selectable: false,
-			visible: true,
-		});
-
-		this.#sourceBody = new BoxRenderable(ctx, {
-			flexDirection: "column",
-			flexShrink: 0,
-			width: "100%",
-			border: ["left"],
-			borderColor: COLORS.faint,
-			paddingLeft: 1,
-			visible: true,
-		});
-		this.#sourceBody.add(
-			new TextRenderable(ctx, {
-				content: styled([span(this.source, this.#dim ? "dim" : "green")]),
-				maxWidth: "100%",
-				wrapMode: "word",
-				flexShrink: 0,
-			}),
-		);
-
-		this.add(this.#foldedLine);
-		this.add(this.#fallbackHeader);
-		this.add(this.#sourceBody);
-
-		// Re-check cell resolution / engine readiness / theme before painting so async upgrades take effect.
-		this.renderBefore = () => {
-			this.#syncIfNeeded();
-		};
-
-		this.#refresh();
-	}
-
-	get folded(): boolean {
-		return this.#folded;
-	}
-
-	/** Whether Kitty graphics are currently active (enabling folding between diagram and source). */
-	get foldable(): boolean {
-		return this.#hasGraphic;
-	}
-
-	/** Detected Mermaid diagram type when rendered, else `undefined`. */
-	get diagramType(): string | undefined {
-		return this.#diagramType;
-	}
-
-	canSelect(): boolean {
-		return this.#hasGraphic && isVisible(this);
-	}
-
-	/** Refit to a new container inner width (cells) and upgrade from raw fallback if graphics are now ready. */
-	refit(width: number): void {
-		const next = Math.max(1, width);
-		this.#width = next;
-		this.maxWidth = next;
-		this.#refresh();
-	}
-
-	setFolded(value: boolean): void {
-		if (!this.#hasGraphic || value === this.#folded) return;
-		this.#folded = value;
-		this.#show();
-	}
-
-	toggle(): void {
-		this.setFolded(!this.#folded);
-	}
-
-	setSelected(value: boolean): void {
-		if (this.#selected === value) return;
-		this.#selected = value;
-		this.#paintSelection();
-	}
-
-	#updateFoldedLabel(diagramType?: string): void {
-		this.#diagramType = diagramType;
-		const prefix = diagramType ? `${diagramType} · ` : "";
-		this.#foldedText = `[◇ ${prefix}${this.#preview} ▸]`;
-		this.#foldedContent = styled([span(this.#foldedText, this.#dim ? "dim" : "cyan")]);
-	}
-
-	#syncIfNeeded(): void {
-		if (this.isDestroyed) return;
-		const cell = mermaidCellPixels(this._ctx);
-		const key = renderStateKey(cell, this.#cache, this.#width, this.#dim);
-		if (key !== this.#stateKey) this.#refresh();
-	}
-
-	#subscribeReady(): void {
-		if (!this.#cache || this.#cache.ready || this.#unsubReady) return;
-		this.#unsubReady = this.#cache.onReady(() => {
-			this.#unsubReady = undefined;
-			if (!this.isDestroyed) this.refit(this.#width);
-		});
-	}
-
-	#refresh(): void {
-		const cell = mermaidCellPixels(this._ctx);
-		this.#stateKey = renderStateKey(cell, this.#cache, this.#width, this.#dim);
-		const maxCols = Math.max(1, this.#width - this.#indent);
-		const wasGraphic = this.#hasGraphic;
-
-		let rendered: RenderedMermaid | undefined;
-		if (cell && this.#cache) {
-			const res = this.#cache.get(this.source, {
-				cell,
-				maxCols,
-				dim: this.#dim,
-			});
-			if (res.status === "ok") {
-				rendered = res.diagram;
-			} else if (res.status === "pending") {
-				this.#subscribeReady();
-			}
-		}
-
-		if (rendered) {
-			this.#hasGraphic = true;
-			this.#sourceDims = { width: rendered.width, height: rendered.height };
-			if (this.#diagramType !== rendered.diagramType) {
-				this.#updateFoldedLabel(rendered.diagramType);
-			}
-			if (!this.#image) {
-				this.#sourceImage = rendered.image;
-				const img = new InlineImage(
-					this._ctx,
-					{
-						source: rendered.image,
-						width: 1,
-						height: 1,
-						protocol: "kitty",
-						fit: "fill",
-						flexShrink: 0,
-						onLoad: () => {
-							if (!this.isDestroyed && this.#image === img && this.#sourceDims) {
-								img.refit(this.#sourceDims, Math.max(1, this.#width - this.#indent));
-							}
-						},
+		const preview = displaySafe(firstLine, 72) || "mermaid";
+		const type = graphic()?.diagramType;
+		return `[◇ ${type ? `${type} · ` : ""}${preview} ▸]`;
+	};
+	const expanded = () => !!graphic() && !state.folded();
+	return (
+		<box
+			ref={box => {
+				const view = state.bind(box, "mermaid", "mermaid", () => !!graphic());
+				const item = Object.assign(view, {
+					source: props.source,
+					openImage: () => {
+						if (!props.openLink) return;
+						const theme = props.cache?.theme;
+						const exported = exportMermaidPng(props.source, theme ? { theme } : {});
+						if (exported) props.openLink(fileHref(exported));
 					},
-					false,
+				});
+				props.itemRef?.(
+					Object.defineProperty(item, "diagramType", { get: () => graphic()?.diagramType }) as MarkdownMermaidView,
 				);
-				this.#image = img;
-				this.insertBefore(img, this.#foldedLine);
-			} else if (this.#sourceImage !== rendered.image) {
-				this.#sourceImage = rendered.image;
-				this.#image.source = rendered.image;
-			}
-			this.#image.refit(this.#sourceDims, maxCols);
-			// The export is independent of terminal size. Cache even a failed attempt across refits.
-			if (this.#cache && this.#exportTheme !== this.#cache.theme) {
-				this.#exportTheme = this.#cache.theme;
-				this.#link?.destroy();
-				const exported = exportMermaidPng(this.source, { theme: this.#exportTheme });
-				this.#link = exported ? fullResolutionLink(this._ctx, fileHref(exported)) : undefined;
-				if (this.#link) this.insertBefore(this.#link, this.#foldedLine);
-			}
-		} else {
-			this.#hasGraphic = false;
-		}
-
-		this.#show();
-		if (wasGraphic !== this.#hasGraphic) this.#onChange?.();
-	}
-
-	openImage(): void {
-		if (!this.#openLink) return;
-		const exported = exportMermaidPng(this.source, this.#cache ? { theme: this.#cache.theme } : {});
-		if (exported) this.#openLink(fileHref(exported));
-	}
-
-	#show(): void {
-		const expanded = this.#hasGraphic && !this.#folded;
-		if (this.#image) this.#image.visible = expanded;
-		if (this.#link) this.#link.visible = expanded;
-		this.#foldedLine.visible = this.#hasGraphic && this.#folded;
-		this.#fallbackHeader.visible = !this.#hasGraphic;
-		// Keep the selectable/copyable Mermaid source visible both in fallback mode and when folded.
-		this.#sourceBody.visible = !this.#hasGraphic || this.#folded;
-		this.#paintSelection();
-		this.requestRender();
-	}
-
-	#paintSelection(): void {
-		this.#foldedLine.content =
-			this.#selected && this.#hasGraphic && this.#folded ? highlight(this.#foldedText) : this.#foldedContent;
-	}
-
-	protected override destroySelf(): void {
-		this.#unsubReady?.();
-		this.#unsubReady = undefined;
-		this.#sourceImage = undefined;
-		super.destroySelf();
-	}
+			}}
+			flexDirection="column"
+			flexShrink={0}
+			width="100%"
+			maxWidth={state.width()}
+			alignSelf="flex-start"
+			paddingLeft={props.indent ?? 0}
+			marginTop={props.marginTop ?? 0}
+		>
+			<Show when={graphic()}>
+				{(diagram: () => RenderedMermaid) => (
+					<InlineImage
+						image={diagram().image}
+						source={diagram()}
+						maxCols={maxCols()}
+						protocol="kitty"
+						visible={expanded()}
+					/>
+				)}
+			</Show>
+			<Show when={expanded() ? href() : undefined}>{(url: () => string) => <FullResolutionLink href={url()} />}</Show>
+			<text
+				maxWidth="100%"
+				wrapMode="none"
+				flexShrink={0}
+				selectable={false}
+				visible={!!graphic() && state.folded()}
+				onMouseDown={() => state.setFolded(false)}
+			>
+				<SelectionText
+					selected={state.selected()}
+					label={label()}
+					spans={[span(label(), props.dim ? "dim" : "cyan")]}
+				/>
+			</text>
+			<text fg={COLORS.faint} wrapMode="none" flexShrink={0} selectable={false} visible={!graphic()}>
+				╭ mermaid
+			</text>
+			<box
+				flexDirection="column"
+				flexShrink={0}
+				width="100%"
+				border={["left"]}
+				borderColor={COLORS.faint}
+				paddingLeft={1}
+				visible={!graphic() || state.folded()}
+			>
+				<text fg={props.dim ? COLORS.dim : COLORS.green} maxWidth="100%" wrapMode="word" flexShrink={0}>
+					{props.source}
+				</text>
+			</box>
+		</box>
+	);
 }
