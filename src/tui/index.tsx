@@ -58,9 +58,9 @@ import { Transcript, TranscriptView } from "./groups.js";
 import { type ComposerDraft, type ComposerInput, composerInnerWidth, composerMaxLines } from "./composer.js";
 import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./commands.js";
 import { findMention, MentionModelCache, suggestMentions } from "./mentions.js";
-import { COLORS, type ColorName, span, type Span, styled } from "./style.js";
+import { COLORS, type ColorName, span, type Span } from "./style.js";
 import { Spans } from "./rich-text.js";
-export { COLORS, type ColorName, span, type Span, styled };
+export { COLORS, type ColorName, span, type Span };
 
 export function chatTitle(ref: string, model: string | undefined | null, workspace: string): Span[] {
 	const dir = shortWorkspace(workspace);

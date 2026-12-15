@@ -1,17 +1,4 @@
-import {
-	MAX_LINK_URL_BYTES,
-	RGBA,
-	type Renderable,
-	StyledText,
-	type TextChunk,
-	bg,
-	bold as boldChunk,
-	fg,
-	italic,
-	link,
-	strikethrough,
-	underline,
-} from "@opentui/core";
+import { MAX_LINK_URL_BYTES, RGBA, type Renderable } from "@opentui/core";
 
 // Keep ANSI indices and default color intents intact so live terminal theme changes repaint existing rows.
 // Snapshots are fallbacks for renderers that need RGB (e.g. headless tests).
@@ -48,30 +35,6 @@ export const span = (text: string, color?: ColorName, style: Pick<Span, "bold" |
 
 export function spanHref(part: Span): string | undefined {
 	return part.href && Buffer.byteLength(part.href) <= MAX_LINK_URL_BYTES ? part.href : undefined;
-}
-
-export function styled(
-	spans: readonly Span[],
-	defaultColor: ColorName = "text",
-	focus?: Span["destination"],
-): StyledText {
-	const chunks: TextChunk[] = spans.map(part => {
-		let chunk = fg(COLORS[part.color ?? defaultColor])(part.text);
-		if (part.bold) chunk = boldChunk(chunk);
-		if (part.italic) chunk = italic(chunk);
-		if (part.strike) chunk = strikethrough(chunk);
-		const href = spanHref(part);
-		if (href) chunk = link(href)(underline(chunk));
-		if (focus && part.destination === focus) chunk = bg(COLORS.blue)(fg(COLORS.bg)(chunk));
-		return chunk;
-	});
-	return new StyledText(chunks);
-}
-
-/** Inverse highlight for a transcript item selected with Alt-n/p. */
-export function highlight(content: string | readonly Span[]): StyledText {
-	const text = typeof content === "string" ? content : content.map(part => part.text).join("");
-	return new StyledText([bg(COLORS.blue)(fg(COLORS.bg)(text))]);
 }
 
 /** Whether `node` and every ancestor above it are visible. */
