@@ -682,7 +682,7 @@ export class ChatUI {
 				<Suggestions />
 				<ApprovalPanel zIndex={zIndex("approval")} />
 				<StackedQuestions zIndex={zIndex("question")} />
-				{Models && <Models zIndex={zIndex("model")} />}
+				{Models && <Models zIndex={zIndex("model")} focused={this.#popup[0]() === "model"} />}
 				{History && <History zIndex={zIndex("history")} />}
 				{Lineage && <Lineage zIndex={zIndex("lineage")} />}
 				<Usage zIndex={zIndex("usage")} />
@@ -702,7 +702,7 @@ export class ChatUI {
 					<composer
 						ref={node => (this.#input = node)}
 						visible={this.#role[0]() === "message"}
-						focused={this.#role[0]() === "message"}
+						focused={this.#role[0]() === "message" && this.#popup[0]() !== "model"}
 						placeholder={this.#placeholder[0]()}
 						textColor={COLORS.text}
 						cursorColor={COLORS.text}
@@ -768,6 +768,7 @@ export class ChatUI {
 		// Mouse reporting hands drags to OpenTUI, which highlights the text but copies nothing.
 		const selection = () => void this.#copySelection();
 		const paste = (event: PasteEvent) => {
+			if (this.#popup[0]() === "model") return;
 			if (this.#stackedApproval || this.#sendingAnswer || this.#overlay || this.#prefix) event.preventDefault();
 			else if (!this.#stackedQuestions.pending) this.#paste(event);
 		};
@@ -1136,6 +1137,8 @@ export class ChatUI {
 		if (picker) {
 			this.#cancellingPicker = input.name === "escape" || (input.ctrl && input.name === "c");
 			try {
+				// Model search owns Ctrl-B/F/K before the other pickers translate them to arrows.
+				if (picker === this.#picker) return picker.key(key) ?? "consume";
 				if (
 					input.name === "linefeed" ||
 					(input.ctrl && !input.meta && !input.shift && (input.name === "j" || input.name === "k"))

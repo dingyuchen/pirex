@@ -237,16 +237,27 @@ export class ModelPicker {
 		return modelEffort(row, this.#state.efforts.get(row));
 	}
 
-	key(key: Shortcut): void {
-		const { name } = key;
+	key(key: Shortcut & { super?: boolean }): "textarea" | void {
+		let { name } = key;
 		if (this.#applying) return;
 		if (name === "escape" || (key.ctrl && name === "c")) return this.close();
-		const rows = this.#matches();
-		this.#moved = true;
+		if (name === "return" || name === "enter" || name === "kpenter") {
+			const entry = this.#matches()[this.#state.index];
+			if (entry) void this.#pick(entry.catalog, entry.choice);
+			return;
+		}
+		// Ctrl-J can arrive as linefeed. Neither form edits a single-line input.
+		if (key.meta || key.shift || key.super) return "textarea";
+		if (name === "linefeed" || (key.ctrl && (name === "j" || name === "n"))) name = "down";
+		else if (key.ctrl && name === "p") name = "up";
+		else if (key.ctrl) return "textarea";
 		if (name === "up" || name === "down") {
+			this.#moved = true;
+			const rows = this.#matches();
 			if (rows.length) this.#state.index = (this.#state.index + rows.length + (name === "up" ? -1 : 1)) % rows.length;
 		} else if (name === "left" || name === "right") {
-			const row = rows[this.#state.index]?.choice;
+			this.#moved = true;
+			const row = this.#matches()[this.#state.index]?.choice;
 			if (!row?.efforts?.length) return;
 			const levels = row.efforts;
 			const effort = this.#effort(row);
@@ -255,24 +266,10 @@ export class ModelPicker {
 				row,
 				levels[(index + levels.length + (name === "left" ? -1 : 1)) % levels.length],
 			);
-		} else if (name === "return" || name === "enter") {
-			const entry = rows[this.#state.index];
-			if (entry) void this.#pick(entry.catalog, entry.choice);
-			return;
-		} else if (name === "backspace") {
-			batch(() => {
-				this.#state.filter = this.#state.filter.slice(0, -1);
-				this.#state.index = 0;
-			});
-		} else if (!key.ctrl && !key.meta && key.sequence.length === 1 && key.sequence >= " ") {
-			batch(() => {
-				this.#state.filter += key.sequence;
-				this.#state.index = 0;
-			});
-		}
+		} else return "textarea";
 	}
 
-	readonly View = (props: PickerViewProps) => {
+	readonly View = (props: PickerViewProps & { focused?: boolean }) => {
 		const dimensions = useTerminalDimensions();
 		const width = () => Math.max(0, dimensions().width - 1);
 		const rows = createMemo(() => this.#matches());
@@ -313,11 +310,23 @@ export class ModelPicker {
 								index={this.#state.index}
 								length={rows().length}
 							/>
-							<PickerLine>
-								{"  Search: "}
-								{this.#state.filter}
-								<span style={{ fg: COLORS.blue }}>▏</span>
-							</PickerLine>
+							<box flexDirection="row" height={1}>
+								<PickerLine>{"  Search: "}</PickerLine>
+								<input
+									flexGrow={1}
+									focused={props.focused ?? true}
+									textColor={COLORS.text}
+									cursorColor={COLORS.blue}
+									onInput={value => {
+										if (value === this.#state.filter) return;
+										this.#moved = true;
+										batch(() => {
+											this.#state.filter = value;
+											this.#state.index = 0;
+										});
+									}}
+								/>
+							</box>
 							<Show when={roomy()}>
 								<PickerLine>
 									<span style={{ fg: COLORS.dim }}>{"          ────────────────────"}</span>

@@ -1731,6 +1731,90 @@ test("which-key waits 350 ms per prefix and arrows and Enter select a nested com
 	}
 });
 
+test("model picker edits the search with OpenTUI bindings and restores composer focus on Ctrl-C", async () => {
+	const { t, keys, prefix, text, ui, session } = await openKeymaps();
+	prefix();
+	keys.pressKey("m");
+	t.renderer.keyInput.processPaste(new TextEncoder().encode("xarge bogus"));
+	await t.renderOnce();
+	assert.match(text(), /Search: xarge bogus.*No matches/s);
+	keys.pressKey("w", { ctrl: true });
+	keys.pressKey("a", { ctrl: true });
+	keys.pressKey("d", { ctrl: true });
+	keys.pressKey("l");
+	await t.renderOnce();
+	assert.match(text(), /Search: large.*> Large/s);
+	keys.pressKey("e", { ctrl: true });
+	keys.pressKey("u", { ctrl: true });
+	keys.pressKey("f");
+	await t.renderOnce();
+	assert.match(text(), /Search: f +\n/);
+	assert.equal(ui.draftText, "my draft");
+	keys.pressKey("c", { ctrl: true });
+	keys.pressKey("!");
+	await t.renderOnce();
+	assert.doesNotMatch(text(), /Switch Model/);
+	assert.equal(ui.draftText, "my draft!");
+	assert.deepEqual(session.sent, []);
+});
+
+test("model search reserves Ctrl-B, Ctrl-F and Ctrl-K for editing even when effort is available", async () => {
+	const { t, type, text, frame } = await open(fs.mkdtempSync(path.join(tmp, "model-edit-")), {
+		models: {
+			providers: () => [{ id: "fake", label: "Fake" }],
+			open: async provider => ({
+				provider,
+				context: "active",
+				handoff: undefined,
+				models: [
+					{ id: "one", label: "One" },
+					{ id: "two", label: "Two", efforts: ["low", "high"], defaultEffort: "low" },
+				],
+				select: async () => "applied",
+			}),
+		},
+	});
+	await type("/model");
+	await frame(() => text().includes("Two"), "models loaded");
+	const keys = t.mockInput;
+	await keys.typeText("fake");
+	keys.pressKey("n", { ctrl: true });
+	keys.pressKey("b", { ctrl: true });
+	await t.renderOnce();
+	assert.match(text(), /> Two.*●─+○/s);
+	keys.pressKey("b", { ctrl: true });
+	keys.pressKey("f", { ctrl: true });
+	keys.pressKey("k", { ctrl: true });
+	await t.renderOnce();
+	assert.match(text(), /Search: fak +\n.*> One/s);
+	keys.pressKey("n", { ctrl: true });
+	keys.pressKey("k", { ctrl: true });
+	await t.renderOnce();
+	assert.match(text(), /> Two.*●─+○/s);
+});
+
+test("a stacked question returns focus to the model search at its previous cursor", async () => {
+	const { t, keys, prefix, frame, text, ui, conversation } = await openKeymaps();
+	prefix();
+	await frame(() => text().includes("Choose model"), "which-key");
+	keys.pressKey("m");
+	await keys.typeText("arge");
+	keys.pressKey("a", { ctrl: true });
+	conversation.record({
+		kind: "message",
+		text: "Choose",
+		questions: [{ title: "Which?", options: ["One", "Two"] }],
+	});
+	keys.pressKey("z");
+	await t.renderOnce();
+	assert.match(text(), /│ z/);
+	createMockKeys(t.renderer, { kittyKeyboard: true }).pressEscape();
+	keys.pressKey("l");
+	await t.renderOnce();
+	assert.match(text(), /Search: large.*> Large/s);
+	assert.equal(ui.draftText, "my draft");
+});
+
 test("Escape from the model picker restores the highlighted which-key command and draft", async () => {
 	const { t, keys, prefix, frame, text, ui, session } = await openKeymaps();
 	prefix();
@@ -2108,8 +2192,8 @@ test("the effort track scrolls with the selected level in a narrow pane", async 
 	t.mockInput.pressKey("ARROW_LEFT");
 	await frame(() => /high +xhigh +max/.test(text()) && !text().includes("minimal"), "last stops visible");
 	assert.doesNotMatch(text(), /Extended reasoning/);
-	t.mockInput.pressKey("f", { ctrl: true });
-	await frame(() => /●─+○/.test(text()) && /minimal +low/.test(text()), "Ctrl-F wraps to the first stop");
+	t.mockInput.pressKey("ARROW_RIGHT");
+	await frame(() => /●─+○/.test(text()) && /minimal +low/.test(text()), "right wraps to the first stop");
 	t.mockInput.pressEscape();
 });
 
@@ -2195,13 +2279,13 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 	);
 	t.mockInput.pressKey("ARROW_RIGHT");
 	await frame(() => /●─+○/.test(text()), "right changes effort");
-	t.mockInput.pressKey("b", { ctrl: true });
-	await frame(() => /●─+●/.test(text()), "Ctrl-B wraps to high");
+	t.mockInput.pressKey("ARROW_RIGHT");
+	await frame(() => /●─+●/.test(text()), "right selects high");
 	t.mockInput.pressKey("ARROW_LEFT");
 	await frame(() => /●─+○/.test(text()), "left selects low");
 	t.mockInput.pressKey("ARROW_LEFT");
-	t.mockInput.pressKey("k", { ctrl: true });
-	await frame(() => /Effort +Unavailable/.test(text()), "Ctrl-k moves to Quick");
+	t.mockInput.pressKey("p", { ctrl: true });
+	await frame(() => /Effort +Unavailable/.test(text()), "Ctrl-P moves to Quick");
 	await t.mockInput.typeText("larg");
 	await frame(() => text().includes("Large") && !text().includes("Quick"), "filtered models");
 	t.mockInput.pressEnter();

@@ -58,9 +58,9 @@ test("late catalogs keep a moved selection, even when their rows shift the viewp
 	});
 	await late.promise;
 	assert.match(await frame(), /Switch Model +8\/8[\s\S]*> Second model/);
-	key("s", "s");
+	t.mockInput.pressKey("s");
 	assert.match(await frame(), /Switch Model +1\/7/);
-	key("e", "e");
+	t.mockInput.pressKey("e");
 	assert.match(await frame(), /Switch Model +1\/1[\s\S]*> Second model/);
 	key("right");
 	assert.match(await frame(), /Effort  ◀ {3}●─{9}○ {3}▶ *\n {14}low {6}high/);

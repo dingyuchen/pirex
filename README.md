@@ -84,7 +84,7 @@ Each pane gets [Code Mode](docs/reference.md#code-mode) through one tool, `pirex
 
 ### Switch models from the conversation
 
-Type **`/model`** and press Enter, or type `/mo` and press Tab to open the model list directly. Models appear under provider headings. Search by model or provider (for example, `agy opus`), move with ↑ / ↓ or Ctrl-k / Ctrl-j, and adjust effort with ← / → or Ctrl-B / Ctrl-F when available. Press Enter or click a row to select it. Esc cancels.
+Type **`/model`** and press Enter, or type `/mo` and press Tab to open the model list directly. Models appear under provider headings. Search by model or provider (for example, `agy opus`), move with ↑ / ↓ or Ctrl-P / Ctrl-N, and adjust effort with ← / → when available. In the search field, Ctrl-B and Ctrl-F move the cursor, and Ctrl-K deletes to the end of the line. Press Enter or click a row to select it. Esc cancels.
 
 New runs remember the last model and effort you selected in a parent pane. `--agent` and `PIREX_AGENT` take precedence.
 
