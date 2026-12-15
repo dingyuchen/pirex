@@ -15,6 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { BunPlugin } from "bun";
+import solidPlugin from "@opentui/solid/bun-plugin";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const DIST = path.join(ROOT, "dist");
@@ -136,6 +137,8 @@ async function compile(target: Target, outfile: string): Promise<void> {
 	try {
 		result = await Bun.build({
 			entrypoints: [path.join(ROOT, "bin", "pirex.ts")],
+			define: { PIREX_COMPILED: "true" },
+			throw: false,
 			compile: {
 				target: `bun-${target}`,
 				outfile,
@@ -145,7 +148,7 @@ async function compile(target: Target, outfile: string): Promise<void> {
 				autoloadPackageJson: false,
 			},
 			// Unminified, so stack traces from the binary stay readable without a separate source map.
-			plugins: [opentuiPlugin(target, dir), mathraPlugin()],
+			plugins: [opentuiPlugin(target, dir), mathraPlugin(), solidPlugin],
 		});
 	} finally {
 		for (const name of bunBuildTemps()) {

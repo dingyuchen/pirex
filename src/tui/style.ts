@@ -46,6 +46,10 @@ export const span = (text: string, color?: ColorName, style: Pick<Span, "bold" |
 	...style,
 });
 
+export function spanHref(part: Span): string | undefined {
+	return part.href && Buffer.byteLength(part.href) <= MAX_LINK_URL_BYTES ? part.href : undefined;
+}
+
 export function styled(
 	spans: readonly Span[],
 	defaultColor: ColorName = "text",
@@ -56,7 +60,8 @@ export function styled(
 		if (part.bold) chunk = boldChunk(chunk);
 		if (part.italic) chunk = italic(chunk);
 		if (part.strike) chunk = strikethrough(chunk);
-		if (part.href && Buffer.byteLength(part.href) <= MAX_LINK_URL_BYTES) chunk = link(part.href)(underline(chunk));
+		const href = spanHref(part);
+		if (href) chunk = link(href)(underline(chunk));
 		if (focus && part.destination === focus) chunk = bg(COLORS.blue)(fg(COLORS.bg)(chunk));
 		return chunk;
 	});
@@ -78,7 +83,9 @@ export function isVisible(node: Renderable): boolean {
 }
 
 /** Any interactable transcript item Alt-n/p can select. */
-export interface Selectable extends Renderable {
+export interface Selectable {
+	readonly node: Renderable;
+	readonly kind?: string;
 	/** Short label shown in the status line while selected. */
 	readonly name: string;
 	/** Whether this item is currently visible and reachable with Alt-n/p. */

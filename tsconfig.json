@@ -7,6 +7,8 @@
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "types": ["bun"],
+    "jsx": "preserve",
+    "jsxImportSource": "@opentui/solid",
     "noEmit": true,
 
     "strict": true,
@@ -30,5 +32,5 @@
     // fully checked.
     "skipLibCheck": true
   },
-  "include": ["bin/**/*.ts", "src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
+  "include": ["bin/**/*.ts", "src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "test/**/*.tsx", "scripts/**/*.ts"]
 }
