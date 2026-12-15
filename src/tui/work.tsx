@@ -1,20 +1,23 @@
 import type { TextRenderable } from "@opentui/core";
-import { createMemo, createSignal, For } from "solid-js";
+import type { JSX } from "@opentui/solid";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import stringWidth from "string-width";
 import { linksIn, type TranscriptLink } from "./links.js";
 import { clean, Markdown, type RenderedMarkdown, type RenderMarkdownOptions } from "./markdown.js";
 import { Spans } from "./rich-text.js";
-import { span, type Span } from "./style.js";
-import { DisclosureLabel, DisclosureState, ToolGroup, ToolGroupRows } from "./tools.js";
+import { COLORS, type Span } from "./style.js";
+import { DisclosureState, ToolGroup, ToolGroupRows } from "./tools.js";
 
 export type TextEntry = {
 	readonly kind: "text";
-	readonly spans: readonly Span[];
 	readonly fullWidth?: boolean;
 	readonly cells?: number;
 	readonly linked?: boolean;
 	items?: TranscriptLink[];
-};
+} & (
+	| { readonly spans: readonly Span[]; readonly render?: never }
+	| { readonly render: () => JSX.Element; readonly spans?: never }
+);
 
 export function TranscriptText(props: { entry: TextEntry; right?: boolean; width?: number }) {
 	const entry = props.entry;
@@ -22,7 +25,7 @@ export function TranscriptText(props: { entry: TextEntry; right?: boolean; width
 	return (
 		<text
 			ref={node => {
-				if (entry.linked) entry.items = linksIn(node, entry.spans, setFocus);
+				if (entry.linked && entry.spans) entry.items = linksIn(node, entry.spans, setFocus);
 			}}
 			wrapMode="word"
 			flexShrink={0}
@@ -33,7 +36,7 @@ export function TranscriptText(props: { entry: TextEntry; right?: boolean; width
 					: "left"
 			}
 		>
-			<Spans spans={entry.spans} focus={focus()} />
+			{entry.render ? entry.render() : <Spans spans={entry.spans} focus={focus()} />}
 		</text>
 	);
 }
@@ -113,7 +116,10 @@ export class WorkGroup extends DisclosureState {
 		const safe = clean(text);
 		this.#status[1](status => ({ ...status, thoughts: status.thoughts + 1 }));
 		this.#thought[1]("∴ " + (oneLine(safe) || "Thinking…"));
-		this.#rows[1](rows => [...rows, { kind: "text", spans: [span("∴ " + safe, "faint", { italic: true })] }]);
+		this.#rows[1](rows => [
+			...rows,
+			{ kind: "text", render: () => <span style={{ fg: COLORS.faint, italic: true }}>{`∴ ${safe}`}</span> },
+		]);
 	}
 
 	/** Inferred updates can arrive retroactively, before more recent thoughts or explicit commentary. */
@@ -142,39 +148,31 @@ export class WorkGroup extends DisclosureState {
 	}
 }
 
-function workLabel(work: WorkGroup, width: number): Span[] {
-	const { calls, running, failed, failure, thoughts, updates } = work.status;
-	const row = [
-		span(work.expanded ? "▾ " : "▸ ", "dim"),
-		failed ? span("✗ ", "red") : span(work.live ? "⚙ " : "✓ ", "dim"),
-		span(work.live ? "Working" : "Work", "dim"),
-	];
-	const count = (n: number, noun: string) => span(` · ${n} ${noun}${n === 1 ? "" : "s"}`, "dim");
-	if (calls) row.push(count(calls, "call"));
-	if (failed) row.push(span(` · ${failed} failed`, "red"));
-	if (work.live && running) row.push(span(` · ${running} running`, "dim"));
-	let remaining = width - stringWidth(row.map(s => s.text).join(""));
-	if (failure && stringWidth(failure) + 3 <= remaining) {
-		row.push(span(` (${failure})`, "red"));
-		remaining -= stringWidth(failure) + 3;
-	}
-	for (const [n, noun] of [
-		[updates, "update"],
-		[thoughts, "thought"],
-	] as const) {
-		if (!n) continue;
-		const part = count(n, noun);
-		remaining -= stringWidth(part.text);
-		if (remaining < 0) break;
-		row.push(part);
-	}
-	return row;
-}
+const count = (n: number, noun: string) => (n ? ` · ${n} ${noun}${n === 1 ? "" : "s"}` : "");
 
 export function WorkGroupRows(props: { work: WorkGroup; width: number }) {
 	const work = props.work;
 	const width = () => Math.max(1, props.width - 2);
-	const label = createMemo(() => workLabel(work, props.width));
+	const arrow = () => (work.expanded ? "▾ " : "▸ ");
+	const mark = () => (work.status.failed ? "✗ " : work.live ? "⚙ " : "✓ ");
+	const title = () => (work.live ? "Working" : "Work") + count(work.status.calls, "call");
+	const failed = () => (work.status.failed ? ` · ${work.status.failed} failed` : "");
+	const running = () => (work.live && work.status.running ? ` · ${work.status.running} running` : "");
+	const extra = createMemo(() => {
+		const { failure, updates, thoughts } = work.status;
+		let remaining = props.width - stringWidth(arrow() + mark() + title() + failed() + running());
+		const failureWidth = stringWidth(failure) + 3;
+		const showFailure = failure && failureWidth <= remaining;
+		if (showFailure) remaining -= failureWidth;
+		const updateCount = count(updates, "update");
+		const thoughtCount = count(thoughts, "thought");
+		const afterUpdates = remaining - stringWidth(updateCount);
+		return {
+			failure: showFailure ? ` (${failure})` : "",
+			updates: afterUpdates >= 0 ? updateCount : "",
+			thoughts: stringWidth(thoughtCount) <= afterUpdates ? thoughtCount : "",
+		};
+	});
 	return (
 		<box ref={node => (work.node = node)} flexDirection="column" flexShrink={0}>
 			<text
@@ -184,10 +182,23 @@ export function WorkGroupRows(props: { work: WorkGroup; width: number }) {
 				flexShrink={0}
 				onMouseDown={() => work.toggle()}
 			>
-				<DisclosureLabel spans={label()} selected={work.selected} />
+				<span style={{ fg: work.selected ? COLORS.bg : COLORS.dim, bg: work.selected ? COLORS.blue : undefined }}>
+					{arrow()}
+					<span style={{ fg: !work.selected && work.status.failed ? COLORS.red : undefined }}>{mark()}</span>
+					{title()}
+					<Show when={work.status.failed}>
+						<span style={{ fg: work.selected ? undefined : COLORS.red }}>{failed()}</span>
+					</Show>
+					{running()}
+					<Show when={extra().failure}>
+						<span style={{ fg: work.selected ? undefined : COLORS.red }}>{extra().failure}</span>
+					</Show>
+					{extra().updates}
+					{extra().thoughts}
+				</span>
 			</text>
 			<text height={1} wrapMode="none" flexShrink={0} visible={work.live && !work.expanded}>
-				<Spans spans={[span("  " + preview(work.preview, props.width - 2), "dim")]} />
+				<span style={{ fg: COLORS.dim }}>{`  ${preview(work.preview, props.width - 2)}`}</span>
 			</text>
 			<box flexDirection="column" flexShrink={0} paddingLeft={2} visible={work.expanded}>
 				<For each={work.rows}>

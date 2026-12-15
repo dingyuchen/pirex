@@ -6,6 +6,7 @@ import { type Accessor, createSignal, Show } from "solid-js";
 import { bindEphemeralImage, Thumbnails } from "../../src/images.js";
 import { Transcript, TranscriptView } from "../../src/tui/groups.js";
 import { initMermaidEngine, MermaidCache } from "../../src/tui/mermaid.js";
+import { COLORS } from "../../src/tui/style.js";
 import { redOverBlue } from "../fixtures/png.js";
 
 const at = "2026-01-01T12:00:00Z";
@@ -173,6 +174,12 @@ test("streaming tool output and grouping keep the original call and selected row
 		view.tools("expand");
 		view.entry({ kind: "tool", at, id: "one", name: "first", text: "arguments" });
 		await t.renderOnce();
+		const label = () =>
+			t
+				.captureSpans()
+				.lines.flatMap(line => line.spans)
+				.find(part => part.text.includes("first"))!;
+		assert.ok(label().attributes & TextAttributes.BOLD);
 		const call = view.items.find(item => item.name === "first");
 		assert.ok(call && "node" in call);
 		const node = call.node;
@@ -187,8 +194,15 @@ test("streaming tool output and grouping keep the original call and selected row
 		assert.equal(view.selected, call);
 		assert.equal(call.node, node);
 		assert.match(t.captureCharFrame(), /✓ first/);
+		assert.deepEqual(label().bg.toInts(), COLORS.blue.toInts());
+		assert.equal(label().attributes & TextAttributes.BOLD, 0);
 		assert.match(t.captureCharFrame(), /│ partial output/);
 		assert.match(t.captureCharFrame(), /result/);
+
+		view.select(undefined);
+		await t.renderOnce();
+		assert.notDeepEqual(label().bg.toInts(), COLORS.blue.toInts());
+		assert.ok(label().attributes & TextAttributes.BOLD);
 	} finally {
 		dispose();
 	}

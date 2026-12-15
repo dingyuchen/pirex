@@ -10,21 +10,15 @@ import {
 	TextAttributes,
 	TextBufferRenderable,
 } from "@opentui/core";
-import { createSignal, For } from "solid-js";
+import type { JSX } from "@opentui/solid";
+import { type Accessor, createSignal, For, Show } from "solid-js";
 import stringWidth from "string-width";
 import type { Attachment, TranscriptEntry } from "../domain.js";
 import type { MathCache } from "./latex.js";
 import type { MermaidCache } from "./mermaid.js";
 import type { Thumbnails } from "../images.js";
 import { MarkdownEntry, type TextEntry, TranscriptMarkdown, TranscriptText, WorkGroup, WorkGroupRows } from "./work.js";
-import {
-	DisclosureLabel,
-	DisclosureState,
-	type MediaEntry,
-	ToolGroup,
-	type ToolCall,
-	TranscriptMedia,
-} from "./tools.js";
+import { DisclosureState, type MediaEntry, ToolGroup, type ToolCall, TranscriptMedia } from "./tools.js";
 import { markdownImageResolver, type TranscriptAttachmentView } from "./attachments.js";
 import { ChildReply, ChildReplyRows } from "./replies.js";
 import {
@@ -39,7 +33,7 @@ import {
 } from "./layout.js";
 import { handoffSummary } from "../handoff.js";
 import { messageBody } from "../messages.js";
-import { COLORS, type ColorName, type Selectable, span, type Span } from "./style.js";
+import { COLORS, type ColorName, type Selectable, type Span } from "./style.js";
 import { Spans } from "./rich-text.js";
 
 export type { Selectable };
@@ -69,6 +63,13 @@ const clip = (text: string, max: number): string => (text.length > max ? `${text
 
 type GroupRow = TextEntry | MarkdownEntry | WorkGroup | ChildReply | MediaEntry;
 type TranscriptRow = MessageGroup | TextEntry | Disclosure;
+type TextContent = (() => JSX.Element) | readonly Span[];
+
+function textEntry(content: TextContent, options: Pick<TextEntry, "fullWidth" | "cells" | "linked"> = {}): TextEntry {
+	return typeof content === "function"
+		? { kind: "text", render: content, ...options }
+		: { kind: "text", spans: content, ...options };
+}
 
 export class MessageGroup {
 	node!: BoxRenderable;
@@ -77,7 +78,7 @@ export class MessageGroup {
 		readonly key: string,
 		readonly rightAligned: boolean,
 		readonly color: ColorName,
-		readonly header: readonly Span[],
+		readonly header: () => JSX.Element,
 		readonly first: boolean,
 	) {}
 
@@ -93,8 +94,8 @@ export class MessageGroup {
 		this.#rows[1](rows => rows.filter(candidate => candidate !== row));
 	}
 
-	text(spans: readonly Span[], options: Pick<TextEntry, "fullWidth" | "cells" | "linked"> = {}): TextEntry {
-		const line: TextEntry = { kind: "text", spans, ...options };
+	text(content: TextContent, options: Pick<TextEntry, "fullWidth" | "cells" | "linked"> = {}): TextEntry {
+		const line = textEntry(content, options);
 		this.add(line);
 		return line;
 	}
@@ -137,7 +138,7 @@ function MessageGroupRows(props: { group: MessageGroup; view: TranscriptView }) 
 			renderAfter={buffer => paintSelection(buffer, group, props.view.selected)}
 		>
 			<text wrapMode="word" flexShrink={0} textAlign={right ? "right" : "left"}>
-				<Spans spans={group.header} />
+				{group.header()}
 			</text>
 			<For each={group.rows}>
 				{row => {
@@ -155,7 +156,7 @@ function MessageGroupRows(props: { group: MessageGroup; view: TranscriptView }) 
 /** A one-line summary that expands to the full text of a provider handoff. */
 export class Disclosure extends DisclosureState {
 	constructor(
-		readonly label: readonly Span[],
+		readonly label: string | readonly Span[],
 		readonly text: string,
 		expanded = false,
 		readonly name = "handoff",
@@ -166,13 +167,26 @@ export class Disclosure extends DisclosureState {
 
 function Handoff(props: { disclosure: Disclosure }) {
 	const line = props.disclosure;
+	const label = line.label;
 	return (
 		<box ref={node => (line.node = node)} flexDirection="column" flexShrink={0}>
 			<text wrapMode="word" flexShrink={0} onMouseDown={() => line.toggle()}>
-				<DisclosureLabel spans={[span(line.expanded ? "▾ " : "▸ ", "dim"), ...line.label]} selected={line.selected} />
+				<span style={{ fg: line.selected ? COLORS.bg : COLORS.dim, bg: line.selected ? COLORS.blue : undefined }}>
+					{line.expanded ? "▾ " : "▸ "}
+					{typeof label === "string" ? (
+						<>
+							<span style={{ fg: line.selected ? undefined : COLORS.blue }}>{"⇄ "}</span>
+							{label}
+						</>
+					) : (
+						<Show when={!line.selected} fallback={label.map(part => part.text).join("")}>
+							<Spans spans={label} />
+						</Show>
+					)}
+				</span>
 			</text>
 			<text wrapMode="word" flexShrink={0} paddingLeft={2} visible={line.expanded}>
-				<Spans spans={[span(line.text, "faint")]} />
+				<span style={{ fg: COLORS.faint }}>{line.text}</span>
 			</text>
 		</box>
 	);
@@ -261,7 +275,7 @@ export class TranscriptView {
 		this.#rows[1](rows => [...rows, row]);
 	}
 
-	#group(key: string, right: boolean, color: ColorName, header: readonly Span[]): MessageGroup {
+	#group(key: string, right: boolean, color: ColorName, header: () => JSX.Element): MessageGroup {
 		if (this.#current?.key === key) return this.#current;
 		this.#endWork();
 		const group = new MessageGroup(key, right, color, header, this.rows.length === 0);
@@ -272,10 +286,12 @@ export class TranscriptView {
 
 	#agentGroup(at: string, agent = this.#opts.agent): MessageGroup {
 		const label = agentLabel(agent);
-		return this.#group("agent:" + agent, false, "cyan", [
-			span(label, "cyan", { bold: true }),
-			span(` ${clock(at)}`, "dim"),
-		]);
+		return this.#group("agent:" + agent, false, "cyan", () => (
+			<>
+				<span style={{ fg: COLORS.cyan, bold: true }}>{label}</span>
+				<span style={{ fg: COLORS.dim }}>{` ${clock(at)}`}</span>
+			</>
+		));
 	}
 
 	#endWork(): void {
@@ -319,7 +335,7 @@ export class TranscriptView {
 		} else {
 			if (this.#active) {
 				this.#active.setLive(false);
-				this.#divider ??= group.text([span("────────────", "faint")]);
+				this.#divider ??= group.text(() => <span style={{ fg: COLORS.faint }}>────────────</span>);
 			}
 			const row = this.#markdown(group, text, true);
 			if (entry.phase === "final_answer") this.#endWork();
@@ -368,12 +384,20 @@ export class TranscriptView {
 		if (speaker === "hidden") return;
 		const text = entry.text ?? "";
 		if (speaker === "system") {
-			if (entry.kind === "handoff") this.handoff([span("⇄ ", "blue"), span(handoffSummary(entry), "dim")], text);
+			if (entry.kind === "handoff") this.handoff(handoffSummary(entry), text);
 			else if (entry.kind === "notice")
-				this.system([span(`! ${text}`, entry.level === "error" ? "red" : entry.level === "warn" ? "yellow" : "dim")]);
+				this.system(() => (
+					<span style={{ fg: COLORS[entry.level === "error" ? "red" : entry.level === "warn" ? "yellow" : "dim"] }}>
+						{`! ${text}`}
+					</span>
+				));
 			else if (entry.kind === "idle")
-				this.system([span(`✗ work ${entry.status ?? "failed"}${text ? `: ${clip(text, 300)}` : ""}`, "red")]);
-			else if (text) this.system([span(text, "dim")]);
+				this.system(() => (
+					<span style={{ fg: COLORS.red }}>
+						{`✗ work ${entry.status ?? "failed"}${text ? `: ${clip(text, 300)}` : ""}`}
+					</span>
+				));
+			else if (text) this.system(() => <span style={{ fg: COLORS.dim }}>{text}</span>);
 			return;
 		}
 		if (entry.kind === "media" && entry.id) {
@@ -399,13 +423,17 @@ export class TranscriptView {
 		switch (speaker) {
 			case "you": {
 				const steer = entry.kind === "steer";
-				group = this.#group("you", true, "magenta", [
-					span(`${time} `, "dim"),
-					span("you", "magenta", { bold: true }),
-					...(steer ? [span(" · steer", "yellow")] : []),
-				]);
+				group = this.#group("you", true, "magenta", () => (
+					<>
+						<span style={{ fg: COLORS.dim }}>{`${time} `}</span>
+						<span style={{ fg: COLORS.magenta, bold: true }}>you</span>
+						<Show when={steer}>
+							<span style={{ fg: COLORS.yellow }}>{" · steer"}</span>
+						</Show>
+					</>
+				));
 				if (text) {
-					group.text([span(text)], {
+					group.text(() => <span style={{ fg: COLORS.text }}>{text}</span>, {
 						fullWidth: true,
 						...(text.includes("\n") ? {} : { cells: stringWidth(text) }),
 					});
@@ -413,22 +441,28 @@ export class TranscriptView {
 				break;
 			}
 			case "parent":
-				group = this.#group("parent", false, "blue", [span("parent", "blue", { bold: true }), span(` ${time}`, "dim")]);
-				if (text) this.#markdown(group, text);
-				break;
 			case "pirex":
-				group = this.#group("pirex", false, "blue", [span("pirex", "blue", { bold: true }), span(` ${time}`, "dim")]);
+				group = this.#group(speaker, false, "blue", () => (
+					<>
+						<span style={{ fg: COLORS.blue, bold: true }}>{speaker}</span>
+						<span style={{ fg: COLORS.dim }}>{` ${time}`}</span>
+					</>
+				));
 				if (text) this.#markdown(group, text);
 				break;
 			case "peer": {
 				// A message or reply from another agent of the run, under its sender: the parent, or a child.
 				const from = entry.from ?? "agent";
 				const color = from === "parent" ? "blue" : "green";
-				group = this.#group(`peer:${from}:${entry.name}`, false, color, [
-					span(from, color, { bold: true }),
-					span(entry.agent ? ` ${agentLabel(entry.agent)}` : "", color),
-					span(` · ${entry.name === "reply" ? "reply" : "message"} · ${time}`, "dim"),
-				]);
+				group = this.#group(`peer:${from}:${entry.name}`, false, color, () => (
+					<>
+						<span style={{ fg: COLORS[color], bold: true }}>{from}</span>
+						<Show when={entry.agent}>
+							{(agent: Accessor<string>) => <span style={{ fg: COLORS[color] }}>{` ${agentLabel(agent())}`}</span>}
+						</Show>
+						<span style={{ fg: COLORS.dim }}>{` · ${entry.name === "reply" ? "reply" : "message"} · ${time}`}</span>
+					</>
+				));
 				const body = messageBody(text);
 				if (body) this.#markdown(group, body);
 				break;
@@ -437,11 +471,15 @@ export class TranscriptView {
 				const parsed = parseDelivery(entry.text ?? "");
 				const from = entry.from ?? parsed?.childId ?? "child";
 				const agent = entry.agent ?? parsed?.agent ?? "";
-				group = this.#group(`child:${from}`, false, "green", [
-					span(from, "green", { bold: true }),
-					span(agent ? ` ${agent}` : "", "green"),
-					span(` · ${time}`, "dim"),
-				]);
+				group = this.#group(`child:${from}`, false, "green", () => (
+					<>
+						<span style={{ fg: COLORS.green, bold: true }}>{from}</span>
+						<Show when={agent}>
+							<span style={{ fg: COLORS.green }}>{` ${agent}`}</span>
+						</Show>
+						<span style={{ fg: COLORS.dim }}>{` · ${time}`}</span>
+					</>
+				));
 				// Collapsed to one row; the person's open/closed choice stays with the reply.
 				const reply = new ChildReply(from, parsed, text, () => this.#reconcileSelection(), {
 					cwd: this.#opts.cwd,
@@ -480,10 +518,14 @@ export class TranscriptView {
 					case "tool-done":
 						this.#endWork();
 						// A result can be the first entry after a restart.
-						group.text([
-							span(entry.ok === false ? "✗ " : "✓ ", entry.ok === false ? "red" : "green"),
-							span(clip(text, 300), "dim"),
-						]);
+						group.text(() => (
+							<>
+								<span style={{ fg: entry.ok === false ? COLORS.red : COLORS.green }}>
+									{entry.ok === false ? "✗ " : "✓ "}
+								</span>
+								<span style={{ fg: COLORS.dim }}>{clip(text, 300)}</span>
+							</>
+						));
 						break;
 					case "media":
 						this.#endWork();
@@ -491,7 +533,7 @@ export class TranscriptView {
 						if (entry.id !== undefined) indent = 2;
 						break;
 					default:
-						if (text) group.text([span(text)]);
+						if (text) group.text(() => <span style={{ fg: COLORS.text }}>{text}</span>);
 				}
 			}
 		}
@@ -535,13 +577,17 @@ export class TranscriptView {
 	}
 
 	/** A full-width line with no bar; it ends the current group. */
-	system(spans: readonly Span[]): void {
+	system(content: TextContent): void {
 		this.#endWork();
-		this.#add({ kind: "text", spans, linked: true });
+		this.#add(textEntry(content, { linked: true }));
 		this.#current = undefined;
 	}
 
-	handoff(label: readonly Span[], text: string, expanded = false): Disclosure {
+	systemContent(content: () => JSX.Element): void {
+		this.system(content);
+	}
+
+	handoff(label: string | readonly Span[], text: string, expanded = false): Disclosure {
 		this.#endWork();
 		const line = new Disclosure(label, text, expanded);
 		this.#add(line);
@@ -550,9 +596,13 @@ export class TranscriptView {
 		return line;
 	}
 
-	approval(spans: readonly Span[]): void {
+	approval(content: TextContent): void {
 		this.#endWork();
-		this.#agentGroup(new Date().toISOString()).text(spans, { linked: true });
+		this.#agentGroup(new Date().toISOString()).text(content, { linked: true });
+	}
+
+	approvalContent(content: () => JSX.Element): void {
+		this.approval(content);
 	}
 
 	/** Join chunks per call. Stop processing output after the first omitted line. */
@@ -578,7 +628,7 @@ export class TranscriptView {
 	toolOutput(id: string, line: string): void {
 		const call = this.#running.get(id)?.call;
 		if (call) call.output(line);
-		else this.#agentGroup(new Date().toISOString()).text([span(`│ ${line}`, "faint")]);
+		else this.#agentGroup(new Date().toISOString()).text(() => <span style={{ fg: COLORS.faint }}>{`│ ${line}`}</span>);
 	}
 
 	tools(mode: "collapse" | "list" | "expand" = this.#toolMode === "expand" ? "collapse" : "expand"): void {

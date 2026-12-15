@@ -5,8 +5,7 @@ import {
 	type TranscriptAttachmentOptions,
 	type TranscriptAttachmentView,
 } from "./attachments.js";
-import { Spans } from "./rich-text.js";
-import { COLORS, isVisible, type Selectable, span, type Span } from "./style.js";
+import { COLORS, isVisible, type Selectable } from "./style.js";
 
 /** Interaction state shared by transcript disclosures. JSX owns their layout and text. */
 export abstract class DisclosureState implements Selectable {
@@ -49,14 +48,6 @@ export abstract class DisclosureState implements Selectable {
 	}
 }
 
-export function DisclosureLabel(props: { spans: readonly Span[]; selected: boolean }) {
-	return (
-		<Show when={props.selected} fallback={<Spans spans={props.spans} />}>
-			<span style={{ fg: COLORS.bg, bg: COLORS.blue }}>{props.spans.map(part => part.text).join("")}</span>
-		</Show>
-	);
-}
-
 export type MediaEntry = {
 	readonly options: TranscriptAttachmentOptions;
 	view?: TranscriptAttachmentView;
@@ -73,10 +64,14 @@ export function TranscriptMedia(props: { entry: MediaEntry; width: number; visib
 	);
 }
 
+type ToolLine =
+	| { readonly kind: "input" | "output"; readonly text: string }
+	| { readonly kind: "result"; readonly text: string; readonly ok: boolean };
+
 /** One compact status row. Streaming output and the result stay attached to their original call. */
 export class ToolCall extends DisclosureState {
 	readonly #lines;
-	readonly #status = createSignal(span("⚙ ", "yellow"));
+	readonly #status = createSignal<boolean>();
 	readonly #media = createSignal<readonly MediaEntry[]>([]);
 
 	constructor(
@@ -86,7 +81,7 @@ export class ToolCall extends DisclosureState {
 		readonly group: ToolGroup,
 	) {
 		super(expanded, group.changed);
-		this.#lines = createSignal<readonly Span[]>(detail ? [span(detail, "dim")] : []);
+		this.#lines = createSignal<readonly ToolLine[]>(detail ? [{ kind: "input", text: detail }] : []);
 	}
 
 	get lines() {
@@ -103,12 +98,12 @@ export class ToolCall extends DisclosureState {
 	}
 
 	output(line: string): void {
-		this.#lines[1](lines => [...lines, span("│ " + line, "faint")]);
+		this.#lines[1](lines => [...lines, { kind: "output", text: line }]);
 	}
 
 	finish(ok: boolean, detail: string): void {
-		this.#status[1](ok ? span("✓ ", "green") : span("✗ ", "red"));
-		if (detail) this.#lines[1](lines => [...lines, span(detail, ok ? "dim" : "red")]);
+		this.#status[1](ok);
+		if (detail) this.#lines[1](lines => [...lines, { kind: "result", text: detail, ok }]);
 		this.group.finished(ok);
 	}
 
@@ -126,22 +121,37 @@ export class ToolCall extends DisclosureState {
 
 function ToolCallRow(props: { call: ToolCall; width: number }) {
 	const call = props.call;
-	const label = () => [
-		span(call.expanded ? "▾ " : "▸ ", "dim"),
-		call.status,
-		span(call.name, "text", { bold: true }),
-		...(call.group.multiple && call.media.length ? [span(" ▣", "cyan")] : []),
-	];
 	return (
 		<box ref={node => (call.node = node)} flexDirection="column" flexShrink={0}>
 			<text height={1} wrapMode="none" onMouseDown={() => call.toggle()}>
-				<DisclosureLabel spans={label()} selected={call.selected} />
+				<span style={{ fg: call.selected ? COLORS.bg : COLORS.dim, bg: call.selected ? COLORS.blue : undefined }}>
+					{call.expanded ? "▾ " : "▸ "}
+					<span
+						style={{
+							fg: call.selected
+								? undefined
+								: COLORS[call.status === undefined ? "yellow" : call.status ? "green" : "red"],
+						}}
+					>
+						{call.status === undefined ? "⚙ " : call.status ? "✓ " : "✗ "}
+					</span>
+					<span style={{ fg: call.selected ? undefined : COLORS.text, bold: !call.selected }}>{call.name}</span>
+					<Show when={call.group.multiple && call.media.length}>
+						<span style={{ fg: call.selected ? undefined : COLORS.cyan }}>{" ▣"}</span>
+					</Show>
+				</span>
 			</text>
 			<box flexDirection="column" flexShrink={0} paddingLeft={2} visible={call.expanded}>
 				<For each={call.lines}>
 					{line => (
 						<text wrapMode="word" flexShrink={0}>
-							<Spans spans={[line]} />
+							<span
+								style={{
+									fg: COLORS[line.kind === "output" ? "faint" : line.kind === "result" && !line.ok ? "red" : "dim"],
+								}}
+							>
+								{line.kind === "output" ? `│ ${line.text}` : line.text}
+							</span>
 						</text>
 					)}
 				</For>
@@ -206,16 +216,6 @@ export class ToolGroup extends DisclosureState {
 
 export function ToolGroupRows(props: { group: ToolGroup; width: number }) {
 	const group = props.group;
-	const label = () =>
-		group.expanded
-			? [span("▾ " + group.calls.length, "dim")]
-			: [
-					span("▸ ", "dim"),
-					group.failed ? span("✗ ", "red") : group.pending ? span("⚙ ", "yellow") : span("✓ ", "green"),
-					span(group.name, "text", { bold: true }),
-					...(group.failed ? [span(` · ${group.failed} failed`, "red")] : []),
-					...(group.pending ? [span(` · ${group.pending} running`, "yellow")] : []),
-				];
 	return (
 		<box ref={node => (group.node = node)} flexDirection="row" flexShrink={0}>
 			<text
@@ -229,7 +229,25 @@ export function ToolGroupRows(props: { group: ToolGroup; width: number }) {
 				marginRight={group.expanded ? 1 : 0}
 				onMouseDown={() => group.toggle()}
 			>
-				<DisclosureLabel spans={label()} selected={group.selected} />
+				<span style={{ fg: group.selected ? COLORS.bg : COLORS.dim, bg: group.selected ? COLORS.blue : undefined }}>
+					<Show when={!group.expanded} fallback={`▾ ${group.calls.length}`}>
+						{"▸ "}
+						<span
+							style={{
+								fg: group.selected ? undefined : COLORS[group.failed ? "red" : group.pending ? "yellow" : "green"],
+							}}
+						>
+							{group.failed ? "✗ " : group.pending ? "⚙ " : "✓ "}
+						</span>
+						<span style={{ fg: group.selected ? undefined : COLORS.text, bold: !group.selected }}>{group.name}</span>
+						<Show when={group.failed}>
+							<span style={{ fg: group.selected ? undefined : COLORS.red }}>{` · ${group.failed} failed`}</span>
+						</Show>
+						<Show when={group.pending}>
+							<span style={{ fg: group.selected ? undefined : COLORS.yellow }}>{` · ${group.pending} running`}</span>
+						</Show>
+					</Show>
+				</span>
 			</text>
 			<box flexDirection="column" flexGrow={1} minWidth={0} visible={!group.multiple || group.expanded}>
 				<For each={group.calls}>

@@ -1,12 +1,13 @@
 // A child's result in the parent's transcript. Only its display folds; the saved delivery remains complete.
-import { createSignal, For } from "solid-js";
+import type { JSX } from "@opentui/solid";
+import { type Accessor, createSignal, For, Show } from "solid-js";
 import type { Thumbnails } from "../images.js";
 import { markdownImageResolver } from "./attachments.js";
 import type { MathCache } from "./latex.js";
 import type { parseDelivery } from "./layout.js";
 import type { MermaidCache } from "./mermaid.js";
-import { type ColorName, span, type Span } from "./style.js";
-import { DisclosureLabel, DisclosureState, type MediaEntry, TranscriptMedia } from "./tools.js";
+import { COLORS, type ColorName } from "./style.js";
+import { DisclosureState, type MediaEntry, TranscriptMedia } from "./tools.js";
 import { MarkdownEntry, type TextEntry, TranscriptMarkdown, TranscriptText } from "./work.js";
 
 export type Delivery = NonNullable<ReturnType<typeof parseDelivery>>;
@@ -26,13 +27,12 @@ export class ChildReply extends DisclosureState {
 	readonly name: string;
 	readonly rows: (TextEntry | MarkdownEntry)[] = [];
 	readonly #media = createSignal<readonly MediaEntry[]>([]);
-	readonly #label: readonly Span[] | undefined;
 	readonly #legacy: MarkdownEntry | undefined;
 	#choice: boolean | undefined;
 
 	constructor(
 		from: string,
-		delivery: Delivery | undefined,
+		readonly delivery: Delivery | undefined,
 		text: string,
 		onChange: () => void,
 		options: {
@@ -62,26 +62,17 @@ export class ChildReply extends DisclosureState {
 			return;
 		}
 		const status = replyStatus(delivery.status);
-		const lines = delivery.answer.trim() ? delivery.answer.trim().split("\n").length : 0;
-		this.#label = [
-			span(status.mark, status.color),
-			span(status.word, status.color, { bold: true }),
-			span(` · ${delivery.summary}`, "text"),
-			...(delivery.warning ? [span(" · ⚠", "yellow")] : []),
-			span(lines ? ` · ${lines} line${lines === 1 ? "" : "s"}` : " · no final message", "dim"),
-		];
-		const addText = (part: Span) => this.rows.push({ kind: "text", spans: [part], linked: true });
-		addText(span(`task: ${delivery.summary}`, "dim"));
-		if (oneLine(delivery.status) !== status.word) addText(span(delivery.status, status.color));
-		if (delivery.warning) addText(span(delivery.warning, "yellow"));
+		const addText = (render: () => JSX.Element) => this.rows.push({ kind: "text", render });
+		addText(() => <span style={{ fg: COLORS.dim }}>{`task: ${delivery.summary}`}</span>);
+		if (oneLine(delivery.status) !== status.word)
+			addText(() => <span style={{ fg: COLORS[status.color] }}>{delivery.status}</span>);
+		if (delivery.warning) addText(() => <span style={{ fg: COLORS.yellow }}>{delivery.warning}</span>);
 		if (delivery.answer) markdown(delivery.answer);
-		else addText(span("(no final message)", "faint"));
+		else addText(() => <span style={{ fg: COLORS.faint }}>(no final message)</span>);
 	}
 
-	get label(): readonly Span[] {
-		if (this.#label) return this.#label;
-		const first = oneLine(this.#legacy?.rendered?.plainText.trimStart().split("\n")[0] ?? "");
-		return [span("● ", "green"), span("report", "green", { bold: true }), span(first ? ` · ${first}` : "", "text")];
+	get legacyPreview(): string {
+		return oneLine(this.#legacy?.rendered?.plainText.trimStart().split("\n")[0] ?? "");
 	}
 
 	get media() {
@@ -103,16 +94,42 @@ export class ChildReply extends DisclosureState {
 
 export function ChildReplyRows(props: { reply: ChildReply; width: number }) {
 	const reply = props.reply;
-	const label = () => [
-		span(reply.expanded ? "▾ " : "▸ ", "dim"),
-		...reply.label,
-		...(reply.media.length ? [span(` · ▣ ${reply.media.length}`, "cyan")] : []),
-	];
+	const delivery = reply.delivery;
+	const status = delivery ? replyStatus(delivery.status) : { mark: "● ", word: "report", color: "green" as const };
+	const answer = delivery?.answer.trim();
+	const lines = answer ? answer.split("\n").length : 0;
 
 	return (
 		<box ref={node => (reply.node = node)} flexDirection="column" flexShrink={0}>
 			<text height={1} wrapMode="none" flexShrink={0} onMouseDown={() => reply.toggle()}>
-				<DisclosureLabel spans={label()} selected={reply.selected} />
+				<span style={{ fg: reply.selected ? COLORS.bg : COLORS.dim, bg: reply.selected ? COLORS.blue : undefined }}>
+					{reply.expanded ? "▾ " : "▸ "}
+					<span style={{ fg: reply.selected ? undefined : COLORS[status.color] }}>
+						{status.mark}
+						<span style={{ bold: !reply.selected }}>{status.word}</span>
+					</span>
+					<Show
+						when={delivery}
+						fallback={
+							<Show when={reply.legacyPreview}>
+								<span style={{ fg: reply.selected ? undefined : COLORS.text }}>{` · ${reply.legacyPreview}`}</span>
+							</Show>
+						}
+					>
+						{(data: Accessor<Delivery>) => (
+							<>
+								<span style={{ fg: reply.selected ? undefined : COLORS.text }}>{` · ${data().summary}`}</span>
+								<Show when={data().warning}>
+									<span style={{ fg: reply.selected ? undefined : COLORS.yellow }}>{" · ⚠"}</span>
+								</Show>
+								{lines ? ` · ${lines} line${lines === 1 ? "" : "s"}` : " · no final message"}
+							</>
+						)}
+					</Show>
+					<Show when={reply.media.length}>
+						<span style={{ fg: reply.selected ? undefined : COLORS.cyan }}>{` · ▣ ${reply.media.length}`}</span>
+					</Show>
+				</span>
 			</text>
 			<box flexDirection="column" flexShrink={0} paddingLeft={2} visible={reply.expanded}>
 				<For each={reply.rows}>
