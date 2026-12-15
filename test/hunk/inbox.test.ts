@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
-import { sleep, writeJsonAtomic } from "../../src/fsutil.ts";
+import { afterAll, beforeAll, beforeEach, afterEach, jest, onTestFinished, test } from "bun:test";
+import { writeJsonAtomic } from "../../src/fsutil.ts";
 import { createReviewInbox, reviewPrompt } from "../../src/hunk/inbox.ts";
 import { runPaths } from "../../src/layout.ts";
 import { PARENT, postMessage, readInbox } from "../../src/messages.ts";
@@ -28,15 +28,23 @@ function publishSubmission(dir: string, payload: unknown, id = crypto.randomUUID
 	return target;
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+// Polling is synchronous. Advance its clock while keeping all filesystem operations real.
+beforeEach(() => {
+	jest.useFakeTimers();
+});
+afterEach(() => {
+	jest.useRealTimers();
+});
+
+function waitFor(predicate: () => boolean, timeoutMs = 2000): void {
 	const deadline = Date.now() + timeoutMs;
 	while (!predicate()) {
 		if (Date.now() >= deadline) throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
-		await sleep(10);
+		jest.advanceTimersByTime(100);
 	}
 }
 
-test("creates private unique absolute subdirectories and isolates concurrent launches and Pirex inbox messages", async () => {
+test("creates private unique absolute subdirectories and isolates concurrent launches and Pirex inbox messages", () => {
 	const runDir = fs.mkdtempSync(path.join(tmp, "run-"));
 	const inbox = runPaths(runDir).inbox;
 	// Regular Pirex message in the same conversation inbox.
@@ -96,7 +104,7 @@ test("creates private unique absolute subdirectories and isolates concurrent lau
 	publishSubmission(reviewB.dir, { sessionId: sessionB });
 	publishSubmission(reviewOther.dir, { sessionId: sessionOther });
 
-	await waitFor(() => receivedA.length === 1 && receivedB.length === 1 && receivedOther.length === 1);
+	waitFor(() => receivedA.length === 1 && receivedB.length === 1 && receivedOther.length === 1);
 	assert.deepEqual(receivedA, [sessionA]);
 	assert.deepEqual(receivedB, [sessionB]);
 	assert.deepEqual(receivedOther, [sessionOther]);
@@ -116,7 +124,7 @@ test("creates private unique absolute subdirectories and isolates concurrent lau
 	);
 });
 
-test("rejects invalid records, non-UUID IDs, non-UUID filenames, symlinks, directories, and oversized files", async () => {
+test("rejects invalid records, non-UUID IDs, non-UUID filenames, symlinks, directories, and oversized files", () => {
 	const inbox = makeInboxDir("invalid-");
 	const received: string[] = [];
 	const errors: Error[] = [];
@@ -175,7 +183,7 @@ test("rejects invalid records, non-UUID IDs, non-UUID filenames, symlinks, direc
 	);
 
 	// 12 invalid <uuid>.json records total.
-	await waitFor(() => errors.length === 12);
+	waitFor(() => errors.length === 12);
 	assert.equal(received.length, 0);
 	assert.ok(fs.existsSync(outsideTarget), "symlink target outside dir must not be deleted");
 	assert.ok(fs.existsSync(ignoredName), "non-UUID filename must not be consumed");
@@ -183,12 +191,12 @@ test("rejects invalid records, non-UUID IDs, non-UUID filenames, symlinks, direc
 	// A valid submission after errors still succeeds cleanly.
 	const validSession = crypto.randomUUID().toUpperCase();
 	publishSubmission(review.dir, { sessionId: validSession });
-	await waitFor(() => received.length === 1);
+	waitFor(() => received.length === 1);
 	assert.deepEqual(received, [validSession]);
 	assert.equal(errors.length, 12);
 });
 
-test("delivers repeated submissions for the same session, handles bursts, ignores duplicate file IDs, and survives callback errors", async () => {
+test("delivers repeated submissions for the same session, handles bursts, ignores duplicate file IDs, and survives callback errors", () => {
 	const inbox = makeInboxDir("repeat-");
 	const received: string[] = [];
 	const errors: Error[] = [];
@@ -216,38 +224,38 @@ test("delivers repeated submissions for the same session, handles bursts, ignore
 	// Same sessionId submitted repeatedly across distinct <randomUUID>.json files (follow-up rounds).
 	const firstFileId = crypto.randomUUID();
 	publishSubmission(review.dir, { sessionId }, firstFileId);
-	await waitFor(() => received.length === 1);
+	waitFor(() => received.length === 1);
 
 	// Re-publishing the exact same file ID must be consumed without duplicate delivery.
 	publishSubmission(review.dir, { sessionId }, firstFileId);
-	await waitFor(() => !fs.existsSync(path.join(review.dir, `${firstFileId}.json`)));
-	await sleep(150);
+	waitFor(() => !fs.existsSync(path.join(review.dir, `${firstFileId}.json`)));
+	jest.advanceTimersByTime(600);
 	assert.equal(received.length, 1);
 
 	// Re-entrant submission published synchronously inside onReview.
 	triggerNested = true;
 	publishSubmission(review.dir, { sessionId });
-	await waitFor(() => received.length === 3);
+	waitFor(() => received.length === 3);
 
 	// Burst of 10 concurrent submissions for the same sessionId.
 	for (let i = 0; i < 10; i++) {
 		publishSubmission(review.dir, { sessionId });
 	}
-	await waitFor(() => received.length === 13);
+	waitFor(() => received.length === 13);
 	assert.equal(errors.length, 0);
 	assert.ok(received.every(id => id === sessionId));
 
 	// Throwing inside onReview reports via onError without wedging subsequent deliveries.
 	throwNext = true;
 	publishSubmission(review.dir, { sessionId });
-	await waitFor(() => errors.length === 1);
+	waitFor(() => errors.length === 1);
 	assert.match(errors[0]!.message, /callback boom/);
 
 	publishSubmission(review.dir, { sessionId });
-	await waitFor(() => received.length === 14);
+	waitFor(() => received.length === 14);
 });
 
-test("close cleans up directory, is idempotent, prevents stale delivery, and external deletion reports once without recreating dir", async () => {
+test("close cleans up directory, is idempotent, prevents stale delivery, and external deletion reports once without recreating dir", () => {
 	const inbox = makeInboxDir("teardown-");
 	const received: string[] = [];
 	const errors: Error[] = [];
@@ -270,7 +278,7 @@ test("close cleans up directory, is idempotent, prevents stale delivery, and ext
 	publishSubmission(dir, { sessionId: firstSession });
 	publishSubmission(dir, { sessionId: secondSession });
 
-	await waitFor(() => received.length === 1);
+	waitFor(() => received.length === 1);
 	assert.ok(!fs.existsSync(dir), "close() must remove per-launch directory");
 	assert.ok(fs.existsSync(inbox), "close() must leave parent conversation inbox intact");
 
@@ -281,7 +289,7 @@ test("close cleans up directory, is idempotent, prevents stale delivery, and ext
 	// Even if someone recreates dir externally after close(), nothing is delivered.
 	fs.mkdirSync(dir, { recursive: true });
 	publishSubmission(dir, { sessionId: crypto.randomUUID() });
-	await sleep(180);
+	jest.advanceTimersByTime(600);
 	assert.equal(received.length, 1);
 	assert.equal(errors.length, 0);
 	fs.rmSync(dir, { recursive: true, force: true });
@@ -296,8 +304,8 @@ test("close cleans up directory, is idempotent, prevents stale delivery, and ext
 	onTestFinished(() => review2.close());
 	const dir2 = review2.dir;
 	fs.rmSync(dir2, { recursive: true, force: true });
-	await waitFor(() => extErrors.length >= 1);
-	await sleep(220);
+	waitFor(() => extErrors.length >= 1);
+	jest.advanceTimersByTime(600);
 	assert.equal(extErrors.length, 1);
 	assert.ok(!fs.existsSync(dir2), "inbox must never recreate a removed per-launch directory");
 });

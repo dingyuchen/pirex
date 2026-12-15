@@ -27,8 +27,14 @@ import { type ChildPaths, childPaths, runPaths } from "./layout.ts";
 import { currentPaneOwnerInfo, isStopRequested, runLineage, stopDescendants } from "./lineage.ts";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.ts";
 import { testHooks } from "./testhooks.ts";
-import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.ts";
-import { ChildSupervisor, finishPane, startPaneAgent, paneSessionRecord, shutdownSignals } from "./parent.ts";
+import {
+	DISPLAY_INSTRUCTIONS,
+	ChildSupervisor,
+	finishPane,
+	startPaneAgent,
+	paneSessionRecord,
+	shutdownSignals,
+} from "./parent.ts";
 import { PARENT } from "./messages.ts";
 import {
 	requestCancellation,
@@ -40,7 +46,8 @@ import {
 } from "./children.ts";
 import { paneModels, readSavedSession, sessionModel } from "./models.ts";
 import { childTerminalTitle } from "./title.ts";
-import { ChatUI, chatTitle, taskResultLine, type TaskResult } from "./tui/index.tsx";
+import type { ChatUI, TaskResult } from "./tui/index.tsx";
+import { loadUI } from "./tui/load.ts";
 
 export const WORKER_INSTRUCTIONS =
 	"You are a coding agent working on a task that Pirex, a coordinating agent, delegated to you. Do the task in the " +
@@ -276,6 +283,8 @@ async function runWorkerSession(
 		: workspace === child.workspace
 			? ` Your Git worktree is on branch ${checkout}. Commit completed changes on that branch so the coordinator can review and merge them.`
 			: ` Your Git worktree (${checkout}) is unavailable. You are in the shared workspace ${workspace}.`;
+	// Load the interactive renderer before sending work so startup cannot consume the steering window.
+	const [{ paneMcpServer }, view] = await Promise.all([import("./mcp.ts"), interactive ? loadUI() : undefined]);
 	const startOptions = {
 		effort: initialEffort,
 		cwd: workspace,
@@ -388,7 +397,12 @@ async function runWorkerSession(
 
 	// The delegated task: send it (or continue it after a cut-off worker), and record its outcome when the work ends.
 	let initial: Promise<void> = Promise.resolve();
-	let taskResult: TaskResult | undefined;
+	// The task can finish before the UI opens. Buffer its result until we can render the line.
+	let pendingResult: TaskResult | undefined;
+	const showTaskResult = (result: TaskResult) => {
+		if (view && ui) ui.line(() => view.taskResultLine(result));
+		else pendingResult = result;
+	};
 	const handleStop = async (): Promise<void> => {
 		if (stopping || closing) return;
 		stopping = true;
@@ -451,10 +465,7 @@ async function runWorkerSession(
 				conversation.session.agent,
 			);
 			log(`delegated task ${status}${outcome.text ? `: ${outcome.text}` : ""}`, { show: false });
-			const result: TaskResult = { status, owner, autoCloseEligible };
-			taskResult = result;
-			// A task can end before the pane's UI is up; the UI then shows this line once it opens.
-			ui?.line(() => taskResultLine(result));
+			showTaskResult({ status, owner, autoCloseEligible });
 		};
 		// An idle turn can be the agent yielding while it waits for its own delegates.
 		const complete = async (outcome: TurnOutcome, interrupted: boolean): Promise<void> => {
@@ -508,7 +519,7 @@ async function runWorkerSession(
 	} catch (error) {
 		log("Remote model selection unavailable: " + errorMessage(error), { show: false });
 	}
-	if (!interactive) {
+	if (!view) {
 		const completed = async () => {
 			await initial;
 			while (!supervisor.stopped && (supervisor.scan() || conversation.busy)) await sleep(100);
@@ -518,6 +529,7 @@ async function runWorkerSession(
 	}
 
 	try {
+		const { ChatUI, chatTitle } = view;
 		ui = await ChatUI.open({
 			title: childTerminalTitle(childId, child.name),
 			resume: { runDir, cwd: workspace, childId },
@@ -571,8 +583,7 @@ async function runWorkerSession(
 				];
 			},
 		});
-		const result = taskResult;
-		if (result) ui.line(() => taskResultLine(result));
+		if (pendingResult) showTaskResult(pendingResult);
 		if (stopping) {
 			ui.close();
 			return 0;

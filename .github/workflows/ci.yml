@@ -36,7 +36,7 @@ jobs:
       # test/fixtures, with throwaway config directories and dummy keys: no login or network model access is needed.
       - name: Install the Codex and Claude Code CLIs
         run: npm install --global "@openai/codex@${CODEX_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
-      - run: bun test
+      - run: bun run test
       - name: Build the binary and run it from an empty directory
         run: |
           bun run build

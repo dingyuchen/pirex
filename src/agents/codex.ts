@@ -22,13 +22,12 @@ import {
 	type ModelChoice,
 	type StartOptions,
 } from "./types.ts";
+import { codexBin } from "./binaries.ts";
+export { codexBin };
 import { VERSION } from "../version.ts";
 
 const CLIENT = { name: "pirex", title: "Pirex", version: VERSION };
 const RATE_LIMIT_READ_TIMEOUT_MS = 5_000;
-
-/** The binary Pirex runs as Codex: `$PIREX_CODEX_BIN`, else `codex` on PATH. */
-export const codexBin = (): string => process.env["PIREX_CODEX_BIN"] || "codex";
 
 /** thread/start's `config`: additional MCP servers, as config.toml's `mcp_servers` table would hold them. */
 function mcpConfig(servers: readonly McpServerSpec[]): Obj {

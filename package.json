@@ -12,7 +12,7 @@
     "format": "bun run --bun oxfmt",
     "format:check": "bun run --bun oxfmt --check",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "bun test",
+    "test": "bun test --parallel --timeout=120000",
     "acceptance": "bun scripts/acceptance.ts",
     "build": "bun scripts/build.ts",
     "build:all": "bun scripts/build.ts --all",

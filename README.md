@@ -220,4 +220,4 @@ pirex cancel "$run" --child "$child"
 
 Batch runs send progress to stderr and the final answer or JSON result to stdout. The parent waits for delegated results before returning.
 
-See the [reference](docs/reference.md) for access policies, agent configuration, recovery guarantees, exit codes and the test suite. To check a checkout, run `bun run typecheck`, `bun test` and `bun run acceptance`.
+See the [reference](docs/reference.md) for access policies, agent configuration, recovery guarantees, exit codes and the test suite. To check a checkout, run `bun run typecheck`, `bun run test` and `bun run acceptance`.

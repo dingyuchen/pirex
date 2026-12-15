@@ -127,6 +127,15 @@ async function until(ready: () => boolean, label: string, timeoutMs = 6000): Pro
 /** Open real headless OpenTUI renderers whenever `runWorker` calls `ChatUI.open`. */
 function useHeadlessChatUI() {
 	const realOpen = ChatUI.open.bind(ChatUI);
+	// Exercise the worker's actual close checks without sleeping through three idle polls.
+	const watch = spyOn(SubagentAutoCloser.prototype, "start");
+	onTestFinished(() => watch.mockRestore());
+	function checkStaysOpen() {
+		const closer = watch.mock.contexts.at(-1);
+		assert.ok(closer instanceof SubagentAutoCloser);
+		for (let i = 0; i < 3; i++) closer.tick();
+		assert.equal(closer.triggered, false);
+	}
 	const opened: { ui: ChatUI; mockInput: Awaited<ReturnType<typeof createTestRenderer>>["mockInput"] }[] = [];
 	const spy = spyOn(ChatUI, "open").mockImplementation(async (options, provided) => {
 		if (provided) return realOpen(options, provided);
@@ -139,7 +148,7 @@ function useHeadlessChatUI() {
 		for (const item of opened) item.ui.close();
 		spy.mockRestore();
 	});
-	return { opened, spy };
+	return { opened, spy, checkStaysOpen };
 }
 
 function withEnv(vars: Record<string, string | undefined>): void {
@@ -304,6 +313,8 @@ test("SubagentAutoCloser defers on UI draft/interaction, respects grace period, 
 		() => {},
 	);
 	onTestFinished(stop);
+	// Allow the native directory watcher to register before publishing the request.
+	await sleep(50);
 	const reqFile = path.join(modelChannel, "00000000-0000-0000-0000-000000000001.request");
 	writeJsonAtomic(reqFile, { provider: "fake", model: "fake-smart", deadline: Date.now() + 10000 });
 	await until(() => started, "catalog lookup");
@@ -391,7 +402,7 @@ test("original delegated worker auto-closes once delivered, preserves state, and
 	const { runDir, run } = makeRun("e2e-autoclose");
 	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "complete task quickly" }), 1, "block:c1");
 	const cp = childPaths(runDir, child.childId);
-	const { opened } = useHeadlessChatUI();
+	const { opened, checkStaysOpen } = useHeadlessChatUI();
 	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:c1" });
 
 	const workerPromise = runWorker({ runDir, childId: child.childId, launch: 1, interactive: true });
@@ -399,7 +410,7 @@ test("original delegated worker auto-closes once delivered, preserves state, and
 	// Wait for delegated result to be recorded; before delivery the worker must stay open.
 	await until(() => fs.existsSync(cp.result), "child result written");
 	assert.equal(probeStoreLock(cp.lock).held, true, "worker stays open before parent delivery");
-	await sleep(400);
+	checkStaysOpen();
 	assert.equal(probeStoreLock(cp.lock).held, true, "worker still open while undelivered");
 
 	// Parent delivers the result -> worker auto-closes cleanly and records its exit.
@@ -434,7 +445,7 @@ test("original delegated worker auto-closes once delivered, preserves state, and
 	const originalExit = fs.readFileSync(cp.launchExit(1), "utf8");
 	const reopenedPromise = runWorker({ runDir, childId: child.childId, interactive: true });
 	await until(() => opened.length === 2, "reopened worker UI opened");
-	await sleep(500);
+	checkStaysOpen();
 	assert.equal(probeStoreLock(cp.lock).held, true, "reopened conversation stays open");
 	assert.equal(fs.readFileSync(cp.launchExit(1), "utf8"), originalExit);
 
@@ -448,7 +459,7 @@ test("unsent composer draft, pending tray attachment, and open /lineage picker b
 	const { runDir, run } = makeRun("ui-guards");
 	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "quick work" }), 1, "block:u1");
 	const cp = childPaths(runDir, child.childId);
-	const { opened } = useHeadlessChatUI();
+	const { opened, checkStaysOpen } = useHeadlessChatUI();
 	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:u1" });
 
 	const workerPromise = runWorker({ runDir, childId: child.childId, launch: 1, interactive: true });
@@ -460,7 +471,7 @@ test("unsent composer draft, pending tray attachment, and open /lineage picker b
 	assert.equal(ui.hasPendingInteraction, true);
 
 	writeJsonAtomic(cp.delivered, { at: new Date().toISOString(), status: "done" });
-	await sleep(500);
+	checkStaysOpen();
 	assert.equal(probeStoreLock(cp.lock).held, true, "unsent draft prevents autoclose");
 
 	// Submitting the draft starts a post-result user follow-up and permanently disarms autoclose.
@@ -470,7 +481,7 @@ test("unsent composer draft, pending tray attachment, and open /lineage picker b
 		"follow-up turn completed",
 	);
 	assert.equal(ui.hasPendingInteraction, false);
-	await sleep(500);
+	checkStaysOpen();
 	assert.equal(probeStoreLock(cp.lock).held, true, "completed user follow-up keeps pane open");
 
 	// Leaving explicitly records a normal exit.
@@ -686,9 +697,10 @@ test("supervisor delivers result and never relaunches an auto-closed worker", as
 	assertExit(cp.launchExit(1));
 
 	// Let supervisor scan several more times: it must NEVER mark worker_missing or start launch 2!
-	await sleep(200);
-	supervisor.scan();
-	await sleep(100);
+	for (let i = 0; i < 3; i++) {
+		supervisor.scan();
+		await supervisor.drain();
+	}
 
 	const manifest = requireRecord(Records.child, cp.manifest);
 	assert.equal(manifest.launches.length, 1, "supervisor must not create a relaunch after autoclose");
@@ -707,7 +719,7 @@ test("pending tray attachment and open /lineage picker block autoclose; relaunch
 	const cp = childPaths(runDir, child.childId);
 	const noteFile = path.join(workspace, "notes.txt");
 	fs.writeFileSync(noteFile, "keep me open\n");
-	const { opened } = useHeadlessChatUI();
+	const { opened, checkStaysOpen } = useHeadlessChatUI();
 	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:t1" });
 
 	const workerPromise = runWorker({ runDir, childId: child.childId, launch: 1, interactive: true });
@@ -717,7 +729,7 @@ test("pending tray attachment and open /lineage picker block autoclose; relaunch
 	assert.equal(ui.hasPendingInteraction, true);
 
 	writeJsonAtomic(cp.delivered, { at: new Date().toISOString(), status: "done" });
-	await sleep(450);
+	checkStaysOpen();
 	assert.equal(probeStoreLock(cp.lock).held, true, "pending tray attachment blocks autoclose");
 
 	// Open `/lineage` picker and detach the file: open picker must ALSO keep blocking autoclose.
@@ -725,7 +737,7 @@ test("pending tray attachment and open /lineage picker block autoclose; relaunch
 	await mockInput.typeText("/lineage");
 	mockInput.pressEnter();
 	await until(() => ui.hasPendingInteraction, "lineage picker open");
-	await sleep(450);
+	checkStaysOpen();
 	assert.equal(probeStoreLock(cp.lock).held, true, "open /lineage picker blocks autoclose");
 	ui.close();
 	assert.equal(await workerPromise, 0);

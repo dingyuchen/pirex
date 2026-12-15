@@ -23,8 +23,9 @@ import {
 import { z } from "zod";
 import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.ts";
 import type { Attachment } from "../domain.ts";
-import { errorMessage, findExecutable } from "../fsutil.ts";
-import { COMPILED } from "../pane.ts";
+import { errorMessage } from "../fsutil.ts";
+import { claudeBin, claudeUnavailable } from "./binaries.ts";
+export { claudeBin, claudeUnavailable };
 import {
 	type CodeModeSpec,
 	type Failure,
@@ -88,25 +89,6 @@ export function claudeContent(text: string, attachments: readonly Attachment[] =
 		}
 	}
 	return content;
-}
-
-/**
- * `$PIREX_CLAUDE_BIN`, else `claude` on PATH, else undefined: the SDK's bundled Claude Code, which only Pirex run from
- * source can use (see `claudeUnavailable`).
- */
-export function claudeBin(): string | undefined {
-	return process.env["PIREX_CLAUDE_BIN"] || findExecutable("claude");
-}
-
-/**
- * Why Pirex cannot run Claude, or undefined when it can. The SDK ships Claude Code as a per-platform package that a
- * compiled `pirex` binary cannot find, so the compiled binary needs `claude` on PATH or `$PIREX_CLAUDE_BIN`.
- */
-export function claudeUnavailable(): string | undefined {
-	if (COMPILED && claudeBin() === undefined) {
-		return "Claude Code not found: install `claude` on PATH or set PIREX_CLAUDE_BIN (the pirex binary cannot use the SDK's bundled Claude Code)";
-	}
-	return undefined;
 }
 
 /** An async queue the SDK reads user messages from, for the life of the session. */

@@ -25,6 +25,7 @@ import { probeStoreLock } from "../src/lock.ts";
 import { paneModels } from "../src/models.ts";
 import { ChildSupervisor, driveParent, openParent } from "../src/parent.ts";
 import { runWorker } from "../src/worker.ts";
+import { recoveryClock } from "./fixtures/recovery-clock.ts";
 import { readPromptLog } from "./fixtures/prompt-log.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
@@ -81,6 +82,37 @@ function childRun(
 	return { runDir, childId, workspace };
 }
 
+// Observe writes in the same process without advancing any of its recovery timers.
+async function written(file: string, ready: () => boolean) {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	const check = () => {
+		if (ready()) resolve();
+	};
+	fs.watchFile(file, { interval: 2 }, check);
+	try {
+		if (!ready()) await promise;
+	} finally {
+		fs.unwatchFile(file, check);
+	}
+}
+
+const nextLoop = () => new Promise<void>(resolve => setImmediate(resolve));
+
+/** Let the real parent and agent exchange messages, then tick the parent's two quiet polls. */
+async function recoverParent(runDir: string, reset?: number) {
+	using clock = recoveryClock();
+	const paths = runPaths(runDir);
+	const parent = driveParent(runDir, { continueRun: reset !== undefined, log: () => {} });
+	await written(paths.events, () => readEvents(paths.events).some(e => e.type === "parent_opened"));
+	if (reset !== undefined) clock.advance(reset - Date.now() + 1);
+	await written(paths.transcript, () => readTranscript(paths.transcript).at(-1)?.kind === "idle");
+	for (let i = 0; i < 2; i++) {
+		clock.advance(250);
+		await nextLoop();
+	}
+	return await parent;
+}
+
 test("worker: recover the delegated outcome before later interactive turns", async () => {
 	const { runDir, childId } = childRun("build it");
 	const paths = childPaths(runDir, childId);
@@ -123,7 +155,7 @@ test("parent: recover the latest outcome without carrying over an earlier failur
 	])
 		appendJsonl(paths.transcript, { at, ...entry });
 
-	const result = await driveParent(runDir, { log: () => {} });
+	const result = await recoverParent(runDir);
 	assert.equal(result.status, "done");
 	assert.equal(result.answer, "final answer");
 	assert.equal(result.reason, null);
@@ -133,15 +165,15 @@ test("parent: recover the latest outcome without carrying over an earlier failur
 test("worker: a usage limit leaves the child working until the reset, then it finishes on the same session", async () => {
 	const { runDir, childId, workspace } = childRun("build it [fail:usage_limit:2]");
 	const paths = childPaths(runDir, childId);
+	using clock = recoveryClock();
 	const worker = runWorker({ runDir, childId, launch: 1, interactive: false });
-	const deadline = Date.now() + 10_000;
-	while (!fs.existsSync(paths.usageWait) && Date.now() < deadline)
-		await new Promise(resolve => setTimeout(resolve, 20));
+	await written(paths.usageWait, () => fs.existsSync(paths.usageWait));
 	const [state] = listChildren(runDir);
 	assert.ok(state?.usageWait, "the wait is visible to the parent");
 	assert.equal(state.result, undefined, "no result while it waits");
 	assert.match(describeChild(state), /working, paused by a usage limit: resumes by itself at \d{4}-/);
 
+	clock.advance(Date.parse(state.usageWait.resumeAt) - Date.now() + 1);
 	assert.equal(await worker, 0);
 	const result = readRecord(Records.childResult, paths.result);
 	assert.equal(result?.status, "done");
@@ -172,6 +204,7 @@ test("worker: a relaunched worker picks up the recorded wait instead of sending 
 			.map(entry => JSON.stringify(entry))
 			.join("\n") + "\n",
 	);
+	using clock = recoveryClock();
 	const soon = new Date(Date.now() + 1500).toISOString();
 	const wait: UsageWait = {
 		since: at,
@@ -183,7 +216,12 @@ test("worker: a relaunched worker picks up the recorded wait instead of sending 
 	};
 	writeJsonAtomic(paths.usageWait, wait);
 
-	assert.equal(await runWorker({ runDir, childId, launch: 1, interactive: false }), 0);
+	const worker = runWorker({ runDir, childId, launch: 1, interactive: false });
+	await written(paths.transcript, () =>
+		readTranscript(paths.transcript).some(e => e.kind === "notice" && e.text?.includes("waiting for usage reset")),
+	);
+	clock.advance(Date.parse(soon) - Date.now() + 1);
+	assert.equal(await worker, 0);
 	assert.equal(readRecord(Records.childResult, paths.result)?.status, "done");
 	const prompts = readPromptLog(workspace);
 	assert.equal(prompts.length, 1, "only the resume was sent");
@@ -242,7 +280,7 @@ test("parent: resume preserves a recorded usage wait even with --continue and an
 	};
 	writeJsonAtomic(paths.usageWait, wait);
 
-	const result = await driveParent(runDir, { continueRun: true, log: () => {} });
+	const result = await recoverParent(runDir, reset);
 	assert.equal(result.status, "done");
 	const [prompt, ...extra] = readPromptLog(workspace);
 	assert.equal(extra.length, 0);
@@ -273,7 +311,7 @@ test("parent: reopening after /new preserves the boundary and only restarts post
 		updatedAt: at,
 		contextStart: 3,
 	});
-	await driveParent(runDir, { log: () => {} });
+	await recoverParent(runDir);
 	const session = readRecord(Records.session, paths.session);
 	assert.equal(session?.contextStart, 3);
 	assert.equal(session?.model, "fake-smart");
@@ -564,9 +602,13 @@ test("parent: a thread opened but not started (an abandoned /resume) is left as 
 		);
 	const before = snapshot();
 
-	const abandoned = await openParent(runDir, { log: () => {}, supervisorOptions: { pollMs: 10 } });
-	await new Promise(resolve => setTimeout(resolve, 300));
-	await abandoned.close();
+	{
+		using clock = recoveryClock();
+		const abandoned = await openParent(runDir, { log: () => {}, supervisorOptions: { pollMs: 10 } });
+		clock.advance(300);
+		await nextLoop();
+		await abandoned.close();
+	}
 	assert.deepEqual(snapshot(), before, "session.json, run.json and events.jsonl are untouched");
 	assert.equal(fs.existsSync(delivered), false, "the child's result was not delivered");
 	assert.ok(fs.existsSync(paths.usageWait), "the usage wait is still recorded");
@@ -609,7 +651,9 @@ class HeldSession extends SessionBase {
 	readonly steering = "native" as const;
 	sent: string[] = [];
 	fail = false;
+	attempts = 0;
 	send(text: string): void {
+		this.attempts++;
 		if (this.fail) throw new Error("the agent went away");
 		this.sent.push(text);
 		this.begin();
@@ -633,16 +677,6 @@ function modelChange(): { promise: Promise<void>; finish: () => void } {
 	let finish!: () => void;
 	return { promise: new Promise<void>(resolve => (finish = resolve)), finish };
 }
-const until = (check: () => boolean, ms?: number): Promise<void> =>
-	settled(
-		new Promise<void>(resolve => {
-			const poll = () => (check() ? resolve() : setTimeout(poll, 10));
-			poll();
-		}),
-		ms,
-	);
-const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
 test("parent: a child's result held back for a model change is recorded delivered only once the agent is sent it", async () => {
 	for (const ending of ["sent", "closed", "failed"] as const) {
 		const { runDir, childId } = childRun("build it");
@@ -666,13 +700,17 @@ test("parent: a child's result held back for a model change is recorded delivere
 		void conversation.hold(change.promise);
 		const run = readRecord(Records.run, runPaths(runDir).manifest)!;
 		const supervisor = new ChildSupervisor(runDir, run, conversation, () => {}, { pollMs: 10 });
+		using clock = recoveryClock();
 		supervisor.start();
-		await pause(150);
+		await supervisor.drain();
+		clock.advance(150);
+		await nextLoop();
 		assert.equal(fs.existsSync(delivered), false, `${ending}: not delivered while held back`);
 		assert.deepEqual(session.sent, []);
 		if (ending === "sent") {
 			change.finish();
-			await until(() => fs.existsSync(delivered));
+			await nextLoop();
+			assert.ok(fs.existsSync(delivered));
 			assert.equal(session.sent.length, 1);
 			assert.match(session.sent[0]!, /built/);
 		} else if (ending === "closed") {
@@ -680,17 +718,20 @@ test("parent: a child's result held back for a model change is recorded delivere
 			supervisor.stop();
 			await conversation.close();
 			change.finish();
-			await pause(100);
+			await nextLoop();
 			assert.equal(fs.existsSync(delivered), false, "closed: the result waits for the thread to be opened again");
 			assert.deepEqual(session.sent, []);
 		} else {
 			session.fail = true;
 			change.finish();
-			await pause(100);
+			await nextLoop();
+			assert.equal(session.attempts, 1, "the held send was attempted and failed");
 			assert.equal(fs.existsSync(delivered), false, "failed: not recorded as delivered");
 			session.fail = false;
 			// The supervisor tries again, and this time the agent is sent the result.
-			await until(() => fs.existsSync(delivered), 5_000);
+			clock.advance(1000);
+			await nextLoop();
+			assert.ok(fs.existsSync(delivered));
 			assert.equal(session.sent.length, 1);
 		}
 		supervisor.stop();
@@ -715,7 +756,7 @@ test("conversation: /cancel drops the prompts held back for a model change", asy
 		),
 	);
 	change.finish();
-	await pause(20);
+	await nextLoop();
 	assert.deepEqual(session.sent, [], "nothing cancelled is sent once the change settles");
 	assert.equal(conversation.busy, false);
 	await conversation.close();
@@ -738,7 +779,7 @@ test("conversation: /cancel of a message that ended a usage wait, held back for 
 	assert.equal(outcome.status, "failed");
 	assert.equal(outcome.failure?.kind, "usage_limit");
 	change.finish();
-	await pause(20);
+	await nextLoop();
 	assert.deepEqual(session.sent, ["work"]);
 	assert.equal(conversation.busy, false);
 	await conversation.close();
@@ -777,7 +818,7 @@ for (const state of ["missing", "damaged", "unused"] as const) {
 			fs.readdirSync(runDir).some(file => file.includes(".damaged-")),
 			false,
 		);
-		await driveParent(runDir, { log: () => {} });
+		await recoverParent(runDir);
 		assert.equal(fs.existsSync(paths.usageWait), false);
 		const prompts = readPromptLog(workspace);
 		assert.equal(prompts.length, 1);
@@ -825,7 +866,7 @@ test("parent: a completed follow-up supersedes an older result and usage wait", 
 		{ kind: "idle" },
 	])
 		appendJsonl(paths.transcript, { at, ...entry });
-	const result = await driveParent(runDir, { log: () => {} });
+	const result = await recoverParent(runDir);
 	assert.equal(result.answer, "NEW ANSWER");
 	assert.equal(fs.existsSync(paths.usageWait), false);
 });

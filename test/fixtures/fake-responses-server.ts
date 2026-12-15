@@ -116,7 +116,9 @@ function failWith(status: number, resetIn: number): Response {
 	});
 }
 
-export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
+export async function startFakeResponsesServer(
+	beforeReply?: (text: string) => Promise<void>,
+): Promise<FakeResponsesServer> {
 	const requests: FakeRequest[] = [];
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
@@ -143,6 +145,7 @@ export async function startFakeResponsesServer(): Promise<FakeResponsesServer> {
 			if (fail) {
 				return failWith(Number(fail[1]), Number(fail[2] ?? 60));
 			}
+			if (beforeReply) await beforeReply(last);
 			if (delay > 0) await Bun.sleep(delay);
 			const chunks: string[] = [];
 			const send = (event: { type: string; [field: string]: unknown }) =>

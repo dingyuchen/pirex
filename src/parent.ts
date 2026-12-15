@@ -53,7 +53,6 @@ import { type ThreadHistory, workspaceThreads } from "./history.ts";
 import { childPaths, defaultStateDir, inboxFiles, isChildId, newRunId, runPaths } from "./layout.ts";
 import { currentPaneOwnerInfo, runLineage, stopDescendants, type StopDescendantsResult } from "./lineage.ts";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.ts";
-import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.ts";
 import { agentFiles, awaitingReplies, InboxPump, PARENT, postMessage, readInbox, resultMessageId } from "./messages.ts";
 import { reportResume } from "./resume.ts";
 import * as rex from "./rex.ts";
@@ -64,7 +63,12 @@ export { parseDelivery } from "./tui/layout.ts";
 import { clock } from "./tui/layout.ts";
 import { handoffAfterReopen, paneModels, readSavedSession, sessionModel, type ModelSource } from "./models.ts";
 import { parentTerminalTitle } from "./title.ts";
-import { ChatUI, chatTitle } from "./tui/index.tsx";
+import type { ChatUI } from "./tui/index.tsx";
+import { loadUI } from "./tui/load.ts";
+
+export const DISPLAY_INSTRUCTIONS =
+	"Use `await tools.pirex.display({ path, markdown })` to show a local screenshot, diagram or other image inline in this conversation. " +
+	"Pass path and an optional Markdown caption, or markdown alone for a formatted update. Reply normally for your final answer.";
 
 export function parentInstructions(run: RunManifest): string {
 	const agents = listAgents()
@@ -553,7 +557,7 @@ export async function openParent(
 			model: sessionModel(earlier),
 			instructions,
 			access: run.access,
-			mcpServers: [paneMcpServer(runDir)],
+			mcpServers: [(await import("./mcp.ts")).paneMcpServer(runDir)],
 			log: (line: string) => appendLog(path.join(runDir, "parent.log"), `[${new Date().toISOString()}] ${line}\n`),
 		};
 
@@ -989,6 +993,7 @@ async function parentPane(
 			Object.assign(run, taskFields);
 			conversation.send(text, "task", attachments);
 		};
+		const { ChatUI, chatTitle } = await loadUI();
 		ui = await ChatUI.open({
 			title: parentTerminalTitle(run.workspace),
 			resume: { runDir, cwd: run.workspace },

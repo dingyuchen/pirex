@@ -12,9 +12,8 @@ import path from "node:path";
 import { arr, map, opt, str } from "@earendil-works/pi-schema";
 import { openObject, recordKind } from "../domain.ts";
 import { findExecutable, readRecord, writeJsonAtomic } from "../fsutil.ts";
-import { type AcpCommand, AcpSession } from "./acp.ts";
-import { ClaudeSession, claudeBin, claudeUnavailable } from "./claude.ts";
-import { CodexSession, codexBin } from "./codex.ts";
+import type { AcpCommand } from "./acp.ts";
+import { claudeBin, claudeUnavailable, codexBin } from "./binaries.ts";
 import type { AgentSession, StartOptions } from "./types.ts";
 
 export const BUILTIN_AGENTS = ["codex", "claude"] as const;
@@ -183,9 +182,9 @@ export function defaultAgentRef(): string {
 export async function startAgent(ref: string, options: StartOptions): Promise<AgentSession> {
 	const { name, model } = parseAgentRef(ref);
 	const withModel: StartOptions = { ...options, model: model ?? options.model };
-	if (name === "codex") return CodexSession.start(ref, withModel);
-	if (name === "claude") return ClaudeSession.start(ref, withModel);
+	if (name === "codex") return (await import("./codex.ts")).CodexSession.start(ref, withModel);
+	if (name === "claude") return (await import("./claude.ts")).ClaudeSession.start(ref, withModel);
 	const command = acpAgents().get(name);
 	if (!command) throw new AgentRefError(`unknown agent "${name}"`);
-	return AcpSession.start(ref, command, withModel);
+	return (await import("./acp.ts")).AcpSession.start(ref, command, withModel);
 }

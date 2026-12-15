@@ -1,8 +1,6 @@
 // Read-only account queries. None of these start a turn, read chat history or reuse an earlier reading.
 import { commandOutput } from "./fsutil.ts";
 import path from "node:path";
-import { claudeUsage } from "./agents/claude.ts";
-import { codexUsage } from "./agents/codex.ts";
 import { accountLimits, type Limit } from "./agents/limits.ts";
 import { acpAgents } from "./agents/registry.ts";
 import type { ModelChoice } from "./agents/types.ts";
@@ -81,8 +79,8 @@ export async function queryUsage(providers: ModelChoice[], cwd: string, cancel: 
 			const signal = AbortSignal.any([cancel, AbortSignal.timeout(15000)]);
 			const command = agents.get(id);
 			const read = async (): Promise<Reading> => {
-				if (id === "claude") return claudePlan(await claudeUsage(cwd, signal));
-				if (id === "codex") return codexPlan(await codexUsage(cwd, signal));
+				if (id === "claude") return claudePlan(await (await import("./agents/claude.ts")).claudeUsage(cwd, signal));
+				if (id === "codex") return codexPlan(await (await import("./agents/codex.ts")).codexUsage(cwd, signal));
 				if (command && path.basename(command.command) === "agy") {
 					const proc = Bun.spawn([command.command, "usage", "--json"], {
 						cwd,

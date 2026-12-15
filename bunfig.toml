@@ -1,5 +1,3 @@
-preload = ["@opentui/solid/preload"]
-
 [test]
 preload = ["@opentui/solid/preload"]
 # Unit tests only: test/acceptance.ts (no .test. suffix) needs Rex and runs with `bun run acceptance`.

@@ -1,13 +1,6 @@
 #!/usr/bin/env -S bun --no-env-file
+import { cli } from "../src/cli.ts";
 import { takeResumeToken } from "../src/resume.ts";
-
-// A source install can be invoked from a workspace with its own bunfig, or no bunfig at all.
-declare const PIREX_COMPILED: boolean | undefined;
-if (typeof PIREX_COMPILED === "undefined") {
-	const { ensureSolidTransformPlugin } = await import("@opentui/solid/bun-plugin");
-	ensureSolidTransformPlugin();
-}
-const { cli } = await import("../src/cli.ts");
 
 /** Resolve once everything written to `stream` has reached the OS (or the stream can take no more). */
 function drained(stream: NodeJS.WriteStream): Promise<void> {

@@ -21,7 +21,7 @@ The release binary needs no setup: put `pirex` on your `PATH`. From source:
 git clone https://github.com/dingyuchen/pirex.git
 cd pirex
 bun install
-bun test               # agent adapters (fake ACP agent; the real Codex and Claude Code against local fake APIs), attachments, UI, CLI
+bun run test           # agent adapters (fake ACP agent; the real Codex and Claude Code against local fake APIs), attachments, UI, CLI
 bun run acceptance     # offline end-to-end runs in real Rex panes (~90 s)
 bun link               # optional: puts `pirex` on PATH; otherwise use `bun start` or `bun bin/pirex.ts`
 ```
@@ -35,7 +35,7 @@ Pirex is written in strict TypeScript, which Bun runs directly: edits take effec
 | `bun run format:check` | Checks formatting with Oxfmt |
 | `bun run typecheck` | Type-checks with `tsc` without emitting |
 | `bun start [options] [task]` | Runs `pirex` from source |
-| `bun test` | Unit tests. Codex and Claude tests skip when their CLI is not installed. With `PIREX_LIVE=1`, also a live Claude test that uses your login |
+| `bun run test` | Unit tests run in isolated files in parallel. Use `bun test --timeout 120000` for a serial run. Codex and Claude tests skip when their CLI is not installed. With `PIREX_LIVE=1`, also a live Claude test that uses your login |
 | `bun run acceptance [--keep]` | End-to-end scenarios in their own Rex session, killed at the end unless `--keep`. With `PIREX_ACCEPTANCE_BIN=dist/pirex`, against a compiled binary |
 | `bun run build` | Compiles `dist/pirex` for this machine with `bun build --compile` (`scripts/build.ts`) |
 | `bun run build:all` | Compiles `dist/pirex-<os>-<arch>` for darwin-arm64, darwin-x64, linux-x64 and linux-arm64. OpenTUI's native package for another platform is downloaded and checked against `bun.lock` |
