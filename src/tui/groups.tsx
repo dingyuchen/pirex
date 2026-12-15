@@ -1,30 +1,32 @@
-/**
- * The transcript as message groups with edge bars: your groups on the right (magenta `▕` bar on the right edge),
- * everyone else on the left (coloured `▏` bar on the left edge), system lines full width.
- */
-import { linksIn, TranscriptLink } from "./links.js";
+/** Transcript grouping, stream reduction, selection and the JSX views of the retained entries. */
+import { TranscriptLink } from "./links.js";
 import {
-	BoxRenderable,
 	type BorderCharacters,
+	type BoxRenderable,
 	type OptimizedBuffer,
-	TextAttributes,
 	type RenderContext,
 	type Renderable,
 	type ScrollBoxRenderable,
+	TextAttributes,
 	TextBufferRenderable,
-	TextRenderable,
 } from "@opentui/core";
+import { createSignal, For } from "solid-js";
 import stringWidth from "string-width";
 import type { Attachment, TranscriptEntry } from "../domain.js";
 import type { MathCache } from "./latex.js";
 import type { MermaidCache } from "./mermaid.js";
 import type { Thumbnails } from "../images.js";
-import { type MarkdownImageRef, type RenderedMarkdown, renderMarkdown } from "./markdown.js";
-import { ScrollableTable } from "./tables.js";
-import { WorkGroup } from "./work.js";
-import { ToolGroup, ToolCall } from "./tools.js";
-import { MarkdownImage, markdownImageResolver, TranscriptAttachment } from "./attachments.js";
-import { ChildReply } from "./replies.js";
+import { MarkdownEntry, type TextEntry, TranscriptMarkdown, TranscriptText, WorkGroup, WorkGroupRows } from "./work.js";
+import {
+	DisclosureLabel,
+	DisclosureState,
+	type MediaEntry,
+	ToolGroup,
+	type ToolCall,
+	TranscriptMedia,
+} from "./tools.js";
+import { markdownImageResolver, type TranscriptAttachmentView } from "./attachments.js";
+import { ChildReply, ChildReplyRows } from "./replies.js";
 import {
 	agentLabel,
 	attachmentKey,
@@ -37,12 +39,13 @@ import {
 } from "./layout.js";
 import { handoffSummary } from "../handoff.js";
 import { messageBody } from "../messages.js";
-import { COLORS, highlight, isVisible, type Selectable, span, type Span, styled } from "./style.js";
-
-type Color = keyof typeof COLORS;
+import { COLORS, type ColorName, type Selectable, span, type Span } from "./style.js";
+import { Spans } from "./rich-text.js";
 
 export type { Selectable };
 type Item = Selectable | TranscriptLink;
+
+const itemNode = (item: Item) => (item instanceof TranscriptLink ? item.parent : item.node);
 
 const bar = (glyph: string): BorderCharacters => ({
 	topLeft: glyph,
@@ -64,128 +67,127 @@ const maxOutputLines = 12;
 const maxOutputLength = 400;
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
 
-/** One run of consecutive entries from the same speaker: a bar box with a header line. */
-export class MessageGroup extends BoxRenderable {
-	readonly rightAligned: boolean;
-	readonly #selection: () => Item | undefined;
-	readonly key: string;
-	readonly #ctx: RenderContext;
+type GroupRow = TextEntry | MarkdownEntry | WorkGroup | ChildReply | MediaEntry;
+type TranscriptRow = MessageGroup | TextEntry | Disclosure;
 
+export class MessageGroup {
+	node!: BoxRenderable;
+	readonly #rows = createSignal<readonly GroupRow[]>([]);
 	constructor(
-		ctx: RenderContext,
-		selection: () => Item | undefined,
-		opts: { key: string; right: boolean; color: Color; header: readonly Span[]; gutter: number; first: boolean },
-	) {
-		super(ctx, {
-			flexDirection: "column",
-			flexShrink: 0,
-			border: [opts.right ? "right" : "left"],
-			customBorderChars: opts.right ? RIGHT_BAR : LEFT_BAR,
-			borderColor: COLORS[opts.color],
-			...(opts.right
-				? { paddingRight: 1, marginLeft: opts.gutter, alignItems: "flex-end" as const }
-				: { paddingLeft: 1, marginRight: opts.gutter }),
-			marginTop: opts.first ? 0 : 1,
-		});
-		this.#ctx = ctx;
-		this.#selection = selection;
-		this.rightAligned = opts.right;
-		this.key = opts.key;
-		this.text(opts.header);
+		readonly key: string,
+		readonly rightAligned: boolean,
+		readonly color: ColorName,
+		readonly header: readonly Span[],
+		readonly first: boolean,
+	) {}
+
+	get rows() {
+		return this.#rows[0]();
 	}
 
-	/** Replace just the border cells intersecting the current selection after layout and scrolling. */
-	protected override renderSelf(buffer: OptimizedBuffer): void {
-		super.renderSelf(buffer);
-		const item = this.#selection();
-		if (!item) return;
-		const node = item instanceof TranscriptLink ? item.parent : item;
-		let group = node.parent;
-		while (group && group !== this) group = group.parent;
-		if (!group || !item.canSelect()) return;
-
-		const [start, end] = item instanceof TranscriptLink ? item.rows() : [node.y, node.y + node.height];
-		const x = this.rightAligned ? this.x + this.width - 1 : this.x;
-		const bottom = Math.min(buffer.height, this.y + this.height, end);
-		for (let y = Math.max(0, this.y, start); y < bottom; y++) {
-			buffer.drawText(this.rightAligned ? "▐" : "▌", x, y, this.borderColor, undefined, TextAttributes.BOLD);
-		}
+	add(row: GroupRow): void {
+		this.#rows[1](rows => [...rows, row]);
 	}
 
-	/** Add word-wrapped text. */
-	text(spans: readonly Span[], { fullWidth = false, marginTop = 0 } = {}): TextRenderable {
-		const line = new TextRenderable(this.#ctx, {
-			content: styled(spans),
-			wrapMode: "word",
-			flexShrink: 0,
-			...(marginTop ? { marginTop } : {}),
-			...(fullWidth ? { alignSelf: "stretch", textAlign: "left" } : this.rightAligned ? { textAlign: "right" } : {}),
-		});
+	remove(row: GroupRow): void {
+		this.#rows[1](rows => rows.filter(candidate => candidate !== row));
+	}
+
+	text(spans: readonly Span[], options: Pick<TextEntry, "fullWidth" | "cells" | "linked"> = {}): TextEntry {
+		const line: TextEntry = { kind: "text", spans, ...options };
 		this.add(line);
 		return line;
 	}
+}
 
-	setGutter(n: number): void {
-		if (this.rightAligned) this.marginLeft = n;
-		else this.marginRight = n;
+/** Paint only the selected rows of the edge, using their final positions after layout and scroll. */
+function paintSelection(buffer: OptimizedBuffer, group: MessageGroup, item: Item | undefined): void {
+	if (!item?.canSelect()) return;
+	const node = itemNode(item);
+	let ancestor = node.parent;
+	while (ancestor && ancestor !== group.node) ancestor = ancestor.parent;
+	if (!ancestor) return;
+
+	const [start, end] = item instanceof TranscriptLink ? item.rows() : [node.y, node.y + node.height];
+	const { x, y, width, height, borderColor } = group.node;
+	const edge = group.rightAligned ? x + width - 1 : x;
+	const bottom = Math.min(buffer.height, y + height, end);
+	for (let row = Math.max(0, y, start); row < bottom; row++) {
+		buffer.drawText(group.rightAligned ? "▐" : "▌", edge, row, borderColor, undefined, TextAttributes.BOLD);
 	}
 }
 
-/** A one-line summary that expands, on click, to the full text below it (a provider handoff, exactly as sent). */
-export class Disclosure extends BoxRenderable implements Selectable {
-	readonly name: string;
-	readonly #summary: TextRenderable;
-	readonly #details: TextRenderable;
-	readonly #label: readonly Span[];
-	#selected = false;
+function MessageGroupRows(props: { group: MessageGroup; view: TranscriptView }) {
+	const group = props.group;
+	const right = group.rightAligned;
+	return (
+		<box
+			ref={node => (group.node = node)}
+			flexDirection="column"
+			flexShrink={0}
+			border={[right ? "right" : "left"]}
+			customBorderChars={right ? RIGHT_BAR : LEFT_BAR}
+			borderColor={COLORS[group.color]}
+			paddingRight={right ? 1 : 0}
+			paddingLeft={right ? 0 : 1}
+			marginLeft={right ? gutter(props.view.width) : 0}
+			marginRight={right ? 0 : gutter(props.view.width)}
+			alignItems={right ? "flex-end" : "stretch"}
+			marginTop={group.first ? 0 : 1}
+			renderAfter={buffer => paintSelection(buffer, group, props.view.selected)}
+		>
+			<text wrapMode="word" flexShrink={0} textAlign={right ? "right" : "left"}>
+				<Spans spans={group.header} />
+			</text>
+			<For each={group.rows}>
+				{row => {
+					if (row instanceof WorkGroup) return <WorkGroupRows work={row} width={props.view.innerWidth} />;
+					if (row instanceof ChildReply) return <ChildReplyRows reply={row} width={props.view.innerWidth} />;
+					if (row instanceof MarkdownEntry) return <TranscriptMarkdown entry={row} width={props.view.innerWidth} />;
+					if ("options" in row) return <TranscriptMedia entry={row} width={props.view.innerWidth} />;
+					return <TranscriptText entry={row} right={right} width={props.view.innerWidth} />;
+				}}
+			</For>
+		</box>
+	);
+}
 
-	constructor(ctx: RenderContext, label: readonly Span[], text: string, expanded = false, name = "handoff") {
-		super(ctx, { flexDirection: "column", flexShrink: 0 });
-		this.name = name;
-		this.#label = label;
-		this.#summary = new TextRenderable(ctx, {
-			wrapMode: "word",
-			flexShrink: 0,
-			onMouseDown: () => this.expand(!this.expanded),
-		});
-		this.#details = new TextRenderable(ctx, {
-			content: styled([span(text, "faint")]),
-			wrapMode: "word",
-			flexShrink: 0,
-			paddingLeft: 2,
-			visible: expanded,
-		});
-		this.add(this.#summary);
-		this.add(this.#details);
-		this.#draw();
+/** A one-line summary that expands to the full text of a provider handoff. */
+export class Disclosure extends DisclosureState {
+	constructor(
+		readonly label: readonly Span[],
+		readonly text: string,
+		expanded = false,
+		readonly name = "handoff",
+	) {
+		super(expanded);
 	}
+}
 
-	get expanded(): boolean {
-		return this.#details.visible;
-	}
+function Handoff(props: { disclosure: Disclosure }) {
+	const line = props.disclosure;
+	return (
+		<box ref={node => (line.node = node)} flexDirection="column" flexShrink={0}>
+			<text wrapMode="word" flexShrink={0} onMouseDown={() => line.toggle()}>
+				<DisclosureLabel spans={[span(line.expanded ? "▾ " : "▸ ", "dim"), ...line.label]} selected={line.selected} />
+			</text>
+			<text wrapMode="word" flexShrink={0} paddingLeft={2} visible={line.expanded}>
+				<Spans spans={[span(line.text, "faint")]} />
+			</text>
+		</box>
+	);
+}
 
-	canSelect(): boolean {
-		return isVisible(this);
-	}
-
-	expand(value: boolean): void {
-		this.#details.visible = value;
-		this.#draw();
-	}
-
-	toggle(): void {
-		this.expand(!this.expanded);
-	}
-
-	setSelected(value: boolean): void {
-		this.#selected = value;
-		this.#draw();
-	}
-
-	#draw(): void {
-		const row = [span(this.expanded ? "▾ " : "▸ ", "dim"), ...this.#label];
-		this.#summary.content = this.#selected ? highlight(row) : styled(row);
-	}
+export function Transcript(props: { view: TranscriptView }) {
+	return (
+		<For each={props.view.rows}>
+			{row => {
+				if (row instanceof MessageGroup) return <MessageGroupRows group={row} view={props.view} />;
+				if (row instanceof Disclosure) return <Handoff disclosure={row} />;
+				return <TranscriptText entry={row} />;
+			}}
+		</For>
+	);
 }
 
 export type TranscriptOptions = {
@@ -201,29 +203,21 @@ export type TranscriptOptions = {
 	onSelectionChange?: () => void;
 };
 
-/** Owns the log's groups, the current group, attachment numbers, the views and which group holds each tool. */
+/** The log's retained entries and interaction state. JSX owns the corresponding renderables. */
 export class TranscriptView {
-	readonly views: TranscriptAttachment[] = [];
+	readonly #media: MediaEntry[] = [];
 	readonly handoffs: Disclosure[] = [];
-	/** Child results, in order; each collapsed until the person opens it. */
 	readonly replies: ChildReply[] = [];
-	/** Alt-n/p walk these items in transcript order, including links within each block. */
-	readonly items: Item[] = [];
 	readonly numbers = new Map<string, number>();
 	readonly #ctx: RenderContext;
 	readonly #log: ScrollBoxRenderable;
 	readonly #opts: TranscriptOptions;
-	readonly #groups: MessageGroup[] = [];
-	readonly #singleLines = new Map<TextRenderable, number>();
+	readonly #rows = createSignal<readonly TranscriptRow[]>([]);
 	readonly #tools: ToolGroup[] = [];
-	readonly #tables: ScrollableTable[] = [];
-	readonly #math = new Set<RenderedMarkdown["math"][number]>();
-	readonly #mermaid = new Set<RenderedMarkdown["mermaid"][number]>();
-	readonly #images: MarkdownImageRef[] = [];
 	#batch: ToolGroup | undefined;
 	// Only infer progress from later tools when the message has no recognized phase.
-	readonly #pendingMessages: { nodes: Renderable[]; items: Item[]; text: string; index: number }[] = [];
-	#divider: TextRenderable | undefined;
+	readonly #pendingMessages: { row: MarkdownEntry; index: number }[] = [];
+	#divider: TextEntry | undefined;
 	readonly #workGroups: WorkGroup[] = [];
 	#active: WorkGroup | undefined;
 	#workMode: "collapse" | "expand" | "auto" = "auto";
@@ -231,52 +225,47 @@ export class TranscriptView {
 	readonly #output = new Map<string, { shown: number; partial: string }>();
 	#toolMode: "collapse" | "list" | "expand" = "collapse";
 	#current: MessageGroup | undefined;
-	#width: number;
+	readonly #width;
 	#selected: Item | undefined;
-	#empty = true;
 
 	constructor(ctx: RenderContext, log: ScrollBoxRenderable, opts: TranscriptOptions) {
 		this.#ctx = ctx;
 		this.#log = log;
 		this.#opts = opts;
-		this.#width = opts.width;
+		this.#width = createSignal(opts.width);
+	}
+
+	get width() {
+		return this.#width[0]();
+	}
+	get innerWidth() {
+		return Math.max(1, this.width - gutter(this.width) - 2);
+	}
+	get rows() {
+		return this.#rows[0]();
+	}
+	get views(): TranscriptAttachmentView[] {
+		return this.#media.flatMap(entry => (entry.view ? [entry.view] : []));
 	}
 
 	/** Replace all per-entry state while keeping the pane's display preferences. */
 	clear(): TranscriptView {
-		for (const child of this.#log.content.getChildren()) child.destroyRecursively();
-		const next = new TranscriptView(this.#ctx, this.#log, { ...this.#opts, width: this.#width });
+		this.#rows[1]([]);
+		const next = new TranscriptView(this.#ctx, this.#log, { ...this.#opts, width: this.width });
 		next.#workMode = this.#workMode;
 		next.#toolMode = this.#toolMode;
 		return next;
 	}
 
-	get #inner(): number {
-		return Math.max(1, this.#width - gutter(this.#width) - 2);
+	#add(row: TranscriptRow): void {
+		this.#rows[1](rows => [...rows, row]);
 	}
 
-	#widthFor(container: Renderable | null | undefined): number {
-		return container instanceof ToolCall ? Math.max(1, this.#inner - container.ancestorIndent) : this.#inner;
-	}
-
-	#add(renderable: Renderable): void {
-		this.#log.content.add(renderable);
-		this.#empty = false;
-	}
-
-	#group(key: string, right: boolean, color: Color, header: readonly Span[]): MessageGroup {
+	#group(key: string, right: boolean, color: ColorName, header: readonly Span[]): MessageGroup {
 		if (this.#current?.key === key) return this.#current;
 		this.#endWork();
-		const group = new MessageGroup(this.#ctx, () => this.#selected, {
-			key,
-			right,
-			color,
-			header,
-			gutter: gutter(this.#width),
-			first: this.#empty,
-		});
+		const group = new MessageGroup(key, right, color, header, this.rows.length === 0);
 		this.#add(group);
-		this.#groups.push(group);
 		this.#current = group;
 		return group;
 	}
@@ -302,36 +291,23 @@ export class TranscriptView {
 			this.#active.setLive(true);
 			return this.#active;
 		}
-		const work = new WorkGroup(this.#ctx, this.#inner, this.#workMode === "expand", () => this.#reconcileSelection());
+		const work = new WorkGroup(this.#workMode === "expand", () => this.#reconcileSelection());
 		group.add(work);
 		this.#workGroups.push(work);
-		this.items.push(work);
 		this.#active = work;
 		return work;
 	}
 
-	#markdown(group: MessageGroup, text: string, inlineImages = false): { nodes: Renderable[]; items: Item[] } {
-		const rendered = renderMarkdown(this.#ctx, text, {
-			width: this.#inner,
+	#markdown(group: MessageGroup, text: string, inlineImages = false): MarkdownEntry {
+		const row = new MarkdownEntry(text, {
 			...(this.#opts.math ? { math: this.#opts.math } : {}),
 			...(this.#opts.mermaid ? { mermaid: this.#opts.mermaid } : {}),
 			...(inlineImages ? { resolveImage: markdownImageResolver(this.#opts.cwd, this.#opts.thumbnails) } : {}),
 			...(this.#opts.openLink ? { openLink: this.#opts.openLink } : {}),
 			onChange: () => this.#reconcileSelection(),
 		});
-		group.add(rendered.root);
-		this.#tables.push(...rendered.tables);
-		this.#images.push(...rendered.images);
-		for (const ref of rendered.math) {
-			this.#math.add(ref);
-			ref.view.once("destroyed", () => this.#math.delete(ref));
-		}
-		for (const ref of rendered.mermaid) {
-			this.#mermaid.add(ref);
-			ref.view.once("destroyed", () => this.#mermaid.delete(ref));
-		}
-		this.items.push(...rendered.items);
-		return { nodes: [rendered.root], items: rendered.items };
+		group.add(row);
+		return row;
 	}
 
 	#message(group: MessageGroup, entry: TranscriptEntry, text: string): void {
@@ -339,62 +315,27 @@ export class TranscriptView {
 			this.#endWork();
 			this.#markdown(group, text || entry.questions.map(q => q.title).join("\n"), true);
 		} else if (entry.phase === "commentary") {
-			this.items.push(...this.#work(group).update(text));
+			this.#work(group).update(text);
 		} else {
 			if (this.#active) {
 				this.#active.setLive(false);
 				this.#divider ??= group.text([span("────────────", "faint")]);
 			}
-			const { nodes, items } = this.#markdown(group, text, true);
+			const row = this.#markdown(group, text, true);
 			if (entry.phase === "final_answer") this.#endWork();
-			else
-				this.#pendingMessages.push({
-					nodes,
-					items,
-					text,
-					index: this.#active?.body.getChildrenCount() ?? 0,
-				});
+			else this.#pendingMessages.push({ row, index: this.#active?.rows.length ?? 0 });
 		}
 	}
 
 	/** A later tool confirms that the provisional answer was progress. Preserve its original log position. */
-	#inferUpdates(work: WorkGroup): void {
-		this.#divider?.destroy();
+	#inferUpdates(group: MessageGroup, work: WorkGroup): void {
+		if (this.#divider) group.remove(this.#divider);
 		this.#divider = undefined;
-		let inserted = 0;
 		let removedSelected = false;
-		for (const { nodes, items, text, index } of this.#pendingMessages) {
-			for (const item of items) {
-				if (this.#selected === item) removedSelected = true;
-				if (item instanceof ScrollableTable) {
-					const idx = this.#tables.indexOf(item);
-					if (idx >= 0) this.#tables.splice(idx, 1);
-				}
-				if (item instanceof MarkdownImage) {
-					const idx = this.#images.findIndex(ref => ref.view === item);
-					if (idx >= 0) this.#images.splice(idx, 1);
-				}
-				const itemIdx = this.items.indexOf(item);
-				if (itemIdx >= 0) this.items.splice(itemIdx, 1);
-			}
-			for (const node of nodes) node.destroyRecursively();
-			const position = index + inserted++;
-			const promoted = work.update(text, position);
-			if (promoted.length) {
-				// Explicit commentary may already follow this inferred update inside the work body.
-				const later = new Set(work.body.getChildren().slice(position + 1));
-				const before = this.items.findIndex(item => {
-					for (
-						let cur: Renderable | null = item instanceof TranscriptLink ? item.parent : item;
-						cur;
-						cur = cur.parent
-					) {
-						if (later.has(cur)) return true;
-					}
-					return false;
-				});
-				this.items.splice(before < 0 ? this.items.length : before, 0, ...promoted);
-			}
+		for (const [offset, { row, index }] of this.#pendingMessages.entries()) {
+			if (row.rendered?.items.some(item => item === this.#selected)) removedSelected = true;
+			group.remove(row);
+			work.update(row.text, index + offset);
 		}
 		this.#pendingMessages.length = 0;
 		if (removedSelected) {
@@ -464,12 +405,10 @@ export class TranscriptView {
 					...(steer ? [span(" · steer", "yellow")] : []),
 				]);
 				if (text) {
-					const line = group.text([span(text)], { fullWidth: true });
-					if (!text.includes("\n")) {
-						const cells = stringWidth(text);
-						this.#singleLines.set(line, cells);
-						line.textAlign = cells <= this.#inner ? "right" : "left";
-					}
+					group.text([span(text)], {
+						fullWidth: true,
+						...(text.includes("\n") ? {} : { cells: stringWidth(text) }),
+					});
 				}
 				break;
 			}
@@ -504,7 +443,7 @@ export class TranscriptView {
 					span(` · ${time}`, "dim"),
 				]);
 				// Collapsed to one row; the person's open/closed choice stays with the reply.
-				const reply = new ChildReply(this.#ctx, from, parsed, text, this.#inner, () => this.#reconcileSelection(), {
+				const reply = new ChildReply(from, parsed, text, () => this.#reconcileSelection(), {
 					cwd: this.#opts.cwd,
 					...(this.#opts.math ? { math: this.#opts.math } : {}),
 					...(this.#opts.mermaid ? { mermaid: this.#opts.mermaid } : {}),
@@ -513,8 +452,6 @@ export class TranscriptView {
 				});
 				group.add(reply);
 				this.replies.push(reply);
-				this.items.push(reply);
-				this.items.push(...reply.items);
 				for (const attachment of entry.attachments ?? []) this.#attachment(reply, attachment, entry, 2);
 				return;
 			}
@@ -529,16 +466,14 @@ export class TranscriptView {
 						break;
 					case "tool": {
 						const work = this.#work(group);
-						this.#inferUpdates(work);
+						this.#inferUpdates(group, work);
 						work.start(this.#toolMode !== "collapse" && this.#workMode === "auto");
 						if (!this.#batch) {
-							this.#batch = new ToolGroup(this.#ctx, this.#toolMode !== "collapse", () => this.#reconcileSelection());
+							this.#batch = new ToolGroup(this.#toolMode !== "collapse", () => this.#reconcileSelection());
 							this.#tools.push(this.#batch);
-							work.body.add(this.#batch);
-							this.items.push(this.#batch);
+							work.addTools(this.#batch);
 						}
 						const call = this.#batch.start(entry.name ?? "tool", clip(text, 400), this.#toolMode === "expand");
-						this.items.push(call);
 						if (entry.id) this.#running.set(entry.id, { call, work });
 						break;
 					}
@@ -575,34 +510,24 @@ export class TranscriptView {
 			number = this.numbers.size + 1;
 			this.numbers.set(key, number);
 		}
-		const view = new TranscriptAttachment(this.#ctx, {
-			attachment,
-			number,
-			origin: originOf(attachment, entry),
-			right: group instanceof MessageGroup && group.rightAligned,
-			indent,
-			folded: foldedByDefault(entry),
-			inline: entry.kind === "media" && entry.id === undefined && (entry.display === true || !!entry.text),
-			width: this.#widthFor(group),
-			thumbnails: this.#opts.thumbnails,
-			attach: () => this.#opts.attach(attachment),
-			...(this.#opts.openLink ? { openLink: this.#opts.openLink } : {}),
-		});
-		if (group instanceof ToolCall || group instanceof ChildReply) group.addMedia(view);
-		else group.add(view);
-		this.views.push(view);
-		if (group instanceof ToolCall) {
-			const after = this.items.indexOf(group);
-			if (after >= 0) {
-				let insert = after + 1;
-				while (insert < this.items.length && this.items[insert]!.parent === group) insert++;
-				this.items.splice(insert, 0, view);
-			} else {
-				this.items.push(view);
-			}
-		} else {
-			this.items.push(view);
-		}
+		const media: MediaEntry = {
+			options: {
+				attachment,
+				number,
+				origin: originOf(attachment, entry),
+				right: group instanceof MessageGroup && group.rightAligned,
+				indent,
+				folded: foldedByDefault(entry),
+				inline: entry.kind === "media" && entry.id === undefined && (entry.display === true || !!entry.text),
+				width: this.innerWidth,
+				thumbnails: this.#opts.thumbnails,
+				attach: () => this.#opts.attach(attachment),
+				...(this.#opts.openLink ? { openLink: this.#opts.openLink } : {}),
+			},
+		};
+		if (group instanceof MessageGroup) group.add(media);
+		else group.addMedia(media);
+		this.#media.push(media);
 	}
 
 	setAgent(agent: string): void {
@@ -612,28 +537,22 @@ export class TranscriptView {
 	/** A full-width line with no bar; it ends the current group. */
 	system(spans: readonly Span[]): void {
 		this.#endWork();
-		const line = new TextRenderable(this.#ctx, { content: styled(spans), wrapMode: "word", flexShrink: 0 });
-		this.#add(line);
-		this.items.push(...linksIn(line, spans));
+		this.#add({ kind: "text", spans, linked: true });
 		this.#current = undefined;
 	}
 
-	/** A collapsed handoff line (full width) that expands to its text. */
 	handoff(label: readonly Span[], text: string, expanded = false): Disclosure {
 		this.#endWork();
-		const line = new Disclosure(this.#ctx, label, text, expanded);
+		const line = new Disclosure(label, text, expanded);
 		this.#add(line);
 		this.#current = undefined;
 		this.handoffs.push(line);
-		this.items.push(line);
 		return line;
 	}
 
-	/** An approval question, in the agent's group. */
 	approval(spans: readonly Span[]): void {
 		this.#endWork();
-		const line = this.#agentGroup(new Date().toISOString()).text(spans);
-		this.items.push(...linksIn(line, spans));
+		this.#agentGroup(new Date().toISOString()).text(spans, { linked: true });
 	}
 
 	/** Join chunks per call. Stop processing output after the first omitted line. */
@@ -678,8 +597,10 @@ export class TranscriptView {
 	/** Anchor a gutter drag to the adjacent text, keeping the pointer outside the text until
 	 * it crosses a character. Borders are decorations and never enter the copied string. */
 	startSelection(x: number, y: number): void {
-		const group = this.#groups.findLast(g => y >= g.y && y < g.y + g.height);
-		if (!group) return;
+		const group = this.rows.findLast(
+			row => row instanceof MessageGroup && !!row.node && y >= row.node.y && y < row.node.y + row.node.height,
+		);
+		if (!(group instanceof MessageGroup)) return;
 		let nearest: TextBufferRenderable | undefined;
 		let distance = Infinity;
 		function visit(parent: Renderable): void {
@@ -695,35 +616,69 @@ export class TranscriptView {
 				} else if (child.getChildrenCount()) visit(child);
 			}
 		}
-		visit(group);
+		visit(group.node);
 		if (nearest && distance > 0) this.#ctx.startSelection(nearest, x, y);
 	}
 
-	/** Apply a new transcript inner width: gutters on every group, pictures and tables refit. */
+	/** Apply the new width to each mounted card without changing its identity. */
 	relayout(width: number): void {
-		this.#width = width;
-		const g = gutter(width);
-		for (const group of this.#groups) group.setGutter(g);
-		for (const [line, cells] of this.#singleLines) line.textAlign = cells <= this.#inner ? "right" : "left";
-		for (const work of this.#workGroups) work.refit(this.#inner);
-		for (const table of this.#tables) table.refit(this.#inner);
-		for (const img of this.#images) img.view.refit(Math.max(1, this.#inner - img.indent));
-		for (const { view, indent } of this.#math) view.refit(Math.max(1, this.#inner - indent));
-		for (const { view, indent } of this.#mermaid) view.refit(Math.max(1, this.#inner - indent));
-		for (const reply of this.replies) reply.refit(this.#inner);
-		for (const view of this.views) view.refit(this.#widthFor(view.parent));
+		this.#width[1](width);
+	}
+
+	*#subitems(rows: readonly (GroupRow | ToolGroup)[]): Generator<Item> {
+		for (const row of rows) {
+			if (row instanceof WorkGroup) {
+				yield row;
+				yield* this.#subitems(row.rows);
+			} else if (row instanceof ChildReply) {
+				yield row;
+				yield* this.#subitems(row.rows);
+				yield* this.#subitems(row.media);
+			} else if (row instanceof ToolGroup) {
+				yield row;
+				for (const call of row.calls) {
+					yield call;
+					yield* this.#subitems(call.media);
+				}
+			} else if (row instanceof MarkdownEntry) {
+				yield* row.rendered?.items ?? [];
+			} else if ("options" in row) {
+				if (row.view) yield row.view;
+			} else {
+				yield* row.items ?? [];
+			}
+		}
+	}
+
+	*#items(): Generator<Item> {
+		for (const row of this.rows) {
+			if (row instanceof MessageGroup) yield* this.#subitems(row.rows);
+			else if (row instanceof Disclosure) yield row;
+			else yield* row.items ?? [];
+		}
+	}
+
+	get items(): Item[] {
+		return [...this.#items()];
 	}
 
 	/** Show a view hidden in a closed tool list or child reply (the person went to it). */
-	#reveal(view: TranscriptAttachment): void {
-		for (let node = view.parent; node; node = node.parent) {
-			if (node instanceof WorkGroup) node.expand(true);
+	#reveal(view: TranscriptAttachmentView): void {
+		for (const work of this.#workGroups) {
+			for (const group of work.rows) {
+				if (!(group instanceof ToolGroup)) continue;
+				const call = group.calls.find(call => call.media.some(media => media.view === view));
+				if (!call) continue;
+				work.expand(true);
+				call.revealMedia();
+				return;
+			}
 		}
-		if (view.parent instanceof ToolCall) view.parent.revealMedia();
-		if (view.parent instanceof ChildReply && !view.parent.expanded) view.parent.expand(true);
+		const reply = this.replies.find(reply => reply.media.some(media => media.view === view));
+		if (reply && !reply.expanded) reply.expand(true);
 	}
 
-	/** Fold or expand attachment number n (undefined: all, including inline Markdown previews). False when no view has that number. */
+	/** Fold or expand attachment number n (undefined: all, including inline Markdown previews). */
 	fold(n: number | undefined, folded: boolean): boolean {
 		let found = false;
 		for (const view of this.views) {
@@ -733,39 +688,41 @@ export class TranscriptView {
 			found = true;
 		}
 		if (n === undefined) {
-			for (const img of this.#images) {
-				img.view.setFolded(folded);
-				found = true;
-			}
-			for (const reply of this.replies) {
-				for (const image of reply.images) {
-					image.setFolded(folded);
-					found = true;
+			for (const row of this.rows) {
+				if (!(row instanceof MessageGroup)) continue;
+				for (const block of row.rows) {
+					const markdown = block instanceof ChildReply ? block.rows : [block];
+					for (const entry of markdown) {
+						if (!(entry instanceof MarkdownEntry)) continue;
+						for (const image of entry.rendered?.images ?? []) {
+							image.view.setFolded(folded);
+							found = true;
+						}
+					}
 				}
 			}
 		}
 		return found;
 	}
 
-	/** The currently selected item, if any. */
 	get selected(): Item | undefined {
 		return this.#selected;
 	}
 
-	/** Whether at least one transcript item is currently visible and selectable. */
 	get hasSelectable(): boolean {
-		return this.items.some(item => item.canSelect());
+		for (const item of this.#items()) if (item.canSelect()) return true;
+		return false;
 	}
 
-	/** If the selected item just became hidden, move selection to its nearest visible container (or clear it). */
+	/** If the selected item became hidden, move selection to its nearest visible container. */
 	#reconcileSelection(): void {
-		for (const view of this.views) if (view.parent instanceof ToolCall) view.refit(this.#widthFor(view.parent));
 		if (!this.#selected) return;
 		if (!this.#selected.canSelect()) {
 			let fallback: Item | undefined;
-			for (let node = this.#selected.parent; node; node = node.parent) {
-				const item = this.items.find(candidate => candidate === node);
-				if (item?.canSelect()) {
+			const items = this.items;
+			for (let node = itemNode(this.#selected).parent; node; node = node.parent) {
+				const item = items.find(candidate => itemNode(candidate) === node && candidate.canSelect());
+				if (item) {
 					fallback = item;
 					break;
 				}
@@ -775,23 +732,22 @@ export class TranscriptView {
 		this.#opts.onSelectionChange?.();
 	}
 
-	/**
-	 * The item one step from `from` (+1 down, -1 up); from the composer (undefined), +1 starts at the first item and -1
-	 * at the last. Stays on `from` at either end. Hidden items (inside a closed group, call or child result) are skipped.
-	 */
+	/** The item one step from `from`; hidden items are skipped. */
 	step(from: Item | undefined, direction: 1 | -1): Item | undefined {
-		let i = from ? this.items.indexOf(from) : direction > 0 ? -1 : this.items.length;
-		for (i += direction; i >= 0 && i < this.items.length; i += direction) {
-			const item = this.items[i]!;
+		const items = this.items;
+		let i = from ? items.indexOf(from) : direction > 0 ? -1 : items.length;
+		for (i += direction; i >= 0 && i < items.length; i += direction) {
+			const item = items[i]!;
 			if (item.canSelect()) return item;
 		}
 		return from?.canSelect() ? from : undefined;
 	}
 
-	/** Highlight `item` (undefined clears) and scroll it into view; a picture hidden in a closed list or reply shows. */
+	/** Highlight and scroll to the selected item, revealing its attachment container if necessary. */
 	select(item: Item | undefined): void {
 		this.#selected?.setSelected(false);
 		this.#selected = item;
+		this.#log.requestRender();
 		if (!item) return;
 		if (item instanceof TranscriptLink) {
 			item.setSelected(true);
@@ -800,9 +756,9 @@ export class TranscriptView {
 			});
 			return;
 		}
-		const target = item.scrollTarget ?? item;
-		if (item instanceof TranscriptAttachment) this.#reveal(item);
+		const view = this.views.find(view => view === item);
+		if (view) this.#reveal(view);
 		item.setSelected(true);
-		this.#log.scrollChildIntoView(target);
+		this.#log.scrollChildIntoView(item.scrollTarget ?? item.node);
 	}
 }
