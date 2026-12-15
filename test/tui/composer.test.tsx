@@ -12,7 +12,7 @@ import { createMockKeys, createTestRenderer, type TestRendererSetup } from "@ope
 import { SessionBase } from "../../src/agents/types.js";
 import { Conversation } from "../../src/conversation.js";
 import type { Attachment } from "../../src/domain.js";
-import { ChatUI, span } from "../../src/tui/index.js";
+import { ChatUI, chatTitle } from "../../src/tui/index.js";
 import { type ComposerInput, composerMaxLines } from "../../src/tui/composer.js";
 import { redOverBlue } from "../fixtures/png.js";
 
@@ -77,7 +77,7 @@ async function open({ width = 44, height = 24 }: { width?: number; height?: numb
 	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"));
 	ui = await ChatUI.open(
 		{
-			header: { left: [span("pirex  fake")] },
+			header: { left: chatTitle(session.agent, session.model, dir) },
 			conversation,
 			cwd: dir,
 		},

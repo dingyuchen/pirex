@@ -11,7 +11,7 @@ import { Conversation } from "../../src/conversation.js";
 import type { Attachment } from "../../src/domain.js";
 import type { ThreadHistory } from "../../src/history.js";
 import type { DiffLauncher } from "../../src/hunk/launch.js";
-import { ChatUI, span } from "../../src/tui/index.js";
+import { ChatUI, chatTitle } from "../../src/tui/index.js";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";
@@ -69,7 +69,7 @@ async function openPane(
 	const conversation = new Conversation(session, transcript);
 	const ui = await ChatUI.open(
 		{
-			header: { left: [span("pirex  fake")] },
+			header: { left: chatTitle(session.agent, session.model, dir) },
 			conversation,
 			cwd: dir,
 			...(diff ? { diff } : {}),

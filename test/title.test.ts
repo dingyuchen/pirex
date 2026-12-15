@@ -23,7 +23,7 @@ import {
 	withTerminalTitle,
 	writeTerminalTitle,
 } from "../src/title.js";
-import { ChatUI, span } from "../src/tui/index.js";
+import { ChatUI, chatTitle } from "../src/tui/index.js";
 import { runWorker } from "../src/worker.js";
 
 const FAKE_ACP = path.join(import.meta.dir, "fixtures/fake-acp-agent.ts");
@@ -129,7 +129,7 @@ test("ChatUI sets and clears the terminal title via OpenTUI renderer", async () 
 		const ui = await ChatUI.open(
 			{
 				title: "  Login\n tests  ",
-				header: { left: [span("pirex")] },
+				header: { left: chatTitle(conversation.session.agent, conversation.session.model, tmp) },
 				conversation,
 				cwd: tmp,
 			},
@@ -160,7 +160,7 @@ test("ChatUI sets and clears the terminal title via OpenTUI renderer", async () 
 		const ui = await ChatUI.open(
 			{
 				title: "Login tests",
-				header: { left: [span("pirex")] },
+				header: { left: chatTitle(conversation.session.agent, conversation.session.model, tmp) },
 				conversation,
 				cwd: tmp,
 			},

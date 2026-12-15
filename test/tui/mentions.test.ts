@@ -11,7 +11,7 @@ import { Conversation } from "../../src/conversation.js";
 import type { Attachment } from "../../src/domain.js";
 import type { ModelSource } from "../../src/models.js";
 import { complete, helpLines } from "../../src/tui/commands.js";
-import { ChatUI, span } from "../../src/tui/index.js";
+import { ChatUI, chatTitle } from "../../src/tui/index.js";
 import {
 	clearProjectFileCache,
 	findMention,
@@ -78,7 +78,7 @@ async function openChat(dir: string, options: { models?: ModelSource; width?: nu
 	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"));
 	ui = await ChatUI.open(
 		{
-			header: { left: [span("pirex  fake")] },
+			header: { left: chatTitle(session.agent, session.model, dir) },
 			conversation,
 			cwd: dir,
 			...(options.models ? { models: options.models } : {}),

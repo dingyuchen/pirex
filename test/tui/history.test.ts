@@ -13,7 +13,7 @@ import { Conversation } from "../../src/conversation.js";
 import type { Attachment } from "../../src/domain.js";
 import type { HistoryThread, OpenedThread, ThreadHistory } from "../../src/history.js";
 import type { ModelSource } from "../../src/models.js";
-import { ChatUI, HANDOFF_CONTINUE_PROMPT, span } from "../../src/tui/index.js";
+import { ChatUI, HANDOFF_CONTINUE_PROMPT, chatTitle } from "../../src/tui/index.js";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";
@@ -77,7 +77,7 @@ async function open({ history, models }: { history?: ThreadHistory; models?: Mod
 	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { jitterMs: 0 });
 	ui = await ChatUI.open(
 		{
-			header: { left: [span("pirex  fake")] },
+			header: { left: chatTitle(session.agent, session.model, dir) },
 			conversation,
 			cwd: dir,
 			...(history ? { history } : {}),

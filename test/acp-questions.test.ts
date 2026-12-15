@@ -15,7 +15,7 @@ import {
 import type { AgentEvent } from "../src/agents/types.js";
 import { Conversation } from "../src/conversation.js";
 import { readTranscript } from "../src/transcript.js";
-import { ChatUI, span } from "../src/tui/index.js";
+import { ChatUI, chatTitle } from "../src/tui/index.js";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 const fakeAcp = { command: process.execPath, args: [FAKE_ACP], env: {} };
@@ -351,8 +351,7 @@ test("ACP ask_question renders interactively in ChatUI QuestionList and delivers
 	const t = await createTestRenderer({ width: 90, height: 22 });
 	const ui = await ChatUI.open(
 		{
-			header: { left: [span("pirex  fake")], right: () => [] },
-			details: [],
+			header: { left: chatTitle(session.agent, session.model, cwd) },
 			conversation,
 			cwd,
 		},
