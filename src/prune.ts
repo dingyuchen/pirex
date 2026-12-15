@@ -15,7 +15,7 @@ import { endsBusy, readTranscript } from "./transcript.ts";
 import { Records, type StoreOwner } from "./domain.ts";
 import { errorMessage, readRecordLenient } from "./fsutil.ts";
 import { childPaths, runPaths } from "./layout.ts";
-import { acquireStoreLock, probeStoreLock, type StoreLock, StoreLockedError } from "./lock.ts";
+import { acquireStoreLock, probeStoreLock, StoreLockedError } from "./lock.ts";
 import { readInbox } from "./messages.ts";
 
 export const DEFAULT_PRUNE_AGE = "30d";
@@ -125,40 +125,6 @@ const lockBases = (runDir: string): { base: string; name: string }[] => [
 	...childDirs(runDir).map(id => ({ base: childPaths(runDir, id).lock, name: `child ${id}'s worker` })),
 ];
 
-/** Whether any of the run's locks is held, without taking them (for `--dry-run`). */
-function probeHeld(runDir: string): string | undefined {
-	for (const { base, name } of lockBases(runDir)) {
-		const probe = probeStoreLock(base);
-		if (probe.held) return describeOwner(name, probe.owner);
-	}
-	return undefined;
-}
-
-/** Take every lock of the run without waiting; on a held one, release those taken and say which. */
-function lockAll(runDir: string, runId: string): StoreLock[] | string {
-	const held: StoreLock[] = [];
-	for (const { base, name } of lockBases(runDir)) {
-		try {
-			held.push(acquireStoreLock(base, { role: "prune", info: { runId } }));
-		} catch (error) {
-			releaseAll(held);
-			if (error instanceof StoreLockedError) return describeOwner(name, error.owner);
-			throw error;
-		}
-	}
-	return held;
-}
-
-function releaseAll(locks: readonly StoreLock[]): void {
-	for (const lock of locks) {
-		try {
-			lock.release();
-		} catch {
-			// The lock file went with its directory; closing the handle is all that is left, and the release did that.
-		}
-	}
-}
-
 /** Decide one run at a time. A dry run stops before acquiring locks or moving any files. */
 function pruneRun(
 	runDir: string,
@@ -181,20 +147,34 @@ function pruneRun(
 	if (latest > cutoff) return keep("recent", `active within ${olderThan}`);
 
 	// A held lock takes precedence over unfinished records while someone is using the run.
-	const held = probeHeld(runDir);
-	if (held) return keep("locked", held);
+	for (const { base, name } of lockBases(runDir)) {
+		const probe = probeStoreLock(base);
+		if (probe.held) return keep("locked", describeOwner(name, probe.owner));
+	}
 	const why = unfinished(runDir);
 	if (why) return keep("unfinished", why);
 	if (dryRun) return { ...run, bytes: diskBytes(runDir) };
 
 	beforeLocks?.(runDir);
-	let locks: StoreLock[] | string;
+	using locks = new DisposableStack();
 	try {
-		locks = lockAll(runDir, runId);
+		for (const { base, name } of lockBases(runDir)) {
+			try {
+				const lock = acquireStoreLock(base, { role: "prune", info: { runId } });
+				locks.defer(() => {
+					// The directory may have been removed. release still closes the database.
+					try {
+						lock.release();
+					} catch {}
+				});
+			} catch (error) {
+				if (error instanceof StoreLockedError) return keep("locked", describeOwner(name, error.owner));
+				throw error;
+			}
+		}
 	} catch (error) {
 		return keep("failed", `could not take its locks: ${errorMessage(error)}`);
 	}
-	if (typeof locks === "string") return keep("locked", locks);
 	try {
 		// Recheck under the locks in case the run changed since the probe: used again, or left unfinished.
 		const now = lastActivity(runDir);
@@ -218,8 +198,6 @@ function pruneRun(
 		return { ...run, bytes };
 	} catch (error) {
 		return keep("failed", errorMessage(error));
-	} finally {
-		releaseAll(locks);
 	}
 }
 

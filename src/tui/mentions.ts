@@ -337,65 +337,39 @@ function effortSuggestion(model: DelegateMention, level: string, positions: numb
 	};
 }
 
-const roundScore = (value: number): number => Math.round(value * 10) / 10;
+type Scored = { suggestion: Suggestion; score: number };
 
-function scoreEffort(
-	query: string,
-	model: DelegateMention,
-	level: string,
-	baseScore: number | undefined,
-): { suggestion: Suggestion; score: number } | undefined {
-	const fullRef = `${model.ref}/${level}`;
-	const refMatch = fuzzyMatch(query, fullRef);
-	if (refMatch) {
-		const lastPos = refMatch.positions[refMatch.positions.length - 1] ?? -1;
-		// When the query hasn't matched past `/`, keep effort levels in provider order (rather than letting effort name
-		// length reorder `medium` after `xhigh`) and sit them just below matching base models.
-		const score =
-			lastPos < model.ref.length
-				? (baseScore ?? refMatch.score) - 1.5
-				: lastPos === model.ref.length
-					? roundScore(refMatch.score + level.length * 0.1)
-					: refMatch.score;
-		return {
-			suggestion: effortSuggestion(
-				model,
-				level,
-				refMatch.positions.map(p => p + 1),
-			),
-			score,
-		};
-	}
-	if (model.resolved) {
-		const resolvedRef = `${model.provider}:${model.resolved}/${level}`;
-		const resolvedMatch = fuzzyMatch(query, resolvedRef);
-		if (resolvedMatch) {
-			const prefixLen = model.provider.length + 1 + model.resolved.length;
-			const lastPos = resolvedMatch.positions[resolvedMatch.positions.length - 1] ?? -1;
-			const score =
-				lastPos < prefixLen
-					? (baseScore ?? resolvedMatch.score - 0.5) - 1.5
-					: lastPos === prefixLen
-						? roundScore(resolvedMatch.score - 0.5 + level.length * 0.1)
-						: resolvedMatch.score - 0.5;
-			return { suggestion: effortSuggestion(model, level, []), score };
+/** Prefer the first matching spelling. Only the displayed reference can supply highlight positions. */
+function scoreDelegate(query: string, model: DelegateMention, scored: Scored[]) {
+	const spellings: [string, number][] = [[model.ref, 0]];
+	if (model.resolved) spellings.push([`${model.provider}:${model.resolved}`, 0.5]);
+	if (model.modelLabel) spellings.push([model.modelLabel, 1]);
+
+	spellings.push([model.providerLabel, 2]);
+
+	function match(level?: string, baseScore?: number): number | undefined {
+		for (const [name, penalty] of spellings) {
+			if (level && penalty === 2) continue;
+			const found = fuzzyMatch(query, level ? name + "/" + level : name);
+			if (!found) continue;
+			const positions = penalty ? [] : found.positions.map(p => p + 1);
+			let score = found.score - penalty;
+			if (level) {
+				// Until the query reaches past the slash keep efforts in provider order, below their base.
+				const last = found.positions.at(-1) ?? -1;
+				if (last < name.length) score = (baseScore ?? score) - 1.5;
+				else if (last === name.length) score = Math.round((score + level.length * 0.1) * 10) / 10;
+				scored.push({ suggestion: effortSuggestion(model, level, positions), score });
+			} else scored.push({ suggestion: delegateSuggestion(model, positions), score });
+			return score;
 		}
+		return undefined;
 	}
-	if (model.modelLabel) {
-		const labelRef = `${model.modelLabel}/${level}`;
-		const labelMatch = fuzzyMatch(query, labelRef);
-		if (labelMatch) {
-			const lastPos = labelMatch.positions[labelMatch.positions.length - 1] ?? -1;
-			const score =
-				lastPos < model.modelLabel.length
-					? (baseScore ?? labelMatch.score - 1) - 1.5
-					: lastPos === model.modelLabel.length
-						? roundScore(labelMatch.score - 1 + level.length * 0.1)
-						: labelMatch.score - 1;
-			return { suggestion: effortSuggestion(model, level, []), score };
-		}
+
+	const base = match();
+	if (model.kind === "model") {
+		for (const level of model.efforts ?? []) if (level) match(level, base);
 	}
-	return undefined;
 }
 
 function fileSuggestion(filePath: string, positions: number[]): Suggestion {
@@ -434,73 +408,13 @@ export function suggestMentions(
 			: undefined;
 	}
 
-	const scored: { suggestion: Suggestion; score: number; order: number }[] = [];
-	let order = 0;
-	for (const d of delegates) {
-		let baseScore: number | undefined;
-		const refMatch = fuzzyMatch(found.query, d.ref);
-		if (refMatch) {
-			baseScore = refMatch.score;
-			scored.push({
-				suggestion: delegateSuggestion(
-					d,
-					refMatch.positions.map(p => p + 1),
-				),
-				score: baseScore,
-				order: order++,
-			});
-		} else if (d.resolved) {
-			const resolvedMatch = fuzzyMatch(found.query, `${d.provider}:${d.resolved}`);
-			if (resolvedMatch) {
-				baseScore = resolvedMatch.score - 0.5;
-				scored.push({
-					suggestion: delegateSuggestion(d, []),
-					score: baseScore,
-					order: order++,
-				});
-			}
-		}
-		if (baseScore === undefined && d.modelLabel) {
-			const labelMatch = fuzzyMatch(found.query, d.modelLabel);
-			if (labelMatch) {
-				baseScore = labelMatch.score - 1;
-				scored.push({
-					suggestion: delegateSuggestion(d, []),
-					score: baseScore,
-					order: order++,
-				});
-			}
-		}
-		if (baseScore === undefined) {
-			const providerMatch = fuzzyMatch(found.query, d.providerLabel);
-			if (providerMatch) {
-				baseScore = providerMatch.score - 2;
-				scored.push({
-					suggestion: delegateSuggestion(d, []),
-					score: baseScore,
-					order: order++,
-				});
-			}
-		}
-		if (d.kind === "model" && d.efforts?.length) {
-			for (const level of d.efforts) {
-				if (!level) continue;
-				const match = scoreEffort(found.query, d, level, baseScore);
-				if (match) scored.push({ suggestion: match.suggestion, score: match.score, order: order++ });
-			}
-		}
-	}
-	for (const f of files) {
-		const match = fuzzyMatch(found.query, f);
+	const scored: Scored[] = [];
+	for (const delegate of delegates) scoreDelegate(found.query, delegate, scored);
+	for (const file of files) {
+		const match = fuzzyMatch(found.query, file);
 		if (!match) continue;
-		scored.push({
-			suggestion: fileSuggestion(
-				f,
-				match.positions.map(p => p + 1),
-			),
-			score: match.score,
-			order: order++,
-		});
+		const positions = match.positions.map(p => p + 1);
+		scored.push({ suggestion: fileSuggestion(file, positions), score: match.score });
 	}
 	if (!scored.length) {
 		const colon = found.query.indexOf(":");
@@ -517,7 +431,7 @@ export function suggestMentions(
 		}
 		return undefined;
 	}
-	scored.sort((a, b) => b.score - a.score || a.order - b.order);
+	scored.sort((a, b) => b.score - a.score);
 	return {
 		kind: "mention",
 		start: found.start,

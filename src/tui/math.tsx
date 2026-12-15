@@ -14,7 +14,9 @@ import stringWidth from "string-width";
 import { displaySafe } from "../attachments.ts";
 import { cellPixels } from "../images.ts";
 import {
-	createFoldableState,
+	createGraphic,
+	FoldedImage,
+	type GraphicOptions,
 	createRefitWidth,
 	type FoldableView,
 	geometryKey,
@@ -67,21 +69,11 @@ function advanceColumn(column: number, text: string): number {
 	return lines.reduce((offset, line) => offset + stringWidth(line), column + lines.length - 1);
 }
 
-export type MarkdownMathOptions = {
+export type MarkdownMathOptions = GraphicOptions & {
 	/** Raw LaTeX source (without outer `$$`, `\[...\]`, or `math` fence delimiters). */
 	readonly latex: string;
 	/** Shared LRU math cache; when omitted, renders styled raw LaTeX fallback. */
 	readonly cache?: MathCache;
-	/** Container inner width in cells. */
-	readonly width: number;
-	/** Indentation in cells (e.g. inside lists or blockquotes). */
-	readonly indent?: number;
-	/** Blank rows before the block. */
-	readonly marginTop?: number;
-	/** Dim styling (e.g. inside thinking/work or blockquotes). */
-	readonly dim?: boolean;
-	/** Called when foldability/graphics state changes so transcript selection can reconcile. */
-	readonly onChange?: () => void;
 };
 
 export interface MarkdownMathView extends FoldableView {
@@ -91,42 +83,20 @@ export interface MarkdownMathView extends FoldableView {
 
 /** Display LaTeX as a foldable Kitty graphic when available, with a raw text fallback. */
 export function MarkdownMath(props: MarkdownMathOptions & { itemRef?: (item: MarkdownMathView) => void }) {
-	const renderer = useRenderer();
-	const renderState = observeRenderState(() => `${geometryKey(renderer)}:${props.cache?.color}:${props.cache?.ready}`);
-	const state = createFoldableState(props, () => !!graphic(), renderState.sync);
-	const maxCols = () => Math.max(1, state.width() - (props.indent ?? 0));
-	const result = createMemo(() => {
-		renderState.revision();
-		const cell = cellPixels(renderer);
-		const next =
-			cell &&
-			props.cache?.get(props.latex, {
+	const { state, graphic, maxCols } = createGraphic(
+		props,
+		() => props.cache?.color,
+		(cell, maxCols) => {
+			const next = props.cache?.get(props.latex, {
 				mode: "display",
 				cell,
-				maxCols: maxCols(),
+				maxCols,
 				...(props.dim ? { color: COLORS.dim } : {}),
 			});
-		if (next?.status !== "ok") return next;
-		// A sibling may evict this cache entry before Solid applies the image source.
-		const image = next.math.image.retain();
-		onCleanup(() => image.dispose());
-		return { status: "ok" as const, math: { ...next.math, image } };
-	});
-	const graphic = createMemo(() => {
-		const next = result();
-		return next?.status === "ok" ? next.math : undefined;
-	});
-	createEffect(() => {
-		if (result()?.status === "pending" && props.cache) onCleanup(props.cache.onReady(renderState.refresh));
-	});
-	let wasGraphic = false;
-	createEffect(() => {
-		const active = !!graphic();
-		if (active === wasGraphic) return;
-		wasGraphic = active;
-		untrack(() => props.onChange?.());
-	});
-	const label = () => `[∑ ${displaySafe(props.latex.replace(/\s+/g, " ").trim(), 96) || "math"} ▸]`;
+			return next?.status === "ok" ? next.math : next?.status === "pending" ? "pending" : undefined;
+		},
+	);
+	const label = () => `∑ ${displaySafe(props.latex.replace(/\s+/g, " ").trim(), 96) || "math"}`;
 	const color = () => (props.dim ? COLORS.dim : COLORS.cyan);
 	return (
 		<box
@@ -153,17 +123,7 @@ export function MarkdownMath(props: MarkdownMathOptions & { itemRef?: (item: Mar
 					/>
 				)}
 			</Show>
-			<text
-				maxWidth="100%"
-				wrapMode="none"
-				flexShrink={0}
-				visible={!!graphic() && state.folded()}
-				onMouseDown={() => state.setFolded(false)}
-			>
-				<span style={{ fg: state.selected() ? COLORS.bg : color(), bg: state.selected() ? COLORS.blue : undefined }}>
-					{label()}
-				</span>
-			</text>
+			<FoldedImage state={state} label={label()} dim={props.dim ?? false} />
 			<text fg={color()} maxWidth="100%" wrapMode="word" flexShrink={0} visible={!graphic()}>
 				{props.latex}
 			</text>

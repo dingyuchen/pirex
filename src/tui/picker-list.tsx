@@ -1,6 +1,7 @@
 import type { MouseEvent } from "@opentui/core";
 import { type JSX, useTerminalDimensions } from "@opentui/solid";
-import { createMemo, createSignal, For, Index, Show } from "solid-js";
+import { batch, createMemo, createSignal, For, Index, onCleanup, Show } from "solid-js";
+import { createMutable } from "solid-js/store";
 import stringWidth from "string-width";
 import type { Shortcut } from "./keys.ts";
 import { displaySafe } from "../attachments.ts";
@@ -28,7 +29,7 @@ function clip(text: string, width: number): string {
 	return result + "…";
 }
 
-export type PickerViewProps = { zIndex?: number | undefined };
+export type PickerViewProps = { zIndex?: number | undefined; dimensions?: ReturnType<typeof useTerminalDimensions> };
 
 export function PickerList(
 	props: PickerViewProps & {
@@ -122,6 +123,73 @@ export function PickerFields(props: { fields: PickerField[] }) {
 			)}
 		</For>
 	);
+}
+
+/** Shared lifecycle and navigation for browsers with a cancellable action. */
+export abstract class BrowserPicker<Row, Result, Busy> {
+	protected generation = 0;
+	protected state = createMutable({ active: false, index: 0, message: undefined as PickerMessage | undefined });
+	protected busy = createSignal<Busy>();
+	abstract get rows(): readonly Row[];
+	protected abstract pick(row: Row): void;
+	protected abstract navigate(key: Shortcut, rows: readonly Row[]): void;
+
+	protected constructor(
+		private done: (result?: Result) => void,
+		private cancelled?: Result,
+	) {}
+
+	get active() {
+		return this.state.active;
+	}
+
+	get index() {
+		return this.state.index;
+	}
+
+	protected begin(initialize: () => number) {
+		const generation = ++this.generation;
+		batch(() => {
+			this.state.index = Math.max(0, initialize());
+			this.state.message = undefined;
+			this.busy[1](undefined);
+			this.state.active = true;
+		});
+		return generation;
+	}
+
+	close(result?: Result): void {
+		this.generation++;
+		this.busy[1](undefined);
+		if (!this.active) return;
+		this.state.active = false;
+		this.done(result);
+	}
+
+	key(key: Shortcut) {
+		const { name } = key;
+		if (name === "escape" || (key.ctrl && name === "c")) return this.close(this.cancelled);
+		if (this.busy[0]()) return;
+		const rows = this.rows;
+		const next = movePicker(name, this.index, rows.length);
+		if (next !== undefined) {
+			this.state.index = next;
+			this.state.message = undefined;
+		} else if (name === "return" || name === "enter") {
+			const row = rows[this.index];
+			if (row) this.pick(row);
+		} else this.navigate(key, rows);
+	}
+
+	protected panel(props: PickerViewProps) {
+		const dimensions = props.dimensions ?? useTerminalDimensions();
+		const rows = createMemo(() => this.rows);
+		onCleanup(() => {
+			this.generation++;
+			this.state.active = false;
+		});
+		return { dimensions, rows, width: () => Math.max(20, dimensions().width - 2) };
+	}
 }
 
 /** A centered list with an optional message and a cancellable action in progress. */
@@ -320,7 +388,7 @@ export class WhichKey {
 
 	readonly View = (props: PickerViewProps) => {
 		const [state] = this.#state;
-		const dimensions = useTerminalDimensions();
+		const dimensions = props.dimensions ?? useTerminalDimensions();
 		const width = () => Math.max(0, dimensions().width - 1);
 		return (
 			<PickerList visible={this.visible} zIndex={props.zIndex}>
@@ -365,7 +433,7 @@ export class ApprovalPicker {
 
 	readonly View = (props: PickerViewProps) => {
 		const [state] = this.#state;
-		const dimensions = useTerminalDimensions();
+		const dimensions = props.dimensions ?? useTerminalDimensions();
 		const width = () => dimensions().width - 1;
 		return (
 			<PickerList visible={!!state()} zIndex={props.zIndex} color="yellow">

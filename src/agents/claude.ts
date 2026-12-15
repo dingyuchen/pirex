@@ -110,33 +110,15 @@ export function claudeUnavailable(): string | undefined {
 }
 
 /** An async queue the SDK reads user messages from, for the life of the session. */
-class InputQueue implements AsyncIterable<SDKUserMessage> {
-	#items: SDKUserMessage[] = [];
-	#wake: (() => void) | undefined;
-	#ended = false;
-
-	push(message: SDKUserMessage): void {
-		this.#items.push(message);
-		this.#wake?.();
-	}
-
-	end(): void {
-		this.#ended = true;
-		this.#wake?.();
-	}
-
-	async *[Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
-		for (;;) {
-			const next = this.#items.shift();
-			if (next) {
-				yield next;
-				continue;
-			}
-			if (this.#ended) return;
-			await new Promise<void>(resolve => (this.#wake = resolve));
-			this.#wake = undefined;
-		}
-	}
+function inputQueue() {
+	let input!: ReadableStreamDefaultController<SDKUserMessage>;
+	const stream = new ReadableStream<SDKUserMessage>({
+		start(controller) {
+			input = controller;
+		},
+	});
+	// A reader returning early must not close the producer before session shutdown.
+	return { input, prompt: stream.values({ preventCancel: true }) };
 }
 
 type Block = { type: string; [key: string]: unknown };
@@ -169,7 +151,7 @@ export class ClaudeSession extends SessionBase {
 	readonly sessionId: string;
 	#effort: string | undefined;
 	#model: string | undefined;
-	#input = new InputQueue();
+	#queue = inputQueue();
 	#query: Query;
 	#interrupted = false;
 	/** Interrupting the active turn to run an immediate steering message next, without ending the busy period. */
@@ -232,7 +214,7 @@ export class ClaudeSession extends SessionBase {
 						},
 					}),
 		};
-		this.#query = query({ prompt: this.#input, options: sdkOptions });
+		this.#query = query({ prompt: this.#queue.prompt, options: sdkOptions });
 		void this.#consume();
 	}
 
@@ -292,7 +274,7 @@ export class ClaudeSession extends SessionBase {
 		const immediate = steer && options?.immediate === true;
 		if (immediate) this.#redirecting = true;
 		this.#sent++;
-		this.#input.push({
+		this.#queue.input.enqueue({
 			type: "user",
 			message: { role: "user", content },
 			parent_tool_use_id: null,
@@ -445,17 +427,17 @@ export class ClaudeSession extends SessionBase {
 	async close(): Promise<void> {
 		if (this.closed) return;
 		this.closed = true;
-		this.#input.end();
+		this.#queue.input.close();
 		this.#query.close();
 	}
 }
 
 /** Read the SDK's plan windows without sending a message or scanning local transcripts. */
 export async function claudeUsage(cwd: string, signal: AbortSignal) {
-	const input = new InputQueue();
+	const { prompt, input } = inputQueue();
 	const executable = claudeBin();
 	const client = query({
-		prompt: input,
+		prompt,
 		options: {
 			cwd,
 			persistSession: false,
@@ -465,7 +447,7 @@ export async function claudeUsage(cwd: string, signal: AbortSignal) {
 		},
 	});
 	const stop = () => {
-		input.end();
+		input.close();
 		client.close();
 	};
 	signal.addEventListener("abort", stop, { once: true });

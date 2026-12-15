@@ -12,7 +12,17 @@ import {
 	resolveImageRenderProtocol,
 } from "@opentui/core";
 import { extend, useRenderer } from "@opentui/solid";
-import { type Accessor, batch, createComputed, createMemo, createSignal, onCleanup, Show, untrack } from "solid-js";
+import {
+	type Accessor,
+	batch,
+	createComputed,
+	createEffect,
+	createMemo,
+	createSignal,
+	onCleanup,
+	Show,
+	untrack,
+} from "solid-js";
 import { displaySafe, formatBytes } from "../attachments.ts";
 import type { Attachment } from "../domain.ts";
 import { cellAspect, cellPixels, fitCells, imageProtocol, type TerminalGeometry, type Thumbnails } from "../images.ts";
@@ -300,7 +310,58 @@ export function createFoldableState(
 			setSelected,
 		};
 	}
-	return { width, folded, selected, bind, refit, setFolded: changeFold };
+	return { width, folded, selected, bind, refit, foldable, setFolded: changeFold };
+}
+
+export type GraphicOptions = {
+	/** Container inner width in cells. */
+	readonly width: number;
+	/** Indentation in cells (e.g. inside lists or blockquotes). */
+	readonly indent?: number;
+	/** Blank rows before the block. */
+	readonly marginTop?: number;
+	/** Dim styling (e.g. inside thinking/work or blockquotes). */
+	readonly dim?: boolean;
+	/** Called when foldability/graphics state changes so transcript selection can reconcile. */
+	readonly onChange?: () => void;
+};
+
+/** Keep a foldable graphic in sync with terminal geometry, engine readiness and the current theme. */
+export function createGraphic<T extends ImageSize & { image: NativeImage }>(
+	props: GraphicOptions & { cache?: { ready: boolean; onReady(listener: () => void): () => void } },
+	themeKey: () => string | undefined,
+	render: (cell: ImageSize, maxCols: number) => T | "pending" | undefined,
+) {
+	const renderer = useRenderer();
+	const renderState = observeRenderState(() => `${geometryKey(renderer)}:${props.cache?.ready}:${themeKey()}`);
+	const state = createFoldableState(props, () => !!graphic(), renderState.sync);
+	const maxCols = () => Math.max(1, state.width() - (props.indent ?? 0));
+	const result = createMemo(() => {
+		renderState.revision();
+		const cell = cellPixels(renderer);
+		const next = cell && render(cell, maxCols());
+		if (!next || next === "pending") return next;
+		// A sibling may evict this cache entry before Solid applies the image source.
+		const image = next.image.retain();
+		onCleanup(() => image.dispose());
+		return { ...next, image };
+	});
+	const graphic = createMemo(() => {
+		const next = result();
+		return next === "pending" ? undefined : next;
+	});
+	createEffect(() => {
+		if (result() === "pending" && props.cache) onCleanup(props.cache.onReady(renderState.refresh));
+	});
+	let wasGraphic = false;
+	createEffect(() => {
+		const active = !!graphic();
+		if (active === wasGraphic) return;
+		wasGraphic = active;
+		untrack(() => props.onChange?.());
+	});
+
+	return { state, graphic, maxCols, revision: renderState.revision };
 }
 
 export type TranscriptAttachmentOptions = {
@@ -418,7 +479,7 @@ export function TranscriptAttachment(
 								</box>
 							</box>
 						</box>
-						<FoldedImage state={state} right={props.right} label={`${tag()} ${joined(name(), dims(attachment()))}`} />
+						<FoldedImage state={state} right={props.right} label={`▣ ${tag()} ${joined(name(), dims(attachment()))}`} />
 					</>
 				)}
 			</Show>
@@ -426,7 +487,13 @@ export function TranscriptAttachment(
 	);
 }
 
-function FoldedImage(props: { state: ReturnType<typeof createFoldableState>; label: string; right?: boolean }) {
+export function FoldedImage(props: {
+	state: ReturnType<typeof createFoldableState>;
+	label: string;
+	right?: boolean;
+	dim?: boolean;
+	selectable?: boolean;
+}) {
 	const state = props.state;
 	return (
 		<text
@@ -434,11 +501,17 @@ function FoldedImage(props: { state: ReturnType<typeof createFoldableState>; lab
 			textAlign={props.right ? "right" : "left"}
 			wrapMode="none"
 			flexShrink={0}
-			visible={state.folded()}
+			selectable={props.selectable ?? true}
+			visible={state.folded() && state.foldable()}
 			onMouseDown={() => state.setFolded(false)}
 		>
-			<span style={{ fg: state.selected() ? COLORS.bg : COLORS.cyan, bg: state.selected() ? COLORS.blue : undefined }}>
-				{`[▣ ${props.label} ▸]`}
+			<span
+				style={{
+					fg: state.selected() ? COLORS.bg : props.dim ? COLORS.dim : COLORS.cyan,
+					bg: state.selected() ? COLORS.blue : undefined,
+				}}
+			>
+				{`[${props.label} ▸]`}
 			</span>
 		</text>
 	);
@@ -492,7 +565,7 @@ export function MarkdownImage(props: MarkdownImageOptions & { itemRef?: (item: M
 			<Show when={href() && !state.folded()}>
 				<FullResolutionLink href={href()} />
 			</Show>
-			<FoldedImage state={state} label={label()} />
+			<FoldedImage state={state} label={`▣ ${label()}`} />
 		</box>
 	);
 }

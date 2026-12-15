@@ -71,8 +71,16 @@ export type ComposerPillRange = {
 
 export type ComposerDraft = {
 	readonly text: string;
-	readonly pills: readonly { readonly id: string; readonly start: number; readonly end: number }[];
+	readonly pills: readonly Omit<ComposerPill, "markId">[];
 };
+
+/** Include empty gaps so callers can distinguish leading, inner and trailing text, in either cells or UTF-16. */
+function gaps(pills: readonly Pick<ComposerPill, "start" | "end">[], length: number) {
+	return Array.from({ length: pills.length + 1 }, (_, i) => ({
+		start: pills[i - 1]?.end ?? 0,
+		end: pills[i]?.start ?? length,
+	}));
+}
 
 export type ComposerSlashCommand = {
 	/** Inclusive UTF-16 index where `/command` starts in `value`. */
@@ -225,7 +233,7 @@ export class ComposerInput extends TextareaRenderable {
 	removePill(id: string): boolean {
 		const pill = this.pills().find(p => p.id === id);
 		if (!pill) return false;
-		return this.#deleteCellRange(pill.start, pill.end);
+		return this.#batchEdit(() => this.#deleteCellRangeRaw(pill.start, pill.end));
 	}
 
 	/** Delete every pill while leaving typed non-pill text intact. */
@@ -257,20 +265,11 @@ export class ComposerInput extends TextareaRenderable {
 			return;
 		}
 		const totalCells = this.editBuffer.stringIndexToCellOffset(this.plainText.length);
-		const gaps: { start: number; end: number }[] = [];
-		let cursor = 0;
-		for (const pill of current) {
-			if (pill.start > cursor) gaps.push({ start: cursor, end: pill.start });
-			cursor = pill.end;
-		}
-		if (totalCells > cursor) gaps.push({ start: cursor, end: totalCells });
-		if (text === undefined && !gaps.length) return;
+		const ranges = gaps(current, totalCells).filter(({ start, end }) => start < end);
+		if (text === undefined && !ranges.length) return;
 		const normalized = (text ?? "").replace(/\r\n?/g, "\n");
 		this.#batchEdit(() => {
-			for (let i = gaps.length - 1; i >= 0; i--) {
-				const gap = gaps[i]!;
-				this.#deleteCellRangeRaw(gap.start, gap.end);
-			}
+			for (const { start, end } of ranges.reverse()) this.#deleteCellRangeRaw(start, end);
 			this.gotoBufferEnd();
 			const budget = this.#maxLength - this.plainText.length;
 			const inserted = fit(normalized, budget);
@@ -284,20 +283,11 @@ export class ComposerInput extends TextareaRenderable {
 		const ranges = this.pillRanges();
 		if (!ranges.length) return text;
 		let out = "";
-		let cursor = 0;
-		const append = (part: string, afterPill: boolean): void => {
-			if (!part) return;
-			if (afterPill && out.endsWith(" ") && part.startsWith(" ")) out += part.slice(1);
-			else out += part;
-		};
-		for (let i = 0; i < ranges.length; i++) {
-			const range = ranges[i]!;
-			const part = text.slice(cursor, range.start);
-			cursor = range.end;
-			if (i > 0 && (!out || out.endsWith(" ")) && /^[ \t]+$/.test(part)) continue;
-			append(part, i > 0);
+		for (const [i, { start, end }] of gaps(ranges, text.length).entries()) {
+			const part = text.slice(start, end);
+			if (i && i < ranges.length && (!out || out.endsWith(" ")) && /^[ \t]+$/.test(part)) continue;
+			out += out.endsWith(" ") && part.startsWith(" ") ? part.slice(1) : part;
 		}
-		append(text.slice(cursor), true);
 		return out;
 	}
 
@@ -309,35 +299,14 @@ export class ComposerInput extends TextareaRenderable {
 		const text = this.plainText;
 		if (!text || text.includes("\n")) return undefined;
 		const ranges = this.pillRanges();
-		if (!ranges.length) {
-			if (!text.startsWith("/")) return undefined;
-			return { start: 0, end: text.length, text, removeStart: 0, removeEnd: text.length };
-		}
-		const segments: { segStart: number; segEnd: number; trimmedStart: number }[] = [];
-		let cursor = 0;
-		const pushSegment = (segStart: number, segEnd: number): void => {
-			if (segEnd <= segStart) return;
-			const slice = text.slice(segStart, segEnd);
-			const lead = slice.search(/\S/);
-			if (lead < 0) return;
-			segments.push({ segStart, segEnd, trimmedStart: segStart + lead });
-		};
-		for (const range of ranges) {
-			pushSegment(cursor, range.start);
-			cursor = range.end;
-		}
-		pushSegment(cursor, text.length);
+		if (!ranges.length && !text.startsWith("/")) return undefined;
+		const segments = gaps(ranges, text.length).filter(({ start, end }) => /\S/.test(text.slice(start, end)));
 		if (segments.length !== 1) return undefined;
-		const seg = segments[0]!;
-		const cmdText = text.slice(seg.trimmedStart, seg.segEnd);
-		if (!cmdText.startsWith("/")) return undefined;
-		return {
-			start: seg.trimmedStart,
-			end: seg.segEnd,
-			text: cmdText,
-			removeStart: seg.segStart > 0 ? seg.segStart : seg.trimmedStart,
-			removeEnd: seg.segEnd,
-		};
+		const { start: gapStart, end } = segments[0]!;
+		const command = text.slice(gapStart, end).trimStart();
+		if (!command.startsWith("/")) return undefined;
+		const start = end - command.length;
+		return { start, end, text: command, removeStart: gapStart || start, removeEnd: end };
 	}
 
 	/** Snapshot text and live pills so a draft can be restored intact (e.g. after an approval or failed send). */
@@ -426,10 +395,14 @@ export class ComposerInput extends TextareaRenderable {
 		this.#notify();
 	}
 
-	override deleteSelection(): boolean {
-		const result = super.deleteSelection();
+	// Native content-changed events arrive later. Notify synchronously, preserving each edit's return value.
+	#edited<T>(result: T): T {
 		this.#notify();
 		return result;
+	}
+
+	override deleteSelection(): boolean {
+		return this.#edited(super.deleteSelection());
 	}
 
 	override newLine(): boolean {
@@ -440,9 +413,7 @@ export class ComposerInput extends TextareaRenderable {
 			this.#notify();
 			return true;
 		}
-		const result = super.newLine();
-		this.#notify();
-		return result;
+		return this.#edited(super.newLine());
 	}
 
 	override moveCursorLeft(options?: { select?: boolean }): boolean {
@@ -480,59 +451,37 @@ export class ComposerInput extends TextareaRenderable {
 	}
 
 	override deleteCharBackward(): boolean {
-		const result = super.deleteCharBackward();
-		this.#notify();
-		return result;
+		return this.#edited(super.deleteCharBackward());
 	}
 
 	override deleteChar(): boolean {
-		const result = super.deleteChar();
-		this.#notify();
-		return result;
+		return this.#edited(super.deleteChar());
 	}
 
 	override deleteLine(): boolean {
-		const result = super.deleteLine();
-		this.#notify();
-		return result;
+		return this.#edited(super.deleteLine());
 	}
 
 	override deleteWordBackward(): boolean {
-		if (!this.hasSelection()) {
-			const current = this.editBuffer.getCursorPosition();
-			const prev = this.editBuffer.getPrevWordBoundary();
-			if (prev.offset < current.offset) {
-				let startOffset = prev.offset;
-				for (const pill of this.pills()) {
-					if (pill.start < startOffset && pill.end > startOffset) startOffset = pill.start;
-				}
-				const startPos = this.editBuffer.offsetToPosition(startOffset);
-				if (startPos) {
-					this.deleteRange(startPos.row, startPos.col, current.row, current.col);
-					this._ctx.clearSelection();
-					this.requestRender();
-					this.#notify();
-					return true;
-				}
-			}
-		}
-		const result = super.deleteWordBackward();
-		this.#notify();
-		return result;
+		return this.#deleteWord(true);
 	}
 
 	override deleteWordForward(): boolean {
+		return this.#deleteWord(false);
+	}
+
+	#deleteWord(backward: boolean): boolean {
 		if (!this.hasSelection()) {
-			const current = this.editBuffer.getCursorPosition();
-			const next = this.editBuffer.getNextWordBoundary();
-			if (next.offset > current.offset) {
-				let endOffset = next.offset;
-				for (const pill of this.pills()) {
-					if (pill.start < endOffset && pill.end > endOffset) endOffset = pill.end;
-				}
-				const endPos = this.editBuffer.offsetToPosition(endOffset);
-				if (endPos) {
-					this.deleteRange(current.row, current.col, endPos.row, endPos.col);
+			const buffer = this.editBuffer;
+			const cursor = buffer.getCursorPosition();
+			const boundary = backward ? buffer.getPrevWordBoundary() : buffer.getNextWordBoundary();
+			if (backward ? boundary.offset < cursor.offset : boundary.offset > cursor.offset) {
+				const pill = this.pills().find(p => p.start < boundary.offset && boundary.offset < p.end);
+				const offset = pill ? (backward ? pill.start : pill.end) : boundary.offset;
+				const edge = buffer.offsetToPosition(offset);
+				if (edge) {
+					const [start, end] = backward ? ([edge, cursor] as const) : ([cursor, edge] as const);
+					this.deleteRange(start.row, start.col, end.row, end.col);
 					this._ctx.clearSelection();
 					this.requestRender();
 					this.#notify();
@@ -540,45 +489,23 @@ export class ComposerInput extends TextareaRenderable {
 				}
 			}
 		}
-		const result = super.deleteWordForward();
-		this.#notify();
-		return result;
+		return this.#edited(backward ? super.deleteWordBackward() : super.deleteWordForward());
 	}
 
 	override deleteToLineStart(): boolean {
-		const result = super.deleteToLineStart();
-		this.#notify();
-		return result;
+		return this.#edited(super.deleteToLineStart());
 	}
 
 	override deleteToLineEnd(): boolean {
-		const result = super.deleteToLineEnd();
-		this.#notify();
-		return result;
+		return this.#edited(super.deleteToLineEnd());
 	}
 
 	override undo(): boolean {
-		const result = super.undo();
-		this.#notify();
-		return result;
+		return this.#edited(super.undo());
 	}
 
 	override redo(): boolean {
-		const result = super.redo();
-		this.#notify();
-		return result;
-	}
-
-	#deleteCellRange(startOffset: number, endOffset: number): boolean {
-		this.#suppressNotify = true;
-		let deleted = false;
-		try {
-			deleted = this.#deleteCellRangeRaw(startOffset, endOffset);
-		} finally {
-			this.#suppressNotify = false;
-		}
-		if (deleted) this.#notify();
-		return deleted;
+		return this.#edited(super.redo());
 	}
 
 	#deleteCellRangeRaw(startOffset: number, endOffset: number): boolean {
@@ -602,14 +529,15 @@ export class ComposerInput extends TextareaRenderable {
 			.join(",");
 	}
 
-	#batchEdit(edit: () => void): void {
+	#batchEdit<T>(edit: () => T): T {
+		let result: T;
 		this.#suppressNotify = true;
 		try {
-			edit();
+			result = edit();
 		} finally {
 			this.#suppressNotify = false;
 		}
-		this.#notify();
+		return this.#edited(result);
 	}
 
 	#notify(): void {

@@ -19,7 +19,7 @@ import { isEligibleForAutoClose, SubagentAutoCloser } from "./autoclose.ts";
 import { serveChildModels } from "./child-model.ts";
 import { Conversation, RECOVERY, resumeLabel } from "./conversation.ts";
 import { endsBusy, mediaSince, outcomeFromIdle, readTranscript } from "./transcript.ts";
-import { type ChildManifest, type ChildResult, Records, type Started, type TranscriptEntry } from "./domain.ts";
+import { type ChildManifest, type ChildResult, Records, type TranscriptEntry } from "./domain.ts";
 import { appendEvent, appendLog, errorMessage, readRecord, requireRecord, sleep, writeJsonAtomic } from "./fsutil.ts";
 import { hunkDiffLauncher } from "./hunk/launch.ts";
 import { rebindDeadRexSession, reclaimOrphanedPaneLock } from "./rex-session.ts";
@@ -30,7 +30,14 @@ import { testHooks } from "./testhooks.ts";
 import { DISPLAY_INSTRUCTIONS, paneMcpServer } from "./mcp.ts";
 import { ChildSupervisor, finishPane, startPaneAgent, paneSessionRecord, shutdownSignals } from "./parent.ts";
 import { PARENT } from "./messages.ts";
-import { cancelChildren, childWorkspace, hasOutstandingChildren } from "./children.ts";
+import {
+	requestCancellation,
+	cancelledTask,
+	recordChildResult,
+	cancelChildren,
+	childWorkspace,
+	hasOutstandingChildren,
+} from "./children.ts";
 import { paneModels, readSavedSession, sessionModel } from "./models.ts";
 import { childTerminalTitle } from "./title.ts";
 import { ChatUI, chatTitle, taskResultLine, type TaskResult } from "./tui/index.tsx";
@@ -193,35 +200,35 @@ async function runWorkerSession(
 
 	// Under the lock: is this launch still wanted? A child with a result is no longer supervised, so any interactive
 	// worker may reopen its conversation.
-	let recorded: ChildResult | undefined;
-	let saved: ReturnType<typeof readSavedSession>;
-	let replay: TranscriptEntry[];
-	let started: Started | undefined;
-	try {
-		child = requireRecord(Records.child, paths.manifest);
-		fs.rmSync(paths.approval, { force: true });
-		recorded = readRecord(Records.childResult, paths.result);
-		replay = readTranscript(paths.transcript, { strict: true });
-		saved = readSavedSession(paths.session, replay);
-		started = readRecord(Records.started, paths.started);
-	} catch (error) {
-		lock.release();
-		throw error;
-	}
+	// Retain the lock through all cleanup, even on a failed startup or early return.
+	await using resources = new AsyncDisposableStack();
+	// Headless shutdown must return through runWorker so it can publish the launch exit record.
+	const { promise: requested, resolve: requestExit } = Promise.withResolvers<number>();
+	const onSignal = (signal: NodeJS.Signals) => {
+		log(`${signal}: stopping; a relaunched worker continues this task`);
+		requestExit(130);
+	};
+	if (!interactive)
+		resources.defer(() => {
+			for (const signal of shutdownSignals) process.off(signal, onSignal);
+		});
+	resources.defer(lock.release);
+	child = requireRecord(Records.child, paths.manifest);
+	fs.rmSync(paths.approval, { force: true });
+	const recorded = readRecord(Records.childResult, paths.result);
+	const replay = readTranscript(paths.transcript, { strict: true });
+	const saved = readSavedSession(paths.session, replay);
+	const started = readRecord(Records.started, paths.started);
 	const delivered = fs.existsSync(paths.delivered);
 	const refusal =
 		launchArg !== undefined ? fenced(child, launchArg) : recorded || delivered ? undefined : fenced(child, launch);
 	if (refusal) {
 		log(`refusing to start: ${refusal}`, { show: true });
 		appendEvent(events, { at: new Date().toISOString(), type: "worker_refused", childId, launch, reason: refusal });
-		lock.release();
 		return EXIT_SUPERSEDED;
 	}
 	const taskDone = Boolean(recorded || (launchArg === undefined && delivered));
-	if (recorded && !interactive) {
-		lock.release();
-		return 0;
-	}
+	if (recorded && !interactive) return 0;
 	const { task } = child;
 	const { earlier } = saved;
 	const agentRef = earlier?.agent ?? child.agent;
@@ -233,25 +240,7 @@ async function runWorkerSession(
 		fields: Pick<ChildResult, "status" | "answer" | "reason" | "interrupted" | "attachments" | "failure">,
 		model: string | null,
 		agent = agentRef,
-	): void => {
-		const result: ChildResult = {
-			childId,
-			agent,
-			model,
-			finishedAt: new Date().toISOString(),
-			launch,
-			...fields,
-		};
-		writeJsonAtomic(paths.result, result);
-		fs.rmSync(paths.usageWait, { force: true });
-		appendEvent(events, {
-			at: result.finishedAt,
-			type: "child_result",
-			childId,
-			status: result.status,
-			...(result.failure ? { failure: result.failure.kind } : {}),
-		});
-	};
+	): void => recordChildResult(runDir, paths, { childId, agent, model, launch, ...fields });
 	const cancelRequested = (): boolean => fs.existsSync(paths.cancel);
 	/** A cancelled task cancels the work it delegated: each of those workers passes it on to its own children. */
 	const cancelDelegated = (): void => {
@@ -264,16 +253,7 @@ async function runWorkerSession(
 	};
 	const stopRequested = (): boolean => isStopRequested(paths.stop, workerStartedAt);
 
-	const cancelStartup = (model: string | null) =>
-		writeResult(
-			{
-				status: "cancelled",
-				answer: "",
-				reason: started ? "parent_exited" : "cancelled_before_start",
-				interrupted: Boolean(started),
-			},
-			model,
-		);
+	const cancelStartup = (model: string | null) => writeResult(cancelledTask(Boolean(started)), model);
 	const stopped = stopRequested();
 	if (stopped || (!taskDone && !started && cancelRequested())) {
 		if (!taskDone) {
@@ -281,7 +261,6 @@ async function runWorkerSession(
 			else log("cancellation was requested before the child started; nothing was sent", { show: true });
 			cancelStartup(null);
 		}
-		lock.release();
 		return 0;
 	}
 	const autoCloseEligible = isEligibleForAutoClose({ interactive, launchArg, taskDoneAtStart: taskDone });
@@ -313,13 +292,23 @@ async function runWorkerSession(
 		console.error(`pirex: ${agentRef} did not start: ${errorMessage(error)}`);
 		log(reason, { show: false });
 		if (!recorded) writeResult({ status: "failed", answer: "", reason, interrupted: Boolean(started) }, null);
-		lock.release();
 		return 1;
 	}
+	let stopSubagents = false;
+	resources.defer(async () => {
+		if (stopSubagents)
+			await stopDescendants(runDir, {
+				parentId: childId,
+				selfBlockId: process.env["REX_BLOCK"]?.trim() || undefined,
+				log: startOptions.log,
+			});
+	});
+	let stopApprovals: (() => void) | undefined;
+	resources.defer(() => stopApprovals?.());
+	let shutdown = () => finishPane([session.close()]);
+	resources.defer(() => shutdown());
 	if (stopRequested()) {
 		if (!taskDone) cancelStartup(session.model ?? null);
-		await finishPane([session.close()]);
-		lock.release();
 		return 0;
 	}
 	// A runtime may normalize the reference (ACP's legacy `MODEL-EFFORT` IDs); keep the effort that went with it, or a
@@ -332,58 +321,47 @@ async function runWorkerSession(
 	}
 	const sessionRecord = paneSessionRecord(session, agentRef, effort, earlier, replay, resumed, { taskDone });
 	const hasDelegates = () => hasOutstandingChildren(runDir, childId);
-	const openConversation = () => {
-		if (saved.backup) log(`Damaged session saved to ${saved.backup()}. Recovering from transcript.`);
-		writeJsonAtomic(paths.session, sessionRecord);
-		appendEvent(events, {
-			at: sessionRecord.updatedAt,
-			type: "worker_started",
-			childId,
-			pid: process.pid,
-			launch,
-			interactive,
-			sessionId: session.sessionId,
-			resumed,
-		});
-		log(
-			`worker for ${childId} (launch ${launch}) pid ${process.pid}: ${agentRef}, session ${session.sessionId}${resumed ? " (reopened)" : ""}`,
-			{ show: false },
-		);
-		const conversation = new Conversation(session, paths.transcript, {
-			waitFile: paths.usageWait,
-			autoResume: run.autoResume !== false,
-			event: event => appendEvent(events, { at: new Date().toISOString(), childId, ...event }),
-			jitterMs: hooks.usageJitterMs,
-		});
-		if (taskDone) conversation.restoreWait(undefined, replay);
-		// While the agent waits for an answer in this pane, the parent sees it (approval.json).
-		const stopApprovals = trackApprovals(conversation, { runDir, childId, launch });
-		// Before anything is sent: a handoff owed to this provider goes with the next prompt, interactive or not.
-		const models = paneModels({
-			conversation,
-			sessionFile: paths.session,
-			record: sessionRecord,
-			options: startOptions,
-			hasOutstandingChildren: hasDelegates,
-		});
-		return { conversation, stopApprovals, models };
-	};
-	let opened: ReturnType<typeof openConversation>;
-	try {
-		opened = openConversation();
-	} catch (error) {
-		await finishPane([session.close()]);
-		lock.release();
-		throw error;
-	}
-	const { conversation, stopApprovals, models } = opened;
+	if (saved.backup) log(`Damaged session saved to ${saved.backup()}. Recovering from transcript.`);
+	writeJsonAtomic(paths.session, sessionRecord);
+	appendEvent(events, {
+		at: sessionRecord.updatedAt,
+		type: "worker_started",
+		childId,
+		pid: process.pid,
+		launch,
+		interactive,
+		sessionId: session.sessionId,
+		resumed,
+	});
+	log(
+		`worker for ${childId} (launch ${launch}) pid ${process.pid}: ${agentRef}, session ${session.sessionId}${resumed ? " (reopened)" : ""}`,
+		{ show: false },
+	);
+	const conversation = new Conversation(session, paths.transcript, {
+		waitFile: paths.usageWait,
+		autoResume: run.autoResume !== false,
+		event: event => appendEvent(events, { at: new Date().toISOString(), childId, ...event }),
+		jitterMs: hooks.usageJitterMs,
+	});
+	shutdown = () => finishPane([conversation.close()]);
+	if (taskDone) conversation.restoreWait(undefined, replay);
+	// While the agent waits for an answer in this pane, the parent sees it (approval.json).
+	stopApprovals = trackApprovals(conversation, { runDir, childId, launch });
+	// Before anything is sent: a handoff owed to this provider goes with the next prompt, interactive or not.
+	const models = paneModels({
+		conversation,
+		sessionFile: paths.session,
+		record: sessionRecord,
+		options: startOptions,
+		hasOutstandingChildren: hasDelegates,
+	});
 	// The child's inbox starts after the task has been sent.
 	let pending = false;
 	const supervisor = new ChildSupervisor(runDir, run, conversation, startOptions.log, {
 		ownerAddress: childId,
 	});
 
-	let stopModels: (() => void) | undefined;
+	shutdown = () => finishPane([conversation.close(), supervisor.drain()]);
 	let closing = false;
 	let stopping = false;
 	let cancelTimer: NodeJS.Timeout | undefined;
@@ -405,28 +383,8 @@ async function runWorkerSession(
 		autoCloser.stop();
 		supervisor.stop();
 	};
-	const finish = async (code: number, stopSubagents = false): Promise<number> => {
-		if (closing) return code;
-		closing = true;
-		stopWatching();
-		stopModels?.();
-		ui?.close();
-		await finishPane([conversation.close(), supervisor.drain()]);
-		stopApprovals();
-		try {
-			if (stopSubagents)
-				await stopDescendants(runDir, {
-					parentId: childId,
-					selfBlockId: process.env["REX_BLOCK"]?.trim() || undefined,
-					log: startOptions.log,
-				});
-		} finally {
-			lock.release();
-		}
-		return code;
-	};
-	// Headless shutdown must return through runWorker so it can publish the launch exit record.
-	const { promise: requested, resolve: requestExit } = Promise.withResolvers<number>();
+	resources.defer(() => ui?.close());
+	let stopModels: (() => void) | undefined;
 
 	// The delegated task: send it (or continue it after a cut-off worker), and record its outcome when the work ends.
 	let initial: Promise<void> = Promise.resolve();
@@ -457,113 +415,106 @@ async function runWorkerSession(
 		if (stopRequested()) void handleStop();
 	}, 150);
 	stopTimer.unref();
-	const onSignal = (signal: NodeJS.Signals) => {
-		log(`${signal}: stopping; a relaunched worker continues this task`);
-		requestExit(130);
-	};
+	resources.defer(() => {
+		closing = true;
+		stopWatching();
+		stopModels?.();
+	});
 	// Install handlers before started.json tells the parent that the task is running.
 	if (!interactive) for (const signal of shutdownSignals) process.once(signal, onSignal);
-	try {
-		if (!taskDone) {
-			const sentAt = taskSentAt(replay);
-			const seen = started ? recordedOutcome(replay, sentAt) : undefined;
-			// Images the agent sends back while it works on the task go to the parent with the result: those already in
-			// the transcript since the task was sent (an earlier launch), and those recorded from here on.
-			const earlierMedia = mediaSince(replay, sentAt + 1);
-			const record = (outcome: TurnOutcome, interrupted: boolean): void => {
-				pending = false;
-				clearInterval(cancelTimer);
-				const status =
-					cancelRequested() && outcome.status !== "completed"
-						? "cancelled"
-						: outcome.status === "completed"
-							? "done"
-							: "failed";
-				const attachments = [...earlierMedia, ...mediaSince(conversation.recorded, 0)].slice(-LIMITS.maxResultImages);
-				writeResult(
-					{
-						status,
-						answer: outcome.text,
-						reason: status === "done" ? null : (outcome.error ?? outcome.status),
-						interrupted,
-						...(attachments.length ? { attachments } : {}),
-						...(status === "failed" && outcome.failure ? { failure: outcome.failure } : {}),
-					},
-					conversation.session.model ?? null,
-					conversation.session.agent,
-				);
-				log(`delegated task ${status}${outcome.text ? `: ${outcome.text}` : ""}`, { show: false });
-				const result: TaskResult = { status, owner, autoCloseEligible };
-				taskResult = result;
-				// A task can end before the pane's UI is up; the UI then shows this line once it opens.
-				ui?.line(() => taskResultLine(result));
-			};
-			// An idle turn can be the agent yielding while it waits for its own delegates.
-			const complete = async (outcome: TurnOutcome, interrupted: boolean): Promise<void> => {
-				while (outcome.status === "completed" && (conversation.busy || hasDelegates())) {
-					if (closing || stopping) return;
-					if (cancelRequested()) {
-						cancelDelegated();
-						record({ status: "interrupted", text: outcome.text, error: "cancelled" }, interrupted);
-						return;
-					}
-					await sleep(100);
-					if (closing || stopping) return;
-					outcome = conversation.lastOutcome ?? outcome;
-				}
-				record(outcome, interrupted);
-			};
-			pending = true;
-			if (seen) {
-				log("resuming from the last completed turn", { show: true });
-				initial = complete(seen, false);
-			} else {
-				const outcome = conversation.nextIdle();
-				// The task's attachments go again with a continuation, in case the agent's session could not be reopened.
-				const attachments = child.attachments ?? [];
-				// A usage wait an earlier worker recorded carries on here; a session that could not be reopened gets the task again.
-				if (started) {
-					const continuation = () => continuationPrompt(task, hasDelegates());
-					const waiting = conversation.restoreWait(resumed ? undefined : { text: continuation(), attachments }, replay);
-					if (waiting) log(`waiting for the usage reset; resumes ${waiting.resumeAt}`, { show: false });
-					else conversation.send(continuation(), "pirex", attachments);
-				} else {
-					writeJsonAtomic(paths.started, { at: new Date().toISOString(), launch, sessionId: session.sessionId });
-					conversation.send(task, "task", attachments);
-				}
-				initial = outcome.then(result => complete(result, Boolean(started)));
-				cancelTimer = setInterval(() => {
-					if (!cancelRequested()) return;
-					clearInterval(cancelTimer);
-					log("cancellation requested; stopping the agent", { show: true });
+	if (!taskDone) {
+		const sentAt = taskSentAt(replay);
+		const seen = started ? recordedOutcome(replay, sentAt) : undefined;
+		// Images the agent sends back while it works on the task go to the parent with the result: those already in
+		// the transcript since the task was sent (an earlier launch), and those recorded from here on.
+		const earlierMedia = mediaSince(replay, sentAt + 1);
+		const record = (outcome: TurnOutcome, interrupted: boolean): void => {
+			pending = false;
+			clearInterval(cancelTimer);
+			const status =
+				cancelRequested() && outcome.status !== "completed"
+					? "cancelled"
+					: outcome.status === "completed"
+						? "done"
+						: "failed";
+			const attachments = [...earlierMedia, ...mediaSince(conversation.recorded, 0)].slice(-LIMITS.maxResultImages);
+			writeResult(
+				{
+					status,
+					answer: outcome.text,
+					reason: status === "done" ? null : (outcome.error ?? outcome.status),
+					interrupted,
+					...(attachments.length ? { attachments } : {}),
+					...(status === "failed" && outcome.failure ? { failure: outcome.failure } : {}),
+				},
+				conversation.session.model ?? null,
+				conversation.session.agent,
+			);
+			log(`delegated task ${status}${outcome.text ? `: ${outcome.text}` : ""}`, { show: false });
+			const result: TaskResult = { status, owner, autoCloseEligible };
+			taskResult = result;
+			// A task can end before the pane's UI is up; the UI then shows this line once it opens.
+			ui?.line(() => taskResultLine(result));
+		};
+		// An idle turn can be the agent yielding while it waits for its own delegates.
+		const complete = async (outcome: TurnOutcome, interrupted: boolean): Promise<void> => {
+			while (outcome.status === "completed" && (conversation.busy || hasDelegates())) {
+				if (closing || stopping) return;
+				if (cancelRequested()) {
 					cancelDelegated();
-					void conversation.interrupt();
-				}, 300);
-				cancelTimer.unref();
+					record({ status: "interrupted", text: outcome.text, error: "cancelled" }, interrupted);
+					return;
+				}
+				await sleep(100);
+				if (closing || stopping) return;
+				outcome = conversation.lastOutcome ?? outcome;
 			}
+			record(outcome, interrupted);
+		};
+		pending = true;
+		if (seen) {
+			log("resuming from the last completed turn", { show: true });
+			initial = complete(seen, false);
+		} else {
+			const outcome = conversation.nextIdle();
+			// The task's attachments go again with a continuation, in case the agent's session could not be reopened.
+			const attachments = child.attachments ?? [];
+			// A usage wait an earlier worker recorded carries on here; a session that could not be reopened gets the task again.
+			if (started) {
+				const continuation = () => continuationPrompt(task, hasDelegates());
+				const waiting = conversation.restoreWait(resumed ? undefined : { text: continuation(), attachments }, replay);
+				if (waiting) log(`waiting for the usage reset; resumes ${waiting.resumeAt}`, { show: false });
+				else conversation.send(continuation(), "pirex", attachments);
+			} else {
+				writeJsonAtomic(paths.started, { at: new Date().toISOString(), launch, sessionId: session.sessionId });
+				conversation.send(task, "task", attachments);
+			}
+			initial = outcome.then(result => complete(result, Boolean(started)));
+			cancelTimer = setInterval(() => {
+				if (!cancelRequested()) return;
+				clearInterval(cancelTimer);
+				log("cancellation requested; stopping the agent", { show: true });
+				cancelDelegated();
+				void conversation.interrupt();
+			}, 300);
+			cancelTimer.unref();
 		}
+	}
 
-		// After the task, so messages that arrived before it started come after it.
-		supervisor.start();
-		try {
-			stopModels = serveChildModels(paths.dir, lock.owner, models, startOptions.log);
-		} catch (error) {
-			log("Remote model selection unavailable: " + errorMessage(error), { show: false });
-		}
-		if (!interactive) {
-			const completed = async () => {
-				await initial;
-				while (!supervisor.stopped && (supervisor.scan() || conversation.busy)) await sleep(100);
-				return 0;
-			};
-			return await finish(await Promise.race([completed(), requested]));
-		}
+	// After the task, so messages that arrived before it started come after it.
+	supervisor.start();
+	try {
+		stopModels = serveChildModels(paths.dir, lock.owner, models, startOptions.log);
 	} catch (error) {
-		// Whatever went wrong, the agent, the approvals record and the lock are not left behind.
-		await finish(1);
-		throw error;
-	} finally {
-		if (!interactive) for (const signal of shutdownSignals) process.off(signal, onSignal);
+		log("Remote model selection unavailable: " + errorMessage(error), { show: false });
+	}
+	if (!interactive) {
+		const completed = async () => {
+			await initial;
+			while (!supervisor.stopped && (supervisor.scan() || conversation.busy)) await sleep(100);
+			return 0;
+		};
+		return await Promise.race([completed(), requested]);
 	}
 
 	try {
@@ -607,10 +558,7 @@ async function runWorkerSession(
 					? "The parent is still waiting for this task. Steer it, wait for it, or /cancel it before you /exit."
 					: undefined,
 			onCancel: () => {
-				if (pending && !cancelRequested()) {
-					writeJsonAtomic(paths.cancel, { requestedAt: new Date().toISOString(), by: "operator", pid: process.pid });
-					appendEvent(events, { at: new Date().toISOString(), type: "cancel_requested", childId, by: "operator" });
-				}
+				if (pending && !cancelRequested()) requestCancellation(runDir, paths, childId, "operator");
 			},
 			status: () => {
 				const result = readRecord(Records.childResult, paths.result);
@@ -627,26 +575,27 @@ async function runWorkerSession(
 		if (result) ui.line(() => taskResultLine(result));
 		if (stopping) {
 			ui.close();
-			return finish(0);
+			return 0;
 		}
 		autoCloser.start();
 		await ui.run();
 	} catch (error) {
 		log(`worker UI error: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`, { show: false });
 		console.error(`pirex: ${errorMessage(error)}`);
-		return finish(1);
+		return 1;
 	}
 	if (stopping) {
 		log("stopped by parent exit", { show: false });
-		return finish(0);
+		return 0;
 	}
 	if (autoCloser.triggered && !autoCloser.disarmed && ui.exitReason !== "exit") {
 		log("auto-closed completed subagent after parent delivery", { show: false });
-		return finish(0);
+		return 0;
 	}
 	if (pending)
 		log("the pane closed while the task was still running; a relaunched worker continues it", { show: false });
 	else await initial.catch(() => {});
 	log("operator left the conversation", { show: false });
-	return finish(0, ui.exitReason === "exit");
+	stopSubagents = ui.exitReason === "exit";
+	return 0;
 }

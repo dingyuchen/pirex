@@ -2,8 +2,8 @@
 // (`--focus=false`), so Pirex never acts on whatever session or pane the user happens to be looking at unless a
 // command explicitly asks to focus the new tab. Rex's JSON output is checked against the fields Pirex reads before it
 // is used.
-import { arr, compile, int, nullable, obj, opt, type Schema, type Static, str } from "@earendil-works/pi-schema";
-import { type JsonObject, JsonObjectSchema, parseRecord, recordKind } from "./domain.ts";
+import { arr, compile, int, nullable, opt, type Schema, type Static, str } from "@earendil-works/pi-schema";
+import { type JsonObject, JsonObjectSchema, parseRecord, openObject, recordKind } from "./domain.ts";
 import { commandOutput, errorCode, errorMessage } from "./fsutil.ts";
 
 /** The Rex CLI Pirex runs: `$PIREX_REX_BIN`, else `rex` on PATH. */
@@ -63,7 +63,6 @@ async function rex(args: readonly string[]): Promise<string> {
 	return stdout;
 }
 
-const open = { open: true } as const;
 const json = async <T>(schema: Schema<T>, args: readonly string[]): Promise<T> => {
 	const value: unknown = JSON.parse(await rex(args));
 	return parseRecord(recordKind(`\`rex ${args[0] ?? ""}\` output`, schema), value, `rex ${args.join(" ")}`);
@@ -76,14 +75,15 @@ export const whoami = (): Promise<JsonObject> => json(JsonObjectSchema, ["whoami
 export async function createSession(label: string, { cwd }: { cwd?: string } = {}): Promise<string> {
 	const args = ["new", label, "--window", "pirex", "--json"];
 	if (cwd) args.push("-c", cwd);
-	const created = await json(obj({ session_id: str() }, open), args);
+	const created = await json(openObject({ session_id: str() }), args);
 	return created.session_id;
 }
 
-const InspectedSession = obj(
-	{ session_id: opt(str()), session: opt(obj({ session_id: opt(str()) }, open)), id: opt(str()) },
-	open,
-);
+const InspectedSession = openObject({
+	session_id: opt(str()),
+	session: opt(openObject({ session_id: opt(str()) })),
+	id: opt(str()),
+});
 
 /** Resolve a user-supplied session target (full ID, label, or a block ID inside it) to a full session ID. */
 export async function resolveSession(target: string): Promise<string> {
@@ -120,12 +120,12 @@ export async function runInSession(
 	if (keepOpen) args.push("--keep-open");
 	for (const [name, value] of Object.entries(env)) args.push("--env", `${name}=${value}`);
 	args.push("--", ...argv);
-	const created = await json(obj({ window_id: str(), block_ids: opt(arr(str())) }, open), args);
+	const created = await json(openObject({ window_id: str(), block_ids: opt(arr(str())) }), args);
 	const blockId = created.block_ids?.[0];
 	return blockId === undefined ? { windowId: created.window_id } : { windowId: created.window_id, blockId };
 }
 
-const ProcessSchema = obj({ last_exit: opt(nullable(obj({ exit_code: opt(nullable(int())) }, open))) }, open);
+const ProcessSchema = openObject({ last_exit: opt(nullable(openObject({ exit_code: opt(nullable(int())) }))) });
 const processInfo = compile(ProcessSchema);
 const processDetail = compile(JsonObjectSchema);
 
@@ -159,12 +159,12 @@ export async function blockProcess(sessionId: string, blockId: string): Promise<
 	return { state: "running", detail: out };
 }
 
-const BlockSchema = obj({ block_id: str(), window_id: opt(str()), label: opt(str()) }, open);
+const BlockSchema = openObject({ block_id: str(), window_id: opt(str()), label: opt(str()) });
 /** One block of a session, as `rex block ls` lists it. */
 export type Block = Static<typeof BlockSchema>;
 
 export const listBlocks = async (sessionId: string): Promise<Block[]> =>
-	(await json(obj({ blocks: opt(arr(BlockSchema)) }, open), ["block", "ls", "-s", sessionId, "--json"])).blocks ?? [];
+	(await json(openObject({ blocks: opt(arr(BlockSchema)) }), ["block", "ls", "-s", sessionId, "--json"])).blocks ?? [];
 
 /** A block's screen and scrollback: plain text, or (`vt`) with its terminal control sequences (colors included). */
 export const capture = (

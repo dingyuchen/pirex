@@ -9,8 +9,8 @@
 // `pirex agents add NAME -- COMMAND [ARGS...]` writes it.
 import os from "node:os";
 import path from "node:path";
-import { arr, map, obj, opt, str } from "@earendil-works/pi-schema";
-import { recordKind } from "../domain.ts";
+import { arr, map, opt, str } from "@earendil-works/pi-schema";
+import { openObject, recordKind } from "../domain.ts";
 import { findExecutable, readRecord, writeJsonAtomic } from "../fsutil.ts";
 import { type AcpCommand, AcpSession } from "./acp.ts";
 import { ClaudeSession, claudeBin, claudeUnavailable } from "./claude.ts";
@@ -22,10 +22,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const AgentsFileKind = recordKind(
 	"agents file",
-	obj(
-		{ agents: map(obj({ command: str(), args: opt(arr(str())), env: opt(map(str())) }, { open: true })) },
-		{ open: true },
-	),
+	openObject({ agents: map(openObject({ command: str(), args: opt(arr(str())), env: opt(map(str())) })) }),
 );
 
 export class AgentRefError extends Error {
@@ -157,7 +154,7 @@ export function resolveAgentRef(ref: string): string {
 }
 
 // Open, like every other record: a newer Pirex may add fields.
-const preferenceKind = recordKind("model preference", obj({ agent: str(), effort: opt(str()) }, { open: true }));
+const preferenceKind = recordKind("model preference", openObject({ agent: str(), effort: opt(str()) }));
 const preferenceFile = () => path.join(path.dirname(agentsFile()), "model.json");
 
 export function saveModelPreference(agent: string, effort?: string): void {

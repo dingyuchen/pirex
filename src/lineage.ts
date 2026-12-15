@@ -11,26 +11,25 @@
 import fs from "node:fs";
 import os from "node:os";
 import { pendingApprovals } from "./approvals.ts";
-import { callerWorkspace, childPaneLabel, type ChildState, listChildren } from "./children.ts";
+import {
+	requestCancellation,
+	cancelledTask,
+	recordChildResult,
+	callerWorkspace,
+	childPaneLabel,
+	type ChildState,
+	listChildren,
+} from "./children.ts";
 import { endsBusy, readTranscript } from "./transcript.ts";
 import {
 	type ChildManifest,
-	type ChildResult,
 	Records,
 	type RunManifest,
 	type StopRequest,
 	type StoreOwner,
 	type StoreOwnerInfo,
 } from "./domain.ts";
-import {
-	appendEvent,
-	errorCode,
-	readRecord,
-	readRecordLenient,
-	requireRecord,
-	sleep,
-	writeJsonAtomic,
-} from "./fsutil.ts";
+import { errorCode, readRecord, readRecordLenient, requireRecord, sleep, writeJsonAtomic } from "./fsutil.ts";
 import { type ChildPaths, childPaths, isChildId, runPaths } from "./layout.ts";
 import { acquireStoreLock, probeStoreLock, StoreLockedError } from "./lock.ts";
 import { PARENT } from "./messages.ts";
@@ -509,36 +508,25 @@ const defaultSignalPid = (pid: number, signal: NodeJS.Signals): void => {
 };
 
 function writeCancelIfMissing(runDir: string, cp: ChildPaths, childId: string): void {
-	if (fs.existsSync(cp.cancel)) return;
-	const requestedAt = new Date().toISOString();
-	writeJsonAtomic(cp.cancel, { requestedAt, by: "parent", pid: process.pid });
-	appendEvent(runPaths(runDir).events, { at: requestedAt, type: "cancel_requested", childId, by: "parent" });
+	if (!fs.existsSync(cp.cancel)) requestCancellation(runDir, cp, childId, "parent");
 }
 
 function writeCancelledResultIfMissing(runDir: string, cp: ChildPaths, child: ChildManifest, launch: number): void {
 	if (readRecordLenient(Records.childResult, cp.result)) return;
 	const started = Boolean(readRecord(Records.started, cp.started));
 	const session = readRecordLenient(Records.session, cp.session);
-	const result: ChildResult = {
-		childId: child.childId,
-		agent: session?.agent ?? child.agent,
-		model: session?.model ?? null,
-		finishedAt: new Date().toISOString(),
-		launch,
-		status: "cancelled",
-		answer: "",
-		reason: started ? "parent_exited" : "cancelled_before_start",
-		interrupted: started,
-	};
-	writeJsonAtomic(cp.result, result);
-	fs.rmSync(cp.usageWait, { force: true });
-	fs.rmSync(cp.approval, { force: true });
-	appendEvent(runPaths(runDir).events, {
-		at: result.finishedAt,
-		type: "child_result",
-		childId: child.childId,
-		status: "cancelled",
-	});
+	recordChildResult(
+		runDir,
+		cp,
+		{
+			childId: child.childId,
+			agent: session?.agent ?? child.agent,
+			model: session?.model ?? null,
+			launch,
+			...cancelledTask(started),
+		},
+		true,
+	);
 }
 
 type PaneTarget = { readonly sessionId: string; readonly blockId: string };
@@ -659,25 +647,22 @@ export async function stopDescendants(runDir: string, options: StopDescendantsOp
 			}
 			throw error;
 		}
-		try {
-			if (readRecordLenient(Records.childResult, cp.result) || fs.existsSync(cp.delivered)) continue;
-			const manifest = requireRecord(Records.child, cp.manifest);
-			const last = manifest.launches.at(-1);
-			if (last && last.ended === undefined) {
-				last.ended = { at: now, reason: "parent exited" };
-				writeJsonAtomic(cp.manifest, manifest);
-				if (last.blockId && last.blockId !== options.selfBlockId && !fs.existsSync(cp.launchExit(last.n))) {
-					blocksToClose.set(last.blockId, { sessionId: last.sessionId, blockId: last.blockId });
-				}
+		using _lock = lock;
+		if (readRecordLenient(Records.childResult, cp.result) || fs.existsSync(cp.delivered)) continue;
+		const manifest = requireRecord(Records.child, cp.manifest);
+		const last = manifest.launches.at(-1);
+		if (last && last.ended === undefined) {
+			last.ended = { at: now, reason: "parent exited" };
+			writeJsonAtomic(cp.manifest, manifest);
+			if (last.blockId && last.blockId !== options.selfBlockId && !fs.existsSync(cp.launchExit(last.n))) {
+				blocksToClose.set(last.blockId, { sessionId: last.sessionId, blockId: last.blockId });
 			}
-			writeCancelIfMissing(runDir, cp, childId);
-			writeJsonAtomic(cp.stop, { requestedAt: now, closePane: true } satisfies StopRequest);
-			stopFilesToClean.push(cp.stop);
-			writeCancelledResultIfMissing(runDir, cp, manifest, last?.n ?? 0);
-			stopped.push(childId);
-		} finally {
-			lock.release();
 		}
+		writeCancelIfMissing(runDir, cp, childId);
+		writeJsonAtomic(cp.stop, { requestedAt: now, closePane: true } satisfies StopRequest);
+		stopFilesToClean.push(cp.stop);
+		writeCancelledResultIfMissing(runDir, cp, manifest, last?.n ?? 0);
+		stopped.push(childId);
 	}
 
 	const stillHeld = (): PendingWorker[] => pendingWorkers.filter(worker => probeStoreLock(worker.cp.lock).held);
@@ -704,12 +689,8 @@ export async function stopDescendants(runDir: string, options: StopDescendantsOp
 				if (worker.hadResult) continue;
 				if (readRecordLenient(Records.childResult, worker.cp.result)) continue;
 				try {
-					const lock = acquireStoreLock(worker.cp.lock, { role: "supervisor", waitMs: 100 });
-					try {
-						writeCancelledResultIfMissing(runDir, worker.cp, worker.child, worker.launch);
-					} finally {
-						lock.release();
-					}
+					using _lock = acquireStoreLock(worker.cp.lock, { role: "supervisor", waitMs: 100 });
+					writeCancelledResultIfMissing(runDir, worker.cp, worker.child, worker.launch);
 				} catch {}
 			}
 		}

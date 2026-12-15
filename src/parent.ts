@@ -38,6 +38,7 @@ import {
 import {
 	appendEvent,
 	appendLog,
+	settleWithin,
 	errorMessage,
 	readRecord,
 	readRecordLenient,
@@ -492,17 +493,7 @@ export function paneSessionRecord(
 
 /** Both panes must give back the writer lock even when an agent or Rex stalls during shutdown. */
 export async function finishPane(tasks: Promise<unknown>[], timeoutMs = 5000): Promise<void> {
-	let timer: NodeJS.Timeout | undefined;
-	try {
-		await Promise.race([
-			Promise.allSettled(tasks),
-			new Promise<void>(resolve => {
-				timer = setTimeout(resolve, timeoutMs);
-			}),
-		]);
-	} finally {
-		clearTimeout(timer);
-	}
+	return settleWithin(tasks, timeoutMs);
 }
 
 /**
@@ -543,48 +534,36 @@ export async function openParent(
 		signal?.throwIfAborted();
 		lock = acquireStoreLock(paths.lock, { role: "parent", waitMs: 500, info: ownerInfo });
 	}
-	let run: RunManifest;
-	let instructions: string;
-	let saved: ReturnType<typeof readSavedSession>;
-	let replay: OpenParent["replay"];
+	let opened: AgentSession | Conversation | undefined;
 	try {
-		run = requireRecord(Records.run, paths.manifest);
-		replay = readTranscript(paths.transcript, { strict: true });
-		saved = readSavedSession(paths.session, replay);
-		instructions = parentInstructions(run);
-	} catch (error) {
-		lock.release();
-		throw error;
-	}
-	const previousRexSession =
-		!respectTarget && callerSessionId && callerSessionId !== run.rex.sessionId ? run.rex.sessionId : undefined;
-	if (previousRexSession && callerSessionId) {
-		run.rex = { sessionId: callerSessionId, created: false };
-	}
-	const { earlier } = saved;
-	const effort = earlier ? earlier.effort : run.effort;
-	const options = {
-		cwd: run.workspace,
-		effort,
-		model: sessionModel(earlier),
-		instructions,
-		access: run.access,
-		mcpServers: [paneMcpServer(runDir)],
-		log: (line: string) => appendLog(path.join(runDir, "parent.log"), `[${new Date().toISOString()}] ${line}\n`),
-	};
-	let session: AgentSession;
-	let resumed: boolean;
-	// A switch writes session.json first. It is authoritative if a crash leaves the run's default behind.
-	const agent = earlier?.agent ?? run.agent;
-	try {
+		const run = requireRecord(Records.run, paths.manifest);
+		const replay = readTranscript(paths.transcript, { strict: true });
+		const saved = readSavedSession(paths.session, replay);
+		const instructions = parentInstructions(run);
+		const previousRexSession =
+			!respectTarget && callerSessionId && callerSessionId !== run.rex.sessionId ? run.rex.sessionId : undefined;
+		if (previousRexSession && callerSessionId) {
+			run.rex = { sessionId: callerSessionId, created: false };
+		}
+		const { earlier } = saved;
+		const effort = earlier ? earlier.effort : run.effort;
+		const options = {
+			cwd: run.workspace,
+			effort,
+			model: sessionModel(earlier),
+			instructions,
+			access: run.access,
+			mcpServers: [paneMcpServer(runDir)],
+			log: (line: string) => appendLog(path.join(runDir, "parent.log"), `[${new Date().toISOString()}] ${line}\n`),
+		};
+
+		// A switch writes session.json first. It is authoritative if a crash leaves the run's default behind.
+		const agent = earlier?.agent ?? run.agent;
 		const startup = signal ? { ...options, signal } : options;
-		({ session, resumed } = await startPaneAgent(agent, startup, earlier, log, true));
-	} catch (error) {
-		lock.release();
-		throw new Error(`${agent} did not start: ${errorMessage(error)}`);
-	}
-	let opened: Conversation | undefined;
-	try {
+		const { session, resumed } = await startPaneAgent(agent, startup, earlier, log, true).catch(error => {
+			throw new Error(`${agent} did not start: ${errorMessage(error)}`);
+		});
+		opened = session;
 		const record = paneSessionRecord(session, agent, effort, earlier, replay, resumed);
 		const updateRun = (agent: string, effort?: string, committing = false): void => {
 			const current = requireRecord(Records.run, paths.manifest);
@@ -683,7 +662,7 @@ export async function openParent(
 			close,
 		};
 	} catch (error) {
-		await finishPane([(opened ?? session).close()]);
+		if (opened) await finishPane([opened.close()]);
 		lock.release();
 		throw error;
 	}

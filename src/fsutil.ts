@@ -149,6 +149,14 @@ export const sleep = (ms: number, signal?: AbortSignal): Promise<void> => {
 	});
 };
 
+/** Bound shutdown even if a provider or one of its inherited pipes never closes. */
+export async function settleWithin(tasks: Promise<unknown>[], timeoutMs: number, ref = true): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	using timer = setTimeout(resolve, timeoutMs);
+	if (!ref) timer.unref();
+	await Promise.race([Promise.allSettled(tasks), promise]);
+}
+
 /** Drain both pipes concurrently so a full buffer cannot stall the process. */
 export async function commandOutput(proc: Bun.Subprocess<"ignore", "pipe", "pipe">) {
 	const [stdout, stderr] = await Promise.all([

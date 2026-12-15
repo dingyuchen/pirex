@@ -8,30 +8,32 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { NativeImage, RGBA } from "@opentui/core";
-import { useRenderer } from "@opentui/solid";
-import { createEffect, createMemo, onCleanup, Show, untrack } from "solid-js";
+import { type NativeImage, RGBA } from "@opentui/core";
+import { createMemo, Show } from "solid-js";
 import type { DiagramType } from "pele";
 import { displaySafe } from "../attachments.ts";
 import { errorMessage } from "../fsutil.ts";
 import { cellPixels, type TerminalGeometry } from "../images.ts";
 import {
-	createFoldableState,
+	createGraphic,
+	FoldedImage,
+	type GraphicOptions,
 	type FoldableView,
 	FullResolutionLink,
-	geometryKey,
 	InlineImage,
-	observeRenderState,
 } from "./attachments.tsx";
-import type { CellPixels } from "./latex.ts";
 import { fileHref } from "./links.tsx";
 import {
 	getResvgInitError,
 	getSystemFontBuffers,
 	initResvg,
 	type LoadedFonts,
-	type ResvgConstructor,
-	unpremultiplyRgbaInPlace,
+	lazyEngine,
+	previewBounds,
+	PreviewCache,
+	type PreviewOptions,
+	type CellPixels,
+	rasterizeSvg,
 } from "./resvg.ts";
 import { COLORS } from "./style.ts";
 
@@ -41,15 +43,10 @@ export const MERMAID_CACHE_MAX = 32;
 export const MAX_MERMAID_SOURCE_LENGTH = 32_768;
 const MAX_MERMAID_OUTPUT_BYTES = 512_000;
 const MAX_MERMAID_EDGES = 1000;
-const MAX_MERMAID_WIDTH_PX = 4096;
-const MAX_MERMAID_HEIGHT_PX = 2048;
-const MAX_MERMAID_PIXELS = 4_000_000;
 const MERMAID_EXPORT_SCALE = 2;
 const MERMAID_EXPORT_PADDING = 24;
 const MAX_MERMAID_EXPORT_WIDTH_PX = 4096;
 const MAX_MERMAID_EXPORT_HEIGHT_PX = 4096;
-const MAX_MERMAID_EXPORT_PIXELS = 16_000_000;
-
 /** Resolved color palette injected into Pele's CSS variables before SVG rasterization. */
 export type MermaidTheme = {
 	readonly bg: string;
@@ -75,17 +72,9 @@ export type MermaidThemeInput = {
 };
 
 /** Options for rasterizing a Mermaid diagram to an RGBA bitmap. */
-export type MermaidRenderOptions = {
-	/** Terminal cell size in pixels (from `cellPixels(ctx)`). */
-	readonly cell?: CellPixels;
+export type MermaidRenderOptions = PreviewOptions & {
 	/** Explicit theme or theme inputs; defaults to dark Pirex palette. */
 	readonly theme?: MermaidTheme | MermaidThemeInput;
-	/** Maximum rendered width in pixels (e.g. `Math.floor(maxCols * cell.width)`). */
-	readonly maxWidthPx?: number;
-	/** Maximum rendered height in pixels. */
-	readonly maxHeightPx?: number;
-	/** Maximum columns; when `cell` is provided and `maxWidthPx` is omitted, caps width to `Math.floor(maxCols * cell.width)`. */
-	readonly maxCols?: number;
 	/** Dim styling (e.g. inside work/thinking or blockquotes). */
 	readonly dim?: boolean;
 };
@@ -124,66 +113,11 @@ type DiagramResult<T> =
 export type MermaidPngResult = DiagramResult<RenderedMermaidPng>;
 export type MermaidRenderResult = DiagramResult<RenderedMermaid>;
 
-type PeleModule = typeof import("pele");
-
-type MermaidEngine = {
-	readonly pele: PeleModule;
-	readonly Resvg: ResvgConstructor;
-	readonly fonts: LoadedFonts;
-};
-
-let engine: MermaidEngine | undefined;
-let initPromise: Promise<void> | undefined;
-let initFailure: Error | undefined;
-const readyListeners = new Set<() => void>();
-
-/** Whether both `pele` and `@resvg/resvg-wasm` are initialized and ready. */
-export function isMermaidEngineReady(): boolean {
-	return engine !== undefined;
-}
-
-/**
- * Subscribe to a notification fired once the Mermaid rendering engine finishes initializing.
- * Returns an unsubscribe function. Does not trigger initialization on its own.
- */
-export function onMermaidEngineReady(listener: () => void): () => void {
-	if (engine) return () => {};
-	readyListeners.add(listener);
-	return () => {
-		readyListeners.delete(listener);
-	};
-}
-
-/**
- * Lazily and idempotently initialize `pele`, `@resvg/resvg-wasm`, and system font buffers.
- * Safe to call concurrently; every caller awaits the same promise.
- */
-export function initMermaidEngine(): Promise<void> {
-	if (engine) return Promise.resolve();
-	if (initPromise) return initPromise;
-	initPromise = (async () => {
-		try {
-			const [pele, Resvg] = await Promise.all([import("pele"), initResvg()]);
-			const fonts = getSystemFontBuffers();
-			engine = { pele, Resvg, fonts };
-			initFailure = undefined;
-			const listeners = [...readyListeners];
-			readyListeners.clear();
-			for (const listener of listeners) {
-				try {
-					listener();
-				} catch {
-					// Listener failures must not break engine initialization or other subscribers.
-				}
-			}
-		} catch (error) {
-			initFailure = error instanceof Error ? error : new Error(errorMessage(error));
-			readyListeners.clear();
-			throw initFailure;
-		}
-	})();
-	return initPromise;
-}
+const loader = lazyEngine(async () => {
+	const [pele, Resvg] = await Promise.all([import("pele"), initResvg()]);
+	return { pele, Resvg, fonts: getSystemFontBuffers() };
+});
+export const { ready: isMermaidEngineReady, onReady: onMermaidEngineReady, ensure: initMermaidEngine } = loader;
 
 /** Terminal cell dimensions in pixels when resolution is known, else `undefined` (raw code fallback). */
 export function mermaidCellPixels(ctx: TerminalGeometry): CellPixels | undefined {
@@ -449,75 +383,12 @@ function themeFingerprint(theme: MermaidTheme): string {
 
 function resolveSizing(options: MermaidRenderOptions): ResolvedMermaidSizing | Error {
 	const theme = resolveMermaidTheme(options.theme, options.dim === true);
-	let scale = 1;
-	if (options.cell) {
-		if (
-			!Number.isFinite(options.cell.width) ||
-			!Number.isFinite(options.cell.height) ||
-			options.cell.width <= 0 ||
-			options.cell.height <= 0
-		) {
-			return new Error("invalid terminal cell dimensions");
-		}
-		scale = Math.max(1, Math.min(2.5, (options.cell.height * 0.75) / 16));
-	}
-
-	let capWidth = MAX_MERMAID_WIDTH_PX;
-	let hasExplicitWidth = false;
-	if (options.maxWidthPx !== undefined) {
-		if (!Number.isFinite(options.maxWidthPx) || options.maxWidthPx < 1) return new Error("invalid maxWidthPx");
-		capWidth = Math.min(capWidth, Math.floor(options.maxWidthPx));
-		hasExplicitWidth = true;
-	} else if (options.maxCols !== undefined && options.cell) {
-		if (!Number.isFinite(options.maxCols) || options.maxCols <= 0) return new Error("invalid maxCols");
-		capWidth = Math.min(capWidth, Math.max(1, Math.floor(options.maxCols * options.cell.width)));
-		hasExplicitWidth = true;
-	}
-
-	let capHeight = MAX_MERMAID_HEIGHT_PX;
-	if (options.maxHeightPx !== undefined) {
-		if (!Number.isFinite(options.maxHeightPx) || options.maxHeightPx < 1) return new Error("invalid maxHeightPx");
-		capHeight = Math.min(capHeight, Math.floor(options.maxHeightPx));
-	}
-
-	if (capWidth < 1 || capHeight < 1) return new Error("invalid mermaid bounds");
-	const layoutMaxWidth = hasExplicitWidth ? Math.max(160, Math.floor(capWidth / scale)) : undefined;
-	return {
-		theme,
-		themeKey: themeFingerprint(theme),
-		scale,
-		layoutMaxWidth,
-		capWidth,
-		capHeight,
-	};
-}
-
-function computeFitTarget(
-	svgWidth: number,
-	svgHeight: number,
-	scale: number,
-	capWidth: number,
-	capHeight: number,
-	maxPixels: number,
-): { readonly mode: "width" | "height"; readonly value: number } {
-	const naturalWidth = svgWidth * scale;
-	const naturalHeight = svgHeight * scale;
-	const widthScale = Math.min(1, capWidth / naturalWidth);
-	const byHeight = naturalHeight * widthScale > capHeight;
-	let fitScale = byHeight ? capHeight / naturalHeight : widthScale;
-	const scaledArea = naturalWidth * fitScale * (naturalHeight * fitScale);
-	if (scaledArea > maxPixels) {
-		fitScale *= Math.sqrt(maxPixels / scaledArea);
-	}
-
-	const width = naturalWidth * fitScale;
-	const rounded = fitScale < 1 || byHeight ? Math.floor(width) : Math.round(width);
-	const fitWidth = Math.max(1, Math.min(capWidth, rounded));
-	const fitHeight = Math.max(1, Math.min(capHeight, Math.floor(naturalHeight * fitScale)));
-	const useHeight = byHeight
-		? Math.ceil((fitHeight * svgWidth) / svgHeight) <= capWidth
-		: Math.ceil((fitWidth * svgHeight) / svgWidth) > capHeight;
-	return useHeight ? { mode: "height", value: fitHeight } : { mode: "width", value: fitWidth };
+	const bounds = previewBounds(options);
+	if (bounds instanceof Error) return bounds;
+	const scale = options.cell ? Math.max(1, Math.min(2.5, (options.cell.height * 0.75) / 16)) : 1;
+	const explicit = options.maxWidthPx !== undefined || (options.maxCols !== undefined && options.cell);
+	const layoutMaxWidth = explicit ? Math.max(160, Math.floor(bounds.capWidth / scale)) : undefined;
+	return { theme, themeKey: themeFingerprint(theme), scale, layoutMaxWidth, ...bounds };
 }
 
 function resvgFontOptions(fonts: LoadedFonts) {
@@ -540,13 +411,9 @@ function rasterizeMermaid(source: string, sizing: { export: MermaidPngOptions })
 function rasterizeMermaid(
 	source: string,
 	sizing: ResolvedMermaidSizing | { export: MermaidPngOptions },
-): MermaidRenderResult | MermaidPngResult {
-	if (!engine) {
-		const failure = initFailure ?? getResvgInitError();
-		if (failure) return { status: "error", error: failure };
-		void initMermaidEngine().catch(() => {});
-		return { status: "pending" };
-	}
+): DiagramResult<RenderedMermaid | RenderedMermaidPng> {
+	const engine = loader.current();
+	if (!engine) return loader.pending(loader.error() ?? getResvgInitError());
 
 	const trimmed = source.trim();
 	if (!trimmed) return { status: "error", error: new Error("empty Mermaid diagram") };
@@ -564,9 +431,6 @@ function rasterizeMermaid(
 	const theme = png ? resolveMermaidTheme(sizing.export.theme) : sizing.theme;
 	const capWidth = preview?.capWidth ?? MAX_MERMAID_EXPORT_WIDTH_PX;
 	const capHeight = preview?.capHeight ?? MAX_MERMAID_EXPORT_HEIGHT_PX;
-	const maxPixels = preview ? MAX_MERMAID_PIXELS : MAX_MERMAID_EXPORT_PIXELS;
-	let resvg: InstanceType<ResvgConstructor> | undefined;
-	let rendered: ReturnType<InstanceType<ResvgConstructor>["render"]> | undefined;
 	try {
 		const {
 			width: svgWidth,
@@ -583,9 +447,6 @@ function rasterizeMermaid(
 			links: false,
 			images: false,
 		});
-		if (!Number.isFinite(svgWidth) || !Number.isFinite(svgHeight) || svgWidth <= 0 || svgHeight <= 0) {
-			throw new Error("Mermaid produced invalid SVG dimensions");
-		}
 		const { fonts } = engine;
 		if (svg.includes("<text") && !fonts.buffers.length) {
 			throw new Error("no system fonts available for Mermaid text rendering");
@@ -594,41 +455,23 @@ function rasterizeMermaid(
 			...(fonts.sansSerifFamily ? { sansSerif: fonts.sansSerifFamily } : {}),
 			...(fonts.monospaceFamily ? { monospace: fonts.monospaceFamily } : {}),
 		});
-		resvg = new engine.Resvg(themed, {
-			...(png ? { background: theme.bg } : {}),
-			fitTo: computeFitTarget(svgWidth, svgHeight, scale, capWidth, capHeight, maxPixels),
-			font: resvgFontOptions(fonts),
-		});
-		rendered = resvg.render();
-		const { width, height } = rendered;
-		if (width <= 0 || height <= 0 || width * height > maxPixels) {
-			throw new Error(`rasterized Mermaid${png ? " PNG" : ""} ${width}×${height} exceeds safe pixel limits`);
-		}
-		const metadata = { svgWidth, svgHeight, diagramType };
-		if (png) return { status: "ok", diagram: { ...metadata, width, height, png: rendered.asPng() } };
-
-		const pixels = rendered.pixels;
-		unpremultiplyRgbaInPlace(pixels);
-		let image = NativeImage.fromRgba(pixels, width, height);
-		if (width > capWidth || height > capHeight) {
-			const original = image;
-			const factor = Math.min(capWidth / width, capHeight / height);
-			try {
-				image = original.resize({
-					width: Math.max(1, Math.min(capWidth, Math.floor(width * factor))),
-					height: Math.max(1, Math.min(capHeight, Math.floor(height * factor))),
-					kernel: "area",
-				});
-			} finally {
-				original.dispose();
-			}
-		}
-		return { status: "ok", diagram: { ...metadata, image, width: image.width, height: image.height } };
+		const result = rasterizeSvg(
+			engine.Resvg,
+			themed,
+			{
+				name: png ? "Mermaid PNG" : "Mermaid",
+				width: svgWidth,
+				height: svgHeight,
+				scale,
+				capWidth,
+				capHeight,
+				font: resvgFontOptions(fonts),
+			},
+			png ? theme.bg : undefined,
+		);
+		return { status: "ok", diagram: { svgWidth, svgHeight, diagramType, ...result } };
 	} catch (error) {
 		return { status: "error", error: error instanceof Error ? error : new Error(errorMessage(error)) };
-	} finally {
-		rendered?.free();
-		resvg?.free();
 	}
 }
 
@@ -711,20 +554,17 @@ export function exportMermaidPng(source: string, options: MermaidPngOptions = {}
 
 // --- Bounded LRU Cache ---
 
-type CacheEntry = Exclude<MermaidRenderResult, { status: "pending" }>;
-
 /**
  * Bounded LRU cache of rasterized Mermaid diagrams keyed by source, theme, scale, and pixel bounds.
  * Least recently used entries have their `NativeImage` disposed on eviction; `dispose()` releases every entry.
  */
-export class MermaidCache {
-	#cache = new Map<string, CacheEntry>();
-	#max: number;
+export class MermaidCache extends PreviewCache<MermaidRenderResult> {
 	#theme: MermaidTheme;
-	#unsubs = new Set<() => void>();
 
 	constructor(max = MERMAID_CACHE_MAX, theme?: MermaidTheme | MermaidThemeInput) {
-		this.#max = Math.max(1, Math.floor(max));
+		super(max, loader, result => {
+			if (result.status === "ok") result.diagram.image.dispose();
+		});
 		this.#theme = resolveMermaidTheme(theme);
 	}
 
@@ -746,43 +586,6 @@ export class MermaidCache {
 		return true;
 	}
 
-	/** Whether Pele and resvg are initialized and ready for synchronous rendering. */
-	get ready(): boolean {
-		return isMermaidEngineReady();
-	}
-
-	/** Number of entries currently stored in this cache. */
-	get size(): number {
-		return this.#cache.size;
-	}
-
-	/** Start or await lazy engine initialization. Resolves to `true` when ready, `false` on failure. */
-	async ensureReady(): Promise<boolean> {
-		try {
-			await initMermaidEngine();
-			return true;
-		} catch {
-			return false;
-		}
-	}
-
-	/**
-	 * Register a listener called once the Mermaid engine finishes initializing.
-	 * Automatically unsubscribed when `dispose()` is called on this cache.
-	 */
-	onReady(listener: () => void): () => void {
-		if (isMermaidEngineReady()) return () => {};
-		const unsub = onMermaidEngineReady(() => {
-			this.#unsubs.delete(unsub);
-			listener();
-		});
-		this.#unsubs.add(unsub);
-		return () => {
-			this.#unsubs.delete(unsub);
-			unsub();
-		};
-	}
-
 	/**
 	 * Look up or rasterize a Mermaid diagram.
 	 * Returns `{ status: "pending" }` (and kicks off lazy init) before the engine is ready.
@@ -792,55 +595,19 @@ export class MermaidCache {
 			options.theme === undefined ? { ...options, theme: this.#theme } : options;
 		const sizing = resolveSizing(effectiveOptions);
 		if (sizing instanceof Error) return { status: "error", error: sizing };
-		if (!engine) return rasterizeMermaid(source, sizing);
+		if (!this.ready) return rasterizeMermaid(source, sizing);
 
 		const key = `${sizing.themeKey}\0${Math.round(sizing.scale * 100)}\0${sizing.capWidth}\0${sizing.capHeight}\0${source.trim()}`;
-		const cached = this.#cache.get(key);
-		if (cached) {
-			this.#cache.delete(key);
-			this.#cache.set(key, cached);
-			return cached;
-		}
-
-		const result = rasterizeMermaid(source, sizing);
-		if (result.status === "pending") return result;
-
-		this.#cache.set(key, result);
-		while (this.#cache.size > this.#max) {
-			const [oldestKey, oldest] = this.#cache.entries().next().value ?? [];
-			if (oldestKey === undefined) break;
-			this.#cache.delete(oldestKey);
-			if (oldest?.status === "ok") oldest.diagram.image.dispose();
-		}
-		return result;
-	}
-
-	/** Dispose all cached `NativeImage` instances, clear entries, and unsubscribe ready listeners. */
-	dispose(): void {
-		for (const unsub of this.#unsubs) unsub();
-		this.#unsubs.clear();
-		for (const entry of this.#cache.values()) {
-			if (entry.status === "ok") entry.diagram.image.dispose();
-		}
-		this.#cache.clear();
+		return this.lookup(key, () => rasterizeMermaid(source, sizing));
 	}
 }
 
-export type MarkdownMermaidOptions = {
+export type MarkdownMermaidOptions = GraphicOptions & {
 	/** Raw Mermaid diagram source (without outer ```mermaid fence delimiters). */
 	readonly source: string;
 	/** Shared LRU Mermaid cache; when omitted, renders selectable raw Mermaid source fallback. */
 	readonly cache?: MermaidCache;
-	/** Container inner width in cells. */
-	readonly width: number;
-	/** Indentation in cells (e.g. inside lists or blockquotes). */
-	readonly indent?: number;
-	/** Blank rows before the block. */
-	readonly marginTop?: number;
-	/** Dim styling (e.g. inside thinking/work or blockquotes). */
-	readonly dim?: boolean;
-	/** Called when foldability/graphics state changes so transcript selection can reconcile. */
-	readonly onChange?: () => void;
+
 	/** Open the full-resolution rendered diagram (like Markdown links) on Enter. */
 	readonly openLink?: (href: string) => void;
 };
@@ -853,39 +620,16 @@ export interface MarkdownMermaidView extends FoldableView {
 
 /** Render a diagram when graphics are available, with selectable raw source in fallback and folded modes. */
 export function MarkdownMermaid(props: MarkdownMermaidOptions & { itemRef?: (item: MarkdownMermaidView) => void }) {
-	const renderer = useRenderer();
-	const renderState = observeRenderState(
-		() => `${geometryKey(renderer)}:${props.cache?.ready}:${props.cache?.themeKey}`,
+	const { state, graphic, maxCols, revision } = createGraphic(
+		props,
+		() => props.cache?.themeKey,
+		(cell, maxCols) => {
+			const next = props.cache?.get(props.source, { cell, maxCols, dim: props.dim ?? false });
+			return next?.status === "ok" ? next.diagram : next?.status === "pending" ? "pending" : undefined;
+		},
 	);
-	const state = createFoldableState(props, () => !!graphic(), renderState.sync);
-	const maxCols = () => Math.max(1, state.width() - (props.indent ?? 0));
-	const result = createMemo(() => {
-		renderState.revision();
-		const cell = mermaidCellPixels(renderer);
-		const next = cell && props.cache?.get(props.source, { cell, maxCols: maxCols(), dim: props.dim ?? false });
-		if (next?.status !== "ok") return next;
-		// A sibling may evict this cache entry before Solid applies the image source.
-		const image = next.diagram.image.retain();
-		onCleanup(() => image.dispose());
-		return { status: "ok" as const, diagram: { ...next.diagram, image } };
-	});
-	const graphic = createMemo(() => {
-		const next = result();
-		return next?.status === "ok" ? next.diagram : undefined;
-	});
-	createEffect(() => {
-		if (result()?.status === "pending" && props.cache) onCleanup(props.cache.onReady(renderState.refresh));
-	});
-	let wasGraphic = false;
-	createEffect(() => {
-		const active = !!graphic();
-		if (active === wasGraphic) return;
-		wasGraphic = active;
-		untrack(() => props.onChange?.());
-	});
-
 	const exportTheme = createMemo(() => {
-		renderState.revision();
+		revision();
 		return props.cache?.theme;
 	});
 	const canExport = createMemo(() => !!graphic());
@@ -903,7 +647,7 @@ export function MarkdownMermaid(props: MarkdownMermaidOptions & { itemRef?: (ite
 				.find(Boolean) ?? "mermaid";
 		const preview = displaySafe(firstLine, 72) || "mermaid";
 		const type = graphic()?.diagramType;
-		return `[◇ ${type ? `${type} · ` : ""}${preview} ▸]`;
+		return `◇ ${type ? `${type} · ` : ""}${preview}`;
 	};
 	const expanded = () => !!graphic() && !state.folded();
 	return (
@@ -943,23 +687,7 @@ export function MarkdownMermaid(props: MarkdownMermaidOptions & { itemRef?: (ite
 				)}
 			</Show>
 			<Show when={expanded() ? href() : undefined}>{(url: () => string) => <FullResolutionLink href={url()} />}</Show>
-			<text
-				maxWidth="100%"
-				wrapMode="none"
-				flexShrink={0}
-				selectable={false}
-				visible={!!graphic() && state.folded()}
-				onMouseDown={() => state.setFolded(false)}
-			>
-				<span
-					style={{
-						fg: state.selected() ? COLORS.bg : props.dim ? COLORS.dim : COLORS.cyan,
-						bg: state.selected() ? COLORS.blue : undefined,
-					}}
-				>
-					{label()}
-				</span>
-			</text>
+			<FoldedImage state={state} label={label()} dim={props.dim ?? false} selectable={false} />
 			<text fg={COLORS.faint} wrapMode="none" flexShrink={0} selectable={false} visible={!graphic()}>
 				╭ mermaid
 			</text>

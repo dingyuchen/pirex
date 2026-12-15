@@ -22,7 +22,7 @@ import {
 	readRecordLenient,
 	writeJsonAtomic,
 } from "./fsutil.ts";
-import { childPaths, isChildId, newChildId, runPaths } from "./layout.ts";
+import { type ChildPaths, childPaths, isChildId, newChildId, runPaths } from "./layout.ts";
 import { PARENT } from "./messages.ts";
 
 /** Reopened panes may have lost their checkout since the original delegation. */
@@ -198,6 +198,50 @@ export function listChildren(runDir: string, parentId?: string): ChildState[] {
 	return states.sort((a, b) => a.child.createdAt.localeCompare(b.child.createdAt));
 }
 
+/** Publish the request and its matching event after the caller checks eligibility. */
+export function requestCancellation(
+	runDir: string,
+	paths: ChildPaths,
+	id: string,
+	by: NonNullable<CancelRequest["by"]>,
+) {
+	const request: CancelRequest = { requestedAt: new Date().toISOString(), by, pid: process.pid };
+	writeJsonAtomic(paths.cancel, request);
+	appendEvent(runPaths(runDir).events, {
+		at: request.requestedAt,
+		type: "cancel_requested",
+		childId: id,
+		...(by === "operator" || by === "parent" ? { by } : {}),
+	});
+}
+
+/** Both a worker and a supervisor fencing a stopped worker can finalize a child, under its lock. */
+export function recordChildResult(
+	runDir: string,
+	paths: ChildPaths,
+	fields: Omit<ChildResult, "finishedAt">,
+	fenced = false,
+) {
+	const finishedAt = new Date().toISOString();
+	writeJsonAtomic(paths.result, { ...fields, finishedAt });
+	fs.rmSync(paths.usageWait, { force: true });
+	if (fenced) fs.rmSync(paths.approval, { force: true });
+	appendEvent(runPaths(runDir).events, {
+		at: finishedAt,
+		type: "child_result",
+		childId: fields.childId,
+		status: fields.status,
+		...(fields.failure ? { failure: fields.failure.kind } : {}),
+	});
+}
+
+export const cancelledTask = (interrupted: boolean) => ({
+	status: "cancelled" as const,
+	answer: "",
+	reason: interrupted ? "parent_exited" : "cancelled_before_start",
+	interrupted,
+});
+
 /**
  * Ask one child (`childId`), or with no ID every child, to stop: those still working (`isWorking`). Returns the
  * children asked; an ID that does not name a working child of the run asks none.
@@ -223,14 +267,7 @@ export function cancelChildren(
 			readRecord(Records.childResult, paths.result)
 		)
 			continue;
-		const request: CancelRequest = { requestedAt: new Date().toISOString(), by, pid: process.pid };
-		writeJsonAtomic(paths.cancel, request);
-		appendEvent(runPaths(runDir).events, {
-			at: request.requestedAt,
-			type: "cancel_requested",
-			childId: id,
-			...(by === "operator" || by === "parent" ? { by } : {}),
-		});
+		requestCancellation(runDir, paths, id, by);
 		requested.push(id);
 	}
 	return requested;

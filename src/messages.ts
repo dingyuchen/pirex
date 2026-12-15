@@ -238,22 +238,18 @@ export function sendMessage(
 	if (attachments.length > LIMITS.maxPerMessage)
 		throw new MessageError(`at most ${LIMITS.maxPerMessage} attachments per message`);
 	for (const spec of attachments) checkToolPath(spec, runDir, run, workspace);
-	const lock = acquireStoreLock(runPaths(runDir).messageLock, { role: "mailbox", waitMs: 5000 });
-	try {
-		const sent = countMessages(runDir);
-		if (sent >= MESSAGE_LIMIT) {
-			throw new MessageError(
-				`this run has already sent ${sent} of its ${MESSAGE_LIMIT} allowed agent-to-agent messages. No more can be sent in this run: ` +
-					"carry on without it, or put what you need in your final message",
-				"max_messages",
-			);
-		}
-		const stored = attachments.map(spec => importFile(spec, attachmentsDir(recipient.transcript), { cwd: workspace }));
-		return postMessage(runDir, { from, to, kind: "message", text, agent: agentOf(runDir, from), attachments: stored })
-			.message;
-	} finally {
-		lock.release();
+	using _lock = acquireStoreLock(runPaths(runDir).messageLock, { role: "mailbox", waitMs: 5000 });
+	const sent = countMessages(runDir);
+	if (sent >= MESSAGE_LIMIT) {
+		throw new MessageError(
+			`this run has already sent ${sent} of its ${MESSAGE_LIMIT} allowed agent-to-agent messages. No more can be sent in this run: ` +
+				"carry on without it, or put what you need in your final message",
+			"max_messages",
+		);
 	}
+	const stored = attachments.map(spec => importFile(spec, attachmentsDir(recipient.transcript), { cwd: workspace }));
+	return postMessage(runDir, { from, to, kind: "message", text, agent: agentOf(runDir, from), attachments: stored })
+		.message;
 }
 
 /** `c-123 (claude)`, or `parent (codex)`: who sent a message, for its header. */

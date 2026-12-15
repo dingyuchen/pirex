@@ -2,21 +2,9 @@
 import path from "node:path";
 import fs from "node:fs";
 import { readApprovalState } from "./approvals.ts";
-import { type ChildUsage, childUsage, describeChildUsage, listChildren } from "./children.ts";
+import { childUsage, describeChildUsage, listChildren } from "./children.ts";
 import { endsBusy, readTranscript } from "./transcript.ts";
-import {
-	type ApprovalState,
-	type ChildResult,
-	type ChildWorktree,
-	type LaunchExit,
-	type LoggedEvent,
-	type ParentResult,
-	Records,
-	type RunManifest,
-	type SessionRecord,
-	type StoreOwner,
-	type TranscriptEntry,
-} from "./domain.ts";
+import { Records, type StoreOwner, type TranscriptEntry, type RunManifest } from "./domain.ts";
 import { readEvents, readRecordLenient, requireRecord } from "./fsutil.ts";
 import { childPaths, runPaths } from "./layout.ts";
 import { PARENT } from "./messages.ts";
@@ -25,50 +13,8 @@ import * as rex from "./rex.ts";
 
 type LockView = { held: boolean; owner: StoreOwner | null };
 
-export type ChildView = {
-	childId: string;
-	parentId: string;
-	worktree?: ChildWorktree;
-	agent: string;
-	/** The effort requested at delegation; the session's own (`session.effort`) is what it runs on now. */
-	effort?: string;
-	task: string;
-	createdAt: string;
-	session: SessionRecord | null;
-	lock: LockView;
-	launches: {
-		n: number;
-		at: string;
-		label: string;
-		placement: string;
-		blockId: string | null;
-		ended: { at: string; reason: string } | null;
-		exit: LaunchExit | null;
-		pane: string | null;
-	}[];
-	result: ChildResult | null;
-	delivered: boolean;
-	cancelRequested: boolean;
-	/** Approval requests the child's agent waits on (`live` false: left behind by a worker that is gone). */
-	approval: (ApprovalState & { live: boolean }) | null;
-	transcript: ReturnType<typeof summary>;
-};
-
-export type RunView = {
-	runDir: string;
-	run: RunManifest;
-	parent: {
-		session: SessionRecord | null;
-		lock: LockView;
-		working: boolean;
-		lastMessage: string | null;
-		result: ParentResult | null;
-	};
-	children: ChildView[];
-	/** Started and working counts. Keep the original JSON key for existing clients. */
-	childLimits: ChildUsage;
-	events: LoggedEvent[];
-};
+export type RunView = Awaited<ReturnType<typeof inspectRun>>;
+export type ChildView = RunView["children"][number];
 
 const lockView = (base: string): LockView => {
 	const probe = probeStoreLock(base);
@@ -80,16 +26,16 @@ function summary(entries: readonly TranscriptEntry[]) {
 	return { entries: entries.length, working: endsBusy(entries), lastMessage: last?.text ?? null };
 }
 
-function approvalView(runDir: string, childId: string): ChildView["approval"] {
+function approvalView(runDir: string, childId: string) {
 	const found = readApprovalState(runDir, childId);
 	return found ? { ...found.state, live: found.live } : null;
 }
 
-export async function inspectRun(runDir: string, { rexStatus = true }: { rexStatus?: boolean } = {}): Promise<RunView> {
+export async function inspectRun(runDir: string, { rexStatus = true }: { rexStatus?: boolean } = {}) {
 	const paths = runPaths(runDir);
 	const run = requireRecord(Records.run, paths.manifest);
 	const parentTranscript = summary(readTranscript(paths.transcript));
-	const children: ChildView[] = [];
+	const children = [];
 	const states = listChildren(runDir);
 	for (const state of states) {
 		const cp = childPaths(runDir, state.child.childId);
@@ -104,7 +50,7 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 				n: launch.n,
 				at: launch.at,
 				label: launch.label,
-				placement: launch.placement,
+				placement: launch.placement as string,
 				blockId: launch.blockId ?? null,
 				ended: launch.ended ?? null,
 				exit: readRecordLenient(Records.launchExit, cp.launchExit(launch.n)) ?? null,
@@ -116,6 +62,7 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 			parentId: state.child.parentId ?? PARENT,
 			agent: state.child.agent,
 			...(state.child.worktree ? { worktree: state.child.worktree } : {}),
+			/** The effort requested at delegation; the session's own effort is what it runs on now. */
 			...(state.child.effort ? { effort: state.child.effort } : {}),
 			task: state.child.task,
 			createdAt: state.child.createdAt,
@@ -125,6 +72,7 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 			result: state.result ?? null,
 			delivered: state.delivered,
 			cancelRequested: state.cancelRequested,
+			/** Approval requests the child's agent waits on (live false means the worker is gone). */
 			approval: approvalView(runDir, state.child.childId),
 			transcript: summary(readTranscript(cp.transcript)),
 		});
@@ -140,6 +88,7 @@ export async function inspectRun(runDir: string, { rexStatus = true }: { rexStat
 			result: readRecordLenient(Records.parentResult, paths.result) ?? null,
 		},
 		children,
+		/** Started and working counts. Keep the original JSON key for existing clients. */
 		childLimits: childUsage(states),
 		events: readEvents(paths.events),
 	};
@@ -203,14 +152,7 @@ export function formatInspection(view: RunView): string {
 	return lines.join("\n");
 }
 
-export type RunListing = {
-	runId: string;
-	createdAt: string;
-	agent: string;
-	task: string | null;
-	workspace: string;
-	status: string;
-};
+export type RunListing = Pick<RunManifest, "runId" | "createdAt" | "agent" | "task" | "workspace"> & { status: string };
 
 /** Browse saved runs without opening an agent, scanning large transcripts or querying Rex. */
 export function listRuns(stateDir: string, query: string): RunListing[] {

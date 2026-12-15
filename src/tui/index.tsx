@@ -40,7 +40,7 @@ import type { Limit } from "../agents/limits.ts";
 import { displaySafe, LIMITS, pastedPaths, shellWords } from "../attachments.ts";
 import type { ApprovalRequest } from "../agents/types.ts";
 import { type Conversation, resumeLabel } from "../conversation.ts";
-import type { ApprovalOutcome, Attachment, TranscriptEntry, UsageWait } from "../domain.ts";
+import type { ApprovalOutcome, Attachment, TranscriptEntry } from "../domain.ts";
 import { errorMessage } from "../fsutil.ts";
 import type { HistoryThread, OpenedThread, ThreadHistory } from "../history.ts";
 import type { LineageSource } from "../lineage.ts";
@@ -103,90 +103,42 @@ function HeaderTitle(props: { title: ChatTitle }) {
 	);
 }
 
-function ParentHeader(props: {
-	summary: Extract<HeaderSummary, { kind: "parent" }>;
-	limits: readonly Limit[];
-	width: number;
-}) {
-	const badge = createMemo(() => {
-		const label = approvalBadge(props.summary.asking);
-		return label ? label + "  " : "";
-	});
-	const working = () => (props.summary.working ? `◐ ${props.summary.working} working` : "");
-	const waiting = () =>
-		props.summary.resumesAt
-			? `${working() ? " " : ""}◷ ${props.summary.waiting} waiting · resumes ${resumeLabel(props.summary.resumesAt)}`
-			: "";
-	const done = () => (props.summary.done ? `${working() || waiting() ? " " : ""}✓ ${props.summary.done} done` : "");
-	const failed = () =>
-		props.summary.failed ? `${working() || waiting() || done() ? " " : ""}✗ ${props.summary.failed} failed` : "";
-	return (
-		<>
-			<Show when={badge()}>
-				<span style={{ fg: COLORS.yellow, bold: true }}>{badge()}</span>
-			</Show>
-			<Show when={working()}>
-				<span style={{ fg: COLORS.yellow }}>{working()}</span>
-			</Show>
-			<Show when={waiting()}>
-				<span style={{ fg: COLORS.yellow }}>{waiting()}</span>
-			</Show>
-			<Show when={done()}>
-				<span style={{ fg: COLORS.green }}>{done()}</span>
-			</Show>
-			<Show when={failed()}>
-				<span style={{ fg: COLORS.red }}>{failed()}</span>
-			</Show>
-			<HeaderLimits
-				limits={props.limits}
-				width={props.width}
-				occupied={badge().length + working().length + waiting().length + done().length + failed().length}
-			/>
-		</>
-	);
-}
+type Segment = [text: string, color: ColorName, bold?: boolean];
 
-function ChildHeader(props: {
-	summary: Extract<HeaderSummary, { kind: "child" }>;
-	limits: readonly Limit[];
-	width: number;
-}) {
-	const label = () => `${props.summary.name || "child"} ${props.summary.id} · launch ${props.summary.launch}`;
+function Spans(props: { parts: Segment[] }) {
 	return (
-		<>
-			<span style={{ fg: COLORS.dim }}>{label()}</span>
-			<HeaderLimits limits={props.limits} width={props.width} occupied={label().length} />
-		</>
-	);
-}
-
-function limitLabel(limit: Limit): string {
-	return `  ${limit.window} ${limit.used}%`;
-}
-
-function HeaderLimits(props: { limits: readonly Limit[]; width: number; occupied: number }) {
-	const visible = createMemo(() => {
-		let used = props.occupied;
-		const count = props.limits.findIndex(limit => (used += limitLabel(limit).length) > props.width - 16);
-		return count === -1 ? props.limits : props.limits.slice(0, count);
-	});
-	return (
-		<Index each={visible()}>
-			{limit => <span style={{ fg: limit().used >= 90 ? COLORS.yellow : COLORS.dim }}>{limitLabel(limit())}</span>}
+		<Index each={props.parts}>
+			{part => <span style={{ fg: COLORS[part()[1]], bold: !!part()[2] }}>{part()[0]}</span>}
 		</Index>
 	);
 }
 
-function HeaderRight(props: { summary: HeaderSummary; limits: readonly Limit[]; width: number }) {
-	return (
-		<>
-			{props.summary.kind === "parent" ? (
-				<ParentHeader summary={props.summary} limits={props.limits} width={props.width} />
-			) : (
-				<ChildHeader summary={props.summary} limits={props.limits} width={props.width} />
-			)}
-		</>
-	);
+function headerParts(summary: HeaderSummary, limits: readonly Limit[], width: number): Segment[] {
+	const parts: Segment[] = [];
+	if (summary.kind === "child") {
+		parts.push([`${summary.name || "child"} ${summary.id} · launch ${summary.launch}`, "dim"]);
+	} else {
+		const { asking, working, waiting, resumesAt, done, failed } = summary;
+		const badge = approvalBadge(asking);
+		if (badge) parts.push([badge + "  ", "yellow", true]);
+		let gap = "";
+		const count = (text: string, color: ColorName) => {
+			parts.push([gap + text, color]);
+			gap = " ";
+		};
+		if (working) count(`◐ ${working} working`, "yellow");
+		if (resumesAt) count(`◷ ${waiting} waiting · resumes ${resumeLabel(resumesAt)}`, "yellow");
+		if (done) count(`✓ ${done} done`, "green");
+		if (failed) count(`✗ ${failed} failed`, "red");
+	}
+	let used = parts.reduce((sum, [text]) => sum + text.length, 0);
+	for (const limit of limits) {
+		const label = `  ${limit.window} ${limit.used}%`;
+		used += label.length;
+		if (used > width - 16) break;
+		parts.push([label, limit.used >= 90 ? "yellow" : "dim"]);
+	}
+	return parts;
 }
 
 const messagePlaceholder = "type a message, /help for commands";
@@ -197,18 +149,10 @@ export const HANDOFF_CONTINUE_PROMPT =
 	"conversation to you. Continue where it left off.";
 
 type ComposerRole = "message" | "approval" | "question";
-type Popup = "approval" | "question" | "model" | "history" | "lineage" | "usage" | "prefix";
-type ComposerChrome = { title: string; color: ColorName; status?: ComposerStatus };
-type ComposerStatus =
-	| { kind: "opening" | "starting" }
-	| {
-			kind: "message";
-			busy: boolean;
-			retrying: boolean;
-			wait: UsageWait | undefined;
-			hint: string;
-	  };
-type Notice = { kind: "undefined-key"; keys: string } | { kind: "sent" | "copied" | "copy-failed" };
+const pickerOrder = ["model", "resume", "lineage", "usage"] as const;
+type PickerName = (typeof pickerOrder)[number];
+type Popup = "approval" | "question" | "prefix" | PickerName;
+type ComposerChrome = { title: string; color: ColorName; status: Segment[] };
 type PaneDetails =
 	| {
 			kind: "parent";
@@ -247,66 +191,6 @@ export function taskResultLine(result: TaskResult) {
 					: "Keep talking to this agent, or /exit to close."}
 			</span>
 		</>
-	);
-}
-
-function ComposerStatusLine(props: { status: ComposerStatus | undefined }) {
-	const message = () => {
-		const status = props.status;
-		return status?.kind === "message" ? status : undefined;
-	};
-	return (
-		<>
-			<Show when={props.status?.kind === "opening"}>
-				<span style={{ fg: COLORS.yellow }}>Wait for the thread to open, or Esc to stay here</span>
-			</Show>
-			<Show when={props.status?.kind === "starting"}>
-				<span style={{ fg: COLORS.yellow }}>Wait for the new session before sending</span>
-			</Show>
-			<Show when={message()}>
-				{(status: Accessor<Extract<ComposerStatus, { kind: "message" }>>) => (
-					<>
-						<Show
-							when={status().wait}
-							fallback={
-								<span style={{ fg: status().busy || status().retrying ? COLORS.yellow : COLORS.faint }}>
-									{status().retrying ? "◷ retrying after a temporary error" : status().busy ? "● working" : "◇ idle"}
-								</span>
-							}
-						>
-							{(wait: Accessor<UsageWait>) => (
-								<span
-									style={{ fg: COLORS.yellow }}
-								>{`◷ waiting for usage reset · resumes ${resumeLabel(wait().resumeAt)}`}</span>
-							)}
-						</Show>
-						<span style={{ fg: COLORS.dim }}>
-							{"  " + (status().wait || status().retrying ? "/continue now · /cancel" : status().hint)}
-						</span>
-					</>
-				)}
-			</Show>
-		</>
-	);
-}
-
-function NoticeLine(props: { notice: Notice }) {
-	const label = () => {
-		switch (props.notice.kind) {
-			case "undefined-key":
-				return " " + displaySafe(props.notice.keys, 80) + " is undefined";
-			case "copy-failed":
-				return " Could not copy to clipboard";
-			case "sent":
-				return " Sent to terminal";
-			case "copied":
-				return " Copied to clipboard";
-		}
-	};
-	return (
-		<span style={{ fg: props.notice.kind === "sent" || props.notice.kind === "copied" ? COLORS.green : COLORS.yellow }}>
-			{label()}
-		</span>
 	);
 }
 
@@ -373,13 +257,13 @@ export class ChatUI {
 	#inputReady = false;
 	readonly #left: Signal<ChatTitle>;
 	readonly #right = createSignal<{ summary: HeaderSummary; limits: readonly Limit[] } | null>();
-	readonly #notice = createSignal<Notice>();
+	readonly #notice = createSignal<Segment[]>([]);
 	readonly #destination = createSignal("");
 	readonly #queue = createSignal<readonly QueuedSteer[]>([]);
 	readonly #trayItems = createSignal<readonly Attachment[]>([]);
 	readonly #composerHeight = createSignal(3);
 	readonly #placeholder = createSignal(messagePlaceholder);
-	readonly #chrome = createSignal<ComposerChrome>({ title: " message ", color: "green" });
+	readonly #chrome = createSignal<ComposerChrome>({ title: " message ", color: "green", status: [] });
 	readonly #role = createSignal<ComposerRole>("message");
 	readonly #popup = createSignal<Popup>("prefix");
 	readonly #shield = createSignal(false);
@@ -407,9 +291,6 @@ export class ChatUI {
 	#bindings: ReturnType<typeof createBindings>;
 	#prefix: PrefixState | undefined;
 	#hintTimer: ReturnType<typeof setTimeout> | undefined;
-	#picker?: ModelPicker;
-	#threads?: HistoryPicker;
-	#lineage?: LineagePicker;
 	#exitReason: "exit" | "switch" | "closed" | undefined;
 	#startingSession = false;
 	/** A thread chosen with /resume is opening: the composer waits. */
@@ -425,7 +306,6 @@ export class ChatUI {
 	/** The line the suggestion list was closed for (Esc, history recall): it stays closed until the line changes. */
 	#dismissed: string | undefined;
 	readonly #pickers;
-	#usage = new UsagePicker(() => this.#pickerClosed());
 	#history: string[] = [];
 	#historyIndex = 0;
 	#draft = "";
@@ -456,7 +336,10 @@ export class ChatUI {
 			miss: key => {
 				if (this.#prefix) {
 					if (key.name !== "escape")
-						this.#showNotice({ kind: "undefined-key", keys: [...this.#prefix.path, key.name].join(" ") });
+						this.#showNotice([
+							" " + displaySafe([...this.#prefix.path, key.name].join(" "), 80) + " is undefined",
+							"yellow",
+						]);
 					this.#cancelPrefix();
 					key.preventDefault();
 				} else this.#releaseTranscript();
@@ -482,41 +365,47 @@ export class ChatUI {
 			if (this.#stackedApproval) this.#approvalInput.value = answer;
 		});
 		this.#stackedQuestions = new QuestionList();
-		if (options.models) {
-			this.#picker = new ModelPicker(options.models, error => {
+		const closed =
+			<T,>(finish: (result: T) => void) =>
+			(result: T) => {
 				if (renderer.isDestroyed) return;
-				if (error) this.note(displaySafe(error, 300), "yellow");
-				if (!this.#cancellingPicker) this.#sessionChanged();
-				this.#pickerClosed();
-			});
-		}
-		if (options.history) {
-			this.#threads = new HistoryPicker(
-				options.history.threads,
-				thread => void this.#switchTo(thread),
-				cancelled => {
-					if (renderer.isDestroyed) return;
-					if (cancelled) this.#openingThread?.abort();
-					else this.#cancelPrefix();
-					this.#pickerClosed();
-				},
-			);
-		}
-		if (options.lineage) {
-			this.#lineage = new LineagePicker(options.lineage, result => {
-				if (renderer.isDestroyed) return;
-				if (result) this.#cancelPrefix();
-				if (result?.action === "focused") this.note(`focused ${result.address}`);
-				else if (result?.action === "reopened") this.note(`reopened ${result.address} in a new Rex pane`);
-				this.#pickerClosed();
-			});
-		}
-		this.#pickers = [
-			{ name: "usage", picker: this.#usage },
-			{ name: "model", picker: this.#picker },
-			{ name: "history", picker: this.#threads },
-			{ name: "lineage", picker: this.#lineage },
-		] as const;
+				finish(result);
+				this.#scheduleDrain();
+				this.#suggest();
+				this.refresh();
+			};
+		this.#pickers = {
+			model:
+				options.models &&
+				new ModelPicker(
+					options.models,
+					closed(error => {
+						if (error) this.note(displaySafe(error, 300), "yellow");
+						if (!this.#cancellingPicker) this.#sessionChanged();
+					}),
+				),
+			resume:
+				options.history &&
+				new HistoryPicker(
+					options.history.threads,
+					thread => void this.#switchTo(thread),
+					closed(cancelled => {
+						if (cancelled) this.#openingThread?.abort();
+						else this.#cancelPrefix();
+					}),
+				),
+			lineage:
+				options.lineage &&
+				new LineagePicker(
+					options.lineage,
+					closed(result => {
+						if (result) this.#cancelPrefix();
+						if (result?.action === "focused") this.note(`focused ${result.address}`);
+						else if (result?.action === "reopened") this.note(`reopened ${result.address} in a new Rex pane`);
+					}),
+				),
+			usage: new UsagePicker(closed<void>(() => {})),
+		};
 		this.#whichKey = new WhichKey(key => {
 			if (this.#prefix && !this.#covered) this.#bindings.send(key);
 		});
@@ -555,10 +444,6 @@ export class ChatUI {
 		const Suggestions = this.#suggestions.View;
 		const ApprovalPanel = this.#approvalPicker.View;
 		const StackedQuestions = this.#stackedQuestions.View;
-		const Models = this.#picker?.View;
-		const History = this.#threads?.View;
-		const Usage = this.#usage.View;
-		const Lineage = this.#lineage?.View;
 		const KeyHints = this.#whichKey.View;
 		const left = this.#left[0];
 		const right = this.#right[0];
@@ -581,7 +466,7 @@ export class ChatUI {
 							}
 						>
 							{(content: Accessor<{ summary: HeaderSummary; limits: readonly Limit[] }>) => (
-								<HeaderRight summary={content().summary} limits={content().limits} width={width()} />
+								<Spans parts={headerParts(content().summary, content().limits, width())} />
 							)}
 						</Show>
 					</text>
@@ -623,10 +508,10 @@ export class ChatUI {
 				</text>
 				<box flexDirection="row" height={1} flexShrink={0}>
 					<text flexGrow={1} flexShrink={1} minWidth={0} wrapMode="none" paddingLeft={1}>
-						<ComposerStatusLine status={this.#chrome[0]().status} />
+						<Spans parts={this.#chrome[0]().status} />
 					</text>
 					<text flexShrink={0} wrapMode="none" selectable={false}>
-						<Show when={this.#notice[0]()}>{(notice: Accessor<Notice>) => <NoticeLine notice={notice()} />}</Show>
+						<Spans parts={this.#notice[0]()} />
 					</text>
 				</box>
 				<text visible={!!queue().length} wrapMode="none" paddingLeft={1} flexShrink={0} maxHeight="25%">
@@ -677,13 +562,15 @@ export class ChatUI {
 				</box>
 				<Questions />
 				<Suggestions />
-				<ApprovalPanel zIndex={zIndex("approval")} />
+				<ApprovalPanel dimensions={dimensions} zIndex={zIndex("approval")} />
 				<StackedQuestions zIndex={zIndex("question")} />
-				{Models && <Models zIndex={zIndex("model")} focused={this.#popup[0]() === "model"} />}
-				{History && <History zIndex={zIndex("history")} />}
-				{Lineage && <Lineage zIndex={zIndex("lineage")} />}
-				<Usage zIndex={zIndex("usage")} />
-				<KeyHints zIndex={zIndex("prefix")} />
+				<For each={pickerOrder}>
+					{name => {
+						const Panel = this.#pickers[name]?.View;
+						return Panel && <Panel dimensions={dimensions} zIndex={zIndex(name)} focused={this.#popup[0]() === name} />;
+					}}
+				</For>
+				<KeyHints dimensions={dimensions} zIndex={zIndex("prefix")} />
 				<box
 					border
 					borderStyle="rounded"
@@ -814,7 +701,7 @@ export class ChatUI {
 			this.#cancelPrefix();
 			clearTimeout(this.#noticeTimer);
 			this.#openingThread?.abort();
-			this.#usage.close();
+			this.#pickers.usage.close();
 			this.#mentions.close();
 			this.#closeReviews();
 			// Unanswered requests are withdrawn when the conversation closes.
@@ -956,21 +843,16 @@ export class ChatUI {
 		return !this.#startingSession && this.#switching && !this.#openingThread?.signal.aborted;
 	}
 
-	#pickerClosed(): void {
-		this.#scheduleDrain();
-		this.#suggest();
-		this.refresh();
-	}
-
-	#closePickers(cancelThread = false): void {
-		this.#picker?.close();
-		this.#threads?.close(cancelThread);
-		this.#lineage?.close();
-		this.#usage.close();
+	#closePickers(cancelThread = false, except?: PickerName): void {
+		for (const name of pickerOrder) {
+			if (name === except) continue;
+			if (name === "resume") this.#pickers.resume?.close(cancelThread);
+			else this.#pickers[name]?.close();
+		}
 	}
 
 	get #activePicker() {
-		return this.#pickers.find(({ picker }) => picker?.active);
+		return this.#pickers.usage.active ? "usage" : pickerOrder.find(name => this.#pickers[name]?.active);
 	}
 
 	get #overlay(): boolean {
@@ -1066,7 +948,7 @@ export class ChatUI {
 	#syncPopups(): void {
 		const role = this.#stackedApproval ? "approval" : this.#stackedQuestions.pending ? "question" : "message";
 		const roleChanged = this.#role[0]() !== role;
-		const top = role === "message" ? this.#activePicker?.name : role;
+		const top = role === "message" ? this.#activePicker : role;
 		batch(() => {
 			this.#role[1](role);
 			this.#popup[1](top ?? "prefix");
@@ -1126,12 +1008,13 @@ export class ChatUI {
 			} else return "textarea";
 			return "consume";
 		}
-		const picker = this.#activePicker?.picker;
+		const active = this.#activePicker;
+		const picker = active && this.#pickers[active];
 		if (picker) {
 			this.#cancellingPicker = input.name === "escape" || (input.ctrl && input.name === "c");
 			try {
 				// The model picker handles search editing and effort shortcuts itself.
-				if (picker === this.#picker) return picker.key(key) ?? "consume";
+				if (picker === this.#pickers.model) return picker.key(key) ?? "consume";
 				if (
 					input.name === "linefeed" ||
 					(input.ctrl && !input.meta && !input.shift && (input.name === "j" || input.name === "k"))
@@ -1163,99 +1046,76 @@ export class ChatUI {
 	}
 
 	#runAction(action: Action, name: string): boolean {
-		const item = this.#transcript.selected;
-		const step = name === "up" || name === "k" || name === "p" ? -1 : 1;
-		switch (action) {
-			case "model":
-			case "lineage":
-			case "new":
-			case "resume":
-				void this.#command("/" + action);
-				break;
-			case "suggest.move":
-				this.#suggestions.move(step);
-				break;
-			case "suggest.complete":
-				this.#acceptSuggestion(this.#suggestions.index, "tab");
-				break;
-			case "suggest.accept":
-				return this.#acceptSuggestion(this.#suggestions.index, "enter");
-			case "suggest.dismiss":
-				this.#dismissed = this.#input.value;
-				this.#suggest();
-				break;
-			case "question.dismiss":
-				this.#questions.dismiss(!!this.#input.value || !!this.#pending.length);
-				this.refresh();
-				break;
-			case "question.move":
-				if (!this.#input.value && this.#questions.move(step)) this.refresh();
-				break;
-			case "transcript.move":
-				this.#transcript.select(this.#transcript.step(item, step, name === "n" || name === "p"));
-				this.refresh();
-				break;
-			case "transcript.release":
-				this.#transcript.select(undefined);
-				this.refresh();
-				break;
-			case "table.pan":
-				if (item instanceof ScrollableTable) {
-					if (name === "home" || name === "end") item.scrollTo(name === "home" ? 0 : Infinity);
-					else item.pan(name === "left" ? -TABLE_PAN_STEP : TABLE_PAN_STEP);
-				}
-				this.refresh();
-				break;
-			case "image.open":
-				if (item && !(item instanceof TranscriptLink)) item.openImage?.();
-				break;
-			case "link.open":
-				if (item instanceof TranscriptLink) this.#openHref(item.href);
-				break;
-			case "item.toggle":
-				if (item && !(item instanceof TranscriptLink)) item.toggle();
-				this.#transcript.select(this.#transcript.selected);
-				this.refresh();
-				break;
-			case "item.attach":
-				if (item?.kind === "attachment" && "attachment" in item) this.#addPending(item.attachment as Attachment);
-				break;
-			case "history.move":
-				this.#recall(step);
-				break;
-			case "send":
-				this.#submitComposer(true);
-				break;
-			case "clear":
-				this.#historyIndex = this.#history.length;
-				if (this.#input.value) this.#input.value = "";
-				else
-					this.#transcript.system(() => (
-						<span style={{ fg: COLORS.faint }}>(Ctrl-C clears the line; /cancel stops the work, /exit leaves)</span>
-					));
-				break;
-			case "exit":
-				this.#exit();
-				break;
-			case "paste":
-				void this.pasteClipboard();
-				break;
-			case "detach":
-				this.detach(this.#pending.length - 1);
-				break;
-			case "edit":
-				this.#editLastSteer();
-				break;
-			case "page": {
-				const page = Math.max(1, Number(this.#log.height) - 2);
-				this.#log.scrollBy(name === "pageup" ? -page : page);
-				break;
-			}
-			default:
-				action satisfies never;
+		if (action === "new" || opensPicker(action)) void this.#command("/" + action);
+		else if (action === "suggest.accept") return this.#acceptSuggestion(this.#suggestions.index, "enter");
+		else {
+			const step = name === "up" || name === "k" || name === "p" ? -1 : 1;
+			this.#actions[action]({ name, step, item: this.#transcript.selected });
 		}
 		return true;
 	}
+
+	readonly #actions = {
+		"suggest.move": ({ step }) => this.#suggestions.move(step),
+		"suggest.complete": () => this.#acceptSuggestion(this.#suggestions.index, "tab"),
+		"suggest.dismiss": () => {
+			this.#dismissed = this.#input.value;
+			this.#suggest();
+		},
+		"question.dismiss": () => {
+			this.#questions.dismiss(!!this.#input.value || !!this.#pending.length);
+			this.refresh();
+		},
+		"question.move": ({ step }) => {
+			if (!this.#input.value && this.#questions.move(step)) this.refresh();
+		},
+		"transcript.move": ({ item, step, name }) => {
+			this.#transcript.select(this.#transcript.step(item, step, name === "n" || name === "p"));
+			this.refresh();
+		},
+		"transcript.release": () => this.#releaseTranscript(),
+		"table.pan": ({ item, name }) => {
+			if (item instanceof ScrollableTable) {
+				if (name === "home" || name === "end") item.scrollTo(name === "home" ? 0 : Infinity);
+				else item.pan(name === "left" ? -TABLE_PAN_STEP : TABLE_PAN_STEP);
+			}
+			this.refresh();
+		},
+		"image.open": ({ item }) => {
+			if (item && !(item instanceof TranscriptLink)) item.openImage?.();
+		},
+		"link.open": ({ item }) => {
+			if (item instanceof TranscriptLink) this.#openHref(item.href);
+		},
+		"item.toggle": ({ item }) => {
+			if (item && !(item instanceof TranscriptLink)) item.toggle();
+			this.#transcript.select(this.#transcript.selected);
+			this.refresh();
+		},
+		"item.attach": ({ item }) => {
+			if (item?.kind === "attachment" && "attachment" in item) this.#addPending(item.attachment as Attachment);
+		},
+		"history.move": ({ step }) => this.#recall(step),
+		send: () => this.#submitComposer(true),
+		clear: () => {
+			this.#historyIndex = this.#history.length;
+			if (this.#input.value) this.#input.value = "";
+			else
+				this.#transcript.system(() => (
+					<span style={{ fg: COLORS.faint }}>(Ctrl-C clears the line; /cancel stops the work, /exit leaves)</span>
+				));
+		},
+		exit: () => this.#exit(),
+		paste: () => void this.pasteClipboard(),
+		detach: () => this.detach(this.#pending.length - 1),
+		edit: () => this.#editLastSteer(),
+		page: ({ name }) => {
+			const page = Math.max(1, Number(this.#log.height) - 2);
+			this.#log.scrollBy(name === "pageup" ? -page : page);
+		},
+	} satisfies Partial<
+		Record<Action, (context: { name: string; step: -1 | 1; item: TranscriptView["selected"] }) => void>
+	>;
 
 	#recall(step: number): void {
 		if (this.#historyIndex === this.#history.length) this.#draft = this.#input.strippedText();
@@ -1333,7 +1193,7 @@ export class ChatUI {
 		if (!cmd) return false;
 		if (how === "enter" && found.kind === "argument" && !found.word && !this.#suggestions.moved) return false;
 		const next = complete(cmd.text, found, item);
-		const openModels = found.kind === "command" && item.command?.name === "model" && !!this.#picker;
+		const openModels = found.kind === "command" && item.command?.name === "model" && !!this.#pickers.model;
 		const run = openModels || (how === "enter" && (found.kind === "command" ? !item.command?.required : !item.partial));
 		if (run) {
 			this.#input.replaceRange(cmd.removeStart, cmd.removeEnd, "");
@@ -1492,22 +1352,22 @@ export class ChatUI {
 	async #copySelection(): Promise<void> {
 		const text = this.#renderer.getSelection()?.getSelectedText();
 		if (!text) return;
-		let notice: Notice;
+		let notice: Segment;
 		try {
 			const target = this.#options.copy ? await this.#options.copy(text) : await copyText(this.#renderer, text);
-			notice = { kind: target === "terminal" ? "sent" : "copied" };
+			notice = [target === "terminal" ? " Sent to terminal" : " Copied to clipboard", "green"];
 		} catch {
-			notice = { kind: "copy-failed" };
+			notice = [" Could not copy to clipboard", "yellow"];
 		}
 		if (this.#renderer.isDestroyed) return;
 		this.#showNotice(notice);
 	}
 
-	#showNotice(notice: Notice): void {
-		this.#notice[1](notice);
+	#showNotice(notice: Segment): void {
+		this.#notice[1]([notice]);
 		clearTimeout(this.#noticeTimer);
 		this.#noticeTimer = setTimeout(() => {
-			if (!this.#renderer.isDestroyed) this.#notice[1](undefined);
+			if (!this.#renderer.isDestroyed) this.#notice[1]([]);
 		}, 1800);
 	}
 
@@ -1673,7 +1533,7 @@ ${remove}`;
 		const stacked = !!this.#prefix || this.#stackedQuestions.pending || !!this.#stackedApproval;
 		if (!stacked) {
 			this.#closePickers(true);
-		} else if (this.#opening) this.#threads?.close(true);
+		} else if (this.#opening) this.#pickers.resume?.close(true);
 		const first = !this.#approvals.length;
 		this.#approvals.push(request);
 		if (first && stacked) this.#showApproval(request);
@@ -1751,7 +1611,7 @@ ${remove}`;
 			this.#chrome[1]({
 				title: " opening a saved thread… ",
 				color: "yellow",
-				status: { kind: "opening" },
+				status: [["Wait for the thread to open, or Esc to stay here", "yellow"]],
 			});
 			return;
 		}
@@ -1759,7 +1619,7 @@ ${remove}`;
 			this.#chrome[1]({
 				title: " starting a new session… ",
 				color: "yellow",
-				status: { kind: "starting" },
+				status: [["Wait for the new session before sending", "yellow"]],
 			});
 			return;
 		}
@@ -1782,115 +1642,65 @@ ${remove}`;
 				: "Enter send";
 		const compact = this.#renderer.width < 65;
 		const wide = this.#renderer.width >= 90;
-		const itemAction =
-			selected instanceof TranscriptLink
-				? "Enter open"
-				: selected?.kind === "attachment"
-					? "z fold · a attach"
-					: selected?.kind === "image" || selected?.kind === "math" || selected?.kind === "mermaid"
-						? "z fold"
-						: selected instanceof ScrollableTable
-							? this.#renderer.width >= 84
-								? "←/→ or ^B/^F pan"
-								: "←/→ pan"
-							: "z open/close";
-		const compactAction =
-			selected instanceof TranscriptLink || selected?.openImage
-				? "Enter open"
-				: selected?.kind === "attachment"
-					? "z/a"
-					: selected?.kind === "image" || selected?.kind === "math" || selected?.kind === "mermaid"
-						? "z"
-						: selected instanceof ScrollableTable
-							? "←/→"
-							: "z";
+		const itemAction = () => {
+			if (selected instanceof TranscriptLink || (compact && selected?.openImage)) return "Enter open";
+			if (selected?.kind === "attachment") return compact ? "z/a" : "z fold · a attach";
+			if (selected instanceof ScrollableTable) {
+				if (compact) return "←/→";
+				return this.#renderer.width >= 84 ? "←/→ or ^B/^F pan" : "←/→ pan";
+			}
+			return compact ? "z" : ["image", "math", "mermaid"].includes(selected?.kind ?? "") ? "z fold" : "z open/close";
+		};
 		const openHint = selected && !(selected instanceof TranscriptLink) && selected.openImage ? "Enter open · " : "";
 		const hint = compact
 			? selected
-				? `${picked} selected · ${compactAction} · Esc`
+				? `${picked} selected · ${itemAction()} · Esc`
 				: "Alt-p select · /help"
 			: selected
-				? `${picked} selected · j/k move · ${openHint}${itemAction} · Esc back`
+				? `${picked} selected · j/k move · ${openHint}${itemAction()} · Esc back`
 				: action + (wide ? " · Shift+Enter newline" : "") + " · Alt-n/p select · /help";
+		const paused = wait || conversation.retrying;
+		const label = wait
+			? `◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`
+			: conversation.retrying
+				? "◷ retrying after a temporary error"
+				: busy
+					? "● working"
+					: "◇ idle";
 		this.#chrome[1]({
 			title,
 			color,
-			status: {
-				kind: "message",
-				busy,
-				retrying: conversation.retrying,
-				wait,
-				hint,
-			},
+			status: [
+				[label, paused || busy ? "yellow" : "faint"],
+				["  " + (paused ? "/continue now · /cancel" : hint), "dim"],
+			],
 		});
 	}
 
 	#showDetails(details: PaneDetails): void {
+		const line = (...parts: Segment[]) => this.#transcript.system(() => <Spans parts={parts} />);
+		const field = (key: string, value: string, ...extra: Segment[]) =>
+			line([key.padEnd(10), "dim"], [value, "text"], ...extra);
+		const { runId, agent, model, workspace } = details;
+		const info: Segment[] = [
+			["agent     ", "dim"],
+			[agent, "text", true],
+		];
+		if (model && !agent.includes(":")) info.push([`  ${model}`, "dim"]);
 		if (details.kind === "parent") {
-			this.#transcript.system(() => (
-				<>
-					<span style={{ fg: COLORS.cyan, bold: true }}>Pirex</span>
-					<span style={{ fg: COLORS.faint }}>{`  run ${details.runId}`}</span>
-				</>
-			));
+			line(["Pirex", "cyan", true], [`  run ${runId}`, "faint"]);
+			info.push([`   children: ${details.childAgent}   access: ${details.access}`, "dim"]);
 		} else {
-			this.#transcript.system(() => (
-				<>
-					<span style={{ fg: COLORS.text, bold: true }}>{"Pirex child "}</span>
-					<span style={{ fg: COLORS.cyan, bold: true }}>{details.id}</span>
-					<span style={{ fg: COLORS.faint }}>{`  launch ${details.launch}`}</span>
-				</>
-			));
+			line(["Pirex child ", "text", true], [details.id, "cyan", true], [`  launch ${details.launch}`, "faint"]);
 		}
-		this.#transcript.system(() => (
-			<>
-				<span style={{ fg: COLORS.dim }}>{"agent     "}</span>
-				<span style={{ fg: COLORS.text, bold: true }}>{details.agent}</span>
-				{details.model && !details.agent.includes(":") && (
-					<span style={{ fg: COLORS.dim }}>{`  ${details.model}`}</span>
-				)}
-				{details.kind === "parent" && (
-					<span style={{ fg: COLORS.dim }}>{`   children: ${details.childAgent}   access: ${details.access}`}</span>
-				)}
-			</>
-		));
-		if (details.kind === "child") {
-			this.#transcript.system(() => (
-				<>
-					<span style={{ fg: COLORS.dim }}>{"parent    "}</span>
-					<span style={{ fg: COLORS.text }}>{`run ${details.runId}`}</span>
-				</>
-			));
-		}
-		this.#transcript.system(() => (
-			<>
-				<span style={{ fg: COLORS.dim }}>{"workspace "}</span>
-				<span style={{ fg: COLORS.text }}>{details.workspace}</span>
-			</>
-		));
+		line(...info);
+		if (details.kind === "child") field("parent", "run " + runId);
+		field("workspace", workspace);
 		if (details.kind === "parent") {
-			this.#transcript.system(() => (
-				<>
-					<span style={{ fg: COLORS.dim }}>{"rex       "}</span>
-					<span style={{ fg: COLORS.text }}>{details.rexSession}</span>
-					<span style={{ fg: COLORS.faint }}>{"  (each delegated child opens its own tab here)"}</span>
-				</>
-			));
+			field("rex", details.rexSession, ["  (each delegated child opens its own tab here)", "faint"]);
 		} else {
-			if (details.checkout) {
-				this.#transcript.system(() => (
-					<>
-						<span style={{ fg: COLORS.dim }}>{"worktree  "}</span>
-						<span style={{ fg: COLORS.text }}>{details.checkout}</span>
-					</>
-				));
-			}
-			this.#transcript.system(() => (
-				<>
-					<span style={{ fg: COLORS.dim }}>{"task      "}</span>
-					<span style={{ fg: COLORS.text }}>{(details.task.split("\n")[0] ?? "").slice(0, 200)}</span>
-				</>
-			));
+			if (details.checkout) field("worktree", details.checkout);
+			field("task", (details.task.split("\n")[0] ?? "").slice(0, 200));
 		}
 	}
 
@@ -2013,15 +1823,10 @@ ${remove}`;
 		const name: CommandName = command.name;
 		switch (name) {
 			case "model":
-				// While the pane works, a choice is queued and applies when the work ends.
-				this.#lineage?.close();
-				this.#usage.close();
-				if (this.#picker) {
-					this.#picker.show(rest);
-					this.#suggest();
-					this.refresh();
-				} else this.note("Model selection is unavailable in this pane", "yellow");
-				break;
+			case "resume":
+			case "lineage":
+			case "usage":
+				return this.#showPicker(name, rest);
 			case "new": {
 				if (rest) return this.note(usage(name), "yellow");
 				if (this.#steers.length) return this.note("Send or remove queued steers first", "yellow");
@@ -2115,13 +1920,6 @@ ${remove}`;
 				if (rest) return this.note(usage(name), "yellow");
 				this.#continue();
 				break;
-			case "resume":
-				this.#resume(rest);
-				break;
-			case "lineage":
-				if (rest) return this.note(usage(name), "yellow");
-				this.#showLineage();
-				break;
 			case "cancel":
 				if (this.#steers.length) {
 					this.#steers = [];
@@ -2201,11 +1999,6 @@ ${remove}`;
 				}
 				break;
 			}
-			case "usage":
-				void this.#usage.show(o.models?.usage);
-				this.#suggest();
-				this.refresh();
-				break;
 			case "status": {
 				if (o.details) this.#showDetails(o.details());
 				for (const statusLine of o.status?.() ?? []) this.note(statusLine);
@@ -2336,35 +2129,35 @@ ${remove}`;
 		return undefined;
 	}
 
-	#resume(query: string): void {
-		if (this.#steers.length) return this.note("Send or remove queued steers first", "yellow");
-		if (!this.#threads) return this.note("Switching threads is unavailable in this pane", "yellow");
-		if (this.#switching) return this.note("A thread is already opening", "yellow");
-		const refusal = this.#switchRefusal();
-		if (refusal) return this.note(refusal, "yellow");
-		this.#picker?.close();
-		this.#lineage?.close();
-		this.#usage.close();
-		try {
-			this.#threads.show(query);
-		} catch (error) {
-			this.#threads.close();
-			return this.note(`Could not read saved threads: ${displaySafe(errorMessage(error), 300)}`, "red");
-		}
-		this.#suggest();
-		this.refresh();
-	}
-
-	#showLineage(): void {
-		if (!this.#lineage) return this.note("Lineage is unavailable in this pane", "yellow");
-		this.#picker?.close();
-		this.#threads?.close(true);
-		this.#usage.close();
-		try {
-			this.#lineage.show();
-		} catch (error) {
-			this.#lineage.close();
-			return this.note(`Could not read run lineage: ${displaySafe(errorMessage(error), 300)}`, "red");
+	#showPicker(name: PickerName, arg: string): void {
+		const { usage: quota, model, lineage } = this.#pickers;
+		if (name === "usage") void quota.show(this.#options.models?.usage);
+		else if (name === "model") {
+			// While the pane works, a choice is queued and applies when the work ends.
+			lineage?.close();
+			quota.close();
+			if (!model) return this.note("Model selection is unavailable in this pane", "yellow");
+			model.show(arg);
+		} else {
+			if (name === "lineage" && arg) return this.note(usage(name), "yellow");
+			if (name === "resume" && this.#steers.length) return this.note("Send or remove queued steers first", "yellow");
+			const picker = this.#pickers[name];
+			if (!picker) {
+				const feature = name === "resume" ? "Switching threads" : "Lineage";
+				return this.note(feature + " is unavailable in this pane", "yellow");
+			}
+			if (name === "resume") {
+				const refusal = this.#switching ? "A thread is already opening" : this.#switchRefusal();
+				if (refusal) return this.note(refusal, "yellow");
+			}
+			this.#closePickers(true, name);
+			try {
+				picker.show(arg);
+			} catch (error) {
+				picker.close();
+				const source = name === "resume" ? "saved threads" : "run lineage";
+				return this.note(`Could not read ${source}: ${displaySafe(errorMessage(error), 300)}`, "red");
+			}
 		}
 		this.#suggest();
 		this.refresh();
@@ -2377,7 +2170,7 @@ ${remove}`;
 	 */
 	async #switchTo(thread: HistoryThread): Promise<void> {
 		const history = this.#options.history;
-		const picker = this.#threads;
+		const picker = this.#pickers.resume;
 		if (!history || !picker || this.#switching) return;
 		const refusal = this.#switchRefusal();
 		if (refusal) return picker.fail(refusal);

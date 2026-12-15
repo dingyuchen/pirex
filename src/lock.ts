@@ -58,7 +58,7 @@ const readOwner = (store: string): StoreOwner | undefined => readRecordLenient(R
 export function acquireStoreLock(
 	store: string,
 	{ role, waitMs = 0, info = {} }: { role: LockRole; waitMs?: number; info?: StoreOwnerInfo },
-): StoreLock {
+): StoreLock & Disposable {
 	const lockPath = `${store}.lock`;
 	const ownerPath = `${store}.owner.json`;
 	const db = openLockDb(lockPath, waitMs);
@@ -85,18 +85,16 @@ export function acquireStoreLock(
 	}
 	held.add(db);
 
-	return {
-		owner,
-		release() {
-			if (!held.delete(db)) return;
-			try {
-				fs.rmSync(ownerPath, { force: true });
-				db.exec("ROLLBACK");
-			} finally {
-				db.close();
-			}
-		},
-	};
+	function release() {
+		if (!held.delete(db)) return;
+		try {
+			fs.rmSync(ownerPath, { force: true });
+			db.exec("ROLLBACK");
+		} finally {
+			db.close();
+		}
+	}
+	return { owner, release, [Symbol.dispose]: release };
 }
 
 /**

@@ -3,8 +3,11 @@
 //
 // `resvg.initWasm()` can only be called once per process, so both renderers share this singleton.
 import fs from "node:fs";
+import { NativeImage } from "@opentui/core";
+import type { ResvgRenderOptions } from "@resvg/resvg-wasm";
 import resvgWasmPath from "@resvg/resvg-wasm/index_bg.wasm" with { type: "file" };
 import { errorMessage } from "../fsutil.ts";
+import { fitImage, ImageCache } from "../images.ts";
 
 export type ResvgModule = typeof import("@resvg/resvg-wasm");
 export type ResvgConstructor = ResvgModule["Resvg"];
@@ -93,43 +96,102 @@ const MONO_CANDIDATES: readonly { readonly family: string; readonly files: reado
 	},
 ];
 
-let resvgCtor: ResvgConstructor | undefined;
-let resvgInitPromise: Promise<ResvgConstructor> | undefined;
-let resvgInitFailure: Error | undefined;
 let cachedFonts: LoadedFonts | undefined;
 
-/** Whether `@resvg/resvg-wasm` has finished initializing. */
-export function isResvgReady(): boolean {
-	return resvgCtor !== undefined;
-}
-
-/** Synchronously return the initialized `Resvg` constructor, or `undefined` if not ready. */
-export function getResvg(): ResvgConstructor | undefined {
-	return resvgCtor;
-}
-
-/** Last initialization error, if `@resvg/resvg-wasm` failed to initialize. */
-export function getResvgInitError(): Error | undefined {
-	return resvgInitFailure;
-}
-
-/** Lazily and idempotently initialize `@resvg/resvg-wasm` once per process. */
-export function initResvg(): Promise<ResvgConstructor> {
-	if (resvgCtor) return Promise.resolve(resvgCtor);
-	if (resvgInitPromise) return resvgInitPromise;
-	resvgInitPromise = (async () => {
+/** Share a single load (including failure) across callers and notify synchronous views once. */
+export function lazyEngine<T>(load: () => Promise<T>) {
+	let value: T | undefined;
+	let failure: Error | undefined;
+	let promise: Promise<T> | undefined;
+	const listeners = new Set<() => void>();
+	async function start() {
 		try {
-			const [resvg, wasmBytes] = await Promise.all([import("@resvg/resvg-wasm"), Bun.file(resvgWasmPath).bytes()]);
-			await resvg.initWasm(wasmBytes);
-			resvgCtor = resvg.Resvg;
-			resvgInitFailure = undefined;
-			return resvgCtor;
+			value = await load();
+			const subscribers = [...listeners];
+			listeners.clear();
+			for (const listener of subscribers) {
+				try {
+					listener();
+				} catch {
+					// Listener failures must not break engine initialization or other subscribers.
+				}
+			}
+			return value;
 		} catch (error) {
-			resvgInitFailure = error instanceof Error ? error : new Error(errorMessage(error));
-			throw resvgInitFailure;
+			failure = error instanceof Error ? error : new Error(errorMessage(error));
+			listeners.clear();
+			throw failure;
 		}
-	})();
-	return resvgInitPromise;
+	}
+	const init = () => (promise ??= start());
+	let initialization: Promise<void> | undefined;
+	const ensure = () => (initialization ??= init().then(() => {}));
+	return {
+		init,
+		ensure,
+		current: () => value,
+		error: () => failure,
+		ready: () => value !== undefined,
+		onReady(listener: () => void): () => void {
+			if (!value && !failure) listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
+		pending(error = failure) {
+			if (error) return { status: "error", error } as const;
+			void init().catch(() => {});
+			return { status: "pending" } as const;
+		},
+	};
+}
+
+const resvg = lazyEngine(async () => {
+	const [module, wasmBytes] = await Promise.all([import("@resvg/resvg-wasm"), Bun.file(resvgWasmPath).bytes()]);
+	await module.initWasm(wasmBytes);
+	return module.Resvg;
+});
+export const { ready: isResvgReady, current: getResvg, error: getResvgInitError, init: initResvg } = resvg;
+
+/** Bounded LRU of rendered previews. Disposing also unsubscribes outstanding ready listeners. */
+export class PreviewCache<T extends object> extends ImageCache<T> {
+	#unsubs = new Set<() => void>();
+
+	constructor(
+		max: number,
+		private readonly loader: ReturnType<typeof lazyEngine<unknown>>,
+		release: (value: T) => void,
+	) {
+		super(Math.max(1, Math.floor(max)), release);
+	}
+
+	get ready() {
+		return this.loader.ready();
+	}
+
+	ensureReady(): Promise<boolean> {
+		return this.loader.init().then(
+			() => true,
+			() => false,
+		);
+	}
+
+	onReady(listener: () => void): () => void {
+		if (this.ready || this.loader.error()) return () => {};
+		const unsub = this.loader.onReady(() => {
+			this.#unsubs.delete(unsub);
+			listener();
+		});
+		this.#unsubs.add(unsub);
+		return () => {
+			this.#unsubs.delete(unsub);
+			unsub();
+		};
+	}
+
+	override dispose() {
+		for (const unsub of this.#unsubs) unsub();
+		this.#unsubs.clear();
+		super.dispose();
+	}
 }
 
 function loadFirstFamily(
@@ -185,5 +247,120 @@ export function unpremultiplyRgbaInPlace(pixels: Uint8Array): void {
 			pixels[i + 1] = g > 255 ? 255 : g;
 			pixels[i + 2] = b > 255 ? 255 : b;
 		}
+	}
+}
+
+/** Terminal cell dimensions in pixels (same shape as cellPixels(ctx)). */
+export type CellPixels = { readonly width: number; readonly height: number };
+
+export type PreviewOptions = {
+	readonly cell?: CellPixels;
+	readonly maxWidthPx?: number;
+	readonly maxHeightPx?: number;
+	/** Caps the width in terminal cells when maxWidthPx is omitted. */
+	readonly maxCols?: number;
+};
+
+export function previewBounds(options: PreviewOptions, validateCell = true) {
+	const { cell, maxWidthPx, maxHeightPx, maxCols } = options;
+	if (validateCell && cell && ![cell.width, cell.height].every(n => Number.isFinite(n) && n > 0)) {
+		return new Error("invalid terminal cell dimensions");
+	}
+	let capWidth = 4096;
+	let capHeight = 2048;
+	if (maxWidthPx !== undefined) {
+		if (!Number.isFinite(maxWidthPx) || maxWidthPx < 1) return new Error("invalid maxWidthPx");
+		capWidth = Math.min(capWidth, Math.floor(maxWidthPx));
+	} else if (maxCols !== undefined && cell) {
+		if (!Number.isFinite(maxCols) || maxCols <= 0) return new Error("invalid maxCols");
+		capWidth = Math.min(capWidth, Math.max(1, Math.floor(maxCols * cell.width)));
+	}
+	if (maxHeightPx !== undefined) {
+		if (!Number.isFinite(maxHeightPx) || maxHeightPx < 1) return new Error("invalid maxHeightPx");
+		capHeight = Math.min(capHeight, Math.floor(maxHeightPx));
+	}
+	return { capWidth, capHeight };
+}
+
+function computeFitTarget(
+	svgWidth: number,
+	svgHeight: number,
+	scale: number,
+	capWidth: number,
+	capHeight: number,
+	maxPixels: number,
+): { readonly mode: "width" | "height"; readonly value: number } {
+	const naturalWidth = svgWidth * scale;
+	const naturalHeight = svgHeight * scale;
+	const widthScale = Math.min(1, capWidth / naturalWidth);
+	const byHeight = naturalHeight * widthScale > capHeight;
+	let fitScale = byHeight ? capHeight / naturalHeight : widthScale;
+	const scaledArea = naturalWidth * fitScale * (naturalHeight * fitScale);
+	if (scaledArea > maxPixels) {
+		fitScale *= Math.sqrt(maxPixels / scaledArea);
+	}
+
+	const width = naturalWidth * fitScale;
+	const rounded = fitScale < 1 || byHeight ? Math.floor(width) : Math.round(width);
+	const fitWidth = Math.max(1, Math.min(capWidth, rounded));
+	const fitHeight = Math.max(1, Math.min(capHeight, Math.floor(naturalHeight * fitScale)));
+	const useHeight = byHeight
+		? Math.ceil((fitHeight * svgWidth) / svgHeight) <= capWidth
+		: Math.ceil((fitWidth * svgHeight) / svgWidth) > capHeight;
+	return useHeight ? { mode: "height", value: fitHeight } : { mode: "width", value: fitWidth };
+}
+
+type RasterTarget = {
+	name: string;
+	width: number;
+	height: number;
+	scale: number;
+	capWidth: number;
+	capHeight: number;
+	font: NonNullable<ResvgRenderOptions["font"]>;
+};
+type RasterSize = { width: number; height: number };
+type Preview = RasterSize & { image: NativeImage };
+type Png = RasterSize & { png: Uint8Array };
+
+/** Fit before allocating pixels, then clamp any rounding overshoot. Only exports encode PNG. */
+export function rasterizeSvg(Resvg: ResvgConstructor, svg: string, target: RasterTarget): Preview;
+export function rasterizeSvg(
+	Resvg: ResvgConstructor,
+	svg: string,
+	target: RasterTarget,
+	background: string | undefined,
+): Preview | Png;
+export function rasterizeSvg(
+	Resvg: ResvgConstructor,
+	svg: string,
+	target: RasterTarget,
+	background?: string,
+): Preview | Png {
+	const { width: w, height: h, scale, capWidth, capHeight, font } = target;
+	if (![w * scale, h * scale].every(n => Number.isFinite(n) && n > 0)) {
+		throw new Error(`${target.name === "math" ? "LaTeX" : "Mermaid"} produced invalid SVG dimensions`);
+	}
+	const maxPixels = background === undefined ? 4_000_000 : 16_000_000;
+	const renderer = new Resvg(svg, {
+		...(background === undefined ? {} : { background }),
+		fitTo: computeFitTarget(w, h, scale, capWidth, capHeight, maxPixels),
+		font,
+	});
+	let rendered: ReturnType<typeof renderer.render> | undefined;
+	try {
+		rendered = renderer.render();
+		const { width, height } = rendered;
+		if (width <= 0 || height <= 0 || width * height > maxPixels) {
+			throw new Error(`rasterized ${target.name} ${width}×${height} exceeds safe pixel limits`);
+		}
+		if (background !== undefined) return { width, height, png: rendered.asPng() };
+		const pixels = rendered.pixels;
+		unpremultiplyRgbaInPlace(pixels);
+		const image = fitImage(NativeImage.fromRgba(pixels, width, height), capWidth, capHeight);
+		return { image, width: image.width, height: image.height };
+	} finally {
+		rendered?.free();
+		renderer.free();
 	}
 }

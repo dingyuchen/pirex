@@ -44,11 +44,8 @@ async function underChildLock<T>(paths: ChildPaths, fn: () => T | Promise<T>): P
 		if (error instanceof StoreLockedError) return LOCKED;
 		throw error;
 	}
-	try {
-		return await fn();
-	} finally {
-		lock.release();
-	}
+	using _lock = lock;
+	return await fn();
 }
 
 /**

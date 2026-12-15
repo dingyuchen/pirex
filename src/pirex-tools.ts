@@ -1,4 +1,5 @@
 // Pirex host functions run with the calling pane’s workspace and identity.
+import { arr, bool, num, opt, str, oneOf, type Static } from "@earendil-works/pi-schema";
 import { modelTarget, switchChildModel } from "./child-model.ts";
 import {
 	callerWorkspace,
@@ -10,12 +11,11 @@ import {
 	describeChild,
 	describeChildUsage,
 	isWorking,
-	type ChildUsage,
 	listChildren,
 	taskPreview,
 } from "./children.ts";
 import { postDisplay } from "./display.ts";
-import { Records } from "./domain.ts";
+import { Records, openObject } from "./domain.ts";
 import { appendEvent, errorMessage, requireRecord } from "./fsutil.ts";
 import { childPaths, isChildId, runPaths } from "./layout.ts";
 import { agentOf, deliveryNote, isOpen, MessageError, PARENT, sendMessage } from "./messages.ts";
@@ -27,81 +27,65 @@ export type PirexToolContext = {
 
 export type ToolResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly text: string };
 
-export type WorktreeSummary = {
-	readonly path: string;
-	readonly branch: string;
+// Use the same JSON schemas for the model-visible catalog and the host's return types.
+const worktree = openObject({ path: str(), branch: str() });
+const identityFields = { name: opt(str()), agent: str(), effort: opt(str()) };
+const task = { task: str(), worktree: opt(worktree), summary: str() };
+const agentRow = openObject({
+	id: str(),
+	...identityFields,
+	agent: opt(str()),
+	relation: str(),
+	parentId: opt(str()),
+	paneOpen: bool(),
+	status: opt(str()),
+	working: opt(bool()),
+	delivered: opt(bool()),
+	...task,
+	task: opt(str()),
+});
+const childRow = openObject({
+	child_id: str(),
+	...identityFields,
+	status: str(),
+	working: bool(),
+	delivered: bool(),
+	cancelRequested: bool(),
+	...task,
+});
+export const outputs = {
+	agents: openObject({ agents: arr(agentRow), text: str() }),
+	children: openObject({ children: arr(childRow), usage: openObject({ started: num(), working: num() }), text: str() }),
+	delegate: openObject({
+		action: oneOf(["delegated", "switched"]),
+		child_id: str(),
+		...identityFields,
+		agent: opt(str()),
+		workspace: opt(str()),
+		worktree: opt(worktree),
+		attachments: opt(num()),
+		status: opt(oneOf(["applied", "queued"])),
+		message: str(),
+	}),
+	send_message: openObject({ id: str(), to: str(), paneOpen: opt(bool()), note: str(), message: str() }),
+	cancel_child: openObject({ child_id: str(), cancelled: bool(), message: str() }),
+	display: openObject({ displayed: bool(), message: str() }),
 };
+type Immutable<T> = { readonly [K in keyof T]: Immutable<T[K]> };
+export type WorktreeSummary = Immutable<Static<typeof worktree>>;
+export type DisplayData = Immutable<Static<typeof outputs.display> & { displayed: true }>;
+export type SendMessageData = Immutable<Static<typeof outputs.send_message>>;
+export type CancelChildData = Immutable<Static<typeof outputs.cancel_child> & { cancelled: true }>;
+export type AgentRow = Immutable<Static<typeof agentRow>>;
+export type ChildRow = Immutable<Static<typeof childRow>>;
+export type AgentsData = Immutable<Static<typeof outputs.agents>>;
+export type ChildrenData = Immutable<Static<typeof outputs.children>>;
 
-export type DisplayData = {
-	readonly displayed: true;
-	readonly message: string;
-};
-
-export type SendMessageData = {
-	readonly id: string;
-	readonly to: string;
-	readonly paneOpen?: boolean;
-	readonly note: string;
-	readonly message: string;
-};
-
-export type AgentRow = Partial<Omit<ChildRow, "child_id" | "cancelRequested">> & {
-	readonly id: string;
-	readonly relation: string;
-	readonly parentId?: string;
-	readonly paneOpen: boolean;
-	readonly summary: string;
-};
-
-export type AgentsData = {
-	readonly agents: readonly AgentRow[];
-	readonly text: string;
-};
-
-export type DelegateData =
-	| {
-			readonly action: "delegated";
-			readonly child_id: string;
-			readonly name?: string;
-			readonly agent: string;
-			readonly effort?: string;
-			readonly workspace: string;
-			readonly worktree?: WorktreeSummary;
-			readonly attachments: number;
-			readonly message: string;
-	  }
-	| {
-			readonly action: "switched";
-			readonly child_id: string;
-			readonly status: "applied" | "queued";
-			readonly message: string;
-	  };
-
-export type ChildRow = {
-	readonly child_id: string;
-	readonly name?: string;
-	readonly agent: string;
-	readonly effort?: string;
-	readonly status: string;
-	readonly working: boolean;
-	readonly delivered: boolean;
-	readonly cancelRequested: boolean;
-	readonly task: string;
-	readonly worktree?: WorktreeSummary;
-	readonly summary: string;
-};
-
-export type ChildrenData = {
-	readonly children: readonly ChildRow[];
-	readonly usage: ChildUsage;
-	readonly text: string;
-};
-
-export type CancelChildData = {
-	readonly child_id: string;
-	readonly cancelled: true;
-	readonly message: string;
-};
+// The catalog presents one signature, but callers can narrow the two results by action.
+type Delegate = Static<typeof outputs.delegate>;
+type Delegated = Omit<Delegate, "status"> & Required<Pick<Delegate, "agent" | "workspace" | "attachments">>;
+type Switched = Required<Pick<Delegate, "child_id" | "message" | "status">>;
+export type DelegateData = Immutable<(Delegated & { action: "delegated" }) | (Switched & { action: "switched" })>;
 
 /** The paths in a tool's `attachments` argument, or undefined when it is not a list of paths. */
 function pathList(value: unknown): string[] | undefined {
