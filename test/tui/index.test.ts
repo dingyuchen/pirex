@@ -1351,14 +1351,27 @@ test("live images renumber the tray, and usage reports stay local", async () => 
 	ui.refresh();
 	await type("/usage");
 	await frame(() => text().includes("Checking usage…") && !text().includes("% left"), "query spinner");
+	const bodyRows = () => {
+		const lines = text().split("\n");
+		return (
+			lines.findIndex(line => line.includes("╭─ message")) - lines.findIndex(line => line.includes("Account usage")) - 1
+		);
+	};
+	assert.equal(bodyRows(), 1);
 	first.resolve();
 	await frame(
 		() => text().includes("5h 91%") && text().includes("80% left  Resets") && !text().includes("Checking usage"),
 		"fresh account usage",
 	);
 	assert.match(text(), /Usage query timed out/);
+	assert.equal(bodyRows(), 4);
+	assert.ok(!text().includes("↑↓ scroll"));
 	t.resize(70, 40);
 	await frame(() => /80% left *\n +Resets/.test(text()), "resize the open picker");
+	await frame(() => bodyRows() === 5, "compact reset row");
+	t.resize(100, 40);
+	await frame(() => bodyRows() === 4, "remove compact reset row");
+	t.resize(70, 40);
 	t.mockInput.pressEscape();
 	await frame(
 		() => !text().includes("% left") && !text().includes("Usage query timed out"),
@@ -1396,6 +1409,7 @@ test("/usage cancels dismissed checks and scrolls long reports inside the picker
 	await type("/usage");
 	await frame(() => text().includes("Provider 0"), "new query");
 	assert.ok(!text().includes("Provider 7"));
+	await frame(() => text().includes("↑↓ scroll"), "scroll hint for overflowing reports");
 	first.resolve();
 	for (let i = 0; i < 16; i++) t.mockInput.pressKey("ARROW_DOWN");
 	await frame(() => text().includes("Provider 7"), "scroll to last report");

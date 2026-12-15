@@ -137,26 +137,38 @@ export class UsagePicker {
 
 	View = (props: PickerViewProps) => {
 		const size = useTerminalDimensions();
+		const [rows, setRows] = createSignal(1);
+		const budget = () => Math.max(1, Math.min(12, size().height - 10));
 		return (
 			<PickerList visible={this.active} zIndex={props.zIndex ?? 0}>
 				<PickerLine>
 					<b>Account usage</b>
-					<span style={{ fg: COLORS.dim }}>{"  ↑↓ scroll · Esc close"}</span>
+					<span style={{ fg: COLORS.dim }}>{rows() > budget() ? "  ↑↓ scroll · Esc close" : "  Esc close"}</span>
 				</PickerLine>
 				<scrollbox
-					ref={node => (this.#scroll = node)}
-					maxHeight={Math.max(1, Math.floor(size().height * 0.6))}
+					ref={node => {
+						this.#scroll = node;
+						setRows(1);
+					}}
+					height={Math.min(rows(), budget())}
 					flexGrow={0}
 				>
-					<Show when={this.#result[0]()} keyed fallback={<CheckingUsage />}>
-						{(result: UsageReport[] | string) =>
-							typeof result === "string" ? (
-								<text fg={COLORS.yellow}>{result}</text>
-							) : (
-								<Reports reports={result} width={size().width} />
-							)
-						}
-					</Show>
+					<box
+						flexShrink={0}
+						onSizeChange={function () {
+							setRows(Math.max(1, this.height));
+						}}
+					>
+						<Show when={this.#result[0]()} keyed fallback={<CheckingUsage />}>
+							{(result: UsageReport[] | string) =>
+								typeof result === "string" ? (
+									<text fg={COLORS.yellow}>{result}</text>
+								) : (
+									<Reports reports={result} width={size().width} />
+								)
+							}
+						</Show>
+					</box>
 				</scrollbox>
 			</PickerList>
 		);
