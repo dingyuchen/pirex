@@ -26,7 +26,7 @@ import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "../../src/images
 import type { ModelSource } from "../../src/models.js";
 import { MAX_MARKDOWN_IMAGES, markdownImageResolver } from "../../src/tui/attachments.js";
 import { ComposerInput } from "../../src/tui/composer.js";
-import { type ChatOptions, ChatUI, COLORS, span } from "../../src/tui/index.js";
+import { type ChatOptions, chatTitle, ChatUI, COLORS, span, taskResultLine } from "../../src/tui/index.js";
 import { initMermaidEngine } from "../../src/tui/mermaid.js";
 import { encodePng, redOverBlue } from "../fixtures/png.js";
 
@@ -183,16 +183,17 @@ async function open(
 		models,
 		taskLabel,
 		...pickers
-	}: Pick<ChatOptions, "history" | "lineage" | "openLink"> & {
-		copied?: string[];
-		opened?: string[];
-		models?: ModelSource;
-		width?: number;
-		height?: number;
-		replay?: boolean;
-		clipboard?: Buffer;
-		taskLabel?: string;
-	} = {},
+	}: Pick<ChatOptions, "history" | "lineage" | "openLink"> &
+		Partial<Pick<ChatOptions, "header" | "details">> & {
+			copied?: string[];
+			opened?: string[];
+			models?: ModelSource;
+			width?: number;
+			height?: number;
+			replay?: boolean;
+			clipboard?: Buffer;
+			taskLabel?: string;
+		} = {},
 ) {
 	setup = await createTestRenderer({ width, height, exitOnCtrlC: false });
 	const session = new FakeSession();
@@ -943,6 +944,97 @@ test("parent tasks, peer messages, child results and steering each start indepen
 	assert.doesNotMatch(text(), /Progress|Processing|Working/);
 });
 
+test("the native header updates child counts and fits account limits after resizing", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "native-header-"));
+	let working = 2;
+	let unavailable = false;
+	const { t, session, type, text, frame, ui } = await open(dir, {
+		width: 160,
+		header: {
+			left: chatTitle("fake", "selected-model", dir),
+			right: () => {
+				if (unavailable) throw new Error("child records unavailable");
+				return {
+					kind: "parent",
+					asking: ["c-one", "c-two"],
+					working,
+					waiting: 1,
+					resumesAt: new Date(Date.now() + 3_600_000).toISOString(),
+					done: 1,
+					failed: 3,
+				};
+			},
+		},
+		details: () => ({
+			kind: "parent",
+			runId: "r-test",
+			agent: "fake",
+			model: "selected-model",
+			childAgent: "fake:worker",
+			access: "test access",
+			workspace: dir,
+			rexSession: "test session",
+		}),
+	});
+	session.limits = [
+		{ window: "5h", used: 94 },
+		{ window: "Week", used: 22 },
+	];
+	ui.refresh();
+	await frame(
+		() =>
+			/pirex  fake · selected-model.*⚠ c-one \+1 need approval  ◐ 2 working ◷ 1 waiting · resumes .* ✓ 1 done ✗ 3 failed  5h 94%  Week 22%/.test(
+				text(),
+			),
+		"the full native header",
+	);
+	const header = t.captureSpans().lines[0]!.spans;
+	const bold = header.find(part => part.text.includes("need approval"));
+	assert.ok(bold && bold.attributes & TextAttributes.BOLD);
+	assert.ok(header.find(part => part.text.includes("5h 94%"))?.fg.equals(COLORS.yellow));
+
+	working = 0;
+	ui.refresh();
+	await frame(() => text().includes("need approval  ◷ 1 waiting") && !text().includes("working ◷"), "updated counts");
+	t.resize(90, 40);
+	await frame(() => text().includes("✗ 3 failed") && !text().includes("5h 94%"), "account limits clipped first");
+
+	unavailable = true;
+	ui.refresh();
+	await frame(() => text().includes("status unavailable") && !text().includes("c-one"), "header read failure");
+	await type("/status");
+	await frame(
+		() =>
+			text().includes("Pirex  run r-test") &&
+			text().includes("children: fake:worker   access: test access") &&
+			text().includes("test session  (each delegated child opens its own tab here)"),
+		"the native status details",
+	);
+});
+
+test("the child header and its delegated result keep their native styling", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "native-child-"));
+	const { t, text, frame, ui } = await open(dir, {
+		width: 120,
+		header: {
+			left: chatTitle("fake:fallback", undefined, dir),
+			right: () => ({ kind: "child", name: "", id: "c-test", launch: 2 }),
+		},
+	});
+	await frame(() => /pirex  fake · fallback.*child c-test · launch 2/.test(text()), "the child header");
+	ui.line(() => taskResultLine({ status: "done", owner: "parent", autoCloseEligible: true }));
+	await frame(
+		() => text().includes("✔ delegated task done; result sent to parent. Pane closes once delivered to parent;"),
+		"the result line",
+	);
+	const marker = t
+		.captureSpans()
+		.lines.flatMap(line => line.spans)
+		.find(part => part.text.includes("✔"));
+	assert.ok(marker && marker.attributes & TextAttributes.BOLD);
+	assert.ok(marker.fg.equals(COLORS.green));
+});
+
 test("edge bars, grouping, header, status and prompt history survive resizing", async () => {
 	const { t, conversation, text, frame, type } = await open(fs.mkdtempSync(path.join(tmp, "groups-")), { width: 100 });
 	conversation.record({ kind: "user", text: "right" });
@@ -1235,7 +1327,7 @@ test("live images renumber the tray, and usage reports stay local", async () => 
 			];
 		},
 	};
-	const { session, conversation, ui, type, frame, text } = await open(dir, { models });
+	const { t, session, conversation, ui, type, frame, text } = await open(dir, { models });
 	await type("/attach file.md");
 	await frame(() => text().includes("#1 file.md"), "first pending");
 	const a = conversation.attachBytes(redOverBlue(16, 8), "from-agent.png", "agent");
@@ -1249,16 +1341,13 @@ test("live images renumber the tray, and usage reports stay local", async () => 
 	await frame(() => text().includes("Checking usage…") && !text().includes("% left"), "query spinner");
 	first.resolve();
 	await frame(
-		() =>
-			text().includes("5h 91%") &&
-			text().includes("80% left") &&
-			text().includes("Resets") &&
-			!text().includes("Checking usage"),
+		() => text().includes("5h 91%") && text().includes("80% left  Resets") && !text().includes("Checking usage"),
 		"fresh account usage",
 	);
 	assert.match(text(), /Usage query timed out/);
+	t.resize(70, 40);
 	await type("/usage");
-	await frame(() => text().includes("60% left"), "second fresh query");
+	await frame(() => /60% left *\n +Resets/.test(text()), "second fresh query in compact layout");
 	assert.equal(reads, 2);
 	assert.deepEqual(session.sent, []);
 });

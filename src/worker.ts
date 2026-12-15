@@ -41,7 +41,7 @@ import { PARENT } from "./messages.js";
 import { cancelChildren, childWorkspace, hasOutstandingChildren } from "./children.js";
 import { handoffAfterReopen, paneModels, readSavedSession, sessionModel } from "./models.js";
 import { childTerminalTitle } from "./title.js";
-import { ChatUI, chatTitle, type Span, span } from "./tui/index.js";
+import { ChatUI, chatTitle, taskResultLine, type TaskResult } from "./tui/index.js";
 
 export const WORKER_INSTRUCTIONS =
 	"You are a coding agent working on a task that Pirex, a coordinating agent, delegated to you. Do the task in the " +
@@ -471,7 +471,7 @@ async function runWorkerSession(
 
 	// The delegated task: send it (or continue it after a cut-off worker), and record its outcome when the work ends.
 	let initial: Promise<void> = Promise.resolve();
-	let resultLine: Span[] | undefined;
+	let taskResult: TaskResult | undefined;
 	const handleStop = async (): Promise<void> => {
 		if (stopping || closing) return;
 		stopping = true;
@@ -541,18 +541,10 @@ async function runWorkerSession(
 					conversation.session.agent,
 				);
 				log(`delegated task ${status}${outcome.text ? `: ${outcome.text}` : ""}`, { show: false });
-				resultLine = [
-					span(status === "done" ? "✔ " : "! ", status === "done" ? "green" : "yellow", { bold: true }),
-					span(`delegated task ${status}; result sent to ${owner}. `, status === "done" ? "green" : "yellow"),
-					span(
-						autoCloseEligible
-							? `Pane closes once delivered to ${owner}; type to keep talking, or /exit to close.`
-							: "Keep talking to this agent, or /exit to close.",
-						"dim",
-					),
-				];
+				const result = { status, owner, autoCloseEligible } satisfies TaskResult;
+				taskResult = result;
 				// A task can end before the pane's UI is up; the UI then shows this line once it opens.
-				ui?.line(resultLine);
+				ui?.line(() => taskResultLine(result));
 			};
 			// An idle turn can be the agent yielding while it waits for its own delegates.
 			const complete = async (outcome: TurnOutcome, interrupted: boolean): Promise<void> => {
@@ -635,29 +627,19 @@ async function runWorkerSession(
 			models,
 			header: {
 				left: chatTitle(agentRef, session.model, workspace),
-				right: () => [span(`${child.name || "child"} ${childId} · launch ${launch}`, "dim")],
+				right: () => ({ kind: "child", name: child.name, id: childId, launch }),
 			},
-			details: () => [
-				[
-					span("Pirex child ", "text", { bold: true }),
-					span(childId, "cyan", { bold: true }),
-					span(`  launch ${launch}`, "faint"),
-				],
-				[
-					span("agent     ", "dim"),
-					span(conversation.session.agent, "text", { bold: true }),
-					span(
-						conversation.session.model && !conversation.session.agent.includes(":")
-							? `  ${conversation.session.model}`
-							: "",
-						"dim",
-					),
-				],
-				[span("parent    ", "dim"), span(`run ${child.runId}`)],
-				[span("workspace ", "dim"), span(workspace)],
-				...(checkout ? [[span("worktree  ", "dim"), span(checkout)]] : []),
-				[span("task      ", "dim"), span((task.split("\n")[0] ?? "").slice(0, 200))],
-			],
+			details: () => ({
+				kind: "child",
+				id: childId,
+				launch,
+				agent: conversation.session.agent,
+				model: conversation.session.model,
+				runId: child.runId,
+				workspace,
+				checkout,
+				task,
+			}),
 			conversation,
 			replay,
 			lineage: runLineage(runDir, childId),
@@ -696,7 +678,8 @@ async function runWorkerSession(
 				];
 			},
 		});
-		if (resultLine) ui.line(resultLine);
+		const result = taskResult;
+		if (result) ui.line(() => taskResultLine(result));
 		if (stopping) {
 			ui.close();
 			return finish(0);

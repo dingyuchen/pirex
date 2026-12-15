@@ -22,12 +22,14 @@ import {
 	type RenderContext,
 	type ScrollBoxRenderable,
 } from "@opentui/core";
-import { render, useTerminalDimensions } from "@opentui/solid";
-import { type Accessor, batch, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { type JSX, render, useTerminalDimensions } from "@opentui/solid";
+import { type Accessor, batch, createMemo, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
+import { approvalBadge } from "../approvals.js";
+import type { Limit } from "../agents/limits.js";
 import { describeAttachment, displaySafe, LIMITS, pastedPaths, shellWords } from "../attachments.js";
 import type { ApprovalRequest } from "../agents/types.js";
 import { type Conversation, resumeLabel } from "../conversation.js";
-import type { ApprovalOutcome, Attachment, TranscriptEntry } from "../domain.js";
+import type { ApprovalOutcome, Attachment, TranscriptEntry, UsageWait } from "../domain.js";
 import { errorMessage } from "../fsutil.js";
 import type { HistoryThread, OpenedThread, ThreadHistory } from "../history.js";
 import type { LineageSource } from "../lineage.js";
@@ -35,12 +37,12 @@ import { type ClipboardImage, readClipboardImage, Thumbnails } from "../images.j
 import { reportResume, type ResumeTarget } from "../resume.js";
 import { shortWorkspace, terminalTitle } from "../title.js";
 import type { ModelSource } from "../models.js";
+import type { UsageReport } from "../usage.js";
 import { configureSelection, copyText, includeCrossedRows } from "./selection.js";
 import { shortcut } from "./keys.js";
 
 import { createBindings, type PrefixState, modeOwner, opensPicker, type KeyContext, type Action } from "./bindings.js";
 import { ApprovalPicker, WhichKey } from "./picker-list.js";
-import { usageLines } from "./usage.js";
 import { QuestionList } from "./questions.js";
 import { ModelPicker } from "./models.js";
 import { HistoryPicker } from "./history.js";
@@ -62,14 +64,145 @@ import { COLORS, type ColorName, span, type Span } from "./style.js";
 import { Spans } from "./rich-text.js";
 export { COLORS, type ColorName, span, type Span };
 
-export function chatTitle(ref: string, model: string | undefined | null, workspace: string): Span[] {
-	const dir = shortWorkspace(workspace);
-	const name = model || ref.split(":").slice(1).join(":");
-	return [
-		span("pirex", "blue", { bold: true }),
-		span("  " + agentLabel(ref) + (name ? " · " + name : "")),
-		span("  " + displaySafe(dir, 500), "dim"),
-	];
+type ChatTitle = { agent: string; model: string | null | undefined; workspace: string };
+
+export function chatTitle(agent: string, model: string | undefined | null, workspace: string): ChatTitle {
+	return { agent, model, workspace };
+}
+
+type HeaderSummary =
+	| {
+			kind: "parent";
+			asking: readonly string[];
+			working: number;
+			waiting: number;
+			resumesAt?: string;
+			done: number;
+			failed: number;
+	  }
+	| { kind: "child"; name: string | undefined; id: string; launch: number };
+
+function HeaderTitle(props: { title: ChatTitle }) {
+	const model = createMemo(() => props.title.model || props.title.agent.split(":").slice(1).join(":"));
+	return (
+		<>
+			<span style={{ fg: COLORS.blue, bold: true }}>pirex</span>
+			<span style={{ fg: COLORS.text }}>{"  " + agentLabel(props.title.agent) + (model() ? " · " + model() : "")}</span>
+			<span style={{ fg: COLORS.dim }}>{"  " + displaySafe(shortWorkspace(props.title.workspace), 500)}</span>
+		</>
+	);
+}
+
+function ParentHeader(props: {
+	summary: Extract<HeaderSummary, { kind: "parent" }>;
+	limits: readonly Limit[];
+	width: number;
+}) {
+	const badge = createMemo(() => {
+		const label = approvalBadge(props.summary.asking);
+		return label ? label + "  " : "";
+	});
+	const working = () => (props.summary.working ? `◐ ${props.summary.working} working` : "");
+	const waiting = () =>
+		props.summary.resumesAt
+			? `${working() ? " " : ""}◷ ${props.summary.waiting} waiting · resumes ${resumeLabel(props.summary.resumesAt)}`
+			: "";
+	const done = () => (props.summary.done ? `${working() || waiting() ? " " : ""}✓ ${props.summary.done} done` : "");
+	const failed = () =>
+		props.summary.failed ? `${working() || waiting() || done() ? " " : ""}✗ ${props.summary.failed} failed` : "";
+	return (
+		<>
+			<Show when={badge()}>
+				<span style={{ fg: COLORS.yellow, bold: true }}>{badge()}</span>
+			</Show>
+			<Show when={working()}>
+				<span style={{ fg: COLORS.yellow }}>{working()}</span>
+			</Show>
+			<Show when={waiting()}>
+				<span style={{ fg: COLORS.yellow }}>{waiting()}</span>
+			</Show>
+			<Show when={done()}>
+				<span style={{ fg: COLORS.green }}>{done()}</span>
+			</Show>
+			<Show when={failed()}>
+				<span style={{ fg: COLORS.red }}>{failed()}</span>
+			</Show>
+			<HeaderLimits
+				limits={props.limits}
+				width={props.width}
+				occupied={badge().length + working().length + waiting().length + done().length + failed().length}
+			/>
+		</>
+	);
+}
+
+function ChildHeader(props: {
+	summary: Extract<HeaderSummary, { kind: "child" }>;
+	limits: readonly Limit[];
+	width: number;
+}) {
+	const label = () => `${props.summary.name || "child"} ${props.summary.id} · launch ${props.summary.launch}`;
+	return (
+		<>
+			<span style={{ fg: COLORS.dim }}>{label()}</span>
+			<HeaderLimits limits={props.limits} width={props.width} occupied={label().length} />
+		</>
+	);
+}
+
+function limitLabel(limit: Limit): string {
+	return `  ${limit.window} ${limit.used}%`;
+}
+
+function HeaderLimits(props: { limits: readonly Limit[]; width: number; occupied: number }) {
+	const visible = createMemo(() => {
+		let used = props.occupied;
+		const count = props.limits.findIndex(limit => (used += limitLabel(limit).length) > props.width - 16);
+		return count === -1 ? props.limits : props.limits.slice(0, count);
+	});
+	return (
+		<Index each={visible()}>
+			{limit => <span style={{ fg: limit().used >= 90 ? COLORS.yellow : COLORS.dim }}>{limitLabel(limit())}</span>}
+		</Index>
+	);
+}
+
+function HeaderRight(props: { summary: HeaderSummary | readonly Span[]; limits: readonly Limit[]; width: number }) {
+	const summary = () => props.summary;
+	const parent = () => {
+		const value = summary();
+		return "kind" in value && value.kind === "parent" ? value : undefined;
+	};
+	const child = () => {
+		const value = summary();
+		return "kind" in value && value.kind === "child" ? value : undefined;
+	};
+	const preformatted = () => {
+		const value = summary();
+		return "kind" in value ? [] : value;
+	};
+	return (
+		<>
+			<Show when={parent()}>
+				{(value: Accessor<Extract<HeaderSummary, { kind: "parent" }>>) => (
+					<ParentHeader summary={value()} limits={props.limits} width={props.width} />
+				)}
+			</Show>
+			<Show when={child()}>
+				{(value: Accessor<Extract<HeaderSummary, { kind: "child" }>>) => (
+					<ChildHeader summary={value()} limits={props.limits} width={props.width} />
+				)}
+			</Show>
+			<Show when={!("kind" in summary())}>
+				<Spans spans={preformatted()} />
+				<HeaderLimits
+					limits={props.limits}
+					width={props.width}
+					occupied={preformatted().reduce((sum, part) => sum + part.text.length, 0)}
+				/>
+			</Show>
+		</>
+	);
 }
 
 const messagePlaceholder = "type a message, /help for commands";
@@ -87,7 +220,143 @@ export const attachmentCaption = (attachment: Attachment): Span[] => [
 
 type ComposerRole = "message" | "approval" | "question";
 type Popup = "approval" | "question" | "model" | "history" | "lineage" | "prefix";
-type ComposerChrome = { title: string; color: ColorName; status: readonly Span[] };
+type ComposerChrome = { title: string; color: ColorName; status?: ComposerStatus };
+type ComposerStatus =
+	| { kind: "opening" | "starting" }
+	| {
+			kind: "message";
+			busy: boolean;
+			retrying: boolean;
+			wait: UsageWait | undefined;
+			hint: string;
+			usageFrame: number | undefined;
+	  };
+type Notice = { kind: "undefined-key"; keys: string } | { kind: "sent" | "copied" | "copy-failed" };
+type PaneDetails =
+	| {
+			kind: "parent";
+			runId: string;
+			agent: string;
+			model: string | null | undefined;
+			childAgent: string;
+			access: string;
+			workspace: string;
+			rexSession: string;
+	  }
+	| {
+			kind: "child";
+			id: string;
+			launch: number;
+			agent: string;
+			model: string | null | undefined;
+			runId: string;
+			workspace: string;
+			checkout: string | undefined;
+			task: string;
+	  };
+
+export type TaskResult = { status: "done" | "failed" | "cancelled"; owner: string; autoCloseEligible: boolean };
+
+/** The delegated task can finish before its transcript is mounted. */
+export function taskResultLine(result: TaskResult) {
+	const color = result.status === "done" ? COLORS.green : COLORS.yellow;
+	return (
+		<>
+			<span style={{ fg: color, bold: true }}>{result.status === "done" ? "✔ " : "! "}</span>
+			<span style={{ fg: color }}>{`delegated task ${result.status}; result sent to ${result.owner}. `}</span>
+			<span style={{ fg: COLORS.dim }}>
+				{result.autoCloseEligible
+					? `Pane closes once delivered to ${result.owner}; type to keep talking, or /exit to close.`
+					: "Keep talking to this agent, or /exit to close."}
+			</span>
+		</>
+	);
+}
+
+function ComposerStatusLine(props: { status: ComposerStatus | undefined }) {
+	const message = () => {
+		const status = props.status;
+		return status?.kind === "message" ? status : undefined;
+	};
+	return (
+		<>
+			<Show when={props.status?.kind === "opening"}>
+				<span style={{ fg: COLORS.yellow }}>Wait for the thread to open, or Esc to stay here</span>
+			</Show>
+			<Show when={props.status?.kind === "starting"}>
+				<span style={{ fg: COLORS.yellow }}>Wait for the new session before sending</span>
+			</Show>
+			<Show when={message()}>
+				{(status: Accessor<Extract<ComposerStatus, { kind: "message" }>>) => (
+					<>
+						<Show when={status().usageFrame !== undefined}>
+							<span style={{ fg: COLORS.cyan }}>{`${"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[status().usageFrame!]} Checking usage…  `}</span>
+						</Show>
+						<Show
+							when={status().wait}
+							fallback={
+								<span style={{ fg: status().busy || status().retrying ? COLORS.yellow : COLORS.faint }}>
+									{status().retrying ? "◷ retrying after a temporary error" : status().busy ? "● working" : "◇ idle"}
+								</span>
+							}
+						>
+							{(wait: Accessor<UsageWait>) => (
+								<span
+									style={{ fg: COLORS.yellow }}
+								>{`◷ waiting for usage reset · resumes ${resumeLabel(wait().resumeAt)}`}</span>
+							)}
+						</Show>
+						<span style={{ fg: COLORS.dim }}>
+							{"  " + (status().wait || status().retrying ? "/continue now · /cancel" : status().hint)}
+						</span>
+					</>
+				)}
+			</Show>
+		</>
+	);
+}
+
+function NoticeLine(props: { notice: Notice }) {
+	const label = () => {
+		switch (props.notice.kind) {
+			case "undefined-key":
+				return " " + displaySafe(props.notice.keys, 80) + " is undefined";
+			case "copy-failed":
+				return " Could not copy to clipboard";
+			case "sent":
+				return " Sent to terminal";
+			case "copied":
+				return " Copied to clipboard";
+		}
+	};
+	return (
+		<span style={{ fg: props.notice.kind === "sent" || props.notice.kind === "copied" ? COLORS.green : COLORS.yellow }}>
+			{label()}
+		</span>
+	);
+}
+
+function UsageReset(props: { reset: number; now: number }) {
+	const time = new Date(props.reset * 1000);
+	const date = time.toLocaleString("en-US", {
+		month: "short",
+		day: "numeric",
+		hour: "2-digit",
+		minute: "2-digit",
+		hourCycle: "h23",
+	});
+	const minutes = Math.ceil((time.getTime() - props.now) / 60000);
+	const hours = Math.floor(minutes / 60);
+	const remaining =
+		minutes <= 0
+			? "reset due"
+			: minutes < 60
+				? `in ${minutes}m`
+				: hours < 24
+					? `in ${hours}h ${minutes % 60}m`
+					: `in ${Math.floor(hours / 24)}d ${hours % 24}h`;
+	return <span style={{ fg: COLORS.dim }}>{`  Resets ${date} · ${remaining}`}</span>;
+}
 
 type QueuedSteer = {
 	text: string;
@@ -97,12 +366,12 @@ type QueuedSteer = {
 };
 
 export type ChatOptions = {
-	header: { left: readonly Span[]; right?: () => readonly Span[] };
+	header: { left: ChatTitle | readonly Span[]; right?: () => HeaderSummary | readonly Span[] };
 	/** Terminal window/tab title (OSC 0) set while this pane is open (cleared on exit). */
 	title?: string | undefined;
 	resume?: ResumeTarget;
 	models?: ModelSource;
-	details?: readonly (readonly Span[])[] | (() => readonly (readonly Span[])[]);
+	details?: readonly (readonly Span[])[] | (() => PaneDetails | readonly (readonly Span[])[]);
 	conversation: Conversation;
 	/** Earlier entries of this conversation, shown before anything new. */
 	replay?: readonly TranscriptEntry[];
@@ -150,15 +419,15 @@ export class ChatUI {
 	#input!: ComposerInput;
 	#tray!: BoxRenderable;
 	#inputReady = false;
-	readonly #left = createSignal<readonly Span[]>([]);
-	readonly #right = createSignal<readonly Span[]>([]);
-	readonly #notice = createSignal<readonly Span[]>([]);
+	readonly #left = createSignal<ChatTitle | readonly Span[]>([]);
+	readonly #right = createSignal<{ summary: HeaderSummary | readonly Span[]; limits: readonly Limit[] } | null>();
+	readonly #notice = createSignal<Notice>();
 	readonly #destination = createSignal("");
-	readonly #queue = createSignal<readonly Span[]>([]);
+	readonly #queue = createSignal<readonly QueuedSteer[]>([]);
 	readonly #trayItems = createSignal<readonly Attachment[]>([]);
 	readonly #composerHeight = createSignal(3);
 	readonly #placeholder = createSignal(messagePlaceholder);
-	readonly #chrome = createSignal<ComposerChrome>({ title: " message ", color: "green", status: [] });
+	readonly #chrome = createSignal<ComposerChrome>({ title: " message ", color: "green" });
 	readonly #role = createSignal<ComposerRole>("message");
 	readonly #popup = createSignal<Popup>("prefix");
 	readonly #shield = createSignal(false);
@@ -234,9 +503,7 @@ export class ChatUI {
 			miss: key => {
 				if (this.#prefix) {
 					if (key.name !== "escape")
-						this.#showNotice(
-							span(" " + displaySafe([...this.#prefix.path, key.name].join(" "), 80) + " is undefined", "yellow"),
-						);
+						this.#showNotice({ kind: "undefined-key", keys: [...this.#prefix.path, key.name].join(" ") });
 					this.#cancelPrefix();
 					key.preventDefault();
 				} else this.#releaseTranscript();
@@ -339,15 +606,40 @@ export class ChatUI {
 		const History = this.#threads?.View;
 		const Lineage = this.#lineage?.View;
 		const KeyHints = this.#whichKey.View;
+		const left = this.#left[0];
+		const right = this.#right[0];
+		const queue = this.#queue[0];
+		const title = () => {
+			const value = left();
+			return "agent" in value ? value : undefined;
+		};
+		const preformattedTitle = () => {
+			const value = left();
+			return "agent" in value ? [] : value;
+		};
+		const width = () => dimensions().width;
 		return (
 			<box width="100%" height="100%" flexDirection="column">
 				<box flexDirection="row" height={1} flexShrink={0}>
 					<text wrapMode="none" flexShrink={1} minWidth={0}>
-						<Spans spans={this.#left[0]()} />
+						<Show when={title()} fallback={<Spans spans={preformattedTitle()} />}>
+							{(title: Accessor<ChatTitle>) => <HeaderTitle title={title()} />}
+						</Show>
 					</text>
 					<box flexGrow={1} />
 					<text flexShrink={0} wrapMode="none">
-						<Spans spans={this.#right[0]()} />
+						<Show
+							when={right()}
+							fallback={
+								<Show when={right() === null}>
+									<span style={{ fg: COLORS.yellow }}>status unavailable</span>
+								</Show>
+							}
+						>
+							{(content: Accessor<{ summary: HeaderSummary | readonly Span[]; limits: readonly Limit[] }>) => (
+								<HeaderRight summary={content().summary} limits={content().limits} width={width()} />
+							)}
+						</Show>
 					</text>
 				</box>
 				<text height={1} flexShrink={0} wrapMode="none" fg={COLORS.faint}>
@@ -387,14 +679,28 @@ export class ChatUI {
 				</text>
 				<box flexDirection="row" height={1} flexShrink={0}>
 					<text flexGrow={1} flexShrink={1} minWidth={0} wrapMode="none" paddingLeft={1}>
-						<Spans spans={this.#chrome[0]().status} />
+						<ComposerStatusLine status={this.#chrome[0]().status} />
 					</text>
 					<text flexShrink={0} wrapMode="none" selectable={false}>
-						<Spans spans={this.#notice[0]()} />
+						<Show when={this.#notice[0]()}>{(notice: Accessor<Notice>) => <NoticeLine notice={notice()} />}</Show>
 					</text>
 				</box>
-				<text visible={!!this.#queue[0]().length} wrapMode="none" paddingLeft={1} flexShrink={0} maxHeight="25%">
-					<Spans spans={this.#queue[0]()} />
+				<text visible={!!queue().length} wrapMode="none" paddingLeft={1} flexShrink={0} maxHeight="25%">
+					<Show when={queue().length}>
+						<span style={{ fg: COLORS.cyan }}>{`queued (${queue().length})`}</span>
+						<span style={{ fg: COLORS.dim }}>{" · Ctrl+Enter send now · Backspace edit last"}</span>
+						<For each={queue()}>
+							{(item, index) => (
+								<>
+									<span style={{ fg: COLORS.dim }}>{`\n  ${index() + 1}. `}</span>
+									<For each={item.attachments}>
+										{attachment => <span style={{ fg: COLORS.cyan }}>{`[${displaySafe(attachment.name, 22)}] `}</span>}
+									</For>
+									<span style={{ fg: COLORS.text }}>{displaySafe(item.text.replace(/\s+/g, " "), 200)}</span>
+								</>
+							)}
+						</For>
+					</Show>
 				</text>
 				<box
 					ref={node => (this.#tray = node)}
@@ -625,9 +931,10 @@ export class ChatUI {
 		const o = this.#options;
 		this.#setTerminalTitle(o.title);
 		for (const entry of o.replay ?? []) this.#show(entry, true);
-		if (o.replay?.length) this.line([span("── reopened ──", "faint")]);
-		if (o.fresh) this.line([span("── new session · fresh context ──", "cyan")]);
-		if (o.intro) this.line([span(o.intro, "dim")]);
+		if (o.replay?.length) this.#transcript.system(() => <span style={{ fg: COLORS.faint }}>── reopened ──</span>);
+		if (o.fresh)
+			this.#transcript.system(() => <span style={{ fg: COLORS.cyan }}>── new session · fresh context ──</span>);
+		if (o.intro) this.#transcript.system(() => <span style={{ fg: COLORS.dim }}>{o.intro}</span>);
 		if (o.draft) {
 			this.#input.setNonPillText(o.draft);
 			this.#input.gotoBufferEnd();
@@ -689,15 +996,13 @@ export class ChatUI {
 		const right = this.#options.header.right;
 		if (!right) return;
 		try {
-			const parts = [...right()];
-			for (const limit of this.#options.conversation.session.limits ?? []) {
-				const label = `  ${limit.window} ${limit.used}%`;
-				if (parts.reduce((n, part) => n + part.text.length, label.length) > this.#renderer.width - 16) break;
-				parts.push(span(label, limit.used >= 90 ? "yellow" : "dim"));
-			}
-			this.#right[1](parts);
+			const summary = right();
+			this.#right[1]({
+				summary: "kind" in summary ? summary : [...summary],
+				limits: this.#options.conversation.session.limits ?? [],
+			});
 		} catch {
-			this.#right[1]([span("status unavailable", "yellow")]);
+			this.#right[1](null);
 		}
 	}
 
@@ -978,7 +1283,10 @@ export class ChatUI {
 			case "clear":
 				this.#historyIndex = this.#history.length;
 				if (this.#input.value) this.#input.value = "";
-				else this.line([span("(Ctrl-C clears the line; /cancel stops the work, /exit leaves)", "faint")]);
+				else
+					this.#transcript.system(() => (
+						<span style={{ fg: COLORS.faint }}>(Ctrl-C clears the line; /cancel stops the work, /exit leaves)</span>
+					));
 				break;
 			case "exit":
 				this.#exit();
@@ -1092,14 +1400,15 @@ export class ChatUI {
 		return true;
 	}
 
-	/** Print a line of spans in the transcript. */
-	line(spans: readonly Span[]): void {
-		this.#transcript.system(spans);
+	/** Print a native line or externally formatted text in the transcript. */
+	line(content: readonly Span[] | (() => JSX.Element)): void {
+		this.#transcript.system(typeof content === "function" ? content : () => <Spans spans={content} />);
 	}
 
 	/** Print a dim note in the transcript. */
 	note(text: string, color: ColorName = "dim"): void {
-		for (const part of text.split("\n")) this.line([span(`· ${part}`, color)]);
+		for (const part of text.split("\n"))
+			this.#transcript.system(() => <span style={{ fg: COLORS[color] }}>{`· ${part}`}</span>);
 	}
 
 	/** The pending attachments (composer tray). */
@@ -1237,22 +1546,22 @@ export class ChatUI {
 	async #copySelection(): Promise<void> {
 		const text = this.#renderer.getSelection()?.getSelectedText();
 		if (!text) return;
-		let notice: Span;
+		let notice: Notice;
 		try {
 			const target = this.#options.copy ? await this.#options.copy(text) : await copyText(this.#renderer, text);
-			notice = span(target === "terminal" ? " Sent to terminal" : " Copied to clipboard", "green");
+			notice = { kind: target === "terminal" ? "sent" : "copied" };
 		} catch {
-			notice = span(" Could not copy to clipboard", "yellow");
+			notice = { kind: "copy-failed" };
 		}
 		if (this.#renderer.isDestroyed) return;
 		this.#showNotice(notice);
 	}
 
-	#showNotice(notice: Span): void {
-		this.#notice[1]([notice]);
+	#showNotice(notice: Notice): void {
+		this.#notice[1](notice);
 		clearTimeout(this.#noticeTimer);
 		this.#noticeTimer = setTimeout(() => {
-			if (!this.#renderer.isDestroyed) this.#notice[1]([]);
+			if (!this.#renderer.isDestroyed) this.#notice[1](undefined);
 		}, 1800);
 	}
 
@@ -1432,11 +1741,13 @@ ${remove}`;
 			});
 		}
 		this.#suggest();
-		this.#transcript.approval([
-			span("? ", "yellow", { bold: true }),
-			span(`allow ${request.title}`, "yellow"),
-			span(request.detail ? `  (${request.detail})` : "", "dim"),
-		]);
+		this.#transcript.approval(() => (
+			<>
+				<span style={{ fg: COLORS.yellow, bold: true }}>{"? "}</span>
+				<span style={{ fg: COLORS.yellow }}>{`allow ${request.title}`}</span>
+				{request.detail && <span style={{ fg: COLORS.dim }}>{`  (${request.detail})`}</span>}
+			</>
+		));
 		this.#reportApprovals();
 		this.refresh();
 	}
@@ -1497,7 +1808,7 @@ ${remove}`;
 			this.#chrome[1]({
 				title: " opening a saved thread… ",
 				color: "yellow",
-				status: [span("Wait for the thread to open, or Esc to stay here", "yellow")],
+				status: { kind: "opening" },
 			});
 			return;
 		}
@@ -1505,7 +1816,7 @@ ${remove}`;
 			this.#chrome[1]({
 				title: " starting a new session… ",
 				color: "yellow",
-				status: [span("Wait for the new session before sending", "yellow")],
+				status: { kind: "starting" },
 			});
 			return;
 		}
@@ -1558,23 +1869,124 @@ ${remove}`;
 			: selected
 				? `${picked} selected · j/k move · ${openHint}${itemAction} · Esc back`
 				: action + (wide ? " · Shift+Enter newline" : "") + " · Alt-n/p select · /help";
-		const state = wait
-			? span(`◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`, "yellow")
-			: conversation.retrying
-				? span("◷ retrying after a temporary error", "yellow")
-				: span(busy ? "● working" : "◇ idle", busy ? "yellow" : "faint");
-		const checking = this.#usage
-			? span(`${"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[Math.floor(Date.now() / 100) % 10]} Checking usage…  `, "cyan")
-			: undefined;
 		this.#chrome[1]({
 			title,
 			color,
-			status: [
-				...(checking ? [checking] : []),
-				state,
-				span("  " + (wait || conversation.retrying ? "/continue now · /cancel" : hint), "dim"),
-			],
+			status: {
+				kind: "message",
+				busy,
+				retrying: conversation.retrying,
+				wait,
+				hint,
+				usageFrame: this.#usage ? Math.floor(Date.now() / 100) % 10 : undefined,
+			},
 		});
+	}
+
+	#showDetails(details: PaneDetails): void {
+		if (details.kind === "parent") {
+			this.#transcript.system(() => (
+				<>
+					<span style={{ fg: COLORS.cyan, bold: true }}>Pirex</span>
+					<span style={{ fg: COLORS.faint }}>{`  run ${details.runId}`}</span>
+				</>
+			));
+		} else {
+			this.#transcript.system(() => (
+				<>
+					<span style={{ fg: COLORS.text, bold: true }}>{"Pirex child "}</span>
+					<span style={{ fg: COLORS.cyan, bold: true }}>{details.id}</span>
+					<span style={{ fg: COLORS.faint }}>{`  launch ${details.launch}`}</span>
+				</>
+			));
+		}
+		this.#transcript.system(() => (
+			<>
+				<span style={{ fg: COLORS.dim }}>{"agent     "}</span>
+				<span style={{ fg: COLORS.text, bold: true }}>{details.agent}</span>
+				{details.model && !details.agent.includes(":") && (
+					<span style={{ fg: COLORS.dim }}>{`  ${details.model}`}</span>
+				)}
+				{details.kind === "parent" && (
+					<span style={{ fg: COLORS.dim }}>{`   children: ${details.childAgent}   access: ${details.access}`}</span>
+				)}
+			</>
+		));
+		if (details.kind === "child") {
+			this.#transcript.system(() => (
+				<>
+					<span style={{ fg: COLORS.dim }}>{"parent    "}</span>
+					<span style={{ fg: COLORS.text }}>{`run ${details.runId}`}</span>
+				</>
+			));
+		}
+		this.#transcript.system(() => (
+			<>
+				<span style={{ fg: COLORS.dim }}>{"workspace "}</span>
+				<span style={{ fg: COLORS.text }}>{details.workspace}</span>
+			</>
+		));
+		if (details.kind === "parent") {
+			this.#transcript.system(() => (
+				<>
+					<span style={{ fg: COLORS.dim }}>{"rex       "}</span>
+					<span style={{ fg: COLORS.text }}>{details.rexSession}</span>
+					<span style={{ fg: COLORS.faint }}>{"  (each delegated child opens its own tab here)"}</span>
+				</>
+			));
+		} else {
+			if (details.checkout) {
+				this.#transcript.system(() => (
+					<>
+						<span style={{ fg: COLORS.dim }}>{"worktree  "}</span>
+						<span style={{ fg: COLORS.text }}>{details.checkout}</span>
+					</>
+				));
+			}
+			this.#transcript.system(() => (
+				<>
+					<span style={{ fg: COLORS.dim }}>{"task      "}</span>
+					<span style={{ fg: COLORS.text }}>{(details.task.split("\n")[0] ?? "").slice(0, 200)}</span>
+				</>
+			));
+		}
+	}
+
+	#showUsageReports(reports: readonly UsageReport[]): void {
+		const now = Date.now();
+		const labelWidth = Math.max(
+			6,
+			...reports.flatMap(report => report.limits.map(limit => displaySafe(limit.window).length)),
+		);
+		const compact = this.#renderer.width < labelWidth + 70;
+		const cells = compact ? 10 : 16;
+		for (const report of reports) {
+			this.#transcript.system(() => <span style={{ fg: COLORS.blue, bold: true }}>{displaySafe(report.label)}</span>);
+			if (!report.limits.length && !report.note) {
+				this.#transcript.system(() => <span style={{ fg: COLORS.dim }}>{"  No plan limits reported"}</span>);
+			}
+			for (const limit of report.limits) {
+				const left = Math.max(0, Math.min(100, 100 - limit.used));
+				const filled = Math.round((left * cells) / 100);
+				const label = displaySafe(limit.window);
+				const reset = limit.reset;
+				this.#transcript.system(() => {
+					const color = left <= 10 ? COLORS.red : left <= 25 ? COLORS.yellow : COLORS.green;
+					return (
+						<>
+							<span style={{ fg: COLORS.text }}>{`  ${label.padEnd(compact ? label.length : labelWidth)}  `}</span>
+							<span style={{ fg: color }}>{"█".repeat(filled)}</span>
+							<span style={{ fg: COLORS.dim }}>{"░".repeat(cells - filled)}</span>
+							<span style={{ fg: color }}>{`  ${String(left).padStart(3)}% left`}</span>
+							{!compact && reset ? <UsageReset reset={reset} now={now} /> : undefined}
+						</>
+					);
+				});
+				if (compact && reset) this.#transcript.system(() => <UsageReset reset={reset} now={now} />);
+			}
+			const note = report.note;
+			if (note) this.#transcript.system(() => <span style={{ fg: COLORS.dim }}>{"  " + displaySafe(note)}</span>);
+		}
 	}
 
 	async #showUsage(): Promise<void> {
@@ -1588,7 +2000,7 @@ ${remove}`;
 		try {
 			const reports = await read(request.signal);
 			if (request.signal.aborted) return;
-			for (const parts of usageLines(reports, this.#renderer.width)) this.line(parts);
+			this.#showUsageReports(reports);
 		} catch (error) {
 			if (!request.signal.aborted) this.note(displaySafe(errorMessage(error)), "yellow");
 		} finally {
@@ -1707,18 +2119,7 @@ ${remove}`;
 	}
 
 	#renderQueue(): void {
-		const count = this.#steers.length;
-		if (!count) {
-			this.#queue[1]([]);
-			return;
-		}
-		const rows = [span(`queued (${count})`, "cyan"), span(" · Ctrl+Enter send now · Backspace edit last", "dim")];
-		for (const [i, item] of this.#steers.entries()) {
-			rows.push(span(`\n  ${i + 1}. `, "dim"));
-			for (const a of item.attachments) rows.push(span(`[${displaySafe(a.name, 22)}] `, "cyan"));
-			rows.push(span(displaySafe(item.text.replace(/\s+/g, " "), 200)));
-		}
-		this.#queue[1](rows);
+		this.#queue[1]([...this.#steers]);
 	}
 
 	async #command(line: string): Promise<void> {
@@ -1759,7 +2160,7 @@ ${remove}`;
 					this.#renderTray();
 					while (this.#questions.pending) this.#questions.dismiss(false);
 					this.#transcriptState[1](this.#transcript.clear());
-					this.line([span("── new session · fresh context ──", "cyan")]);
+					this.#transcript.system(() => <span style={{ fg: COLORS.cyan }}>── new session · fresh context ──</span>);
 				} catch (error) {
 					if (!this.#renderer.isDestroyed)
 						this.note(`Could not start a new session: ${displaySafe(errorMessage(error), 300)}`, "yellow");
@@ -1910,7 +2311,7 @@ ${remove}`;
 										: output.startsWith("@@")
 											? "cyan"
 											: "dim";
-						this.line([span(output, color)]);
+						this.#transcript.system(() => <span style={{ fg: COLORS[color] }}>{output}</span>);
 					}
 				} catch (error) {
 					if (!this.#renderer.isDestroyed) this.note(displaySafe(errorMessage(error), 300), "red");
@@ -1919,13 +2320,16 @@ ${remove}`;
 			}
 			case "usage":
 				return this.#showUsage();
-			case "status":
-				for (const detail of (typeof o.details === "function" ? o.details() : o.details) ?? []) this.line(detail);
+			case "status": {
+				const details = typeof o.details === "function" ? o.details() : o.details;
+				if (details && "kind" in details) this.#showDetails(details);
+				else for (const detail of details ?? []) this.line(detail);
 				for (const statusLine of o.status?.() ?? []) this.note(statusLine);
 				this.note(
 					`conversation: ${o.conversation.usageWait ? `waiting for usage reset, resumes ${resumeLabel(o.conversation.usageWait.resumeAt)}` : o.conversation.busy ? "working" : "idle"} (${o.conversation.session.agent}, session ${o.conversation.session.sessionId})`,
 				);
 				break;
+			}
 			default:
 				name satisfies never;
 		}

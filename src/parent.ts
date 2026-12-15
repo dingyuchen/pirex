@@ -20,7 +20,7 @@ import {
 	startAgent,
 } from "./agents/registry.js";
 import type { Access, AgentSession, FailureKind, TurnOutcome } from "./agents/types.js";
-import { approvalBadge, pendingApprovals } from "./approvals.js";
+import { pendingApprovals } from "./approvals.js";
 import { importFile } from "./attachments.js";
 import { childUsage, describeChildUsage, hasOutstandingChildren, listChildren } from "./children.js";
 import { attachmentsDir, Conversation, resumeLabel } from "./conversation.js";
@@ -63,7 +63,7 @@ export { parseDelivery } from "./tui/layout.js";
 import { clock } from "./tui/layout.js";
 import { handoffAfterReopen, paneModels, readSavedSession, sessionModel, type ModelSource } from "./models.js";
 import { parentTerminalTitle } from "./title.js";
-import { ChatUI, chatTitle, span } from "./tui/index.js";
+import { ChatUI, chatTitle } from "./tui/index.js";
 
 export function parentInstructions(run: RunManifest): string {
 	const agents = listAgents()
@@ -1026,35 +1026,29 @@ async function parentPane(
 						else failed++;
 						if (pendingApprovals(runDir, state.child.childId).length) asking.push(state.child.childId);
 					}
-					const badge = approvalBadge(asking);
 					// A child waiting for a usage reset is still on its task; the earliest resume is shown.
-					const next = waits.sort()[0];
-					return [
-						...(badge ? [span(`${badge}  `, "yellow", { bold: true })] : []),
-						...(working ? [span(`◐ ${working} working`, "yellow")] : []),
-						...(next
-							? [span(`${working ? " " : ""}◷ ${waits.length} waiting · resumes ${resumeLabel(next)}`, "yellow")]
-							: []),
-						...(done ? [span(`${working || next ? " " : ""}✓ ${done} done`, "green")] : []),
-						...(failed ? [span(`${working || next || done ? " " : ""}✗ ${failed} failed`, "red")] : []),
-					];
+					const resumesAt = waits.sort()[0];
+					return {
+						kind: "parent",
+						asking,
+						working,
+						waiting: waits.length,
+						...(resumesAt === undefined ? {} : { resumesAt }),
+						done,
+						failed,
+					};
 				},
 			},
-			details: () => [
-				[span("Pirex", "cyan", { bold: true }), span(`  run ${run.runId}`, "faint")],
-				[
-					span("agent     ", "dim"),
-					span(run.agent, "text", { bold: true }),
-					span(conversation.session.model && !run.agent.includes(":") ? `  ${conversation.session.model}` : "", "dim"),
-					span(`   children: ${run.childAgent ?? run.agent}   access: ${run.access}`, "dim"),
-				],
-				[span("workspace ", "dim"), span(run.workspace)],
-				[
-					span("rex       ", "dim"),
-					span(run.rex.sessionId),
-					span("  (each delegated child opens its own tab here)", "faint"),
-				],
-			],
+			details: () => ({
+				kind: "parent",
+				runId: run.runId,
+				agent: run.agent,
+				model: conversation.session.model,
+				childAgent: run.childAgent ?? run.agent,
+				access: run.access,
+				workspace: run.workspace,
+				rexSession: run.rex.sessionId,
+			}),
 			conversation,
 			replay: parent.replay,
 			history,
