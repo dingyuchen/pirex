@@ -1,8 +1,8 @@
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { type ScrollBoxRenderable, type TextChunk, type TextRenderable } from "@opentui/core";
+import { type ScrollBoxRenderable, type TextRenderable } from "@opentui/core";
 import stringWidth from "string-width";
-import { isVisible, type Span } from "./style.js";
+import { isVisible } from "./style.js";
 
 /** Convert a local filesystem path into a `file://` URL suitable for `openLink`. */
 export function fileHref(filePath: string): string {
@@ -44,7 +44,6 @@ export class TranscriptLink {
 		private readonly indices: readonly number[],
 		private readonly draw: (active: boolean) => void,
 		private readonly pan?: (x: number, width: number) => void,
-		private readonly readChunks: () => readonly Pick<TextChunk, "text">[] = () => parent.textNode.toChunks(),
 	) {}
 
 	canSelect(): boolean {
@@ -61,7 +60,8 @@ export class TranscriptLink {
 
 	/** Read current text because inline math can change the occupied cells on refit. */
 	#measure() {
-		const chunks = this.readChunks();
+		// A measurement can run before the native text node has painted a focus or layout change.
+		const { chunks } = this.parent.textNode.prepareWithInheritedStyle({ attributes: 0 });
 		const first = this.indices[0]!;
 		const last = this.indices.at(-1)!;
 		const prefix = chunks
@@ -98,30 +98,6 @@ export class TranscriptLink {
 		if (y < 0) log.scrollBy(y);
 		else if (y >= log.viewport.height) log.scrollBy(y - log.viewport.height + 1);
 	}
-}
-
-export function linksIn(
-	node: TextRenderable,
-	spans: readonly Span[],
-	setFocus: (destination: Span["destination"]) => void,
-	pan?: (x: number, width: number) => void,
-): TranscriptLink[] {
-	if (!spans.some(s => s.destination)) return [];
-	const occurrences = new Map<Span["destination"], number[]>();
-	const links: TranscriptLink[] = [];
-	for (const [i, { destination, href }] of spans.entries()) {
-		if (!destination || !href) continue;
-		const seen = occurrences.get(destination);
-		if (seen) {
-			seen.push(i);
-			continue;
-		}
-		const indices = [i];
-		occurrences.set(destination, indices);
-		const draw = (active: boolean) => setFocus(active ? destination : undefined);
-		links.push(new TranscriptLink(node, href, destination.raw, indices, draw, pan, () => spans));
-	}
-	return links;
 }
 
 export type ChunkLink = {

@@ -1,5 +1,5 @@
 import type { MathCache } from "./latex.js";
-import { MarkdownMath, MathText, type MarkdownMathView, type MathTextChunk, type MathTextRenderable } from "./math.js";
+import { MarkdownMath, MathText, type MarkdownMathView, type MathTextRenderable } from "./math.js";
 import { MarkdownMermaid, type MarkdownMermaidView, type MermaidCache } from "./mermaid.js";
 import os from "node:os";
 import path from "node:path";
@@ -21,12 +21,11 @@ import {
 	infoStringToFiletype,
 } from "@opentui/core";
 import { useRenderer, type JSX } from "@opentui/solid";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Index, onCleanup, Show, untrack } from "solid-js";
 import stringWidth from "string-width";
 import { MarkdownImage, type MarkdownImageView, type ResolvedMarkdownImage } from "./attachments.js";
-import { type ChunkLink, linksIn, linksInChunks, type TranscriptLink } from "./links.js";
-import { Spans } from "./rich-text.js";
-import { COLORS, type ColorName, span, type Span } from "./style.js";
+import { type ChunkLink, linksInChunks, type TranscriptLink } from "./links.js";
+import { COLORS } from "./style.js";
 import { MarkdownTable, type ScrollableTable } from "./tables.js";
 
 // Control characters (except tab and newline) and the bidi controls that can make text display as something else.
@@ -37,8 +36,8 @@ export const clean = (text: string): string =>
 
 export type MarkdownTableBlock = {
 	readonly kind: "table";
-	readonly header: Span[];
-	readonly body: Span[];
+	readonly header: ProcessedInline;
+	readonly body: ProcessedInline;
 	readonly width: number;
 	readonly rows: number;
 	readonly gapBefore: number;
@@ -572,10 +571,9 @@ function normalizeEmptyImages(src: string): string {
 // --- InlineHook link safety, compact labels, image fallback labels, and occurrence tracking ---
 
 type ProcessedInline = {
-	readonly spans: MarkdownInlineSpan[];
-	readonly chunks: MathTextChunk[];
-	readonly links: ChunkLink[];
-	plainText: string;
+	readonly spans: readonly MarkdownInlineSpan[];
+	readonly links: readonly ChunkLink[];
+	readonly plainText: string;
 };
 
 type SpanGroup =
@@ -723,19 +721,6 @@ function applyLinkPolicy(
 	return { spans: out, link: { href: url.href, raw: rawHref } };
 }
 
-function toTextChunk(s: MarkdownInlineSpan): MathTextChunk {
-	const chunk: MathTextChunk = {
-		__isChunk: true,
-		text: s.text,
-		...(s.fg ? { fg: s.fg } : {}),
-		...(s.bg ? { bg: s.bg } : {}),
-		...(s.attributes !== undefined ? { attributes: s.attributes } : {}),
-		...(s.link ? { link: s.link } : {}),
-		...(s.math !== undefined ? { math: s.math } : {}),
-	};
-	return chunk;
-}
-
 function processInlineSpans(inputSpans: readonly MarkdownInlineSpan[], source: string, dim: boolean): ProcessedInline {
 	const groups = groupLinkedSpans(inputSpans);
 	const sourceTokens = scanInlineTokens(source);
@@ -817,46 +802,14 @@ function processInlineSpans(inputSpans: readonly MarkdownInlineSpan[], source: s
 		}
 	}
 
-	const chunks = outSpans.map(toTextChunk);
 	const plainText = outSpans.map(s => s.text).join("");
-	return { spans: outSpans, chunks, links, plainText };
+	return { spans: outSpans, links, plainText };
 }
 
 // --- Table conversion from OpenTUI's native Zig GFM table parser to ScrollableTable ---
 
-const COLOR_ENTRIES = Object.entries(COLORS) as [ColorName, (typeof COLORS)[ColorName]][];
-
-function colorNameFor(rgba: MarkdownInlineSpan["fg"]): ColorName | undefined {
-	if (!rgba) return undefined;
-	for (const [name, candidate] of COLOR_ENTRIES) {
-		if (candidate.equals(rgba)) return name;
-	}
-	return undefined;
-}
-
-function processedToSpans(processed: ProcessedInline): Span[] {
-	const destinations = new Map<number, { href: string; destination: NonNullable<Span["destination"]> }>();
-	for (const entry of processed.links) {
-		const dest = { href: entry.href, destination: { raw: entry.raw } };
-		for (const idx of entry.indices) destinations.set(idx, dest);
-	}
-	return processed.spans.map((s, idx): Span => {
-		const color = colorNameFor(s.fg);
-		const attrs = s.attributes ?? 0;
-		const dest = destinations.get(idx);
-		return {
-			text: s.text,
-			...(color ? { color } : {}),
-			...(attrs & TextAttributes.BOLD ? { bold: true } : {}),
-			...(attrs & TextAttributes.ITALIC ? { italic: true } : {}),
-			...(attrs & TextAttributes.STRIKETHROUGH ? { strike: true } : {}),
-			...dest,
-		};
-	});
-}
-
-const spanWidth = (spans: readonly Span[]) => spans.reduce((n, s) => n + stringWidth(s.text), 0);
-const joinLines = (lines: readonly Span[][]): Span[] => lines.flatMap((line, i) => (i ? [span("\n"), ...line] : line));
+const spanWidth = (spans: readonly MarkdownInlineSpan[]) =>
+	spans.reduce((width, part) => width + stringWidth(part.text), 0);
 
 function extractLinkDefinitions(source: string): string {
 	const defs: string[] = [];
@@ -867,43 +820,51 @@ function extractLinkDefinitions(source: string): string {
 }
 
 function buildTableBlock(
-	rows: readonly Span[][][],
+	rows: readonly (readonly (ProcessedInline | undefined)[])[],
 	alignments: readonly ("left" | "center" | "right")[],
 ): { readonly block: MarkdownTableBlock; readonly plainText: string } {
-	const headerCells = rows[0] ?? [];
-	const bodyRows = rows.slice(1);
 	// Bound padding so a single long value cannot inflate every other row.
-	const widths = headerCells.map((cell, c) =>
+	const cellWidths = rows.map(row => row.map(cell => spanWidth(cell?.spans ?? [])));
+	const widths = (cellWidths[0] ?? []).map((_, column) =>
 		Math.min(
 			80,
-			bodyRows.reduce((w, row) => Math.max(w, spanWidth(row[c] ?? [])), spanWidth(cell)),
+			cellWidths.reduce((max, row) => Math.max(max, row[column] ?? 0), 0),
 		),
 	);
-	const pad = (cell: Span[], c: number): Span[] => {
-		const extra = Math.max(0, (widths[c] ?? 0) - spanWidth(cell));
-		const align = alignments[c] ?? "left";
-		const left = align === "right" ? extra : align === "center" ? extra >> 1 : 0;
-		return [span(" ".repeat(left)), ...cell, span(" ".repeat(extra - left))];
+	const divider = widths.map(width => "─".repeat(width)).join("─┼─");
+	let width = Math.max(1, stringWidth(divider));
+	const formatRows = (first: number, end: number, includeDivider: boolean): ProcessedInline => {
+		const spans: MarkdownInlineSpan[] = [];
+		const links: ChunkLink[] = [];
+		if (includeDivider) spans.push({ text: divider, fg: COLORS.faint, code: false });
+
+		for (let row = first; row < end; row++) {
+			if (row || includeDivider) spans.push({ text: "\n", code: false });
+			const rowStart = spans.length;
+			for (const [column, cell] of rows[row]!.entries()) {
+				if (column) spans.push({ text: " │ ", fg: COLORS.faint, code: false });
+				const extra = Math.max(0, widths[column]! - cellWidths[row]![column]!);
+				const align = alignments[column];
+				const left = align === "right" ? extra : align === "center" ? extra >> 1 : 0;
+				if (left) spans.push({ text: " ".repeat(left), code: false });
+				if (cell) {
+					const offset = spans.length;
+					spans.push(...cell.spans);
+					for (const link of cell.links) {
+						links.push({ ...link, indices: link.indices.map(index => index + offset) });
+					}
+				}
+				if (extra > left) spans.push({ text: " ".repeat(extra - left), code: false });
+			}
+			width = Math.max(width, spanWidth(spans.slice(rowStart)));
+		}
+		return { spans, links, plainText: spans.map(part => part.text).join("") };
 	};
-	const formatRow = (cells: Span[][]): Span[] =>
-		cells.flatMap((cell, c) => [...(c ? [span(" │ ", "faint")] : []), ...pad(cell, c)]);
-	// Exported plain text and the pannable view share the same formatted columns and row separators.
-	const lines: Span[][] = [
-		formatRow(headerCells),
-		[span(widths.map(w => "─".repeat(w)).join("─┼─"), "faint")],
-		...bodyRows.map(formatRow),
-	];
-	const [header = [], ...rest] = lines;
-	const block: MarkdownTableBlock = {
-		kind: "table",
-		header,
-		body: joinLines(rest),
-		width: Math.max(1, ...lines.map(spanWidth)),
-		rows: lines.length,
-		gapBefore: 0,
-	};
-	const plainText = lines.map(line => line.map(s => s.text).join("")).join("\n");
-	return { block, plainText };
+
+	const header = formatRows(0, Math.min(1, rows.length), false);
+	const body = formatRows(1, rows.length, true);
+	const block: MarkdownTableBlock = { kind: "table", header, body, width, rows: rows.length + 1, gapBefore: 0 };
+	return { block, plainText: `${header.plainText}\n${body.plainText}` };
 }
 
 // --- Inline local image splitting for paragraphs, headings, blockquotes, and lists ---
@@ -954,7 +915,7 @@ function splitParagraphImages(
 type ListRow = { readonly marker: string; readonly children: readonly DocumentBlock[] };
 
 type DocumentBlock =
-	| { readonly kind: "prose"; readonly inline: ProcessedInline; readonly spans: readonly Span[] }
+	| { readonly kind: "prose"; readonly inline: ProcessedInline }
 	| { readonly kind: "math" | "mermaid" | "html"; readonly text: string }
 	| { readonly kind: "rule" }
 	| { readonly kind: "code"; readonly text: string; readonly lang: string }
@@ -1018,7 +979,7 @@ function parseDocument(
 						});
 						return [{ kind: "imageParagraph", children }];
 					}
-					return [{ kind: "prose", inline: parsed.inline, spans: processedToSpans(parsed.inline) }];
+					return [{ kind: "prose", inline: parsed.inline }];
 				}
 				case "html":
 					return [
@@ -1039,9 +1000,7 @@ function parseDocument(
 					const columns = node.content[0]?.length ?? 0;
 					const rows = block.children.map(row =>
 						Array.from({ length: columns }, (_, column) => {
-							if (column >= row.children.length) return [];
-							const inline = cells[cellIndex++];
-							return inline ? processedToSpans(inline) : [];
+							return column < row.children.length ? cells[cellIndex++] : undefined;
 						}),
 					);
 					const { block: table, plainText } = buildTableBlock(rows, node.columnAlignments ?? []);
@@ -1136,6 +1095,46 @@ type BlockProps = {
 	readonly register: (block: DocumentBlock, refs: BlockRefs | undefined) => void;
 };
 
+/** Render the native Markdown fragments while highlighting just the focused link occurrence. */
+export function MarkdownInline(props: {
+	readonly inline: ProcessedInline;
+	readonly focus: ChunkLink | undefined;
+	readonly dim?: boolean | undefined;
+}): JSX.Element {
+	return (
+		<Index each={props.inline.spans}>
+			{(part, index) => {
+				const style = () => {
+					const current = part();
+					const focused = props.focus?.indices.includes(index);
+					const attributes = current.attributes ?? 0;
+					return {
+						fg: focused ? COLORS.bg : (current.fg ?? (props.dim ? COLORS.dim : COLORS.text)),
+						bg: focused ? COLORS.blue : current.bg,
+						bold: !!(attributes & TextAttributes.BOLD),
+						dim: !!(attributes & TextAttributes.DIM),
+						italic: !!(attributes & TextAttributes.ITALIC),
+						underline: !!(attributes & TextAttributes.UNDERLINE),
+						blink: !!(attributes & TextAttributes.BLINK),
+						inverse: !!(attributes & TextAttributes.INVERSE),
+						hidden: !!(attributes & TextAttributes.HIDDEN),
+						strikethrough: !!(attributes & TextAttributes.STRIKETHROUGH),
+					};
+				};
+				return (
+					<Show when={part().link?.url} keyed fallback={<span style={style()}>{part().text}</span>}>
+						{(url: string) => (
+							<a href={url} style={style()}>
+								{part().text}
+							</a>
+						)}
+					</Show>
+				);
+			}}
+		</Index>
+	);
+}
+
 function Prose(props: {
 	readonly block: Extract<DocumentBlock, { kind: "prose" }>;
 	readonly width: number;
@@ -1144,23 +1143,18 @@ function Prose(props: {
 	readonly cache: MathCache | undefined;
 	readonly register: (refs: BlockRefs) => void;
 }): JSX.Element {
-	const [focus, setFocus] = createSignal<Span["destination"]>();
-	const [chunkFocus, setChunkFocus] = createSignal<ChunkLink>();
-	const focusedChunks = createMemo(() => {
-		const current = chunkFocus();
-		return current && new Set(current.indices);
-	});
+	const [focus, setFocus] = createSignal<ChunkLink>();
 	return (
 		<Show
-			when={props.cache && props.block.inline.chunks.some(chunk => chunk.math !== undefined) ? props.cache : undefined}
+			when={props.cache && props.block.inline.spans.some(part => part.math !== undefined) ? props.cache : undefined}
 			keyed
 			fallback={
 				<text
 					wrapMode="word"
 					flexShrink={0}
-					ref={node => props.register({ items: linksIn(node, props.block.spans, setFocus) })}
+					ref={node => props.register({ items: linksInChunks(node, props.block.inline.links, setFocus) })}
 				>
-					<Spans spans={props.block.spans} color={props.dim ? "dim" : "text"} focus={focus()} />
+					<MarkdownInline inline={props.block.inline} dim={props.dim} focus={focus()} />
 				</text>
 			}
 		>
@@ -1169,11 +1163,11 @@ function Prose(props: {
 					cache={cache}
 					width={props.width}
 					dim={props.dim}
-					chunks={props.block.inline.chunks}
-					focusedChunks={focusedChunks()}
+					spans={props.block.inline.spans}
+					focus={focus()}
 					ref={view =>
 						props.register({
-							items: linksInChunks(view, props.block.inline.links, setChunkFocus),
+							items: linksInChunks(view, props.block.inline.links, setFocus),
 							math: [{ view, indent: props.indent }],
 						})
 					}

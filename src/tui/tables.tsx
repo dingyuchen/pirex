@@ -2,10 +2,9 @@ import type { BoxRenderable, MouseEvent, ScrollBoxRenderable, TextRenderable } f
 import type { JSX } from "@opentui/solid";
 import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
 import stringWidth from "string-width";
-import { linksIn, type TranscriptLink } from "./links.js";
-import type { MarkdownTableBlock } from "./markdown.js";
-import { Spans } from "./rich-text.js";
-import { COLORS, isVisible, type Selectable, type Span } from "./style.js";
+import { type ChunkLink, linksInChunks, type TranscriptLink } from "./links.js";
+import { MarkdownInline, type MarkdownTableBlock } from "./markdown.js";
+import { COLORS, isVisible, type Selectable } from "./style.js";
 
 /** Columns panned per ← / → or Ctrl+B / Ctrl+F press while a table is selected. */
 export const TABLE_PAN_STEP = 6;
@@ -107,8 +106,8 @@ type MarkdownTableProps = ScrollableTableOptions & {
 /** Native horizontal scroll with a compact, draggable one-row thumb. */
 export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 	const [table, setTable] = createSignal<ScrollableTable>();
-	const [headerFocus, setHeaderFocus] = createSignal<Span["destination"]>();
-	const [bodyFocus, setBodyFocus] = createSignal<Span["destination"]>();
+	const [headerFocus, setHeaderFocus] = createSignal<ChunkLink>();
+	const [bodyFocus, setBodyFocus] = createSignal<ChunkLink>();
 	let root!: BoxRenderable;
 	let scroll!: ScrollBoxRenderable;
 	let header!: TextRenderable;
@@ -116,7 +115,6 @@ export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 	let bar!: TextRenderable;
 	let dragOffset: number | undefined;
 	const tableWidth = Math.max(1, props.table.width);
-	const color = () => (props.dim ? "dim" : "text");
 	const overflows = () => table()?.overflows ?? tableWidth > props.width;
 	const selected = () => table()?.selected ?? false;
 	const thumb = createMemo(() => {
@@ -129,7 +127,7 @@ export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 		return { track, start, length };
 	});
 	const headerText = createMemo(() => {
-		const text = props.table.header.map(part => part.text).join("");
+		const text = props.table.header.plainText;
 		return text + " ".repeat(Math.max(0, tableWidth - stringWidth(text)));
 	});
 
@@ -143,8 +141,8 @@ export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 			}
 			const reveal = (x: number, columns: number) => table()?.reveal(x, columns);
 			const links = [
-				...linksIn(header, props.table.header, setHeaderFocus, reveal),
-				...(body ? linksIn(body, props.table.body, setBodyFocus, reveal) : []),
+				...linksInChunks(header, props.table.header.links, setHeaderFocus, reveal),
+				...(body ? linksInChunks(body, props.table.body.links, setBodyFocus, reveal) : []),
 			];
 			const handle = new ScrollableTable(root, scroll, tableWidth, width, links, () => props.onChange?.());
 			setTable(handle);
@@ -194,7 +192,10 @@ export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 					wrapMode="none"
 					flexShrink={0}
 				>
-					<Show when={selected()} fallback={<Spans spans={props.table.header} color={color()} focus={headerFocus()} />}>
+					<Show
+						when={selected()}
+						fallback={<MarkdownInline inline={props.table.header} dim={props.dim} focus={headerFocus()} />}
+					>
 						<span style={{ fg: COLORS.bg, bg: COLORS.blue }}>{headerText()}</span>
 					</Show>
 				</text>
@@ -208,7 +209,7 @@ export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 						wrapMode="none"
 						flexShrink={0}
 					>
-						<Spans spans={props.table.body} color={color()} focus={bodyFocus()} />
+						<MarkdownInline inline={props.table.body} dim={props.dim} focus={bodyFocus()} />
 					</text>
 				</Show>
 			</scrollbox>

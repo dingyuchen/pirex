@@ -1,10 +1,10 @@
 import {
+	type MarkdownInlineSpan,
 	type NativeImage,
 	type OptimizedBuffer,
 	type RenderContext,
 	MAX_LINK_URL_BYTES,
 	TextAttributes,
-	type TextChunk,
 	type TextOptions,
 	TextRenderable,
 } from "@opentui/core";
@@ -22,6 +22,7 @@ import {
 	observeRenderState,
 } from "./attachments.js";
 import type { CellPixels, MathCache, RenderedMath } from "./latex.js";
+import type { ChunkLink } from "./links.js";
 import { COLORS } from "./style.js";
 
 /**
@@ -33,11 +34,6 @@ export const MATH_PLACEHOLDER = "\u2800";
 
 /** Approximate fraction of a monospace cell's height from top to typographic baseline. */
 const CELL_BASELINE_RATIO = 0.78;
-
-/** A `TextChunk` that optionally carries inline LaTeX source (without outer delimiters). */
-export type MathTextChunk = TextChunk & {
-	readonly math?: string;
-};
 
 /** Pad a rasterized inline math bitmap to `(boxWidth × boxHeight)` with baseline alignment and transparent margins. */
 function prepareInlineBitmap(
@@ -205,8 +201,8 @@ type InlineMathSlot = {
 };
 
 export type MathTextRenderableOptions = Omit<TextOptions, "content"> & {
-	/** Text chunks making up the paragraph/heading, where inline math chunks carry `math: string`. */
-	readonly chunks: readonly MathTextChunk[];
+	/** Fragments making up the paragraph or heading, where inline math carries `math: string`. */
+	readonly spans: readonly MarkdownInlineSpan[];
 	/** Shared LRU math cache; when omitted, inline math chunks stay as styled raw fallback text. */
 	readonly cache?: MathCache;
 	/** Container inner width in cells (caps individual inline formula width and sets wrapping bound). */
@@ -316,7 +312,7 @@ declare module "@opentui/solid" {
 }
 extend({ math_text: MathTextRenderable });
 
-function chunkStyle(chunk: MathTextChunk, dim: boolean, focused: boolean) {
+function chunkStyle(chunk: MarkdownInlineSpan, dim: boolean, focused: boolean) {
 	const attributes = chunk.attributes ?? 0;
 	return {
 		fg: focused ? COLORS.bg : (chunk.fg ?? (chunk.math ? (dim ? COLORS.dim : COLORS.cyan) : undefined)),
@@ -334,7 +330,7 @@ function chunkStyle(chunk: MathTextChunk, dim: boolean, focused: boolean) {
 
 export function MathText(
 	props: MathTextRenderableOptions & {
-		readonly focusedChunks?: ReadonlySet<number> | undefined;
+		readonly focus?: ChunkLink | undefined;
 		ref?: (node: MathTextRenderable) => void;
 	},
 ) {
@@ -345,7 +341,7 @@ export function MathText(
 		return props.width ?? Math.max(1, renderer.terminalWidth || 80);
 	}, renderState.sync);
 	// Style changes need no new text layout or bitmaps.
-	const source = createMemo(() => props.chunks, undefined, {
+	const source = createMemo(() => props.spans, undefined, {
 		equals: (previous, next) =>
 			previous.length === next.length &&
 			previous.every((chunk, i) => chunk.text === next[i]?.text && chunk.math === next[i]?.math),
@@ -394,7 +390,7 @@ export function MathText(
 		wasGraphic = active;
 		untrack(() => props.onChange?.());
 	});
-	const [, textOptions] = splitProps(props, ["chunks", "cache", "width", "dim", "onChange", "focusedChunks", "ref"]);
+	const [, textOptions] = splitProps(props, ["spans", "cache", "width", "dim", "onChange", "focus", "ref"]);
 
 	return (
 		<math_text
@@ -407,9 +403,9 @@ export function MathText(
 			refit={refit}
 			ref={node => props.ref?.(node)}
 		>
-			<Index each={props.chunks}>
-				{(chunk: () => MathTextChunk, index: number) => {
-					const style = () => chunkStyle(chunk(), props.dim ?? false, props.focusedChunks?.has(index) ?? false);
+			<Index each={props.spans}>
+				{(chunk, index) => {
+					const style = () => chunkStyle(chunk(), props.dim ?? false, props.focus?.indices.includes(index) ?? false);
 					const href = () => {
 						const url = chunk().link?.url;
 						return url && Buffer.byteLength(url) <= MAX_LINK_URL_BYTES ? url : undefined;

@@ -1,18 +1,17 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeAll, spyOn, test } from "bun:test";
-import { OptimizedBuffer } from "@opentui/core";
+import { type MarkdownInlineSpan, OptimizedBuffer } from "@opentui/core";
 import { render } from "@opentui/solid";
 import { createSignal, Show } from "solid-js";
 import { createTestRenderer } from "@opentui/core/testing";
 import { initMathEngine, MathCache } from "../../src/tui/latex.js";
-import { linksInChunks } from "../../src/tui/links.js";
+import { type ChunkLink, linksInChunks } from "../../src/tui/links.js";
 import {
 	MarkdownMath,
 	type MarkdownMathOptions,
 	type MarkdownMathView,
 	MATH_PLACEHOLDER,
 	MathText,
-	type MathTextChunk,
 	type MathTextRenderable,
 	type MathTextRenderableOptions,
 } from "../../src/tui/math.js";
@@ -68,8 +67,8 @@ function setResolution(setup: TestSetup, width: number, height: number): void {
 	Object.defineProperty(setup.renderer, "resolution", { configurable: true, value: { width, height } });
 }
 
-function chunk(text: string, extra: Partial<MathTextChunk> = {}): MathTextChunk {
-	return { __isChunk: true, text, ...extra } as MathTextChunk;
+function inline(text: string, extra: Partial<MarkdownInlineSpan> = {}): MarkdownInlineSpan {
+	return { text, code: false, ...extra };
 }
 
 async function mountMath(setup: TestSetup, options: MarkdownMathOptions): Promise<MarkdownMathView> {
@@ -209,9 +208,13 @@ test("MathTextRenderable falls back without resolution, upgrades with baseline-a
 	try {
 		const setup = await makeRenderer(80, 40);
 		const cache = makeCache();
-		const chunks: MathTextChunk[] = [chunk("Before "), chunk("x^2", { math: "x^2", fg: COLORS.cyan }), chunk(" after")];
+		const spans: MarkdownInlineSpan[] = [
+			inline("Before "),
+			inline("x^2", { math: "x^2", fg: COLORS.cyan }),
+			inline(" after"),
+		];
 		const view = await mountInlineMath(setup, {
-			chunks,
+			spans,
 			cache,
 			width: 60,
 		});
@@ -266,15 +269,15 @@ test("MathTextRenderable wraps inline formulas atomically across lines and mixes
 	try {
 		const setup = await makeRenderer(40, 20, { width: 400, height: 400 }); // 10x20 cells
 		const cache = makeCache();
-		const chunks: MathTextChunk[] = [
-			chunk("Alpha beta "),
-			chunk("x^2 + y^2", { math: "x^2 + y^2", fg: COLORS.cyan }),
-			chunk(" and "),
-			chunk("\\badMacro", { math: "\\badMacro", fg: COLORS.cyan }),
-			chunk(" end"),
+		const spans: MarkdownInlineSpan[] = [
+			inline("Alpha beta "),
+			inline("x^2 + y^2", { math: "x^2 + y^2", fg: COLORS.cyan }),
+			inline(" and "),
+			inline("\\badMacro", { math: "\\badMacro", fg: COLORS.cyan }),
+			inline(" end"),
 		];
 		const view = await mountInlineMath(setup, {
-			chunks,
+			spans,
 			cache,
 			width: 15,
 		});
@@ -301,22 +304,22 @@ test("MathTextRenderable preserves math placeholders across linksInChunks select
 	try {
 		const setup = await makeRenderer(80, 20, { width: 800, height: 400 }); // 10x20 cells
 		const cache = makeCache(1); // tiny LRU capacity to force eviction
-		const chunks: MathTextChunk[] = [
-			chunk("See "),
-			chunk("docs", { fg: COLORS.blue }),
-			chunk(" where "),
-			chunk("a+b", { math: "a+b", fg: COLORS.cyan }),
-			chunk(" holds"),
+		const spans: MarkdownInlineSpan[] = [
+			inline("See "),
+			inline("docs", { fg: COLORS.blue }),
+			inline(" where "),
+			inline("a+b", { math: "a+b", fg: COLORS.cyan }),
+			inline(" holds"),
 		];
-		const [focused, setFocused] = createSignal(false);
+		const [focus, setFocus] = createSignal<ChunkLink>();
 		let view!: MathTextRenderable;
 		await render(
 			() => (
 				<MathText
 					cache={cache}
 					width={60}
-					chunks={chunks}
-					focusedChunks={focused() ? new Set([1]) : undefined}
+					spans={spans}
+					focus={focus()}
 					ref={item => {
 						view = item;
 					}}
@@ -327,7 +330,7 @@ test("MathTextRenderable preserves math placeholders across linksInChunks select
 		const links = linksInChunks(
 			view,
 			[{ href: "https://example.org", raw: "[docs](https://example.org)", indices: [1] }],
-			value => setFocused(!!value),
+			setFocus,
 		);
 		assert.equal(links.length, 1);
 

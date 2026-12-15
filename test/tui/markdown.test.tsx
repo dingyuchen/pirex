@@ -171,29 +171,105 @@ test("Markdown links carry a safe target, underlined and hyperlinked when styled
 	assert.equal(await firstLink(`[long](${long})`), undefined, "over-long URLs stay plain text");
 });
 
-test("bare links have compact labels and focused styled fragments retain terminal links", async () => {
+test("bare links have compact labels", async () => {
 	assert.equal((await renderOne("https://www.example.org/docs/start?token=hidden")).text, "example.org/start");
 	assert.equal((await renderOne("<file:///tmp/report.txt>")).text, "report.txt");
 	assert.equal((await renderOne("www.example.org")).text, "example.org");
 	assert.equal((await renderOne("a@example.org")).text, "email · example.org");
 	assert.equal((await renderOne("[https://example.org](https://example.org/)")).text, "example.org");
 	assert.equal(compactLinkLabel(new URL("https://example.org/" + "a".repeat(60))).length, 44);
+});
 
-	// Adjacent same-URL links remain independently focusable both with and without terminal hyperlink capability.
+test("focusing a styled Markdown link preserves its attributes and restores its original colors", async () => {
+	const href = "https://example.org/";
+	const source = `[**first** *~~second~~* \`code\`](${href})[third](${href}) tail`;
 	for (const hyperlinks of [false, true]) {
-		const { rendered } = await renderOne("[one **two**](https://example.org)[three](https://example.org)", {
-			hyperlinks,
-		});
-		const links = rendered.items.filter((item): item is TranscriptLink => item instanceof TranscriptLink);
-		assert.equal(links.length, 2, `expected 2 independent links (hyperlinks=${hyperlinks})`);
-		links[0]!.setSelected(true);
-		const chunks = links[0]!.parent.textNode.toChunks();
-		assert.ok(chunks.every(chunk => chunk.link?.url === "https://example.org/"));
+		const { setup, rendered } = await renderOne(source, { hyperlinks });
+		const [first, third] = rendered.items.filter((item): item is TranscriptLink => item instanceof TranscriptLink);
+		assert.ok(first && third);
+		assert.equal(first.href, third.href);
+		const chunks = () => first.parent.textNode.toChunks();
+		const original = chunks();
+		const expected = [
+			["first", COLORS.blue, TextAttributes.BOLD],
+			["second", COLORS.blue, TextAttributes.ITALIC | TextAttributes.STRIKETHROUGH],
+			["code", COLORS.cyan, 0],
+		] as const;
+		for (const [text, color, attributes] of expected) {
+			const part = original.find(chunk => chunk.text === text);
+			assert.equal(part?.link?.url, href);
+			assert.deepEqual(part?.fg, color);
+			assert.equal(part?.attributes, attributes | TextAttributes.UNDERLINE);
+		}
+
+		first.setSelected(true);
+		first.rows();
+		await setup.renderOnce();
+		for (const [text, , attributes] of expected) {
+			const part = chunks().find(chunk => chunk.text === text);
+			assert.equal(part?.link?.url, href);
+			assert.deepEqual(part?.fg, COLORS.bg);
+			assert.deepEqual(part?.bg, COLORS.blue);
+			assert.equal(part?.attributes, attributes | TextAttributes.UNDERLINE);
+		}
 		assert.deepEqual(
-			chunks.map(chunk => chunk.bg?.equals(COLORS.blue)),
-			[true, true, false],
+			chunks().find(chunk => chunk.text === "third"),
+			original.find(chunk => chunk.text === "third"),
 		);
+		const focused = setup
+			.captureSpans()
+			.lines.flatMap(line => line.spans)
+			.find(part => part.text.includes("second"));
+		assert.ok(focused?.bg.equals(COLORS.blue), "measuring the focused link leaves its repaint pending");
+
+		first.setSelected(false);
+		await setup.renderOnce();
+		assert.deepEqual(chunks(), original);
 	}
+});
+
+test("Markdown reacts to source and dim changes while keeping oversized URLs in plain text", async () => {
+	const setup = await makeRenderer(70, 10, true);
+	const [source, setSource] = createSignal("[first](https://example.org/first)");
+	const [dim, setDim] = createSignal(false);
+	let current!: RenderedMarkdown;
+	await render(
+		() => (
+			<Markdown
+				text={source()}
+				dim={dim()}
+				width={70}
+				ref={value => {
+					current = value;
+				}}
+			/>
+		),
+		setup.renderer,
+	);
+	await setup.renderOnce();
+	const findLink = () => current.items.find((item): item is TranscriptLink => item instanceof TranscriptLink);
+	assert.equal(findLink()?.href, "https://example.org/first");
+
+	const nextHref = "https://example.org/next";
+	const longHref = `https://example.org/${"猫".repeat(Math.floor(MAX_LINK_URL_BYTES / 3) + 1)}`;
+	setSource(`[new](${nextHref}) [too long](${longHref})`);
+	setDim(true);
+	await setup.renderOnce();
+
+	const next = findLink();
+	assert.ok(next);
+	assert.equal(next.href, nextHref);
+	assert.equal(current.items.length, 1);
+	assert.equal(current.plainText, `new too long (${longHref})`);
+	const chunks = next.parent.textNode.toChunks();
+	const [linked] = chunks.filter(chunk => chunk.link);
+	assert.equal(linked?.text, "new");
+	assert.equal(linked?.link?.url, nextHref);
+	assert.equal(linked?.attributes, TextAttributes.UNDERLINE);
+	assert.deepEqual(linked?.fg, COLORS.dim);
+	const long = chunks.find(chunk => chunk.text === "too long");
+	assert.equal(long?.link, undefined);
+	assert.equal(long?.attributes, 0);
 });
 
 test("Markdown splits resolved inline images in order and keeps unresolved, code, link and table images inline", async () => {
@@ -424,7 +500,7 @@ test("table panning and link identity survive focus and reactive width changes",
 	const setup = await makeRenderer(28, 12, true);
 	const [width, setWidth] = createSignal(28);
 	const source = [
-		"| A | B | C |",
+		"| A | B | [Header](https://example.org) |",
 		"| --- | --- | --- |",
 		"| [left](https://example.org) | the middle column is quite long | [right **link**](https://example.org) |",
 	].join("\n");
@@ -446,8 +522,9 @@ test("table panning and link identity survive focus and reactive width changes",
 	const [table] = current.tables;
 	assert.ok(table);
 	assert.ok(table.canSelect());
-	const [left, right] = table.links;
-	assert.ok(left && right);
+	const [header, left, right] = table.links;
+	assert.ok(header && left && right);
+	assert.equal(header.href, left.href);
 	assert.equal(left.href, right.href);
 	// Focus the offscreen occurrence and retain its link, focus and scroll position when refit.
 	right.setSelected(true);
@@ -469,6 +546,17 @@ test("table panning and link identity survive focus and reactive width changes",
 	assert.equal(table.scrollLeft, 0);
 	assert.match(setup.captureCharFrame(), /left/);
 	assert.ok(!right.parent.textNode.toChunks().some(chunk => chunk.text === "right " && chunk.bg?.equals(COLORS.blue)));
+
+	left.setSelected(false);
+	table.setSelected(true);
+	await setup.renderOnce();
+	table.setSelected(false);
+	header.setSelected(true);
+	await setup.renderOnce();
+	assert.equal(table.scrollLeft, table.maxScroll);
+	assert.ok(header.parent.textNode.toChunks().some(chunk => chunk.text === "Header" && chunk.bg?.equals(COLORS.blue)));
+	assert.match(setup.captureCharFrame(), /Header/);
+	header.setSelected(false);
 
 	setWidth(100);
 	setup.resize(100, 12);
