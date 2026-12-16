@@ -751,7 +751,7 @@ export class ChatUI {
 		return ui;
 	}
 
-	#setTerminalTitle(title: string | undefined): void {
+	setTerminalTitle(title: string | undefined): void {
 		if (!title || this.#renderer.isDestroyed) return;
 		const safe = terminalTitle(title);
 		if (!safe) return;
@@ -762,7 +762,7 @@ export class ChatUI {
 
 	#start(): void {
 		const o = this.#options;
-		this.#setTerminalTitle(o.title);
+		this.setTerminalTitle(o.title);
 		for (const entry of o.replay ?? []) this.#show(entry, true);
 		if (o.replay?.length) this.#transcript.system(() => <span style={{ fg: COLORS.faint }}>── reopened ──</span>);
 		if (o.fresh)

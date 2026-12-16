@@ -89,7 +89,9 @@ A question still unanswered when its work ends (the turn is interrupted or cance
 
 ## Code Mode
 
-Each pane exposes one Pirex tool, `pirex_execute`. Its `code` argument contains a JavaScript program body. The harness may prefix the name with the server name. Pirex runs each program in a fresh [Psychoscript](https://github.com/anomalyco/psychoscript) interpreter. It exposes six functions under `tools.pirex` and returns the program's result to the model.
+Each pane exposes one Pirex tool, `pirex_execute`. Its `code` argument contains a JavaScript program body. The harness may prefix the name with the server name. Pirex runs each program in a fresh [Psychoscript](https://github.com/anomalyco/psychoscript) interpreter. It exposes six shared functions under `tools.pirex` and returns the program's result to the model.
+
+In a new interactive session, the parent agent can also call `await tools.pirex.set_title({ title: "Login tests" })` once the first task is clear. Pirex replaces the default workspace title with a single line of up to 80 characters and saves it in the run's `title.json`. Only one successful call is allowed. Children, headless runs and reopened sessions cannot call this function. Reopening restores the saved title, and `/new` starts with a fresh workspace title and one rename available.
 
 For example, a coordinator can start two independent reviews in one call.
 

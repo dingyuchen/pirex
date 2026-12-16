@@ -8,7 +8,7 @@ import { ACCESS_MODES, type Access } from "./agents/types.ts";
 import { type ParentResult, Records } from "./domain.ts";
 import { errorCode, errorMessage, readRecordLenient } from "./fsutil.ts";
 import { StoreLockedError } from "./lock.ts";
-import { childTerminalTitle, parentTerminalTitle, withTerminalTitle } from "./title.ts";
+import { childTerminalTitle, parentTerminalTitle, savedTerminalTitle, withTerminalTitle } from "./title.ts";
 
 const USAGE = `pirex — a coding agent that delegates to other coding agents, each in its own interactive Rex pane
 
@@ -105,7 +105,7 @@ const isAccess = (value: string): value is Access => (ACCESS_MODES as readonly s
 
 function initialParentTitle(runDir: string): string | undefined {
 	const run = readRecordLenient(Records.run, runPaths(runDir).manifest);
-	return run ? parentTerminalTitle(run.workspace) : undefined;
+	return run ? (savedTerminalTitle(runDir) ?? parentTerminalTitle(run.workspace)) : undefined;
 }
 
 function initialChildTitle(runDir: string, childId: string): string {
@@ -156,6 +156,7 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 		const title = initialParentTitle(runDir);
 		return withTerminalTitle(title, () =>
 			interactiveParent(runDir, {
+				freshParent: true,
 				respectTarget: Boolean(values["rex-session"]),
 				task: task.trim() || undefined,
 				attach: values.attach,
@@ -345,11 +346,11 @@ async function main(argv: string[]): Promise<number> {
 		case "mcp": {
 			const { values } = parseArgs({
 				args: rest,
-				options: { "run-dir": { type: "string" }, child: { type: "string" } },
+				options: { "run-dir": { type: "string" }, child: { type: "string" }, "fresh-parent": { type: "boolean" } },
 			});
 			if (!values["run-dir"]) return usage("mcp needs --run-dir");
 			const { serveMcp } = await import("./mcp.ts");
-			return serveMcp(values["run-dir"], values.child);
+			return serveMcp(values["run-dir"], values.child, values["fresh-parent"]);
 		}
 		default:
 			// Plain `pirex`, with run options or a task but no command.

@@ -64,7 +64,25 @@ test("paneMcpServer always attaches codeMode with empty env and full tool guidan
 	assert.match(spec.codeMode.description, /Top-level `await`/);
 });
 
-test("Code Mode runtime executes all six Pirex tools with structured rows and preserves validation", async () => {
+test("only fresh parents can set a safe terminal title, once across runtimes", async () => {
+	const { runDir } = makeRun("set-title");
+	const invoke = (title: string) => `return await tools.pirex.set_title({ title: ${JSON.stringify(title)} })`;
+	for (const spec of [paneMcpServer(runDir), paneMcpServer(runDir, "c-1234567890", true)]) {
+		assert.doesNotMatch(spec.codeMode!.description, /set_title/);
+		assert.equal((await spec.codeMode!.execute(invoke("Blocked"))).isError, true);
+	}
+	const mode = paneMcpServer(runDir, undefined, true).codeMode!;
+	assert.match(mode.description, /tools.pirex.set_title/);
+	assert.equal((await mode.execute(invoke("  \n"))).isError, true);
+	const result = await mode.execute(invoke("  Login\n tests\x07\x1b  "));
+	assert.equal(result.isError, false, result.text);
+	assert.equal(JSON.parse(result.text).value.title, "Login tests??");
+	const other = paneMcpServer(runDir, undefined, true).codeMode!;
+	assert.equal((await other.execute(invoke("Replacement"))).isError, true);
+	assert.equal(JSON.parse(fs.readFileSync(runPaths(runDir).title, "utf8")), "Login tests??");
+});
+
+test("Code Mode runtime executes the six shared Pirex tools with structured rows and preserves validation", async () => {
 	const { runDir, workspace } = makeRun("all-tools", "supervised");
 	const png = redOverBlue(8, 4);
 	fs.writeFileSync(path.join(workspace, "chart.png"), png);

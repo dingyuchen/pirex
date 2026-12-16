@@ -461,6 +461,10 @@ exit 1
 			try {
 				await wait(() => output.includes("done: older conversation") && output.includes("◇ idle"));
 				const tty = child.terminal!;
+				// Even an attached run without a saved title cannot use the fresh-parent tool.
+				tty.write("[title] Reopened\r");
+				await wait(() => output.includes("Title reply:"));
+				assert.equal(fs.existsSync(runPaths(firstDir).title), false);
 				tty.write("/new\r");
 				await wait(() => output.includes("new session · fresh context"));
 				const createdIds = fs.readdirSync(runsDir).filter(id => id !== "first");
@@ -478,6 +482,10 @@ exit 1
 					),
 					"OSC 7577 updated to the fresh run",
 				);
+
+				tty.write("[title] Check login\r");
+				await wait(() => output.includes("\x1b]0;Check login\x07") && output.includes("Terminal title set."));
+				assert.equal(JSON.parse(fs.readFileSync(runPaths(freshDir).title, "utf8")), "Check login");
 
 				// Old run remained intact and unlocked.
 				assert.equal(readRecord(Records.run, runPaths(firstDir).manifest)?.task, "older conversation");

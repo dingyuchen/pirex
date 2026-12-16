@@ -6,6 +6,8 @@
 import { writeSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { readJson } from "./fsutil.ts";
+import { runPaths } from "./layout.ts";
 import { displaySafe } from "./attachments.ts";
 
 /** Abbreviate a path under `$HOME` with `~`. */
@@ -17,6 +19,16 @@ export function shortWorkspace(workspace: string): string {
 /** Single-line, control-free terminal title safe for OSC 0. */
 export function terminalTitle(text: string): string {
 	return displaySafe(text.replace(/\s+/g, " ").trim(), 80);
+}
+
+/** Saved titles are optional and never trusted as terminal output. */
+export function savedTerminalTitle(runDir: string): string | undefined {
+	try {
+		const value = readJson(runPaths(runDir).title);
+		return typeof value === "string" ? terminalTitle(value) || undefined : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** Terminal title for an interactive parent pane. */

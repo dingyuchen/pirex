@@ -8,21 +8,28 @@ import { VERSION } from "./version.ts";
 
 export const MCP_SERVER_NAME = "pirex";
 
-export const paneMcpServer = (runDir: string, childId?: string): McpServerSpec => ({
+export const paneMcpServer = (runDir: string, childId?: string, freshParent = false): McpServerSpec => ({
 	name: MCP_SERVER_NAME,
 	command: PIREX_COMMAND[0]!,
-	args: [...PIREX_COMMAND.slice(1), "mcp", "--run-dir", runDir, ...(childId === undefined ? [] : ["--child", childId])],
+	args: [
+		...PIREX_COMMAND.slice(1),
+		"mcp",
+		"--run-dir",
+		runDir,
+		...(childId === undefined ? [] : ["--child", childId]),
+		...(freshParent ? ["--fresh-parent"] : []),
+	],
 	env: {},
-	codeMode: createPirexCodeMode(runDir, childId),
+	codeMode: createPirexCodeMode(runDir, childId, undefined, freshParent),
 });
 
 const text = (value: string, isError = false) => ({ content: [{ type: "text" as const, text: value }], isError });
 
-export async function serveMcp(runDir: string, childId?: string): Promise<number> {
+export async function serveMcp(runDir: string, childId?: string, freshParent = false): Promise<number> {
 	const { Server } = await import("@modelcontextprotocol/sdk/server/index.js");
 	const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
 	const { CallToolRequestSchema, ListToolsRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
-	const codeMode = createPirexCodeMode(runDir, childId);
+	const codeMode = createPirexCodeMode(runDir, childId, undefined, freshParent);
 	const server = new Server({ name: MCP_SERVER_NAME, version: VERSION }, { capabilities: { tools: {} } });
 
 	server.setRequestHandler(ListToolsRequestSchema, async () => ({

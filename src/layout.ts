@@ -2,6 +2,7 @@
 //
 // <state>/runs/<runId>/
 //   run.json                 run manifest: workspace, Rex session, parent and child agents, access, task
+//   title.json               optional terminal title chosen once by the interactive parent
 //   session.json             the parent agent's own conversation (runtime session ID), for resume and attach
 //   transcript.jsonl         the parent conversation as Pirex saw it
 //   attachments/             Pirex's copies of what the parent conversation's messages carried (attachments.ts)
@@ -50,6 +51,7 @@ export const runPaths = (runDir: string) =>
 		...panePaths(runDir),
 		runDir,
 		manifest: path.join(runDir, "run.json"),
+		title: path.join(runDir, "title.json"),
 		/** Lock base: the lock is `<lock>.lock`. */
 		lock: path.join(runDir, "parent"),
 		events: path.join(runDir, "events.jsonl"),

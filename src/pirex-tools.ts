@@ -16,7 +16,8 @@ import {
 } from "./children.ts";
 import { postDisplay } from "./display.ts";
 import { Records, openObject } from "./domain.ts";
-import { appendEvent, errorMessage, requireRecord } from "./fsutil.ts";
+import { terminalTitle } from "./title.ts";
+import { createJsonExclusive, appendEvent, errorMessage, requireRecord } from "./fsutil.ts";
 import { childPaths, isChildId, runPaths } from "./layout.ts";
 import { agentOf, deliveryNote, isOpen, MessageError, PARENT, sendMessage } from "./messages.ts";
 
@@ -54,6 +55,7 @@ const childRow = openObject({
 	...task,
 });
 export const outputs = {
+	set_title: openObject({ title: str(), message: str() }),
 	agents: openObject({ agents: arr(agentRow), text: str() }),
 	children: openObject({ children: arr(childRow), usage: openObject({ started: num(), working: num() }), text: str() }),
 	delegate: openObject({
@@ -109,6 +111,17 @@ function resolveCall(ctx: PirexToolContext) {
 	const run = requireRecord(Records.run, runPaths(ctx.runDir).manifest);
 	const workspace = callerWorkspace(ctx.runDir, run, from);
 	return { from, transcript, run, workspace };
+}
+
+export function runSetTitle(
+	runDir: string,
+	args: Record<string, unknown>,
+): ToolResult<Static<typeof outputs.set_title>> {
+	const title = typeof args["title"] === "string" ? terminalTitle(args["title"]) : "";
+	if (!title) return { ok: false, text: "Provide a non-empty terminal title." };
+	if (!createJsonExclusive(runPaths(runDir).title, title))
+		return { ok: false, text: "This session already has a terminal title." };
+	return { ok: true, data: { title, message: "Terminal title set." } };
 }
 
 export function runDisplay(ctx: PirexToolContext, args: Record<string, unknown>): ToolResult<DisplayData> {

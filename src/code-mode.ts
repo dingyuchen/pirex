@@ -1,5 +1,5 @@
 // Confined Code Mode runtime for Pirex orchestration tools, backed by `@opencode/codemode` (Psychoscript).
-// Exposes a single `pirex_execute` tool whose scripts can invoke all six Pirex operations under `tools.pirex.*`
+// Exposes a single `pirex_execute` tool whose scripts can invoke Pirex operations under `tools.pirex.*`
 // with bounded program size, runtime, tool calls, output size, and no host filesystem/network/process capabilities.
 import { CodeMode, Namespace, Tool, toolError } from "@opencode/codemode";
 import { obj as closedObject, arr, bool, opt, str } from "@earendil-works/pi-schema";
@@ -17,6 +17,7 @@ import {
 	runChildren,
 	runDelegate,
 	runDisplay,
+	runSetTitle,
 	runSendMessage,
 	type ToolResult,
 } from "./pirex-tools.ts";
@@ -105,7 +106,12 @@ function errorPayload(kind: string, message: string): { text: string; isError: b
 	};
 }
 
-export function createPirexCodeMode(runDir: string, childId?: string, limits?: CodeModeLimits): CodeModeSpec {
+export function createPirexCodeMode(
+	runDir: string,
+	childId?: string,
+	limits?: CodeModeLimits,
+	freshParent = false,
+): CodeModeSpec {
 	if (childId !== undefined && !isChildId(childId)) throw new Error("invalid child ID");
 	const ctx: PirexToolContext = { runDir, childId };
 	const resolvedLimits = { ...CODE_MODE_LIMITS, ...limits };
@@ -116,6 +122,16 @@ export function createPirexCodeMode(runDir: string, childId?: string, limits?: C
 	const pirexNamespace = Namespace.make({
 		description: "Pirex multi-agent orchestration tools",
 		tools: {
+			...(freshParent && childId === undefined
+				? {
+						set_title: Tool.make({
+							description: "Set this new parent session's terminal title once. Choose a short task name.",
+							input: { type: "object", ...closedObject({ title: str() }) },
+							output: outputs.set_title,
+							execute: wrapSync(args => runSetTitle(runDir, args)),
+						}),
+					}
+				: {}),
 			delegate: Tool.make({
 				description:
 					"Start a new child pane (name + task) or switch an open direct child's model/effort (child_id + provider/model/effort). Returns immediately with child_id.",

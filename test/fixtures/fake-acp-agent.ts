@@ -422,6 +422,11 @@ const app = agent({ name: "fake-acp-agent" })
 			return { stopReason: "end_turn" };
 		}
 
+		if (text.startsWith("[title]")) {
+			await say("Title reply: " + (await callTool(session, "set_title", { title: text.slice(7).trim() })));
+			return { stopReason: "end_turn" };
+		}
+
 		if (text.startsWith("[display]")) {
 			await client.notify(methods.client.session.update, {
 				sessionId: params.sessionId,

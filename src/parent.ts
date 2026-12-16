@@ -62,7 +62,7 @@ import { type SupervisorOptions, superviseChild } from "./supervise.ts";
 export { parseDelivery } from "./tui/layout.ts";
 import { clock } from "./tui/layout.ts";
 import { handoffAfterReopen, paneModels, readSavedSession, sessionModel, type ModelSource } from "./models.ts";
-import { parentTerminalTitle } from "./title.ts";
+import { parentTerminalTitle, savedTerminalTitle } from "./title.ts";
 import type { ChatUI } from "./tui/index.tsx";
 import { loadUI } from "./tui/load.ts";
 
@@ -70,7 +70,7 @@ export const DISPLAY_INSTRUCTIONS =
 	"Use `await tools.pirex.display({ path, markdown })` to show a local screenshot, diagram or other image inline in this conversation. " +
 	"Pass path and an optional Markdown caption, or markdown alone for a formatted update. Reply normally for your final answer.";
 
-export function parentInstructions(run: RunManifest): string {
+export function parentInstructions(run: RunManifest, freshParent = false): string {
 	const agents = listAgents()
 		.filter(agent => agent.available)
 		.map(agent => agent.name)
@@ -79,6 +79,9 @@ export function parentInstructions(run: RunManifest): string {
 		"You are Pirex, a coordinator of coding agents. " +
 		"Use the `pirex_execute` tool for Pirex operations. Its `code` argument is a JavaScript program body. " +
 		"Call functions under `tools.pirex`, e.g. `return await tools.pirex.agents()`. " +
+		(freshParent
+			? 'Once the first user task is clear, call `await tools.pirex.set_title({ title: "Login tests" })` with a short, descriptive task name for this terminal. You can set it only once. '
+			: "") +
 		"The `delegate` function " +
 		"starts a child coding agent on a self-contained task in its own terminal pane, in the shared workspace " +
 		`${run.workspace}, and returns at once. Each child's result arrives later as a message that starts with [Pirex]. ` +
@@ -434,6 +437,7 @@ type OpenParent = {
 	contextStart: number | undefined;
 	/** Whether this process reopened an earlier session. */
 	resumed: boolean;
+	canSetTitle: boolean;
 	/** Whether `start` picked up a usage wait recorded before (it carries on by itself at the reset). */
 	readonly waiting: boolean;
 	/** Active provider/model and effort for this pane (preserved when `/new` starts a fresh run). */
@@ -510,6 +514,7 @@ export async function openParent(
 		log,
 		interactive = false,
 		respectTarget = false,
+		freshParent = false,
 		signal,
 		supervisorOptions,
 	}: {
@@ -517,6 +522,7 @@ export async function openParent(
 		interactive?: boolean;
 		signal?: AbortSignal | undefined;
 		respectTarget?: boolean;
+		freshParent?: boolean;
 		supervisorOptions?: SupervisorOptions | undefined;
 	},
 ): Promise<OpenParent> {
@@ -543,7 +549,8 @@ export async function openParent(
 		const run = requireRecord(Records.run, paths.manifest);
 		const replay = readTranscript(paths.transcript, { strict: true });
 		const saved = readSavedSession(paths.session, replay);
-		const instructions = parentInstructions(run);
+		const canSetTitle = interactive && freshParent && !saved.earlier && !replay.length;
+		const instructions = parentInstructions(run, canSetTitle);
 		const previousRexSession =
 			!respectTarget && callerSessionId && callerSessionId !== run.rex.sessionId ? run.rex.sessionId : undefined;
 		if (previousRexSession && callerSessionId) {
@@ -557,7 +564,7 @@ export async function openParent(
 			model: sessionModel(earlier),
 			instructions,
 			access: run.access,
-			mcpServers: [(await import("./mcp.ts")).paneMcpServer(runDir)],
+			mcpServers: [(await import("./mcp.ts")).paneMcpServer(runDir, undefined, canSetTitle)],
 			log: (line: string) => appendLog(path.join(runDir, "parent.log"), `[${new Date().toISOString()}] ${line}\n`),
 		};
 
@@ -657,6 +664,7 @@ export async function openParent(
 			replay,
 			contextStart: record.contextStart,
 			resumed,
+			canSetTitle,
 			get waiting() {
 				return waiting;
 			},
@@ -824,17 +832,25 @@ export async function interactiveParent(
 	{
 		task,
 		respectTarget = false,
+		freshParent = false,
 		attach = [],
 		supervisorOptions,
 	}: {
 		task?: string | undefined;
 		respectTarget?: boolean;
+		freshParent?: boolean;
 		attach?: readonly string[];
 		supervisorOptions?: SupervisorOptions;
 	} = {},
 ): Promise<number> {
 	let log = paneLog();
-	let parent = await openParent(runDir, { log: log.write, interactive: true, respectTarget, supervisorOptions });
+	let parent = await openParent(runDir, {
+		log: log.write,
+		interactive: true,
+		respectTarget,
+		freshParent,
+		supervisorOptions,
+	});
 	let start: PaneStart = { task, attach };
 	for (;;) {
 		let outcome: PaneOutcome = { explicitExit: false };
@@ -923,7 +939,13 @@ async function parentPane(
 		const discard = () => fs.rmSync(target, { recursive: true, force: true });
 		let opened: OpenParent;
 		try {
-			opened = await openParent(target, { log: nextLog.write, interactive: true, supervisorOptions, signal });
+			opened = await openParent(target, {
+				log: nextLog.write,
+				interactive: true,
+				freshParent: fresh,
+				supervisorOptions,
+				signal,
+			});
 		} catch (error) {
 			if (fresh) {
 				if (!(error instanceof StoreLockedError)) discard();
@@ -995,7 +1017,7 @@ async function parentPane(
 		};
 		const { ChatUI, chatTitle } = await loadUI();
 		ui = await ChatUI.open({
-			title: parentTerminalTitle(run.workspace),
+			title: savedTerminalTitle(runDir) ?? parentTerminalTitle(run.workspace),
 			resume: { runDir, cwd: run.workspace },
 			models: parent.models,
 			header: {
@@ -1082,6 +1104,17 @@ async function parentPane(
 				];
 			},
 		});
+		if (parent.canSetTitle) {
+			// ACP runs the tool in another process. Check the shared record when the tool or turn completes.
+			const stop = conversation.on(event => {
+				if (event.type !== "entry" || !["tool-done", "message", "idle"].includes(event.entry.kind)) return;
+				const title = savedTerminalTitle(runDir);
+				if (title) {
+					stop();
+					ui?.setTerminalTitle(title);
+				}
+			});
+		}
 		if (left) ui.note(left);
 		log.show(ui);
 		// `pirex --attach FILE`: the files wait in the composer's tray, and go with the task when it is given.

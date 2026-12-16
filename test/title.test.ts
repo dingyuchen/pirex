@@ -13,7 +13,7 @@ import { Conversation } from "../src/conversation.ts";
 import type { RunManifest } from "../src/domain.ts";
 import { writeJsonAtomic } from "../src/fsutil.ts";
 import { runPaths } from "../src/layout.ts";
-import { interactiveParent } from "../src/parent.ts";
+import { interactiveParent, parentInstructions } from "../src/parent.ts";
 import {
 	childTerminalTitle,
 	parentTerminalTitle,
@@ -238,5 +238,9 @@ test("interactiveParent passes parent terminal title to ChatUI", async () => {
 	onTestFinished(() => spy.mockRestore());
 
 	assert.equal(await interactiveParent(runDir), 0);
-	assert.deepEqual(seenTitles, [parentTerminalTitle(tmp)]);
+	assert.match(parentInstructions(run, true), /tools.pirex.set_title/);
+	assert.doesNotMatch(parentInstructions(run), /tools.pirex.set_title/);
+	writeJsonAtomic(runPaths(runDir).title, "  Saved\n title\x07  ");
+	assert.equal(await interactiveParent(runDir), 0);
+	assert.deepEqual(seenTitles, [parentTerminalTitle(tmp), "Saved title?"]);
 });
