@@ -258,7 +258,7 @@ export class TranscriptView {
 	#workMode: "collapse" | "expand" | "auto" = "auto";
 	readonly #running = new Map<string, ToolCall>();
 	readonly #output = new Map<string, { shown: number; partial: string }>();
-	#toolMode: "collapse" | "list" | "expand" = "collapse";
+	#expandTools = false;
 	#current: MessageGroup | undefined;
 	readonly #width;
 	#selected: Item | undefined;
@@ -287,7 +287,7 @@ export class TranscriptView {
 		this.rows.length = 0;
 		const next = new TranscriptView(this.ctx, this.log, { ...this.opts, width: this.width });
 		next.#workMode = this.#workMode;
-		next.#toolMode = this.#toolMode;
+		next.#expandTools = this.#expandTools;
 		return next;
 	}
 
@@ -495,12 +495,12 @@ export class TranscriptView {
 					case "tool": {
 						const work = this.#work(group);
 						this.#inferUpdates(group, work);
-						work.start(this.#toolMode !== "collapse" && this.#workMode === "auto");
+						work.start(this.#expandTools && this.#workMode === "auto");
 						if (!this.#batch) {
-							this.#batch = new ToolGroup(this.#toolMode !== "collapse", work);
+							this.#batch = new ToolGroup(this.#expandTools, work);
 							work.rows.push(this.#batch);
 						}
-						const call = this.#batch.start(entry.name ?? "tool", clip(text, 400), this.#toolMode === "expand");
+						const call = this.#batch.start(entry.name ?? "tool", clip(text, 400), this.#expandTools);
 						if (entry.id) this.#running.set(entry.id, call);
 						break;
 					}
@@ -600,14 +600,6 @@ export class TranscriptView {
 		const call = this.#running.get(id);
 		if (call) call.output(line);
 		else this.#agentGroup(new Date().toISOString()).text(() => <span style={{ fg: COLORS.faint }}>{`│ ${line}`}</span>);
-	}
-
-	tools(mode: "collapse" | "list" | "expand" = this.#toolMode === "expand" ? "collapse" : "expand"): void {
-		this.#toolMode = mode;
-		for (const work of this.#workGroups) {
-			if (mode !== "collapse" && work.status.calls) work.expand(true);
-			for (const row of work.rows) if (row instanceof ToolGroup) row.expandAll(mode);
-		}
 	}
 
 	work(mode: "collapse" | "expand" | "auto"): void {
@@ -725,7 +717,7 @@ export class TranscriptView {
 		};
 	}
 
-	/** Fold or expand attachment number n (undefined: all, including inline Markdown previews). */
+	/** Fold or expand attachment n, or all attachments, inline Markdown previews and tools. */
 	fold(n: number | undefined, folded: boolean): boolean {
 		let found = false;
 		for (const { view, owner } of this.#media) {
@@ -735,6 +727,13 @@ export class TranscriptView {
 			found = true;
 		}
 		if (n === undefined) {
+			this.#expandTools = !folded;
+			for (const work of this.#workGroups) {
+				if (!work.status.calls) continue;
+				if (!folded) work.expand(true);
+				for (const row of work.rows) if (row instanceof ToolGroup) row.expandAll(!folded);
+				found = true;
+			}
 			for (const item of this.#items()) {
 				if (!isMarkdownImage(item)) continue;
 				item.setFolded(folded);

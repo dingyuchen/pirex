@@ -67,7 +67,7 @@ test("Enter after Tab-completing a command with an optional argument runs the li
 	};
 
 	for (const [typed, command] of [
-		["/to", "/tools "],
+		["/wo", "/work "],
 		["/dif", "/diff "],
 		["/hun", "/hunk "],
 	] as const) {

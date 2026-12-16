@@ -172,7 +172,7 @@ test("selected Mermaid preview keeps the gutter across the viewport and its fold
 test("streaming tool output and grouping keep the original call and selected row", async () => {
 	const { t, view, dispose } = await setup();
 	try {
-		view.tools("expand");
+		view.fold(undefined, false);
 		view.entry({ kind: "tool", at, id: "one", name: "first", text: "arguments" });
 		await t.renderOnce();
 		const label = () =>

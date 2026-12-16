@@ -73,7 +73,7 @@ test("one table drives help, usage and lookup", () => {
 	assert.equal(findCommand("lineage")?.name, "lineage");
 	assert.equal(findCommand("nope"), undefined);
 	assert.equal(usage("work"), "usage: /work collapse|expand|auto");
-	assert.equal(usage("tools"), "usage: /tools [list|expand|collapse]");
+	assert.equal(findCommand("tools"), undefined);
 	assert.equal(usage("find"), "usage: /find TEXT");
 	assert.equal(usage("lineage"), "usage: /lineage");
 	assert.equal(usage("status"), "usage: /status");
@@ -113,9 +113,8 @@ test("arguments complete from fixed words, attachment numbers and paths", () => 
 		const labels = (line: string) => suggest(line, sources)?.items.map(i => i.label);
 
 		assert.deepEqual(labels("/work "), ["collapse", "expand", "auto"]);
-		assert.deepEqual(labels("/tools "), ["collapse", "list", "expand"]);
-		assert.deepEqual(labels("/tools ex"), ["expand"]);
-		assert.equal(labels("/tools list "), undefined, "one argument only");
+		assert.deepEqual(labels("/work ex"), ["expand"]);
+		assert.equal(labels("/work expand "), undefined, "one argument only");
 		assert.deepEqual(labels("/fold "), ["all", "1", "2"]);
 		assert.deepEqual(labels("/diff --"), ["--staged"]);
 		assert.deepEqual(labels("/hunk --"), ["--staged"]);
@@ -126,7 +125,7 @@ test("arguments complete from fixed words, attachment numbers and paths", () => 
 		assert.equal(labels("/handoff "), undefined);
 		assert.equal(labels("/find foo"), undefined, "free text has no suggestions");
 		assert.equal(labels("/nope x"), undefined);
-		assert.equal(labels("hello /tools"), undefined, "only at the start of the composer");
+		assert.equal(labels("hello /work"), undefined, "only at the start of the composer");
 		assert.deepEqual(labels("/changes"), ["/changes"]);
 
 		assert.deepEqual(labels("/attach "), ["design drafts/", "notes.md", "shot.png"], "hidden files stay hidden");
@@ -151,8 +150,8 @@ test("arguments complete from fixed words, attachment numbers and paths", () => 
 		assert.equal(cmd.items[0]?.label, "/changes");
 		assert.deepEqual(cmd.items[0]?.positions, [1, 2, 5], "positions in the label, after the slash");
 		assert.equal(complete("/chg", cmd, cmd.items[0]!), "/changes", "no space when it takes no arguments");
-		const tools = suggest("/to", sources)!;
-		assert.equal(complete("/to", tools, tools.items[0]!), "/tools ");
+		const work = suggest("/wo", sources)!;
+		assert.equal(complete("/wo", work, work.items[0]!), "/work ");
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

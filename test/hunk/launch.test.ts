@@ -39,7 +39,10 @@ test("rex.runInSession requests focus through the launch flag alone", async () =
 			fakeRex,
 			`#!/bin/sh
 printf '%s\\n' "$*" >> ${JSON.stringify(argsFile)}
-echo '{"window_id":"w-1","block_ids":["b-1"]}'
+case "$*" in
+  *--split=*) echo '{"anchor_id":"b-source","block_ids":["b-2"],"split_ids":["s-1"]}' ;;
+  *) echo '{"window_id":"w-1","block_ids":["b-1"]}' ;;
+esac
 `,
 			{ mode: 0o755 },
 		);
@@ -57,7 +60,7 @@ echo '{"window_id":"w-1","block_ids":["b-1"]}'
 					env: { PIREX_REVIEW_DIR: "/tmp/review-dir" },
 				}),
 			);
-			assert.deepEqual(focused, { windowId: "w-1", blockId: "b-1" });
+			assert.deepEqual(focused, { blockId: "b-2" });
 		} finally {
 			if (saved === undefined) delete process.env["PIREX_REX_BIN"];
 			else process.env["PIREX_REX_BIN"] = saved;
@@ -174,7 +177,7 @@ test("hunkDiffLauncher falls back cleanly when hunk is missing without creating 
 				runInSession: () =>
 					Effect.sync(() => {
 						ran = true;
-						return { windowId: "w-1" };
+						return { windowId: "w-1", blockId: "b-1" };
 					}),
 			},
 		);

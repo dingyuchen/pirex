@@ -106,8 +106,9 @@ export function resolveSession(target: string): Effect.Effect<string, unknown> {
 	});
 }
 
-/** Where `rex run` placed a command. */
-export type Placement = { readonly windowId: string; readonly blockId?: string };
+/** Rex can report a split by block ID alone. */
+export type Placement = { readonly blockId: string; readonly windowId?: string };
+const BlockIds = arr(str(), { minItems: 1 });
 
 /**
  * Run `argv` in a new tab, split or floating layer of `sessionId`, without taking focus by default. The
@@ -148,7 +149,7 @@ export function runInSession(
 				options: { command: argv, cwd, env, exit: { on_completion: !keepOpen } },
 			};
 			const request = { window_id: windowId, bounds: [0.025, 0.025, 0.95, 0.95], focus, layout: { block } };
-			const created = yield* json(openObject({ block_ids: arr(str()) }), [
+			const created = yield* json(openObject({ block_ids: BlockIds }), [
 				"api",
 				"call",
 				"-s",
@@ -168,9 +169,9 @@ export function runInSession(
 		if (keepOpen) args.push("--keep-open");
 		for (const [name, value] of Object.entries(env)) args.push("--env", `${name}=${value}`);
 		args.push("--", ...argv);
-		const created = yield* json(openObject({ window_id: str(), block_ids: opt(arr(str())) }), args);
-		const blockId = created.block_ids?.[0];
-		return blockId === undefined ? { windowId: created.window_id } : { windowId: created.window_id, blockId };
+		const created = yield* json(openObject({ window_id: opt(str()), block_ids: BlockIds }), args);
+		const blockId = created.block_ids[0]!;
+		return created.window_id === undefined ? { blockId } : { blockId, windowId: created.window_id };
 	});
 }
 

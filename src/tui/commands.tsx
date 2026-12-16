@@ -56,12 +56,6 @@ export const COMMANDS = [
 		description: "fold or open work logs, or restore automatic folding",
 	},
 	{
-		name: "tools",
-		args: "[list|expand|collapse]",
-		values: ["collapse", "list", "expand"],
-		description: "toggle all tool details, or pick a level",
-	},
-	{
 		name: "attach",
 		args: "PATH…|#N",
 		required: true,
@@ -82,14 +76,14 @@ export const COMMANDS = [
 		args: "[N|all]",
 		values: ["all"],
 		source: "transcript",
-		description: "fold one picture or all pictures",
+		description: "fold one picture or all pictures and tool calls",
 	},
 	{
 		name: "unfold",
 		args: "[N|all]",
 		values: ["all"],
 		source: "transcript",
-		description: "expand one picture or all pictures",
+		description: "expand one picture or all pictures and tool calls",
 	},
 	{ name: "changes", description: "show the Git branch and changed files" },
 	{

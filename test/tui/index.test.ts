@@ -491,7 +491,10 @@ test("transcript: selections skip both message borders and the expanded tool gut
 	conversation.record({ kind: "tool", id: "a", name: "Read" });
 	conversation.record({ kind: "tool", id: "b", name: "Edit" });
 	conversation.record({ kind: "message", text: "end here" });
-	await type("/tools list");
+	await type("/work expand");
+	const summary = await frame(() => text().includes("2 tool calls"), "tool summary");
+	const arrow = arrowOf(summary, "2 tool calls");
+	await t.mockMouse.click(arrow.x, arrow.y);
 	const before = await frame(() => text().includes("▾ 2 ▸") && text().includes("end here"), "open tool list");
 	const lines = text().split("\n");
 	const gutter = cells(before).find(cell => cell.ch === "▾" && lines[cell.y]!.includes("▾ 2 ▸"))!;
@@ -895,12 +898,13 @@ test("work previews clip to cells, then give way to a bright final reply and a c
 	await frame(() => text().includes("Alt-n/p select"), "back to composer");
 	await type("/work collapse");
 	await frame(() => !text().includes("Checking"), "fold by command");
-	await type("/tools expand");
-	await frame(() => text().includes("argument"), "tools opens work");
+	await type("/unfold");
+	await frame(() => text().includes("argument"), "unfold opens work");
 	await type("/work auto");
 	await frame(() => !text().includes("argument"), "auto resets disclosures");
-	await type("/tools list");
-	await frame(() => text().includes("▸ ✓ Read") && !text().includes("argument"), "list opens work without details");
+	await type("/fold");
+	await type("/work expand");
+	await frame(() => text().includes("▸ ✓ Read") && !text().includes("argument"), "details folded inside closed work");
 });
 
 test("plain replies and questions stay outside work, and replay settles even an incomplete segment", async () => {
@@ -1254,7 +1258,7 @@ test("each child result opens on click and keeps the person's choice through new
 	);
 	conversation.record({ kind: "tool", name: "Read", id: "r", text: "file.ts" });
 	conversation.record({ kind: "tool-done", id: "r", ok: true as const });
-	await type("/tools expand");
+	await type("/unfold");
 	await frame(() => text().includes("▸ ✗ cancelled · check UI · ⚠ · 1 line"), "a new, cancelled reply");
 	t.resize(70, 40);
 	screen = await frame(() => text().includes("▾ ✓ Read"), "tools expanded after a resize");
@@ -1270,9 +1274,9 @@ test("each child result opens on click and keeps the person's choice through new
 	await t.mockMouse.click(arrowOf(screen, "check UI · 1 line").x, arrowOf(screen, "check UI · 1 line").y);
 	await frame(() => !text().includes("FIRST answer"), "first closed again");
 	assert.match(text(), /THIRD answer/);
-	await type("/tools collapse");
+	await type("/fold");
 	await frame(() => text().includes("▸ ✓ Read"), "tools collapsed");
-	assert.match(text(), /THIRD answer/, "/tools leaves replies alone");
+	assert.match(text(), /THIRD answer/, "/fold leaves replies open");
 });
 
 test("j/k moves between child results; reaching a picture opens its reply; legacy replies fold", async () => {
@@ -1484,18 +1488,16 @@ test("tool rows collapse arguments, output and results without hiding status or 
 	assert.doesNotMatch(text(), /compiler failed/);
 	await t.mockMouse.click(arrow.x, arrow.y);
 	await frame(() => text().includes("7 tool calls") && !text().includes("source.ts"), "closed list");
-	await type("/tools expand");
+	await type("/unfold all");
 	await frame(() => text().includes("compiler failed"), "all tools");
-	await type("/tools list");
-	await frame(() => text().includes("▸ ✗ Bash") && !text().includes("compiler failed"), "list without details");
-	await type("/tools collapse");
+	await type("/fold all");
 	await frame(() => text().includes("7 tool calls") && !text().includes("source.ts"), "collapsed again");
 });
 
 test("streamed tool output buffers and truncates each call independently", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "stream-"));
 	const { session, conversation, type, text, frame } = await open(dir);
-	await type("/tools expand");
+	await type("/unfold");
 	conversation.record({ kind: "tool", name: "Read", id: "a" });
 	conversation.record({ kind: "tool", name: "Build", id: "b" });
 	session.toolOutput("a", "par");
@@ -2433,6 +2435,9 @@ test("tool images stay in their group while displays and Markdown replies split 
 	await type("/unfold 1");
 	await frame(f => !!picture(f) && text().includes("plot.png"), "unfold reveals the containing group and call");
 	assert.match(text(), /▾ ✓ Read/);
+	assert.doesNotMatch(text(), /▾ .*Build|▾ .*Test/);
+	await type("/fold 1");
+	await frame(() => text().includes("▾ ✓ Read") && text().includes("[▣ #1"), "fold leaves the tool open");
 });
 
 test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, Enter and Esc", async () => {
@@ -2496,16 +2501,16 @@ test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, E
 	await frame(() => !text().includes("Account usage unavailable"), "close usage before typing");
 
 	// Tab completes a command, then its argument from the known set.
-	await t.mockInput.typeText("/to");
+	await t.mockInput.typeText("/wo");
 	t.mockInput.pressTab();
 	await frame(
-		() => composer().startsWith("│ /tools ") && /› collapse/.test(text()) && text().includes("expand"),
-		"/tools arguments",
+		() => composer().startsWith("│ /work ") && /› collapse/.test(text()) && text().includes("expand"),
+		"/work arguments",
 	);
-	await t.mockInput.typeText("li");
+	await t.mockInput.typeText("ex");
 	t.mockInput.pressTab();
-	await frame(() => composer().startsWith("│ /tools list ") && !open_(), "argument completed");
-	for (let i = 0; i < "/tools list ".length; i++) t.mockInput.pressBackspace();
+	await frame(() => composer().startsWith("│ /work expand ") && !open_(), "argument completed");
+	for (let i = 0; i < "/work expand ".length; i++) t.mockInput.pressBackspace();
 
 	// File paths complete for /attach; Enter takes the highlighted one and sends the line.
 	await t.mockInput.typeText("/attach no");

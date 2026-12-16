@@ -260,7 +260,7 @@ test("lineage reopens a child in its checkout and falls back when it has been re
 			runInSession: (_session, _argv, options) =>
 				Effect.sync(() => {
 					directories.push(options?.cwd);
-					return { windowId: "test" };
+					return { windowId: "test", blockId: "block:test" };
 				}),
 		});
 	assert.equal((await Effect.runPromise(reopen())).action, "reopened");

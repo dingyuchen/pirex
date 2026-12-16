@@ -220,9 +220,9 @@ export class ToolGroup extends DisclosureState {
 		return call;
 	}
 
-	expandAll(mode: "collapse" | "list" | "expand"): void {
-		this.expand(mode !== "collapse");
-		for (const call of this.calls) call.expand(mode === "expand");
+	expandAll(open: boolean): void {
+		this.expand(open);
+		for (const call of this.calls) call.expand(open);
 	}
 }
 
