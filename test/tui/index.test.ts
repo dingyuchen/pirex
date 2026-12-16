@@ -1148,10 +1148,10 @@ test("mouse folding, numbered reuse and keyboard attachment selection", async ()
 	await frame(() => ui.views.length === 3, "reuse");
 	assert.equal(ui.views[2]?.number, 1);
 	for (const key of ["j", "k"]) {
-		t.mockInput.pressKey("x", { meta: true });
+		t.mockInput.pressKey("x", { ctrl: true });
 		t.mockInput.pressKey(key);
 		await t.renderOnce();
-		assert.doesNotMatch(text(), /selected/, `M-x ${key} leaves focus in the composer`);
+		assert.doesNotMatch(text(), /selected/, `C-x ${key} leaves focus in the composer`);
 	}
 	transcriptKey(t, "p");
 	await frame(() => text().includes("#1 selected"), "latest");
@@ -1564,7 +1564,7 @@ async function openKeymaps(draft = "my draft") {
 	});
 	const keys = chat.t.mockInput;
 	await keys.typeText(draft);
-	return { ...chat, keys, prefix: () => keys.pressKey("x", { meta: true }) };
+	return { ...chat, keys, prefix: () => keys.pressKey("x", { ctrl: true }) };
 }
 
 test("leader cancellation and invalid continuations leave the draft intact", async () => {
@@ -1627,7 +1627,7 @@ test("which-key wraps upward and accepts a nested shortcut immediately after a s
 	assert.equal(ui.draftText, "my draft");
 });
 
-test("M-x commands work before hints appear and each picker owns subsequent keys", async () => {
+test("C-x commands work before hints appear and each picker owns subsequent keys", async () => {
 	const { keys, prefix, frame, text, ui, session } = await openKeymaps();
 	prefix();
 	keys.pressKey("m");
@@ -1674,7 +1674,7 @@ test("which-key waits 350 ms per prefix and arrows and Enter select a nested com
 	const { t, keys, prefix, text, ui, session } = await openKeymaps();
 	jest.useFakeTimers();
 	try {
-		keys.pressKey("x", { ctrl: true });
+		keys.pressKey("x", { meta: true });
 		jest.advanceTimersByTime(350);
 		await t.renderOnce();
 		assert.doesNotMatch(text(), /Choose model/);
@@ -1685,8 +1685,9 @@ test("which-key waits 350 ms per prefix and arrows and Enter select a nested com
 		jest.advanceTimersByTime(1);
 		await t.renderOnce();
 		assert.match(text(), /> +m +Choose model/);
-		assert.match(text(), /M-x +1\/3/);
+		assert.match(text(), /C-x +1\/4/);
 		assert.match(text(), /l +Show lineage/);
+		assert.match(text(), /p +Pick transcript item/);
 		assert.match(text(), /t +Threads/);
 		assert.match(text(), /my draft/);
 
@@ -1696,15 +1697,14 @@ test("which-key waits 350 ms per prefix and arrows and Enter select a nested com
 		keys.pressKey("ARROW_UP");
 		await t.renderOnce();
 		assert.match(text(), /> +m +Choose model/);
-		keys.pressKey("ARROW_DOWN");
-		keys.pressKey("ARROW_DOWN");
+		keys.pressKey("ARROW_UP");
 		keys.pressEnter();
 		jest.advanceTimersByTime(349);
 		await t.renderOnce();
 		assert.doesNotMatch(text(), /Choose model|New thread/);
 		jest.advanceTimersByTime(1);
 		await t.renderOnce();
-		assert.match(text(), /M-x t/);
+		assert.match(text(), /C-x t/);
 		assert.match(text(), /> +n +New thread/);
 		assert.match(text(), /r +Resume thread/);
 		assert.match(text(), /Open a saved conversation/);
@@ -1716,7 +1716,7 @@ test("which-key waits 350 ms per prefix and arrows and Enter select a nested com
 		keys.pressKey("ARROW_DOWN");
 		keys.pressEnter();
 		await t.renderOnce();
-		assert.match(text(), /Resume a thread.*M-x t.*> +r +Resume thread/s);
+		assert.match(text(), /Resume a thread.*C-x t.*> +r +Resume thread/s);
 		keys.pressKey("n");
 		await t.renderOnce();
 		assert.match(text(), /Search: n/);
@@ -1725,7 +1725,7 @@ test("which-key waits 350 ms per prefix and arrows and Enter select a nested com
 		jest.advanceTimersByTime(50);
 		await t.renderOnce();
 		assert.doesNotMatch(text(), /Resume a thread/);
-		assert.match(text(), /M-x t.*> +r +Resume thread/s);
+		assert.match(text(), /C-x t.*> +r +Resume thread/s);
 		assert.equal(ui.draftText, "my draft");
 		assert.deepEqual(session.sent, []);
 	} finally {
@@ -1836,7 +1836,7 @@ test("Escape from the model picker restores the highlighted which-key command an
 	await frame(() => !text().includes("Switch Model"), "model closed");
 	await t.renderOnce();
 	assert.doesNotMatch(text(), /Switch Model|Search: t/);
-	assert.match(text(), /M-x +2\/3.*> +l +Show lineage/s);
+	assert.match(text(), /C-x +2\/4.*> +l +Show lineage/s);
 	keys.pressEnter();
 	await t.renderOnce();
 	assert.match(text(), /run test-run/);
@@ -1891,12 +1891,12 @@ test("queued approvals own Enter and navigation above a nested which-key selecti
 		jest.advanceTimersByTime(350);
 		keys.pressKey("ARROW_DOWN");
 		await t.renderOnce();
-		assert.match(text(), /M-x t.*> +r +Resume thread/s);
+		assert.match(text(), /C-x t.*> +r +Resume thread/s);
 
 		session.ask("run tests");
 		session.ask("write file");
 		await t.renderOnce();
-		assert.match(text(), /Approve\? +run tests.*M-x t.*> +r +Resume thread/s);
+		assert.match(text(), /Approve\? +run tests.*C-x t.*> +r +Resume thread/s);
 		keys.pressEnter();
 		keys.pressKey("r");
 		await t.renderOnce();
@@ -1922,7 +1922,7 @@ test("queued approvals own Enter and navigation above a nested which-key selecti
 		await t.renderOnce();
 		assert.deepEqual(session.answers, [true, false]);
 		assert.doesNotMatch(text(), /Approve\?/);
-		assert.match(text(), /M-x t.*> +r +Resume thread/s);
+		assert.match(text(), /C-x t.*> +r +Resume thread/s);
 		assert.equal(ui.draftText, "y");
 		keys.pressEnter();
 		await t.renderOnce();
@@ -1978,7 +1978,7 @@ test("a question above which-key owns arrows and Escape, then restores the selec
 		jest.advanceTimersByTime(50);
 		await t.renderOnce();
 		assert.doesNotMatch(text(), /Esc dismiss/);
-		assert.match(text(), /M-x +2\/3.*> +l +Show lineage/s);
+		assert.match(text(), /C-x +2\/4.*> +l +Show lineage/s);
 		assert.equal(renderer.currentFocusedRenderable, composer);
 		assert.deepEqual(composers(renderer.root), mounted);
 		assert.equal(composer.cursorIndex, cursor);
@@ -2024,7 +2024,7 @@ test("which-key cancels stale hints, consumes invalid strokes and returns typing
 		keys.pressKey("t");
 		keys.pressKey("q");
 		await t.renderOnce();
-		assert.match(text(), /M-x t q is undefined/);
+		assert.match(text(), /C-x t q is undefined/);
 		keys.pressKey("r");
 		assert.equal(ui.draftText, "my draftnmr");
 		jest.advanceTimersByTime(5000);

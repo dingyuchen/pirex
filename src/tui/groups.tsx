@@ -1,4 +1,7 @@
 /** Transcript grouping, stream reduction, selection and the JSX views of the retained entries. */
+import { type PickEntry } from "./pick-types.ts";
+import { ScrollableTable } from "./tables.tsx";
+import { clean, type MarkdownItem } from "./markdown.tsx";
 import { TranscriptLink } from "./links.tsx";
 import {
 	BorderChars,
@@ -20,13 +23,14 @@ import type { MermaidCache } from "./mermaid.tsx";
 import type { Thumbnails } from "../images.ts";
 import {
 	MarkdownEntry,
+	oneLine,
 	type TextEntry,
 	TranscriptMarkdown,
 	TranscriptText,
 	WorkGroup,
 	WorkGroupRows,
 } from "./work.tsx";
-import { DisclosureLabel, DisclosureState, MediaEntry, ToolGroup, type ToolCall, TranscriptMedia } from "./tools.tsx";
+import { DisclosureLabel, DisclosureState, MediaEntry, ToolGroup, ToolCall, TranscriptMedia } from "./tools.tsx";
 import { type MarkdownImageView, markdownImageResolver, type TranscriptAttachmentView } from "./attachments.tsx";
 import { ChildReply, ChildReplyRows } from "./replies.tsx";
 import {
@@ -56,6 +60,58 @@ const RIGHT_BAR = { ...BorderChars.single, vertical: "▕" };
 const maxOutputLines = 12;
 const maxOutputLength = 400;
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+type PickItem = Disclosure | WorkGroup | ToolGroup | ToolCall | ChildReply | TranscriptAttachmentView | MarkdownItem;
+
+/** Distinguish items hidden by disclosures from rows that have no interaction at the current size. */
+function pickable(item: PickItem): boolean {
+	const node = itemNode(item);
+	if (!node || node.isDestroyed) return false;
+	if (item instanceof ToolGroup) return item.multiple;
+	if (item instanceof ScrollableTable) return item.overflows;
+	if ("kind" in item && (item.kind === "math" || item.kind === "mermaid")) return item.foldable;
+	return true;
+}
+
+function describe(item: PickItem): PickEntry {
+	function entry(label: string, detail = "", keywords = ""): PickEntry {
+		const line = (s: string, limit: number) => clip(oneLine(clean(s)), limit);
+		return { item, label: line(label, 120), detail: line(detail, 400), keywords: line(keywords, 1024) };
+	}
+	if (item instanceof ToolCall) {
+		const status = item.result.ok === undefined ? "running" : item.result.ok ? "succeeded" : "failed";
+		return { ...entry(item.name, [status, item.detail].filter(Boolean).join(" · "), "tool call"), tool: true };
+	}
+	if (item instanceof ToolGroup) {
+		const { pending, failed } = item.status;
+		const status = [failed && `${failed} failed`, pending && `${pending} running`].filter(Boolean).join(" · ");
+		return entry(item.name, status || "succeeded");
+	}
+	if (item instanceof WorkGroup) {
+		const { live, calls, failed, running, failure } = item.status;
+		const status = [calls && `${calls} calls`, failed && `${failed} failed`, running && `${running} running`, failure];
+		return entry(live ? "Working" : "Work", [...status, item.preview].filter(Boolean).join(" · "));
+	}
+	if (item instanceof ChildReply)
+		return entry(item.name, `${item.status.word} · ${item.summary}`, "child " + (item.delivery?.agent ?? ""));
+	if (item instanceof Disclosure) return entry("Handoff", item.label);
+	switch (item.kind) {
+		case "attachment": {
+			const { name, kind, path, mime, source } = item.attachment;
+			return entry(`${item.name} ${name}`, `${kind} · ${mime}`, `attachment ${source ?? ""} ${path}`);
+		}
+		case "image":
+			return entry("Image", item.label, item.path);
+		case "link":
+			return entry(item.label, item.href, "link " + item.raw);
+		case "table":
+			return entry("Table", item.header);
+		case "math":
+			return entry("Math", item.latex, "latex");
+		case "mermaid":
+			return entry("Mermaid", item.source, item.diagramType);
+	}
+}
 
 type GroupRow = TextEntry | MarkdownEntry | WorkGroup | ChildReply | MediaEntry;
 type TranscriptRow = MessageGroup | TextEntry | Disclosure;
@@ -206,6 +262,7 @@ export class TranscriptView {
 	#current: MessageGroup | undefined;
 	readonly #width;
 	#selected: Item | undefined;
+	#selectionRevision = 0;
 
 	constructor(
 		private readonly ctx: RenderContext,
@@ -589,7 +646,7 @@ export class TranscriptView {
 		this.#width[1](width);
 	}
 
-	*#items(rows: readonly (TranscriptRow | GroupRow | ToolGroup | ToolCall)[] = this.rows): Generator<Item> {
+	*#items(rows: readonly (TranscriptRow | GroupRow | ToolGroup | ToolCall)[] = this.rows): Generator<PickItem> {
 		for (const row of rows) {
 			if (row instanceof DisclosureState) yield row;
 			if ("rows" in row) yield* this.#items(row.rows);
@@ -602,6 +659,70 @@ export class TranscriptView {
 
 	get items(): Item[] {
 		return [...this.#items()];
+	}
+
+	/** Preview is a temporary layer over ordinary folds, so streaming can still change their underlying state. */
+	beginPick() {
+		const { log } = this;
+		const initial = this.#selected;
+		const top = log.scrollTop;
+		const follow = log.stickyScroll && log.stickyStart === "bottom" && top + log.viewport.height >= log.scrollHeight;
+		let active = true;
+		let target: PickItem | undefined;
+		let opened: DisclosureState[] = [];
+		let pan: { table: ScrollableTable; left: number } | undefined;
+
+		const preview = (entry: PickEntry | undefined) => {
+			if (!active) return;
+			const items = [...this.#items()];
+			const next = items.find(item => item === entry?.item && pickable(item));
+			const before = this.#selected;
+			if (target !== next) {
+				if (pan && !pan.table.node.isDestroyed) pan.table.scrollTo(pan.left);
+				pan = undefined;
+				for (const group of opened) group.state.preview = false;
+				opened = [];
+			}
+			target = next;
+			if (next) {
+				// Recheck the path even on refresh: a second call adds a fold to a formerly single call.
+				const ancestors = new Set<Renderable>();
+				for (let node = itemNode(next).parent; node; node = node.parent) ancestors.add(node);
+				for (const item of items) {
+					if (!ancestors.has(itemNode(item))) continue;
+					if (item instanceof ScrollableTable) pan ??= { table: item, left: item.scrollLeft };
+					if (!(item instanceof DisclosureState) || item.state.expanded) continue;
+					if (item instanceof ToolGroup && !item.multiple) continue;
+					if (item instanceof ToolCall && !item.group.multiple) continue;
+					item.state.preview = true;
+					opened.push(item);
+				}
+				this.#highlight(next, true);
+			} else {
+				this.#highlight(
+					initial && items.some(item => item === initial) && initial.canSelect() ? initial : undefined,
+					false,
+				);
+				log.scrollTo(follow ? Infinity : top);
+			}
+			if (this.#selected !== before) this.opts.onSelectionChange?.();
+		};
+
+		return {
+			entries: (): PickEntry[] => [...this.#items()].filter(pickable).map(describe),
+			preview,
+			finish: (confirm: boolean) => {
+				if (!active) return;
+				if (!confirm || !target) preview(undefined);
+				else {
+					for (const group of opened) {
+						group.state.open = true;
+						group.state.preview = false;
+					}
+				}
+				active = false;
+			},
+		};
 	}
 
 	/** Fold or expand attachment number n (undefined: all, including inline Markdown previews). */
@@ -664,19 +785,24 @@ export class TranscriptView {
 
 	/** Highlight and scroll to the selected item, revealing its attachment container if necessary. */
 	select(item: Item | undefined): void {
-		this.#selected?.setSelected(false);
+		if (item) this.#media.find(media => media.view === item)?.owner?.revealMedia();
+		this.#highlight(item, true);
+	}
+
+	#highlight(item: Item | undefined, scroll: boolean): void {
+		const revision = ++this.#selectionRevision;
+		if (this.#selected !== item) this.#selected?.setSelected(false);
 		this.#selected = item;
 		this.log.requestRender();
 		if (!item) return;
-		if (item instanceof TranscriptLink) {
-			item.setSelected(true);
-			this.log.afterLayout(() => {
-				if (this.#selected === item) item.reveal(this.log);
-			});
-			return;
-		}
-		this.#media.find(media => media.view === item)?.owner?.revealMedia();
-		item.setSelected(true);
-		this.log.scrollChildIntoView(item.scrollTarget ?? item.node);
+		if (item instanceof TranscriptLink) item.setSelected(true, scroll);
+		else item.setSelected(true);
+		if (!scroll) return;
+		// Streaming and opening ancestors can both invalidate pre-layout positions.
+		this.log.afterLayout(() => {
+			if (this.#selectionRevision !== revision || !item.canSelect()) return;
+			if (item instanceof TranscriptLink) item.reveal(this.log);
+			else this.log.scrollChildIntoView(item.scrollTarget ?? item.node);
+		});
 	}
 }

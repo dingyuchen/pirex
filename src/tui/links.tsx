@@ -44,15 +44,16 @@ export class TranscriptLink {
 		private readonly indices: readonly number[],
 		private readonly draw: (active: boolean) => void,
 		private readonly pan?: (x: number, width: number) => void,
+		readonly label = raw,
 	) {}
 
 	canSelect(): boolean {
 		return isVisible(this.parent);
 	}
 
-	setSelected(active: boolean): void {
+	setSelected(active: boolean, reveal = true): void {
 		this.draw(active);
-		if (active && this.pan) {
+		if (active && reveal && this.pan) {
 			const { x, width } = this.#measure();
 			this.pan(x, width);
 		}
@@ -103,6 +104,7 @@ export class TranscriptLink {
 export type ChunkLink = {
 	readonly href: string;
 	readonly raw: string;
+	readonly label?: string;
 	/** Chunk indices in the TextRenderable belonging to this single link occurrence. */
 	readonly indices: readonly number[];
 };
@@ -126,6 +128,7 @@ export function linksInChunks(
 						setFocus(active ? entry : undefined);
 					},
 					pan,
+					entry.label,
 				),
 		);
 }

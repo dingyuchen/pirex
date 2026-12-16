@@ -79,6 +79,7 @@ const threads = [...bind(["<leader>tn"], "new", "New thread"), ...bind(["<leader
 const shortcuts = [
 	...bind(["<leader>m"], "model", "Choose model"),
 	...bind(["<leader>l"], "lineage", "Show lineage"),
+	...bind(["<leader>p"], "pick", "Pick transcript item"),
 	...threads,
 	...bind(["meta+n"], "transcript.move", "Next transcript item", c => c.selectable),
 	...bind(["meta+p"], "transcript.move", "Previous transcript item", c => c.selectable),
@@ -128,6 +129,7 @@ export function modeOwner(c: KeyContext): string {
 const annotations: Partial<Record<Action, string>> = {
 	model: "Change the active model",
 	lineage: "Browse related agents",
+	pick: "Search and preview the transcript",
 	new: "Start a conversation",
 	resume: "Open a saved conversation",
 };
@@ -152,7 +154,7 @@ export function createBindings(
 	},
 ) {
 	const map = createDefaultOpenTuiKeymap(renderer);
-	registerLeader(map, { trigger: "meta+x" });
+	registerLeader(map, { trigger: "ctrl+x" });
 	registerEscapeClearsPendingSequence(map);
 	let context: KeyContext | undefined;
 	map.registerBindingFields({
@@ -180,8 +182,8 @@ export function createBindings(
 		});
 	}
 	const { createCommandEvent } = createOpenTuiKeymapHost(renderer);
-	function send(name: string, meta = false) {
-		renderer.keyInput.emit("keypress", Object.assign(createCommandEvent(), { name, meta }));
+	function send(name: string, ctrl = false) {
+		renderer.keyInput.emit("keypress", Object.assign(createCommandEvent(), { name, ctrl }));
 	}
 	let restoring = false;
 	map.intercept(
@@ -212,7 +214,7 @@ export function createBindings(
 	map.intercept("key:after", ({ event, reason, pendingSequence }) => {
 		if (restoring || !context) return;
 		if (reason === "sequence-pending") {
-			const path = pendingSequence.map(part => (part.tokenName === "leader" ? "M-x" : part.stroke.name));
+			const path = pendingSequence.map(part => (part.tokenName === "leader" ? "C-x" : part.stroke.name));
 			// Snapshot the menu while the sequence is active. Drawing it must never dispatch keys.
 			ui.pending({ owner: modeOwner(context), path, index: 0, ...hints(path) });
 		} else if (
@@ -233,6 +235,6 @@ export function createBindings(
 	return { send, clear: () => map.clearPendingSequence() };
 }
 
-export function opensPicker(action: Action): action is "model" | "lineage" | "resume" {
-	return action === "model" || action === "lineage" || action === "resume";
+export function opensPicker(action: Action): action is "model" | "lineage" | "resume" | "pick" {
+	return action === "model" || action === "lineage" || action === "resume" || action === "pick";
 }

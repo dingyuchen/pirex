@@ -30,6 +30,7 @@ export class ScrollableTable implements Selectable {
 		width: number,
 		readonly links: TranscriptLink[],
 		private readonly onChange?: () => void,
+		readonly header = "",
 	) {
 		this.#viewport = createSignal(Math.max(1, width));
 	}
@@ -143,7 +144,15 @@ export function MarkdownTable(props: MarkdownTableProps): JSX.Element {
 					...linksInChunks(header, props.table.header.links, setHeaderFocus, reveal),
 					...(body ? linksInChunks(body, props.table.body.links, setBodyFocus, reveal) : []),
 				];
-				const handle = new ScrollableTable(root, scroll, tableWidth, width, links, () => props.onChange?.());
+				const handle = new ScrollableTable(
+					root,
+					scroll,
+					tableWidth,
+					width,
+					links,
+					() => props.onChange?.(),
+					props.table.header.plainText,
+				);
 				setTable(handle);
 				props.ref?.(handle);
 			},

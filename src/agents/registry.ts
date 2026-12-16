@@ -171,7 +171,19 @@ export function defaultModel(): { agent: string; effort?: string | undefined } {
 	} catch {
 		// A damaged preference should not prevent startup.
 	}
-	return { agent: findExecutable(codexBin()) ? "codex" : "claude" };
+	if (findExecutable(codexBin())) return { agent: "codex" };
+	const claude = claudeBin();
+	if (claude && findExecutable(claude)) return { agent: "claude" };
+	// Prefer an installed Antigravity CLI (including aliases) over the SDK's bundled Claude.
+	for (const [name, command] of acpAgents()) {
+		if ((name === "agy" || path.basename(command.command) === "agy") && findExecutable(command.command)) {
+			return { agent: name };
+		}
+	}
+	if (!claude && !claudeUnavailable()) return { agent: "claude" };
+	throw new AgentRefError(
+		"No coding agent found. Install codex, claude or agy, or select a registered ACP agent with --agent.",
+	);
 }
 
 export function defaultAgentRef(): string {

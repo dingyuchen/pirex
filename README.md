@@ -36,7 +36,7 @@ pirex  claude · claude-opus-5-5  ~/app                   ✓ 1 done  5h 16%  7d
 
 ## Get started
 
-You need a running Rex server with `rex` on your path and a signed-in coding agent. Pirex uses the credentials and settings of each harness.
+You need a running Rex server and one signed-in coding agent. See [Dependencies](#dependencies). Without an explicit agent or saved model, Pirex picks the first CLI it finds in this order — `codex`, `claude`, `agy`. Pirex uses the credentials and settings of each harness.
 
 Download `pirex` for macOS or Linux (arm64 or x64) from the [releases](https://github.com/dingyuchen/pirex/releases). It is a single binary with nothing else to install:
 
@@ -137,6 +137,7 @@ The header shows child progress and the percentage used in each account window w
 | `/tools` | Toggle all details. Use `/tools collapse` for summaries, `/tools list` for individual calls or `/tools expand` for full details |
 | `/changes` | Current Git branch, changed paths and untracked files |
 | `/diff [--staged]` or `/hunk [--staged]` | Open [Hunk](https://github.com/modem-dev/hunk) in a focused Rex tab to review working-tree or staged edits (press **Ctrl+Enter** in Hunk to send saved review comments to this pane; falls back to colour-coded Git diff, up to 200 lines, when unavailable) |
+| `/pick` or Ctrl-X p | Search transcript items as you type. Use ↑ / ↓ to preview each match and → / ← to expand or collapse Tools. Enter keeps the selection and Esc returns to where you started. |
 | `/find TEXT` | The latest 20 matches across messages, tool names and attachment names |
 | ↑ / ↓ | Recall your previous prompts, including after reopening a run |
 | PageUp / PageDown or mouse wheel | Scroll back through the transcript |
@@ -144,7 +145,7 @@ The header shows child progress and the percentage used in each account window w
 | `/status` | Run, workspace, session and child details: children started and working against the run’s limits, and approvals children wait on |
 | `/cancel` | Clear queued steers and interrupt work in this pane, or stop waiting for a usage reset |
 | `/continue` | Carry on now instead of waiting for a usage reset or a retry. After `/model` to another provider, carry on there with the handoff |
-| Alt-X | Show available shortcuts after 350 ms. Type **m** for models, **l** for lineage, **t n** for a new thread or **t r** to resume. Use ↑ / ↓ and Enter to select, or Esc / Ctrl-G to cancel. |
+| Ctrl-X | Show available shortcuts after 350 ms. Type **m** for models, **l** for lineage, **p** to pick a transcript item, **t n** for a new thread or **t r** to resume. Use ↑ / ↓ and Enter to select, or Esc / Ctrl-G to cancel. |
 | Ctrl-C | Clear the input |
 | `/exit` (or `/quit`), or Ctrl-D on empty input | Leave the conversation and stop this instance's subagents (closing their Pirex worker panes while preserving unrelated shells). In a child pane, finish or cancel a pending delegated task first |
 | `/help` | See the commands and shortcuts |
@@ -221,3 +222,17 @@ pirex cancel "$run" --child "$child"
 Batch runs send progress to stderr and the final answer or JSON result to stdout. The parent waits for delegated results before returning.
 
 See the [reference](docs/reference.md) for access policies, agent configuration, recovery guarantees, exit codes and the test suite. To check a checkout, run `bun run typecheck`, `bun run test` and `bun run acceptance`.
+
+## Dependencies
+
+- **Rex** needs to be running, with the `rex` CLI on your path.
+- **Bun 1.4.5 or later** is required when running Pirex from source. [Bun](https://bun.sh)
+- **At least one signed-in coding agent harness** is required. Install the CLI for each harness you plan to use.
+  - **Codex** uses `codex app-server`. Put `codex` on your path or set `PIREX_CODEX_BIN`.
+  - **Claude Code** uses `claude` on your path or the executable set by `PIREX_CLAUDE_BIN`.
+  - **Antigravity (AGY)** uses ACP. Install `agy`, put it on your path, and sign in. Pirex automatically discovers it and launches `agy acp` when Antigravity is selected.
+  - **Other ACP agents** need a registered launch command. See [Harnesses](#one-interface-official-harnesses).
+
+## Acknowledgments
+
+Thanks to the teams behind [T3 Code](https://github.com/pingdotgg/t3code), [OpenTUI](https://github.com/anomalyco/opentui), and [Pi Durable](https://github.com/earendil-works/website/blob/main/posts/pi-durable.md).

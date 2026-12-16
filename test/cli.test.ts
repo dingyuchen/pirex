@@ -94,9 +94,28 @@ test("`pirex agents` lists the built-in agents and registered ACP agents", async
 	assert.equal((await run(["run", "--agent", "nope", "x"])).code, 2);
 });
 
+function runUsage(args: string[], env = process.env) {
+	return Bun.spawnSync([pirex, ...pirexArgs, ...args], {
+		// Bun's parallel test workers can inherit FORCE_COLOR=1 even when the CLI's stderr is piped.
+		env: { ...env, FORCE_COLOR: "0" },
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+}
+
+test("usage and help are captured as plain text even in a color-forcing test worker", () => {
+	const env = { ...process.env, FORCE_COLOR: "1" };
+	const help = runUsage(["resume", "--help"], env);
+	const usage = runUsage(["resume", "one", "two"], env);
+	assert.equal(help.exitCode, 0);
+	assert.equal(usage.exitCode, 2);
+	assert.ok(help.stderr.toString().startsWith("pirex —"));
+	assert.equal(usage.stderr.toString(), `pirex: resume takes one <run>\n\n${help.stderr.toString()}`);
+});
+
 test("saved-run commands validate their own options and one target before opening a run", () => {
 	const usageError = (...args: string[]) => {
-		const result = Bun.spawnSync([pirex, ...pirexArgs, ...args], { stdout: "pipe", stderr: "pipe" });
+		const result = runUsage(args);
 		const stderr = result.stderr.toString();
 		assert.equal(result.exitCode, 2, stderr);
 		return stderr;
@@ -110,7 +129,6 @@ test("saved-run commands validate their own options and one target before openin
 });
 
 test("--help succeeds for every command; --max-worker-launches takes a whole number of at least 1", () => {
-	const run = (...args: string[]) => Bun.spawnSync([pirex, ...pirexArgs, ...args], { stdout: "pipe", stderr: "pipe" });
 	for (const args of [
 		["resume", "--help"],
 		["cancel", "-h"],
@@ -119,14 +137,14 @@ test("--help succeeds for every command; --max-worker-launches takes a whole num
 		["run", "--help"],
 		["--help"],
 	]) {
-		const result = run(...args);
+		const result = runUsage(args);
 		const stderr = result.stderr.toString();
 		assert.equal(result.exitCode, 0, `${args.join(" ")}: ${stderr}`);
 		assert.match(stderr, /^pirex —/m, args.join(" "));
 	}
 	const state = path.join(tmp, "launches-state");
 	for (const value of ["0", "-1", "1.5", "abc", ""]) {
-		const result = run("run", "--state-dir", state, `--max-worker-launches=${value}`, "task");
+		const result = runUsage(["run", "--state-dir", state, `--max-worker-launches=${value}`, "task"]);
 		const stderr = result.stderr.toString();
 		assert.equal(result.exitCode, 2, `${value}: ${stderr}`);
 		assert.match(stderr, /--max-worker-launches takes a whole number of at least 1/);

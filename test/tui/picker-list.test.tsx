@@ -135,7 +135,7 @@ test("group headers repeat after scrolling without taking a selection index", as
 
 test("approval has no default and clicking either answer leaves it open for confirmation", async () => {
 	const { t, view, approval, frame, picked } = await open(50, 20);
-	view.show("M-x", [{ key: "t", label: "Threads" }], 0);
+	view.show("C-x", [{ key: "t", label: "Threads" }], 0);
 	const before = await frame();
 	approval.show("run tests", "bun test");
 	const lines = await frame();

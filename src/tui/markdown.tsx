@@ -63,7 +63,12 @@ type MarkdownImageResolver = (image: {
 	readonly href: string;
 }) => ResolvedMarkdownImage | undefined;
 
-type MarkdownItem = TranscriptLink | ScrollableTable | MarkdownImageView | MarkdownMathView | MarkdownMermaidView;
+export type MarkdownItem =
+	| TranscriptLink
+	| ScrollableTable
+	| MarkdownImageView
+	| MarkdownMathView
+	| MarkdownMermaidView;
 
 export type RenderedMarkdown = {
 	readonly math: { view: MarkdownMathView | MathTextRenderable; indent: number }[];
@@ -555,7 +560,7 @@ function processInlineSpans(input: readonly MarkdownInlineSpan[], source: string
 				link: { url: url.href },
 			});
 		}
-		if (indices.length) links.push({ href: url.href, raw, indices });
+		if (indices.length) links.push({ href: url.href, raw, label: parts.map(part => part.text).join(""), indices });
 	}
 
 	for (let i = 0; i < input.length;) {

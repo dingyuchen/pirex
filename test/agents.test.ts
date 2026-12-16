@@ -85,6 +85,27 @@ const ClaudeBlock = recordKind(
  * Set (or with undefined, unset) environment variables for the running test; only these are put back when it ends.
  * (Restoring a whole saved `process.env` from a test that timed out would clobber the tests running after it.)
  */
+test("startup detects each standalone CLI before bundled Claude and prefers Codex, Claude, then agy", () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "default-agent-"));
+	setEnv({
+		PATH: cwd,
+		PIREX_AGENT: undefined,
+		PIREX_AGENTS_FILE: path.join(cwd, "agents.json"),
+		PIREX_CODEX_BIN: undefined,
+		PIREX_CLAUDE_BIN: undefined,
+	});
+	for (const name of ["agy", "claude", "codex"]) {
+		const file = path.join(cwd, name);
+		fs.writeFileSync(file, "#!/bin/sh\n", { mode: 0o755 });
+		assert.equal(defaultModel().agent, name);
+		fs.unlinkSync(file);
+	}
+	for (const name of ["agy", "claude", "codex"]) {
+		fs.writeFileSync(path.join(cwd, name), "#!/bin/sh\n", { mode: 0o755 });
+		assert.equal(defaultModel().agent, name);
+	}
+});
+
 function setEnv(changes: Record<string, string | undefined>): void {
 	const before = Object.fromEntries(Object.keys(changes).map(key => [key, process.env[key]]));
 	const apply = (values: Record<string, string | undefined>): void => {

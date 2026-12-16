@@ -57,6 +57,7 @@ import { ApprovalPicker, WhichKey } from "./picker-list.tsx";
 import { QuestionList } from "./questions.tsx";
 import { ModelPicker } from "./models.tsx";
 import { HistoryPicker } from "./history.tsx";
+import { Picker } from "./pick.tsx";
 import { LineagePicker } from "./lineage.tsx";
 import { UsagePicker } from "./usage.tsx";
 import { findEntries, gitReview } from "../review.ts";
@@ -152,7 +153,7 @@ export const HANDOFF_CONTINUE_PROMPT =
 type ComposerRole = "message" | "approval" | "question";
 const pickerOrder = ["model", "resume", "lineage", "usage"] as const;
 type PickerName = (typeof pickerOrder)[number];
-type Popup = "approval" | "question" | "prefix" | PickerName;
+type Popup = "approval" | "question" | "prefix" | "pick" | PickerName;
 type ComposerChrome = { title: string; color: ColorName; status: Segment[] };
 type PaneDetails =
 	| {
@@ -308,6 +309,7 @@ export class ChatUI {
 	#approvalDraft: ComposerDraft | undefined;
 	/** The line the suggestion list was closed for (Esc, history recall): it stays closed until the line changes. */
 	#dismissed: string | undefined;
+	readonly #pick = createSignal<Picker>();
 	readonly #pickers;
 	#history: string[] = [];
 	#historyIndex = 0;
@@ -347,7 +349,8 @@ export class ChatUI {
 				} else this.#releaseTranscript();
 			},
 			run: (action, key) => {
-				if (this.#whichKey.visible && opensPicker(action)) {
+				// A transcript preview changes the selection that owns the prefix. Consume it before previewing.
+				if (this.#whichKey.visible && opensPicker(action) && action !== "pick") {
 					this.#runAction(action, shortcut(key).name);
 					if (!this.#overlay) this.#cancelPrefix();
 				} else {
@@ -572,6 +575,9 @@ export class ChatUI {
 						return Panel && <Panel dimensions={dimensions} zIndex={zIndex(name)} focused={this.#popup[0]() === name} />;
 					}}
 				</For>
+				<Show when={this.#pick[0]()} keyed>
+					{(picker: Picker) => picker.render()}
+				</Show>
 				<KeyHints dimensions={dimensions} zIndex={zIndex("prefix")} />
 				<box
 					border
@@ -634,13 +640,17 @@ export class ChatUI {
 
 	#installRendererEffects(): void {
 		const renderer = this.#renderer;
-		const resize = () => {
+		const relayout = () => {
 			this.#transcript.relayout(renderer.width - 2);
+			this.#pick[0]()?.refresh();
+		};
+		const resize = () => {
+			relayout();
 			this.#syncComposerHeight();
 			this.refresh();
 		};
 		const capabilities = () => {
-			this.#transcript.relayout(renderer.width - 2);
+			relayout();
 			this.#syncComposerHeight();
 		};
 		// The pixel-size reply can arrive after resize and capability events.
@@ -648,13 +658,18 @@ export class ChatUI {
 		const frame = async () => {
 			if (resolution === this.#ctx.resolution) return;
 			resolution = this.#ctx.resolution;
-			this.#transcript.relayout(renderer.width - 2);
+			relayout();
 		};
 		const blur = () => this.#cancelPrefix();
 		// Mouse reporting hands drags to OpenTUI, which highlights the text but copies nothing.
 		const selection = () => void this.#copySelection();
 		const paste = (event: PasteEvent) => {
 			if (this.#popup[0]() === "model") return;
+			if (this.#popup[0]() === "pick") {
+				event.preventDefault();
+				this.#pick[0]()?.paste(decodePasteBytes(event.bytes));
+				return;
+			}
 			if (this.#stackedApproval || this.#sendingAnswer || this.#overlay || this.#prefix) event.preventDefault();
 			else if (!this.#stackedQuestions.pending) this.#paste(event);
 		};
@@ -666,7 +681,7 @@ export class ChatUI {
 		renderer.setFrameCallback(frame);
 		const timer = this.#options.header.right ? setInterval(() => this.#updateHeader(), 2000).unref() : undefined;
 		const refitMath = () => {
-			if (!renderer.isDestroyed) this.#transcript.relayout(renderer.width - 2);
+			if (!renderer.isDestroyed) relayout();
 		};
 		const applyPalette = (palette?: { defaultForeground?: string | null; defaultBackground?: string | null }) => {
 			if (renderer.isDestroyed) return;
@@ -703,6 +718,7 @@ export class ChatUI {
 			this.#cancelPrefix();
 			clearTimeout(this.#noticeTimer);
 			this.#openingThread?.abort();
+			this.#pick[0]()?.cancel();
 			this.#pickers.usage.close();
 			this.#mentions.close();
 			this.#closeReviews();
@@ -781,8 +797,10 @@ export class ChatUI {
 			if (event.type === "entry") {
 				this.#show(event.entry);
 				if (event.entry.kind === "idle") this.#scheduleDrain();
-			} else if (event.type === "tool-output") this.#transcript.toolChunk(event.id, event.text);
-			else if (event.type === "approval") this.#ask(event.request);
+			} else if (event.type === "tool-output") {
+				this.#transcript.toolChunk(event.id, event.text);
+				this.#pick[0]()?.refresh();
+			} else if (event.type === "approval") this.#ask(event.request);
 			else if (event.type === "session") {
 				this.#sessionChanged();
 				this.#scheduleDrain();
@@ -846,6 +864,7 @@ export class ChatUI {
 	}
 
 	#closePickers(cancelThread = false, except?: PickerName): void {
+		this.#pick[0]()?.cancel();
 		for (const name of pickerOrder) {
 			if (name === except) continue;
 			if (name === "resume") this.#pickers.resume?.close(cancelThread);
@@ -854,6 +873,7 @@ export class ChatUI {
 	}
 
 	get #activePicker() {
+		if (this.#pick[0]()) return "pick";
 		return this.#pickers.usage.active ? "usage" : pickerOrder.find(name => this.#pickers[name]?.active);
 	}
 
@@ -1011,6 +1031,10 @@ export class ChatUI {
 			return "consume";
 		}
 		const active = this.#activePicker;
+		if (active === "pick") {
+			this.#pick[0]()!.handle(key);
+			return "consume";
+		}
 		const picker = active && this.#pickers[active];
 		if (picker) {
 			this.#cancellingPicker = input.name === "escape" || (input.ctrl && input.name === "c");
@@ -1470,6 +1494,7 @@ ${remove}`;
 		}
 		const count = this.#transcript.numbers.size;
 		this.#transcript.entry(entry);
+		this.#pick[0]()?.refresh();
 		if (this.#pending.length && count !== this.#transcript.numbers.size) this.#renderTray();
 		if (entry.kind === "busy" || entry.kind === "idle") this.refresh();
 	}
@@ -1842,6 +1867,20 @@ ${remove}`;
 			case "lineage":
 			case "usage":
 				return this.#showPicker(name, rest);
+			case "pick":
+				if (rest) return this.note(usage(name), "yellow");
+				this.#pick[1](
+					new Picker(this.#transcript, () => {
+						this.#pick[1](undefined);
+						if (this.#renderer.isDestroyed) return;
+						this.#scheduleDrain();
+						this.#suggest();
+						this.refresh();
+					}),
+				);
+				this.#suggest();
+				this.refresh();
+				return;
 			case "new": {
 				if (rest) return this.note(usage(name), "yellow");
 				if (this.#steers.length) return this.note("Send or remove queued steers first", "yellow");

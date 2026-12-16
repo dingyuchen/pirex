@@ -13,7 +13,14 @@ import { PROTOCOL_VERSION, type AcpCommand } from "./agents/acp.ts";
 import { claudeBin, claudeUnavailable } from "./agents/claude.ts";
 import { codexBin } from "./agents/codex.ts";
 import { JsonRpcError, JsonRpcProcess } from "./agents/jsonrpc.ts";
-import { agentsFile, defaultAgentRef, findExecutable, parseAgentRef, registeredAgents } from "./agents/registry.ts";
+import {
+	acpAgents,
+	agentsFile,
+	defaultAgentRef,
+	findExecutable,
+	parseAgentRef,
+	registeredAgents,
+} from "./agents/registry.ts";
 import { commandOutput, errorCode, errorMessage, leavesDir, realish } from "./fsutil.ts";
 import { COMPILED } from "./pane.ts";
 import { REX_BIN } from "./rex.ts";
@@ -344,10 +351,15 @@ export async function probeAcpAgent(
 	}
 }
 
-async function acpChecks(timeoutMs: number, cwd: string): Promise<Check[]> {
+async function acpChecks(timeoutMs: number, cwd: string, defaultName: string | undefined): Promise<Check[]> {
 	let agents: Map<string, AcpCommand>;
+	let detectedAgy = false;
 	try {
 		agents = registeredAgents();
+		if (defaultName === "agy" && !agents.has("agy")) {
+			agents = acpAgents();
+			detectedAgy = true;
+		}
 	} catch (error) {
 		return [check("agents file", "fail", displaySafe(errorMessage(error), 200), `fix or remove ${agentsFile()}`)];
 	}
@@ -355,7 +367,8 @@ async function acpChecks(timeoutMs: number, cwd: string): Promise<Check[]> {
 		[...agents].map(async ([name, command]): Promise<Check> => {
 			const label = `acp ${name}`;
 			const line = displaySafe([command.command, ...command.args].join(" "), 80);
-			const fix = `check that \`${line}\` starts an ACP agent, or \`pirex agents remove ${name}\``;
+			let fix = `check that \`${line}\` starts an ACP agent`;
+			if (!(detectedAgy && name === "agy")) fix += `, or \`pirex agents remove ${name}\``;
 			if (!findExecutable(command.command))
 				return check(label, "fail", `${displaySafe(command.command, 200)} not found`, fix);
 			const probe = await probeAcpAgent(command, { timeoutMs, cwd });
@@ -452,7 +465,7 @@ export async function doctor(options: DoctorOptions): Promise<DoctorReport> {
 		defaultCheck,
 		codexChecks(severity("codex"), timeoutMs),
 		claudeChecks(severity("claude"), timeoutMs),
-		acpChecks(timeoutMs, options.workspace),
+		acpChecks(timeoutMs, options.workspace, defaultName),
 		imageCheck(),
 		gitCheck(options.workspace, options.stateDir, timeoutMs),
 	]);

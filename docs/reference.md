@@ -9,9 +9,10 @@
 - At least one signed-in agent:
   - Codex CLI (tested with `codex-cli 0.177.4`). Sign in with `codex login`.
   - Claude Code (tested with 2.1.341). Sign in with `claude`, then `/login`. The `pirex` binary needs `claude` on `PATH`, or its path in `PIREX_CLAUDE_BIN`. From source, without a `claude` on `PATH`, the SDK uses the Claude Code it bundles.
+  - Antigravity CLI (`agy` on `PATH`). Pirex starts `agy acp` automatically.
   - Any ACP agent you register (see [Agents](#agents)).
 
-Nothing else needs configuring. If `codex` and `claude` work in your terminal, Pirex works. Run `pirex doctor` to check all of this at once (see [Doctor](#doctor)).
+Pirex automatically detects `codex`, `claude` and `agy`. One is enough. Run `pirex doctor` to check all of this at once (see [Doctor](#doctor)).
 
 ## Setup
 
@@ -46,7 +47,7 @@ CI (`.github/workflows/ci.yml`) checks linting, formatting and types, runs the u
 
 | Option | Meaning |
 | --- | --- |
-| `--agent AGENT` | Parent agent: `codex`, `claude`, or a registered ACP agent, optionally `:MODEL`. Default: `$PIREX_AGENT`, then the last parent `/model` selection, else `codex` when installed, else `claude` |
+| `--agent AGENT` | Parent agent: `codex`, `claude`, or a registered ACP agent, optionally `:MODEL`. Default: `$PIREX_AGENT`, then the last parent `/model` selection, then the first installed CLI in order — `codex`, `claude`, `agy` — then bundled Claude Code when running from source |
 | `--child-agent AGENT` | Default agent for children (default: the parent's). Any delegating pane may pick another agent per task |
 | `--access full\|supervised` | `full` (default): agents act without asking. `supervised`: anything an agent's own policy would ask about is put to you in its pane, and you answer `y` or `n` |
 | `--workspace DIR` | Workspace shared by all agents (default: the current directory) |
@@ -368,10 +369,10 @@ pirex doctor [--json] [--timeout SECONDS] [--workspace DIR] [--state-dir DIR]
 | --- | --- |
 | `runtime`, `opentui` | Bun 1.4.5 or later, embedded in the release binary, and OpenTUI's native library loads |
 | `rex`, `rex server` | `$PIREX_REX_BIN` or `rex` on `PATH`; `rex server status --json` answers. The Rex version is compared with the tested range |
-| `default agent` | What a run uses without `--agent`: `$PIREX_AGENT`, then the last parent `/model` selection, else Codex when installed, else Claude |
+| `default agent` | What a run uses without `--agent`: `$PIREX_AGENT`, then the last parent `/model` selection, then the first installed CLI in order — `codex`, `claude`, `agy` — then bundled Claude Code when running from source |
 | `codex`, `codex login` | `codex --version` against the tested range; `codex login status` |
 | `claude`, `claude login` | `claude --version` against the tested range and `claude auth status --json`. Doctor checks `PIREX_CLAUDE_BIN` or `claude` on `PATH`, with an SDK-bundled fallback when running Pirex from source. |
-| `acp NAME` | Each registered ACP agent is started and must answer `initialize` within the timeout (default 10 s), then is stopped. No session is opened |
+| `acp NAME` | Each registered ACP agent (plus auto-detected Antigravity when selected by default) is started and must answer `initialize` within the timeout (default 10 s), then is stopped. No session is opened |
 | `images` | The image protocol Pirex would draw with: `$PIREX_IMAGE_PROTOCOL`, kitty graphics in Rex, else OpenTUI's detection |
 | `git` | When the state directory is inside a git repository, that git ignores it (`git check-ignore`) |
 

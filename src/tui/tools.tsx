@@ -20,7 +20,14 @@ export abstract class DisclosureState implements Selectable {
 		open: boolean,
 		readonly changed: () => void = () => {},
 	) {
-		this.state = createMutable({ expanded: open, selected: false });
+		this.state = createMutable({
+			open,
+			preview: false,
+			selected: false,
+			get expanded() {
+				return this.open || this.preview;
+			},
+		});
 	}
 
 	canSelect(): boolean {
@@ -28,8 +35,8 @@ export abstract class DisclosureState implements Selectable {
 	}
 
 	expand(open: boolean): void {
-		if (this.state.expanded === open) return;
-		this.state.expanded = open;
+		if (this.state.open === open) return;
+		this.state.open = open;
 		this.changed();
 	}
 
@@ -103,12 +110,13 @@ export function TranscriptMedia(props: { entry: MediaEntry; width: number; visib
 
 /** One compact status row. Streaming output and the result stay attached to their original call. */
 export class ToolCall extends MediaDisclosure {
+	scrollTarget!: TextRenderable;
 	readonly lines = createMutable<{ text: string; color: keyof typeof COLORS }[]>([]);
 	readonly result = createMutable<{ ok?: boolean }>({});
 
 	constructor(
 		readonly name: string,
-		detail: string,
+		readonly detail: string,
 		expanded: boolean,
 		readonly group: ToolGroup,
 	) {
@@ -154,7 +162,7 @@ function ToolCallRow(props: { call: ToolCall; width: number }) {
 	const call = props.call;
 	return (
 		<box ref={node => (call.node = node)} flexDirection="column" flexShrink={0}>
-			<text height={1} wrapMode="none" onMouseDown={() => call.toggle()}>
+			<text ref={node => (call.scrollTarget = node)} height={1} wrapMode="none" onMouseDown={() => call.toggle()}>
 				<DisclosureLabel item={call}>
 					<ToolLabel item={call} ok={call.result.ok} />
 					<Show when={call.group.multiple && call.media.length}>
@@ -206,7 +214,7 @@ export class ToolGroup extends DisclosureState {
 		const call = new ToolCall(name, detail, expanded, this);
 		this.status.pending++;
 		// Keep a call the user already opened visible as the second one arrives.
-		if (this.calls.length === 1 && this.calls[0]?.state.expanded) this.state.expanded = true;
+		if (this.calls.length === 1 && this.calls[0]?.state.open) this.state.open = true;
 		this.calls.push(call);
 		this.changed();
 		return call;

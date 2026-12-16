@@ -41,7 +41,7 @@ If you follow up in the pane or reopen it later, use /exit to close the conversa
 run options:
   --agent AGENT            parent agent: codex, claude, or a registered ACP agent, optionally :MODEL
                            (codex:gpt-5.5, claude:claude-opus-5-5). Default: $PIREX_AGENT, else the model last chosen
-                           with /model, else codex when installed, else claude
+                           with /model, else the first installed CLI in order: codex, claude, agy
   --child-agent AGENT      default agent for children (default: the parent's)
   --access full|supervised full (default): agents act without asking. supervised: what an agent's own policy would
                            ask about is put to you in its pane (y/n)

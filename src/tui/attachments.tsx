@@ -532,6 +532,8 @@ export type MarkdownImageOptions = Omit<ResolvedMarkdownImage, "path"> & {
 
 export interface MarkdownImageView extends FoldableView {
 	readonly kind: "image";
+	readonly label: string;
+	readonly path: string | undefined;
 }
 
 /** One ephemeral local image preview in a Markdown document. */
@@ -545,6 +547,7 @@ export function MarkdownImage(props: MarkdownImageOptions & { itemRef?: (item: M
 				props.itemRef?.(
 					Object.assign(
 						state.bind(box, "image", "image"),
+						{ label: props.label, path: props.path },
 						props.path && props.openLink ? { openImage: () => props.openLink?.(href()) } : {},
 					),
 				)
