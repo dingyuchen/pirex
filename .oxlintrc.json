@@ -3,7 +3,9 @@
   "categories": {
     "correctness": "error"
   },
+  "jsPlugins": ["./scripts/oxlint-plugin.js"],
   "rules": {
+    "pirex/no-catch": "error",
     "eslint/no-control-regex": "off"
   }
 }
