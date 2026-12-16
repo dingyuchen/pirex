@@ -1,3 +1,4 @@
+import { Effect } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import { afterEach, test } from "bun:test";
 import { CodeRenderable, MAX_LINK_URL_BYTES, NativeImage, TextAttributes, TextRenderable } from "@opentui/core";
@@ -38,7 +39,7 @@ async function closeAll(): Promise<void> {
 		const setup = setups.pop()!;
 		const ctx = setup.renderer.root.ctx;
 		setup.renderer.destroy();
-		await destroyMarkdownResources(ctx);
+		await Effect.runPromise(destroyMarkdownResources(ctx));
 	}
 }
 

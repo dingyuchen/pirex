@@ -6,10 +6,11 @@
 // whose earlier session is resumed gets what it missed. The handoff is owed in session.json (`handoff`, pending) and
 // goes inline with the next prompt and is marked injected on the provider's acknowledgement.
 // `/model PROVIDER --fresh` switches without one.
+import { attempt, Effect, fromSync, Result } from "./effect.ts";
 import fs from "node:fs";
-import { saveModelPreference, listAgents, parseAgentRef, startAgent } from "./agents/registry.ts";
-import type { ModelChoice, StartOptions } from "./agents/types.ts";
-import type { Conversation } from "./conversation.ts";
+import { saveModelPreference, listAgents, parseAgentRef, providerLabel, startAgent } from "./agents/registry.ts";
+import { aborted, type ModelChoice, type StartOptions } from "./agents/types.ts";
+import { type Conversation, HANDOFF_CONTINUE_PROMPT } from "./conversation.ts";
 import { readTranscript } from "./transcript.ts";
 import {
 	Records,
@@ -29,16 +30,16 @@ export type Catalog = {
 	handoff: HandoffStrategy | undefined;
 	models: ModelChoice[];
 	/** Applies the choice now, or queues it until the pane's work ends. */
-	select: (choice: ModelChoice, effort?: string) => Promise<"applied" | "queued">;
+	select: (choice: ModelChoice, effort?: string) => Effect.Effect<"applied" | "queued", unknown>;
 };
 
 export type ModelSource = {
-	newSession?: () => Promise<void>;
-	usage?: (signal: AbortSignal) => Promise<UsageReport[]>;
+	newSession?: () => Effect.Effect<void, unknown>;
+	usage?: (signal: AbortSignal) => Effect.Effect<UsageReport[], unknown>;
 	providers: () => ModelChoice[];
-	open: (provider: string, signal: AbortSignal, options?: { fresh?: boolean }) => Promise<Catalog>;
+	open: (provider: string, signal: AbortSignal, options?: { fresh?: boolean }) => Effect.Effect<Catalog, unknown>;
 	/** Discover models for `provider` without keeping a temporary preview session open. */
-	listModels?: (provider: string, signal: AbortSignal) => Promise<ModelChoice[]>;
+	listModels?: (provider: string, signal: AbortSignal) => Effect.Effect<ModelChoice[], unknown>;
 	/** Whether a switch to another provider is queued (chosen while the pane works): the next prompt goes there. */
 	hasQueuedProvider?: () => boolean;
 };
@@ -53,29 +54,22 @@ type PaneOptions = {
 	updateRun?: (ref: string, effort?: string) => void;
 };
 
-const labels = new Map([
-	["claude", "Claude Code"],
-	["codex", "Codex"],
-	["agy", "Antigravity (agy)"],
-]);
-
 const providerOf = (agent: string): string => parseAgentRef(agent).name;
 
 /** Only replace damaged metadata if a transcript survives. Backup is deferred until the open commits. */
 export function readSavedSession(file: string, replay: readonly TranscriptEntry[]) {
-	try {
-		return { earlier: readRecord(Records.session, file) };
-	} catch (error) {
-		if (errorCode(error) || !replay.length) throw error;
-		return {
-			earlier: undefined,
-			backup: () => {
-				const backup = file + ".damaged-" + crypto.randomUUID();
-				fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL);
-				return backup;
-			},
-		};
-	}
+	const saved = attempt(() => readRecord(Records.session, file));
+	if (Result.isSuccess(saved)) return { earlier: saved.success };
+	const error = saved.failure;
+	if (errorCode(error) || !replay.length) throw error;
+	return {
+		earlier: undefined,
+		backup: () => {
+			const backup = file + ".damaged-" + crypto.randomUUID();
+			fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL);
+			return backup;
+		},
+	};
 }
 
 /**
@@ -171,22 +165,30 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		};
 	};
 
-	type Queued = { provider: string; label: string; apply: () => Promise<void>; discard: () => void };
+	type Queued = {
+		provider: string;
+		label: string;
+		apply: () => Effect.Effect<void, unknown>;
+		discard: Effect.Effect<void>;
+	};
 	let queued: Queued | undefined;
 	let closed = false;
 	let changing = false;
-	async function change<T>(action: () => Promise<T>): Promise<T> {
-		if (closed) throw new Error("The pane is closed");
-		if (changing) throw new Error("A session change is already in progress");
-		changing = true;
-		try {
-			return await action();
-		} finally {
-			changing = false;
-		}
+	function change<T>(action: () => Effect.Effect<T, unknown>): Effect.Effect<T, unknown> {
+		return Effect.acquireUseRelease(
+			fromSync(() => {
+				if (closed) throw new Error("The pane is closed");
+				if (changing) throw new Error("A session change is already in progress");
+				changing = true;
+			}),
+			action,
+			() =>
+				Effect.sync(() => {
+					changing = false;
+				}),
+		);
 	}
-
-	async function reset(): Promise<void> {
+	const reset = Effect.fnUntraced(function* () {
 		const active = conversation.session;
 		const count = conversation.recorded.length;
 		const check = () => {
@@ -197,14 +199,14 @@ export function paneModels(pane: PaneOptions): ModelSource {
 				throw new Error("Wait for outstanding children before starting a new session");
 			if (queued) throw new Error("A model switch is queued");
 		};
-		check();
-		const candidate = await startAgent(active.agent, {
+		yield* fromSync(check);
+		const candidate = yield* startAgent(active.agent, {
 			...pane.options,
 			resume: undefined,
 			effort: record.effort,
 			model: active.model === "default" ? undefined : active.model,
 		});
-		try {
+		yield* fromSync(() => {
 			check();
 			if (candidate.sessionId === active.sessionId) throw new Error("The provider reused the current session");
 			const now = new Date().toISOString();
@@ -220,31 +222,35 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			};
 			save(next);
 			replace(next);
-		} catch (error) {
-			await candidate.close().catch(() => {});
-			throw error;
-		}
+		}).pipe(Effect.onError(() => Effect.ignore(candidate.close())));
 		conversation.replaceSession(candidate, { reset: true });
-	}
+	});
 
-	const dropQueued = (): void => {
-		queued?.discard();
+	const dropQueued = Effect.suspend(() => {
+		const previous = queued;
 		queued = undefined;
-	};
+		return previous?.discard ?? Effect.void;
+	});
 	const applyQueued = (): void => {
 		const next = queued;
 		if (!next) return;
 		queued = undefined;
-		void change(next.apply).catch((error: unknown) => {
-			next.discard();
-			notice(`Switching to ${next.label} failed: ${errorMessage(error)}`, "warn");
-		});
+		Effect.runFork(
+			change(next.apply).pipe(
+				Effect.catch(error =>
+					Effect.map(next.discard, () => {
+						notice(`Switching to ${next.label} failed: ${errorMessage(error)}`, "warn");
+					}),
+				),
+			),
+		);
 	};
 	conversation.beforePrompt = applyQueued;
 	conversation.on(event => {
 		if (event.type === "closed") {
 			closed = true;
-			return dropQueued();
+			Effect.runFork(dropQueued);
+			return;
 		}
 		if (event.type !== "entry") return;
 		const { kind } = event.entry;
@@ -262,7 +268,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			.filter(a => a.available || a.name === current)
 			.map(a => ({
 				id: a.name,
-				label: labels.get(a.name) ?? a.name + " (ACP)",
+				label: providerLabel(a.name),
 				current: a.name === current,
 			}))
 			.sort((a, b) => Number(b.current) - Number(a.current));
@@ -274,232 +280,235 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		return option;
 	}
 
-	async function open(
+	function open(
 		provider: string,
 		signal: AbortSignal,
 		{ fresh = false }: { fresh?: boolean } = {},
-	): Promise<Catalog> {
-		const option = providerOption(provider);
-		const active = conversation.session;
-		const saved = option.current || fresh ? undefined : previousFor(provider);
-		const start = (resume: string | undefined) =>
-			startAgent(saved?.agent ?? provider, {
-				...pane.options,
-				model: undefined,
-				effort: saved?.effort,
-				signal,
-				resume,
-			});
-		// A saved session that cannot reopen is replaced by a new one, which is then handed the whole history.
-		const candidate = option.current
-			? active
-			: await start(saved?.sessionId).catch((error: unknown) => {
-					if (!saved || signal.aborted) throw error;
-					return start(undefined);
+	): Effect.Effect<Catalog, unknown> {
+		return Effect.gen(function* () {
+			const option = yield* fromSync(() => providerOption(provider));
+			const active = conversation.session;
+			const saved = option.current || fresh ? undefined : previousFor(provider);
+			const start = (resume: string | undefined) =>
+				startAgent(saved?.agent ?? provider, {
+					...pane.options,
+					model: undefined,
+					effort: saved?.effort,
+					signal,
+					resume,
 				});
-		let retained = candidate === active;
-		const discard = () => {
-			if (retained) return;
-			retained = true;
-			void candidate.close().catch(() => {});
-		};
-		signal.addEventListener("abort", discard, { once: true });
-		try {
-			signal.throwIfAborted();
-			const models = (await candidate.listModels?.()) ?? [];
-			signal.throwIfAborted();
-			// An ACP agent may offer only its own default, with no model-selection capability.
-			if (!models.length) models.push({ id: "", label: candidate.model || "Provider default", current: true });
-			const priorEffort = option.current ? record.effort : saved?.effort;
-			const current = models.find(m => m.current);
-			if (current && priorEffort && !current.explicitEffort) current.effort = priorEffort;
-			const context = option.current ? "active" : saved && saved.sessionId === candidate.sessionId ? "resumed" : "new";
-			const transition = transitionPolicy({
-				sameProvider: option.current === true,
-				sameModel: false,
-				resumable: context === "resumed",
-				fresh,
+			// A saved session that cannot reopen is replaced by a new one, which is then handed the whole history.
+			const candidate = option.current
+				? active
+				: yield* start(saved?.sessionId).pipe(
+						Effect.catch(error => {
+							if (!saved || signal.aborted) return Effect.fail(error);
+							return start(undefined);
+						}),
+					);
+			let retained = candidate === active;
+			const discard = Effect.suspend(() => {
+				if (retained) return Effect.void;
+				retained = true;
+				return Effect.ignore(candidate.close());
 			});
-			const handoff = "handoff" in transition ? transition.handoff : undefined;
-			return {
-				provider,
-				context,
-				models,
-				handoff,
-				select: (choice, effort) =>
-					change(async () => {
-						signal.throwIfAborted();
-						if (!models.includes(choice) || active !== conversation.session)
-							throw new Error("Reopen /model to refresh the list");
-						if (effort && effort !== choice.effort && !choice.efforts?.includes(effort))
-							throw new Error("Unsupported effort");
-						const remember = () => {
-							if (!pane.updateRun) return;
-							try {
-								saveModelPreference(
-									choice.id && choice.id !== "default" ? provider + ":" + choice.id : candidate.agent,
-									effort,
-								);
-							} catch (error) {
-								notice("Could not save model preference: " + errorMessage(error), "warn");
-							}
-						};
-						// A provider that reports its live effort (ACP) may have changed it since the record was written.
-						const unchanged = effort === priorEffort && (!choice.explicitEffort || !effort || effort === choice.effort);
-						if (choice.current && context === "active" && unchanged) {
-							if (queued) {
-								dropQueued();
-								notice("Queued model switch cancelled");
-							}
-							remember();
-							return "applied";
-						}
-						// Another provider's session is made ready now; the switch itself waits for the pane to be idle.
-						if ((choice.id || effort) && candidate !== active) {
-							if (!candidate.setModel) throw new Error("This agent does not support model selection");
-							await candidate.setModel(choice.id, effort);
-							signal.throwIfAborted();
-						}
-						retained = true;
-						const release = () => {
-							if (candidate !== active && candidate !== conversation.session) void candidate.close().catch(() => {});
-						};
-						const apply = async (): Promise<void> => {
-							if (active !== conversation.session) throw new Error("the pane changed provider meanwhile");
-							if (conversation.busy) return queue();
-							if (candidate !== active) return commit();
-							const setModel = active.setModel?.bind(active);
-							if (!setModel) throw new Error("This agent does not support model selection");
-							const before = models.find(m => m.current)?.id ?? active.model;
-							// The model changes in the session over several requests: prompts wait until it is done.
-							await conversation.hold(
-								(async () => {
-									await setModel(choice.id, effort);
-									// Closed meanwhile (the pane left and released its lock): its records are no longer this pane's to write.
-									if (closed || active !== conversation.session) return;
-									try {
-										commit();
-									} catch (error) {
-										if (before) await setModel(before, priorEffort).catch(() => {});
-										throw error;
+			const onAbort = () => Effect.runFork(discard);
+			if (!retained) signal.addEventListener("abort", onAbort, { once: true });
+			return yield* Effect.gen(function* (): Effect.fn.Return<Catalog, unknown> {
+				if (signal.aborted) return yield* Effect.fail(signal.reason);
+				const models = candidate.listModels ? yield* candidate.listModels() : [];
+				if (signal.aborted) return yield* Effect.fail(signal.reason);
+				// An ACP agent may offer only its own default, with no model-selection capability.
+				if (!models.length) models.push({ id: "", label: candidate.model || "Provider default", current: true });
+				const priorEffort = option.current ? record.effort : saved?.effort;
+				const current = models.find(m => m.current);
+				if (current && priorEffort && !current.explicitEffort) current.effort = priorEffort;
+				const context = option.current
+					? "active"
+					: saved && saved.sessionId === candidate.sessionId
+						? "resumed"
+						: "new";
+				const transition = transitionPolicy({
+					sameProvider: option.current === true,
+					sameModel: false,
+					resumable: context === "resumed",
+					fresh,
+				});
+				const handoff = "handoff" in transition ? transition.handoff : undefined;
+				return {
+					provider,
+					context,
+					models,
+					handoff,
+					select: (choice, effort) =>
+						change(() =>
+							Effect.gen(function* () {
+								if (signal.aborted) return yield* Effect.fail(signal.reason);
+								if (!models.includes(choice) || active !== conversation.session)
+									return yield* Effect.fail(new Error("Reopen /model to refresh the list"));
+								if (effort && effort !== choice.effort && !choice.efforts?.includes(effort))
+									return yield* Effect.fail(new Error("Unsupported effort"));
+								const remember = () => {
+									if (!pane.updateRun) return;
+									const preference = attempt(() => {
+										saveModelPreference(
+											choice.id && choice.id !== "default" ? provider + ":" + choice.id : candidate.agent,
+											effort,
+										);
+									});
+									if (Result.isFailure(preference)) {
+										const error = preference.failure;
+										notice("Could not save model preference: " + errorMessage(error), "warn");
 									}
-								})(),
-							);
-						};
-						const commit = (): void => {
-							const now = new Date().toISOString();
-							const oldAgent = active.agent;
-							const previous = (record.previous ?? []).filter(s => providerOf(s.agent) !== provider);
-							if (context !== "active" && !record.unused) {
-								// What the session had seen: everything so far, except a handoff it was owed but never got.
-								const seen = record.handoff?.state === "pending" ? record.handoff.since : entries().length;
-								previous.push({
-									...(record.effort ? { effort: record.effort } : {}),
-									agent: oldAgent,
-									sessionId: active.sessionId,
-									startedAt: record.startedAt,
-									seen,
+								};
+								// A provider that reports its live effort (ACP) may have changed it since the record was written.
+								const unchanged =
+									effort === priorEffort && (!choice.explicitEffort || !effort || effort === choice.effort);
+								if (choice.current && context === "active" && unchanged) {
+									if (queued) {
+										yield* dropQueued;
+										notice("Queued model switch cancelled");
+									}
+									remember();
+									return "applied" as const;
+								}
+								// Another provider's session is made ready now; the switch itself waits for the pane to be idle.
+								if ((choice.id || effort) && candidate !== active) {
+									if (!candidate.setModel)
+										return yield* Effect.fail(new Error("This agent does not support model selection"));
+									yield* candidate.setModel(choice.id, effort);
+									if (signal.aborted) return yield* Effect.fail(signal.reason);
+								}
+								retained = true;
+								signal.removeEventListener("abort", onAbort);
+								const release = Effect.gen(function* () {
+									if (candidate !== active && candidate !== conversation.session)
+										yield* Effect.forkDetach(Effect.ignore(candidate.close()), { startImmediately: true });
 								});
-							}
-							const owed: PendingHandoff | undefined =
-								context === "active"
-									? record.handoff
-									: handoff
-										? {
-												state: "pending",
-												strategy: handoff,
-												from: origin(),
-												since: context === "resumed" ? (saved?.seen ?? 0) : (record.contextStart ?? 0),
-												at: now,
-											}
-										: undefined;
-							const next: SessionRecord = {
-								...(effort ? { effort } : {}),
-								agent: candidate.agent,
-								sessionId: candidate.sessionId,
-								model: candidate.model ?? null,
-								startedAt: context === "active" ? record.startedAt : context === "resumed" ? saved!.startedAt : now,
-								updatedAt: now,
-								previous,
-								unused: context === "active" ? Boolean(record.unused) : context === "new",
-								...(record.contextStart !== undefined ? { contextStart: record.contextStart } : {}),
-								...(owed ? { handoff: owed } : {}),
-							};
-							save(next);
-							try {
-								pane.updateRun?.(next.agent, effort);
-							} catch (error) {
-								save();
-								throw error;
-							}
-							replace(next);
-							if (candidate !== active) conversation.replaceSession(candidate);
-							remember();
-							const detail =
-								context === "new"
-									? ` · new provider session${handoff ? " · the conversation is handed off with the next message" : " · no handoff"}`
-									: context === "resumed"
-										? ` · resumed provider session${handoff ? " · what it missed is handed off with the next message" : ""}`
-										: "";
-							notice(`Model changed to ${candidate.agent}${effort ? " · " + effort : ""}${detail}`);
-						};
-						const label = provider + (choice.id ? `:${choice.id}` : "");
-						const queue = (): void => {
-							dropQueued();
-							queued = { provider, label, apply, discard: release };
-						};
-						const busy = conversation.busy;
-						if (busy || (candidate !== active && pane.hasOutstandingChildren?.())) {
-							queue();
-							const when = busy ? "when the current work ends" : "before the next message";
-							notice(`Switch to ${label} queued: it applies ${when}`);
-							return "queued";
-						}
-						dropQueued();
-						try {
-							await apply();
-						} catch (error) {
-							release();
-							throw error;
-						}
-						return "applied";
-					}),
-			};
-		} catch (error) {
-			discard();
-			throw error;
-		}
+								const apply = Effect.fnUntraced(function* (): Effect.fn.Return<void, unknown> {
+									if (active !== conversation.session)
+										return yield* Effect.fail(new Error("the pane changed provider meanwhile"));
+									if (conversation.busy && !conversation.usageWait) return yield* queue;
+									if (candidate !== active) return yield* fromSync(commit);
+									const setModel = active.setModel?.bind(active);
+									if (!setModel) return yield* Effect.fail(new Error("This agent does not support model selection"));
+									const before = models.find(m => m.current)?.id ?? active.model;
+									// The model changes in the session over several requests: prompts wait until it is done.
+									yield* conversation.hold(
+										Effect.gen(function* () {
+											yield* setModel(choice.id, effort);
+											// Closed meanwhile (the pane left and released its lock): its records are no longer this pane's to write.
+											if (closed || active !== conversation.session) return;
+											yield* fromSync(commit).pipe(
+												Effect.onError(() => (before ? Effect.ignore(setModel(before, priorEffort)) : Effect.void)),
+											);
+										}),
+									);
+								});
+								const commit = (): void => {
+									const now = new Date().toISOString();
+									const oldAgent = active.agent;
+									const previous = (record.previous ?? []).filter(s => providerOf(s.agent) !== provider);
+									if (context !== "active" && !record.unused) {
+										// What the session had seen: everything so far, except a handoff it was owed but never got.
+										const seen = record.handoff?.state === "pending" ? record.handoff.since : entries().length;
+										previous.push({
+											...(record.effort ? { effort: record.effort } : {}),
+											agent: oldAgent,
+											sessionId: active.sessionId,
+											startedAt: record.startedAt,
+											seen,
+										});
+									}
+									const owed: PendingHandoff | undefined =
+										context === "active"
+											? record.handoff
+											: handoff
+												? {
+														state: "pending",
+														strategy: handoff,
+														from: origin(),
+														since: context === "resumed" ? (saved?.seen ?? 0) : (record.contextStart ?? 0),
+														at: now,
+													}
+												: undefined;
+									const next: SessionRecord = {
+										...(effort ? { effort } : {}),
+										agent: candidate.agent,
+										sessionId: candidate.sessionId,
+										model: candidate.model ?? null,
+										startedAt: context === "active" ? record.startedAt : context === "resumed" ? saved!.startedAt : now,
+										updatedAt: now,
+										previous,
+										unused: context === "active" ? Boolean(record.unused) : context === "new",
+										...(record.contextStart !== undefined ? { contextStart: record.contextStart } : {}),
+										...(owed ? { handoff: owed } : {}),
+									};
+									save(next);
+									const updated = attempt(() => pane.updateRun?.(next.agent, effort));
+									if (Result.isFailure(updated)) {
+										save();
+										throw updated.failure;
+									}
+									replace(next);
+									if (candidate !== active) conversation.replaceSession(candidate);
+									remember();
+									const detail =
+										context === "new"
+											? ` · new provider session${handoff ? " · the conversation is handed off with the next message" : " · no handoff"}`
+											: context === "resumed"
+												? ` · resumed provider session${handoff ? " · what it missed is handed off with the next message" : ""}`
+												: "";
+									notice(`Model changed to ${candidate.agent}${effort ? " · " + effort : ""}${detail}`);
+								};
+								const label = provider + (choice.id ? `:${choice.id}` : "");
+								const queue = Effect.map(dropQueued, () => {
+									queued = { provider, label, apply, discard: release };
+								});
+								const busy = conversation.busy;
+								const wait = conversation.usageWait;
+								if (!wait && (busy || (candidate !== active && pane.hasOutstandingChildren?.()))) {
+									yield* queue;
+									const when = busy ? "when the current work ends" : "before the next message";
+									notice(`Switch to ${label} queued: it applies ${when}`);
+									return "queued" as const;
+								}
+								yield* dropQueued;
+								yield* apply().pipe(Effect.onError(() => release));
+								if (wait && conversation.usageWait === wait && !closed)
+									conversation.resumeNow("resumed", candidate !== active ? HANDOFF_CONTINUE_PROMPT : undefined);
+								return "applied" as const;
+							}),
+						),
+				};
+			}).pipe(
+				Effect.onError(() => {
+					signal.removeEventListener("abort", onAbort);
+					return discard;
+				}),
+			);
+		});
 	}
 
-	async function listModels(provider: string, signal: AbortSignal): Promise<ModelChoice[]> {
-		const option = providerOption(provider);
+	const listModels = Effect.fnUntraced(function* (provider: string, signal: AbortSignal) {
+		const option = yield* fromSync(() => providerOption(provider));
+		if (signal.aborted) return yield* Effect.fail(signal.reason);
 		if (option.current) {
-			signal.throwIfAborted();
-			const models = (await conversation.session.listModels?.()) ?? [];
-			signal.throwIfAborted();
+			const session = conversation.session;
+			const models = session.listModels ? yield* session.listModels() : [];
+			if (signal.aborted) return yield* Effect.fail(signal.reason);
 			return models.map(m => (m.current && record.effort && !m.explicitEffort ? { ...m, effort: record.effort } : m));
 		}
-		const candidate = await startAgent(provider, {
+		const candidate = yield* startAgent(provider, {
 			...pane.options,
 			model: undefined,
 			resume: undefined,
 			signal,
 		});
-		let closedCandidate = false;
-		const cleanup = () => {
-			if (closedCandidate) return;
-			closedCandidate = true;
-			void candidate.close().catch(() => {});
-		};
-		signal.addEventListener("abort", cleanup, { once: true });
-		try {
-			signal.throwIfAborted();
-			return (await candidate.listModels?.()) ?? [];
-		} finally {
-			signal.removeEventListener("abort", cleanup);
-			cleanup();
-		}
-	}
+		return yield* Effect.raceFirst(aborted(signal), candidate.listModels?.() ?? Effect.succeed([])).pipe(
+			Effect.ensuring(Effect.ignore(candidate.close())),
+		);
+	});
 
 	const hasQueuedProvider = (): boolean =>
 		queued !== undefined && queued.provider !== providerOf(conversation.session.agent);

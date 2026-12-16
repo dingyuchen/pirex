@@ -1,6 +1,6 @@
 # Pirex
 
-**Run Codex, Claude Code and ACP agents side by side in your terminal.** Give one agent a task, watch it delegate work into live Rex panes, and steer any conversation while it runs. Answers and screenshots come back to the parent automatically.
+**Run Codex, Claude Code, OpenCode and ACP agents side by side in your terminal.** Give one agent a task, watch it delegate work into live Rex panes, and steer any conversation while it runs. Answers and screenshots come back to the parent automatically.
 
 ```sh
 pirex --agent claude:claude-opus-5-5 --child-agent codex --attach signup.png \
@@ -36,7 +36,7 @@ pirex  claude · claude-opus-5-5  ~/app                   ✓ 1 done  5h 16%  7d
 
 ## Get started
 
-You need a running Rex server and one signed-in coding agent. See [Dependencies](#dependencies). Without an explicit agent or saved model, Pirex picks the first CLI it finds in this order — `codex`, `claude`, `agy`. Pirex uses the credentials and settings of each harness.
+You need a running Rex server and one signed-in coding agent. See [Dependencies](#dependencies). Without an explicit agent or saved model, Pirex picks the first CLI it finds in this order — `codex`, `claude`, `agy`, `opencode`. Pirex uses the credentials and settings of each harness.
 
 Download `pirex` for macOS or Linux (arm64 or x64) from the [releases](https://github.com/dingyuchen/pirex/releases). It is a single binary with nothing else to install:
 
@@ -68,6 +68,7 @@ The same composer, tool output, approval prompts, attachments and keyboard contr
 | --- | --- |
 | Codex | The official `codex app-server` over JSON-RPC |
 | Claude Code | The [Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/overview) with your Claude Code login |
+| OpenCode | The [OpenCode v2 client](https://opencode.ai/docs/build/client) with a private `opencode serve` process per pane |
 | [Agent Client Protocol](https://agentclientprotocol.com) | A registered ACP command |
 
 Across all harnesses, **Enter** sends when idle. While the agent works, **Enter** queues your message and attachments above the composer. Each time the agent finishes a turn, Pirex sends the oldest queued message. **Ctrl+Enter** interrupts the active turn and sends all queued messages in order, followed by your current draft, as one prompt. This works even with an empty composer.
@@ -76,6 +77,7 @@ Press **Backspace** with an empty composer and tray to pull the newest queued me
 
 ```sh
 pirex --agent codex --child-agent claude
+pirex --agent opencode --child-agent codex
 pirex agents add gemini -- gemini --experimental-acp
 pirex --agent gemini
 ```
@@ -124,7 +126,7 @@ Pirex uses your **terminal theme**, including the default foreground, background
 
 Replies and child reports render **Markdown** in your terminal colours. Headings, lists, quotes, tables, links and code blocks keep their structure. Local Markdown images (`![alt](path)` or `file://`) inside the workspace render inline as ephemeral previews (up to 8 per message, use the link below to open or **z** to fold; remote, missing or rejected references fall back to `[image: alt]`), without persisting copies or adding attachments. Use **Alt-n** and **Alt-p** to focus links and inline images in transcript order. The full destination appears only while a link has focus. Press **Enter** to open the selected link, image, or Mermaid diagram or **Esc** to return to the composer. Your prompts and command output stay literal.
 
-The header shows child progress and the percentage used in each account window when the harness reports it. Run `/usage` for a fresh check of remaining quota and reset times across Codex, Claude Code and Antigravity. These are the latest provider reports, so they can include work outside Pirex. When an account hits its usage limit, the agent waits for the reset (`◷ waiting for usage reset · resumes 14:05`) and then carries on by itself, even across restarts; temporary provider errors are retried. To carry on sooner, `/continue`, or pick another provider with `/model` and then `/continue` to hand the work off to it. See [failures and usage limits](docs/reference.md#failures-and-usage-limits).
+The header shows child progress and the percentage used in each account window when the harness reports it. Run `/usage` for a fresh check of remaining quota and reset times across Codex, Claude Code and Antigravity. These are the latest provider reports, so they can include work outside Pirex. When an account hits its usage limit, the agent waits for the reset (`◷ waiting for usage reset · resumes 14:05`) and then carries on by itself, even across restarts; temporary provider errors are retried. Use `/continue` to retry now or `/model` to continue immediately on another model. See [failures and usage limits](docs/reference.md#failures-and-usage-limits).
 
 | In any pane | What you get |
 | --- | --- |
@@ -136,15 +138,15 @@ The header shows child progress and the percentage used in each account window w
 | `/lineage` | Open a filetree picker of this run's parent and all current and previously opened subagents (current instance selected). ↑ / ↓ move, ← / → fold, Enter jumps focus to a live Rex pane or reopens a closed instance, Esc closes |
 | `/tools` | Toggle all details. Use `/tools collapse` for summaries, `/tools list` for individual calls or `/tools expand` for full details |
 | `/changes` | Current Git branch, changed paths and untracked files |
-| `/diff [--staged]` or `/hunk [--staged]` | Open [Hunk](https://github.com/modem-dev/hunk) in a focused Rex tab to review working-tree or staged edits (press **Ctrl+Enter** in Hunk to send saved review comments to this pane; falls back to colour-coded Git diff, up to 200 lines, when unavailable) |
+| `/diff [--staged]` or `/hunk [--staged]` | Open [Hunk](https://github.com/modem-dev/hunk) in a focused Rex split or, when space is tight, a floating pane (press **Ctrl+Enter** in Hunk to send saved review comments to this pane; falls back to colour-coded Git diff, up to 200 lines, when unavailable) |
 | `/pick` or Ctrl-X p | Search transcript items as you type. Use ↑ / ↓ to preview each match and → / ← to expand or collapse Tools. Enter keeps the selection and Esc returns to where you started. |
 | `/find TEXT` | The latest 20 matches across messages, tool names and attachment names |
 | ↑ / ↓ | Recall your previous prompts, including after reopening a run |
 | PageUp / PageDown or mouse wheel | Scroll back through the transcript |
 | `/usage` | Query remaining account quotas and reset times across providers |
 | `/status` | Run, workspace, session and child details: children started and working against the run’s limits, and approvals children wait on |
-| `/cancel` | Clear queued steers and interrupt work in this pane, or stop waiting for a usage reset |
-| `/continue` | Carry on now instead of waiting for a usage reset or a retry. After `/model` to another provider, carry on there with the handoff |
+| `/cancel` | During a usage wait, disable auto-resume. Repeat to stop the task and close its child pane. Otherwise clear queued steers and interrupt work. |
+| `/continue` | Carry on now instead of waiting for a usage reset or a retry. |
 | Ctrl-X | Show available shortcuts after 350 ms. Type **m** for models, **l** for lineage, **p** to pick a transcript item, **t n** for a new thread or **t r** to resume. Use ↑ / ↓ and Enter to select, or Esc / Ctrl-G to cancel. |
 | Ctrl-C | Clear the input |
 | `/exit` (or `/quit`), or Ctrl-D on empty input | Leave the conversation and stop this instance's subagents (closing their Pirex worker panes while preserving unrelated shells). In a child pane, finish or cancel a pending delegated task first |
@@ -230,6 +232,7 @@ See the [reference](docs/reference.md) for access policies, agent configuration,
 - **At least one signed-in coding agent harness** is required. Install the CLI for each harness you plan to use.
   - **Codex** uses `codex app-server`. Put `codex` on your path or set `PIREX_CODEX_BIN`.
   - **Claude Code** uses `claude` on your path or the executable set by `PIREX_CLAUDE_BIN`.
+  - **OpenCode** uses `opencode` v2.5.1 on your path or `PIREX_OPENCODE_BIN`. Run `opencode models` to find a model ID, then use `pirex --agent opencode:provider/model` or choose one with `/model opencode`.
   - **Antigravity (AGY)** uses ACP. Install `agy`, put it on your path, and sign in. Pirex automatically discovers it and launches `agy acp` when Antigravity is selected.
   - **Other ACP agents** need a registered launch command. See [Harnesses](#one-interface-official-harnesses).
 

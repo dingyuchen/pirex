@@ -12,6 +12,7 @@ import { type NativeImage, RGBA } from "@opentui/core";
 import { createMemo, Show } from "solid-js";
 import type { DiagramType } from "pele";
 import { displaySafe } from "../attachments.ts";
+import { attempt, Effect, fromPromise, Result } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import { cellPixels, type TerminalGeometry } from "../images.ts";
 import {
@@ -113,10 +114,14 @@ type DiagramResult<T> =
 export type MermaidPngResult = DiagramResult<RenderedMermaidPng>;
 export type MermaidRenderResult = DiagramResult<RenderedMermaid>;
 
-const loader = lazyEngine(async () => {
-	const [pele, Resvg] = await Promise.all([import("pele"), initResvg()]);
-	return { pele, Resvg, fonts: getSystemFontBuffers() };
-});
+const loader = lazyEngine(() =>
+	Effect.gen(function* () {
+		const [pele, Resvg] = yield* Effect.all([fromPromise(() => import("pele")), initResvg()], {
+			concurrency: "unbounded",
+		});
+		return { pele, Resvg, fonts: getSystemFontBuffers() };
+	}),
+);
 export const { ready: isMermaidEngineReady, onReady: onMermaidEngineReady, ensure: initMermaidEngine } = loader;
 
 /** Terminal cell dimensions in pixels when resolution is known, else `undefined` (raw code fallback). */
@@ -431,7 +436,7 @@ function rasterizeMermaid(
 	const theme = png ? resolveMermaidTheme(sizing.export.theme) : sizing.theme;
 	const capWidth = preview?.capWidth ?? MAX_MERMAID_EXPORT_WIDTH_PX;
 	const capHeight = preview?.capHeight ?? MAX_MERMAID_EXPORT_HEIGHT_PX;
-	try {
+	const rendered = attempt(() => {
 		const {
 			width: svgWidth,
 			height: svgHeight,
@@ -469,10 +474,12 @@ function rasterizeMermaid(
 			},
 			png ? theme.bg : undefined,
 		);
-		return { status: "ok", diagram: { svgWidth, svgHeight, diagramType, ...result } };
-	} catch (error) {
-		return { status: "error", error: error instanceof Error ? error : new Error(errorMessage(error)) };
-	}
+		return { status: "ok" as const, diagram: { svgWidth, svgHeight, diagramType, ...result } };
+	});
+	return Result.getOrElse(rendered, error => ({
+		status: "error" as const,
+		error: error instanceof Error ? error : new Error(errorMessage(error)),
+	}));
 }
 
 /**
@@ -501,11 +508,7 @@ function getMermaidExportDir(): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-mermaid-"));
 	// Links can outlive a renderable or cache entry, so retain their targets until exit.
 	process.once("exit", () => {
-		try {
-			fs.rmSync(dir, { recursive: true, force: true });
-		} catch {
-			// Best-effort cleanup.
-		}
+		attempt(() => fs.rmSync(dir, { recursive: true, force: true }));
 	});
 	mermaidExportDir = dir;
 	return mermaidExportDir;
@@ -523,33 +526,21 @@ export function exportMermaidPng(source: string, options: MermaidPngOptions = {}
 		.update(`${themeFingerprint(theme)}\0${scale}\0${padding}\0${source.trim()}`)
 		.digest("hex")
 		.slice(0, 16);
-	let dir: string;
-	try {
-		dir = getMermaidExportDir();
-	} catch {
-		return undefined;
-	}
+	const dir = Result.getOrUndefined(attempt(getMermaidExportDir));
+	if (!dir) return undefined;
 	const target = path.join(dir, `mermaid-${hash}.png`);
-	try {
-		if (fs.statSync(target).size > 0) return target;
-	} catch {
-		// File does not exist yet; render below.
-	}
+	const cached = attempt(() => fs.statSync(target).size);
+	if (Result.isSuccess(cached) && cached.success > 0) return target;
 	const result = renderMermaidPng(source, { ...options, theme, scale, padding });
 	if (result.status !== "ok") return undefined;
 	const tmpFile = path.join(dir, `.mermaid-${hash}-${process.pid}-${Date.now()}.tmp`);
-	try {
+	const written = attempt(() => {
 		fs.writeFileSync(tmpFile, result.diagram.png, { mode: 0o600 });
 		fs.renameSync(tmpFile, target);
-		return target;
-	} catch {
-		try {
-			fs.unlinkSync(tmpFile);
-		} catch {
-			// Best-effort cleanup.
-		}
-		return undefined;
-	}
+	});
+	if (Result.isSuccess(written)) return target;
+	attempt(() => fs.unlinkSync(tmpFile));
+	return undefined;
 }
 
 // --- Bounded LRU Cache ---

@@ -10,6 +10,8 @@
 // Only the newest text block is looked at for it. Claude Code is run with CLAUDE_CODE_MAX_RETRIES=0 (`env`), so it does
 // not retry them itself.
 
+import { attempt, Result } from "../../src/effect.ts";
+
 export type MessagesRequest = { url: string; body: unknown };
 
 export type FakeMessagesServer = {
@@ -53,10 +55,10 @@ export async function startFakeMessagesServer(
 				return new Response("{}", { status: 404, headers: { "content-type": "application/json" } });
 			}
 			const raw = await req.text();
-			let body: unknown = {};
-			try {
-				body = JSON.parse(raw);
-			} catch {}
+			const body = Result.getOrElse(
+				attempt((): unknown => JSON.parse(raw)),
+				() => ({}),
+			);
 			requests.push({ url, body });
 			const blocks = lastUserBlocks(body);
 			const texts = blocks

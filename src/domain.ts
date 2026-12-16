@@ -316,6 +316,9 @@ export const UsageWaitSchema = openObject({
 	resetsAt: str(),
 	/** When Pirex tells the agent to continue: the reset plus a small jitter. */
 	resumeAt: str(),
+	manual: opt(bool()),
+	/** Input refused before the runtime accepted the turn. */
+	unaccepted: opt(openObject({ text: str(), attachments: arr(AttachmentSchema) })),
 	agent: str(),
 	sessionId: str(),
 	failure: FailureSchema,

@@ -4,6 +4,7 @@
 // panes open without focus, so the worker publishes what it waits on in `children/<id>/approval.json` (and the
 // events log). The parent's supervisor, its header and `/status`, and `pirex inspect` read it from there.
 import fs from "node:fs";
+import { attempt } from "./effect.ts";
 import type { Conversation } from "./conversation.ts";
 import { type ApprovalState, type PendingApproval, Records } from "./domain.ts";
 import { appendEvent, randomHex, readRecordLenient, writeJsonAtomic } from "./fsutil.ts";
@@ -30,7 +31,7 @@ export function trackApprovals(
 	const events = runPaths(runDir).events;
 	const pending = new Map<ApprovalRequest, PendingApproval>();
 	const publish = (): void => {
-		try {
+		attempt(() => {
 			if (!pending.size) fs.rmSync(file, { force: true });
 			else
 				writeJsonAtomic(file, {
@@ -39,7 +40,7 @@ export function trackApprovals(
 					pid: process.pid,
 					requests: [...pending.values()],
 				} satisfies ApprovalState);
-		} catch {}
+		});
 	};
 	fs.rmSync(file, { force: true });
 	const off = conversation.on(event => {

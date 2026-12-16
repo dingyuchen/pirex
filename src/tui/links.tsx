@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { type ScrollBoxRenderable, type TextRenderable } from "@opentui/core";
 import stringWidth from "string-width";
+import { Effect, fromPromise } from "../effect.ts";
 import { isVisible } from "./style.ts";
 
 /** Convert a local filesystem path into a `file://` URL suitable for `openLink`. */
@@ -10,26 +11,31 @@ export function fileHref(filePath: string): string {
 }
 
 // Only verified image paths should be transferred to the Rex client, never arbitrary link targets.
-export async function openImage(href: string): Promise<void> {
-	const rex = process.env["REX_BLOCK"]?.trim() && Bun.which("rex");
-	if (!rex) return openLink(href);
-	const child = Bun.spawn([rex, "open", "--", fileURLToPath(href)], {
-		stdin: "ignore",
-		stdout: "ignore",
-		stderr: "ignore",
+export function openImage(href: string): Effect.Effect<void, unknown> {
+	return Effect.suspend(() => {
+		const rex = process.env["REX_BLOCK"]?.trim() && Bun.which("rex");
+		if (!rex) return openLink(href);
+		return launch(() => [rex, "open", "--", fileURLToPath(href)], "image");
 	});
-	if ((await child.exited) !== 0) throw new Error("Could not open image");
 }
 
-export async function openLink(href: string): Promise<void> {
+function launch(command: () => string[], kind: string) {
+	return Effect.gen(function* () {
+		const code = yield* fromPromise(
+			() => Bun.spawn(command(), { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exited,
+		);
+		if (code !== 0) return yield* Effect.fail(new Error(`Could not open ${kind}`));
+	});
+}
+
+export function openLink(href: string): Effect.Effect<void, unknown> {
 	const command =
 		process.platform === "darwin"
 			? ["open"]
 			: process.platform === "win32"
 				? ["rundll32.exe", "url.dll,FileProtocolHandler"]
 				: ["xdg-open"];
-	const child = Bun.spawn([...command, href], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
-	if ((await child.exited) !== 0) throw new Error("Could not open link");
+	return launch(() => [...command, href], "link");
 }
 
 /** A focusable range in an existing text renderable. Keep native wrapping, selection and OSC 8 intact. */

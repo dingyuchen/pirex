@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { BunPlugin } from "bun";
 import solidPlugin from "@opentui/solid/bun-plugin";
+import { Effect, fromPromise, Result } from "../src/effect.ts";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const DIST = path.join(ROOT, "dist");
@@ -46,50 +47,51 @@ function parseArgs(argv: readonly string[]): { targets: Target[]; host: boolean 
 }
 
 /** The version and integrity hash bun.lock records for `pkg`. */
-async function lockedPackage(pkg: string): Promise<{ version: string; integrity: string }> {
-	const lock = await Bun.file(path.join(ROOT, "bun.lock")).text();
+const lockedPackage = Effect.fn(function* (pkg: string) {
+	const lock = yield* fromPromise(() => Bun.file(path.join(ROOT, "bun.lock")).text());
 	const escaped = pkg.replace(/[/@-]/g, "\\$&");
 	const match = new RegExp(`"${escaped}": \\["${escaped}@([^"]+)", "[^"]*", \\{[^}]*\\}, "(sha512-[^"]+)"\\]`).exec(
 		lock,
 	);
-	if (!match) throw new Error(`${pkg} is not in bun.lock`);
+	if (!match) return yield* Effect.fail(new Error(`${pkg} is not in bun.lock`));
 	return { version: match[1]!, integrity: match[2]! };
-}
+});
 
 /** A directory holding OpenTUI's native package for `target`: node_modules when installed, else a verified download. */
-async function opentuiPackage(target: Target): Promise<string> {
+const opentuiPackage = Effect.fn(function* (target: Target) {
 	const pkg = `@opentui/core-${target}`;
-	const { version, integrity } = await lockedPackage(pkg);
+	const { version, integrity } = yield* lockedPackage(pkg);
 	const installed = path.join(ROOT, "node_modules", pkg);
-	let installedVersion: string | undefined;
-	try {
-		installedVersion = ((await Bun.file(path.join(installed, "package.json")).json()) as { version?: string }).version;
-	} catch {}
-	if (installedVersion === version) return installed;
+	const installedVersion = yield* Effect.result(
+		fromPromise(
+			async () => ((await Bun.file(path.join(installed, "package.json")).json()) as { version?: string }).version,
+		),
+	);
+	if (Result.getOrUndefined(installedVersion) === version) return installed;
 
 	const staged = path.join(DIST, ".opentui", `core-${target}-${version}`);
-	if (await Bun.file(path.join(staged, "package.json")).exists()) return staged;
+	if (yield* fromPromise(() => Bun.file(path.join(staged, "package.json")).exists())) return staged;
 	const url = `https://registry.npmjs.org/${pkg}/-/core-${target}-${version}.tgz`;
 	console.log(`fetching ${pkg}@${version}`);
-	const response = await fetch(url);
-	if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
-	const tarball = new Uint8Array(await response.arrayBuffer());
+	const response = yield* fromPromise(signal => fetch(url, { signal }));
+	if (!response.ok) return yield* Effect.fail(new Error(`${url}: HTTP ${response.status}`));
+	const tarball = new Uint8Array(yield* fromPromise(() => response.arrayBuffer()));
 	const digest = `sha512-${new Bun.CryptoHasher("sha512").update(tarball).digest("base64")}`;
 	if (digest !== integrity)
-		throw new Error(`${pkg}@${version}: integrity mismatch (expected ${integrity}, got ${digest})`);
+		return yield* Effect.fail(
+			new Error(`${pkg}@${version}: integrity mismatch (expected ${integrity}, got ${digest})`),
+		);
 	const archive = `${staged}.tgz`;
 	fs.mkdirSync(staged, { recursive: true });
-	await Bun.write(archive, tarball);
+	yield* fromPromise(() => Bun.write(archive, tarball));
 	const untar = Bun.spawnSync(["tar", "-xzf", archive, "-C", staged, "--strip-components=1"], { stderr: "inherit" });
-	await Bun.file(archive)
-		.delete()
-		.catch(() => {});
+	yield* Effect.ignore(fromPromise(() => Bun.file(archive).delete()));
 	if (untar.exitCode !== 0) {
 		fs.rmSync(staged, { recursive: true, force: true });
-		throw new Error(`could not unpack ${pkg}@${version}`);
+		return yield* Effect.fail(new Error(`could not unpack ${pkg}@${version}`));
 	}
 	return staged;
-}
+});
 
 /**
  * Resolve OpenTUI's platform packages for `target`: its own package to `dir`, and the musl variant of a Linux target to
@@ -130,12 +132,11 @@ function mathraPlugin(): BunPlugin {
 const bunBuildTemps = (): string[] =>
 	fs.readdirSync(ROOT).filter(name => name.startsWith(".") && name.endsWith(".bun-build"));
 
-async function compile(target: Target, outfile: string): Promise<void> {
-	const dir = await opentuiPackage(target);
+const compile = Effect.fn(function* (target: Target, outfile: string) {
+	const dir = yield* opentuiPackage(target);
 	const before = new Set(bunBuildTemps());
-	let result: Awaited<ReturnType<typeof Bun.build>>;
-	try {
-		result = await Bun.build({
+	const result = yield* fromPromise(() =>
+		Bun.build({
 			entrypoints: [path.join(ROOT, "bin", "pirex.ts")],
 			define: { PIREX_COMPILED: "true" },
 			throw: false,
@@ -149,28 +150,35 @@ async function compile(target: Target, outfile: string): Promise<void> {
 			},
 			// Unminified, so stack traces from the binary stay readable without a separate source map.
 			plugins: [opentuiPlugin(target, dir), mathraPlugin(), solidPlugin],
-		});
-	} finally {
-		for (const name of bunBuildTemps()) {
-			if (!before.has(name))
-				await Bun.file(path.join(ROOT, name))
-					.delete()
-					.catch(() => {});
-		}
-	}
+		}),
+	).pipe(
+		Effect.ensuring(
+			Effect.gen(function* () {
+				for (const name of bunBuildTemps()) {
+					if (!before.has(name)) yield* Effect.ignore(fromPromise(() => Bun.file(path.join(ROOT, name)).delete()));
+				}
+			}),
+		),
+	);
 	if (!result.success) {
 		for (const log of result.logs) console.error(log);
-		throw new Error(`build for ${target} failed`);
+		return yield* Effect.fail(new Error(`build for ${target} failed`));
 	}
 	const size = Bun.file(outfile).size;
 	console.log(`${path.relative(ROOT, outfile)}  ${target}  ${(size / 1024 / 1024).toFixed(1)} MiB`);
-}
+});
 
 const { targets, host } = parseArgs(process.argv.slice(2));
 fs.mkdirSync(DIST, { recursive: true });
-try {
-	for (const target of targets) await compile(target, path.join(DIST, host ? "pirex" : `pirex-${target}`));
-} catch (error) {
+const build = await Effect.runPromise(
+	Effect.result(
+		Effect.forEach(targets, target => compile(target, path.join(DIST, host ? "pirex" : `pirex-${target}`)), {
+			discard: true,
+		}),
+	),
+);
+if (Result.isFailure(build)) {
+	const error = build.failure;
 	console.error(`build: ${error instanceof Error ? error.message : String(error)}`);
 	process.exit(1);
 }

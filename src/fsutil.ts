@@ -1,6 +1,8 @@
 // Small filesystem helpers: atomic JSON writes and tolerant reads.
 import fs from "node:fs";
 import path from "node:path";
+import { Fiber } from "effect";
+import { attempt, Effect, fromPromise, Result } from "./effect.ts";
 import { type LoggedEvent, parseRecord, type RecordKind, Records, type RunEvent } from "./domain.ts";
 
 /** `bytes` cryptographically random bytes as lowercase hex. */
@@ -22,28 +24,28 @@ function stageJson(file: string, value: unknown, sync: boolean): string {
 	const tmp = `${file}.${process.pid}.${randomHex(4)}.tmp`;
 	const text = `${JSON.stringify(value, null, 2)}\n`;
 	const fd = fs.openSync(tmp, "wx");
-	try {
+	const written = attempt(() => {
 		try {
 			fs.writeFileSync(fd, text);
 			if (sync) fs.fsyncSync(fd);
 		} finally {
 			fs.closeSync(fd);
 		}
-		return tmp;
-	} catch (error) {
+	});
+	if (Result.isFailure(written)) {
 		fs.rmSync(tmp, { force: true });
-		throw error;
+		throw written.failure;
 	}
+	return tmp;
 }
 
 /** Write `value` as JSON to `file` atomically: a temp file in the same directory, fsync, then rename. */
 export function writeJsonAtomic(file: string, value: unknown): void {
 	const tmp = stageJson(file, value, true);
-	try {
-		fs.renameSync(tmp, file);
-	} catch (error) {
+	const renamed = attempt(() => fs.renameSync(tmp, file));
+	if (Result.isFailure(renamed)) {
 		fs.rmSync(tmp, { force: true });
-		throw error;
+		throw renamed.failure;
 	}
 }
 
@@ -51,9 +53,9 @@ export function writeJsonAtomic(file: string, value: unknown): void {
 export function createJsonExclusive(file: string, value: unknown): boolean {
 	const tmp = stageJson(file, value, false);
 	try {
-		fs.linkSync(tmp, file); // atomic create-if-absent
-		return true;
-	} catch (error) {
+		const linked = attempt(() => fs.linkSync(tmp, file)); // atomic create-if-absent
+		if (Result.isSuccess(linked)) return true;
+		const error = linked.failure;
 		if (errorCode(error) === "EEXIST") return false;
 		throw error;
 	} finally {
@@ -63,12 +65,10 @@ export function createJsonExclusive(file: string, value: unknown): boolean {
 
 /** Read text, ignoring only missing files. */
 export function readText(file: string): string | undefined {
-	try {
-		return fs.readFileSync(file, "utf8");
-	} catch (error) {
-		if (errorCode(error) !== "ENOENT") throw error;
-		return undefined;
-	}
+	const read = attempt(() => fs.readFileSync(file, "utf8"));
+	if (Result.isSuccess(read)) return read.success;
+	if (errorCode(read.failure) !== "ENOENT") throw read.failure;
+	return undefined;
 }
 
 /** Parsed JSON, or undefined when the file does not exist. Throws on malformed JSON. */
@@ -85,12 +85,12 @@ export function readRecord<T>(kind: RecordKind<T>, file: string): T | undefined 
 
 /** Like `readRecord`, for informational files: undefined also when the file holds something else. */
 export function readRecordLenient<T>(kind: RecordKind<T>, file: string): T | undefined {
-	try {
-		const value = readJson(file);
-		return kind.check(value) ? value : undefined;
-	} catch {
-		return undefined;
-	}
+	return Result.getOrUndefined(
+		attempt(() => {
+			const value = readJson(file);
+			return kind.check(value) ? value : undefined;
+		}),
+	);
 }
 
 /** The record of `kind` in `file`; throws when the file is missing or holds something else. */
@@ -136,35 +136,54 @@ export function readJsonl<T>(file: string, kind: RecordKind<T>): T[] {
 /** A run's event log. */
 export const readEvents = (file: string): LoggedEvent[] => readJsonl(file, Records.event);
 
-export const sleep = (ms: number, signal?: AbortSignal): Promise<void> => {
-	if (signal?.aborted) return Promise.resolve();
-	return new Promise(resolve => {
-		const done = () => {
-			clearTimeout(timer);
-			signal?.removeEventListener("abort", done);
-			resolve();
-		};
-		const timer = setTimeout(done, ms);
-		signal?.addEventListener("abort", done, { once: true });
-	});
+export const sleep = (ms: number, signal?: AbortSignal): Effect.Effect<void> => {
+	if (!signal) return Effect.sleep(ms);
+	return Effect.callback<void>(resume => {
+		if (signal.aborted) return resume(Effect.void);
+		const done = () => resume(Effect.void);
+		signal.addEventListener("abort", done, { once: true });
+		return Effect.sync(() => signal.removeEventListener("abort", done));
+	}).pipe(Effect.raceFirst(Effect.sleep(ms)));
 };
 
 /** Bound shutdown even if a provider or one of its inherited pipes never closes. */
-export async function settleWithin(tasks: Promise<unknown>[], timeoutMs: number, ref = true): Promise<void> {
-	const { promise, resolve } = Promise.withResolvers<void>();
-	using timer = setTimeout(resolve, timeoutMs);
-	if (!ref) timer.unref();
-	await Promise.race([Promise.allSettled(tasks), promise]);
+export function settleWithin(
+	tasks: readonly Effect.Effect<unknown, unknown>[],
+	timeoutMs: number,
+	ref = true,
+): Effect.Effect<void> {
+	const deadline = Effect.callback<void>(resume => {
+		const timer = setTimeout(() => resume(Effect.void), timeoutMs);
+		if (!ref) timer.unref();
+		return Effect.sync(() => clearTimeout(timer));
+	});
+	return Effect.gen(function* () {
+		// Race the wait, not cleanup itself: interrupting a provider can block on its finalizers.
+		const closing = yield* Effect.forkDetach(
+			Effect.forEach(tasks, task => Effect.ignoreCause(task), { concurrency: "unbounded", discard: true }),
+			{ startImmediately: true },
+		);
+		yield* Effect.raceFirst(Fiber.await(closing), deadline);
+	});
 }
 
 /** Drain both pipes concurrently so a full buffer cannot stall the process. */
-export async function commandOutput(proc: Bun.Subprocess<"ignore", "pipe", "pipe">) {
-	const [stdout, stderr] = await Promise.all([
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-		proc.exited,
-	]);
-	return { stdout, stderr, ok: proc.exitCode === 0 && proc.signalCode === null };
+export function commandOutput(proc: Bun.Subprocess<"ignore", "pipe", "pipe">) {
+	return Effect.all(
+		[
+			fromPromise(() => new Response(proc.stdout).text()),
+			fromPromise(() => new Response(proc.stderr).text()),
+			fromPromise(() => proc.exited),
+		],
+		{ concurrency: "unbounded" },
+	).pipe(
+		Effect.map(([stdout, stderr]) => ({ stdout, stderr, ok: proc.exitCode === 0 && proc.signalCode === null })),
+		Effect.onInterrupt(() =>
+			Effect.sync(() => {
+				proc.kill();
+			}),
+		),
+	);
 }
 
 /** The absolute path of `command` (a path, or a name on PATH), or undefined when there is none. */
@@ -180,14 +199,12 @@ export function realish(p: string): string {
 	let base = abs;
 	const rest: string[] = [];
 	for (;;) {
-		try {
-			return path.join(fs.realpathSync(base), ...rest);
-		} catch {
-			const parent = path.dirname(base);
-			if (parent === base) return abs;
-			rest.unshift(path.basename(base));
-			base = parent;
-		}
+		const resolved = attempt(() => path.join(fs.realpathSync(base), ...rest));
+		if (Result.isSuccess(resolved)) return resolved.success;
+		const parent = path.dirname(base);
+		if (parent === base) return abs;
+		rest.unshift(path.basename(base));
+		base = parent;
 	}
 }
 

@@ -1,4 +1,5 @@
 // Pirex host functions run with the calling pane’s workspace and identity.
+import { attempt, Effect, fromSync, Result } from "./effect.ts";
 import { arr, bool, num, opt, str, oneOf, type Static } from "@earendil-works/pi-schema";
 import { modelTarget, switchChildModel } from "./child-model.ts";
 import {
@@ -126,13 +127,9 @@ export function runSetTitle(
 
 export function runDisplay(ctx: PirexToolContext, args: Record<string, unknown>): ToolResult<DisplayData> {
 	const { transcript, run, workspace } = resolveCall(ctx);
-	try {
-		postDisplay(transcript, ctx.runDir, run, args, workspace);
-		const message = "Displayed in the conversation.";
-		return { ok: true, data: { displayed: true, message } };
-	} catch (error) {
-		return { ok: false, text: "Display failed: " + errorMessage(error) };
-	}
+	const display = attempt(() => postDisplay(transcript, ctx.runDir, run, args, workspace));
+	if (Result.isFailure(display)) return { ok: false, text: "Display failed: " + errorMessage(display.failure) };
+	return { ok: true, data: { displayed: true, message: "Displayed in the conversation." } };
 }
 
 export function runSendMessage(ctx: PirexToolContext, args: Record<string, unknown>): ToolResult<SendMessageData> {
@@ -142,10 +139,9 @@ export function runSendMessage(ctx: PirexToolContext, args: Record<string, unkno
 	const attachments = pathList(args["attachments"]);
 	if (!attachments)
 		return { ok: false, text: "send_message's `attachments` is a list of file paths. Nothing was sent." };
-	let id: string;
-	try {
-		id = sendMessage(ctx.runDir, run, { workspace, from, to, text: body, attachments }).id;
-	} catch (error) {
+	const sent = attempt(() => sendMessage(ctx.runDir, run, { workspace, from, to, text: body, attachments }).id);
+	if (Result.isFailure(sent)) {
+		const error = sent.failure;
 		appendEvent(runPaths(ctx.runDir).events, {
 			at: new Date().toISOString(),
 			type: "message_refused",
@@ -156,14 +152,14 @@ export function runSendMessage(ctx: PirexToolContext, args: Record<string, unkno
 		});
 		return { ok: false, text: `Message refused: ${errorMessage(error)}. Nothing was sent.` };
 	}
+	const id = sent.success;
 	let note = "The message is in the recipient's inbox.";
 	let paneOpen: boolean | undefined;
-	try {
+	// A status probe cannot undo a send.
+	attempt(() => {
 		paneOpen = isOpen(ctx.runDir, to);
 		note = deliveryNote(ctx.runDir, to);
-	} catch {
-		// A status probe cannot undo a send.
-	}
+	});
 	const message = `Sent to ${to} (${id}). ${note} Carry on or end your turn. Replies arrive as [Pirex] messages.`;
 	return { ok: true, data: { id, to, ...(paneOpen === undefined ? {} : { paneOpen }), note, message } };
 }
@@ -232,24 +228,23 @@ export function runAgents(ctx: PirexToolContext): ToolResult<AgentsData> {
 	return { ok: true, data: { agents: rows, text } };
 }
 
-export async function runDelegate(
+export const runDelegate = Effect.fnUntraced(function* (
 	ctx: PirexToolContext,
 	args: Record<string, unknown>,
-): Promise<ToolResult<DelegateData>> {
-	const { from, run, workspace } = resolveCall(ctx);
+): Effect.fn.Return<ToolResult<DelegateData>, unknown> {
+	const { from, run, workspace } = yield* fromSync(() => resolveCall(ctx));
 	// Presence selects the existing-child form even for malformed IDs. Never fall through to createChild.
 	const worktree = args["worktree"];
 	if (worktree !== undefined && typeof worktree !== "boolean")
 		return { ok: false, text: "delegate's `worktree` must be a boolean. Nothing was started." };
 	if ("child_id" in args) {
 		if (worktree !== undefined) return { ok: false, text: "Cannot use `worktree` with `child_id`." };
-		try {
-			const { message, status } = await switchChildModel(ctx.runDir, args, from);
-			const id = typeof args["child_id"] === "string" ? args["child_id"].trim() : "";
-			return { ok: true, data: { action: "switched", child_id: id, status, message } };
-		} catch (error) {
-			return { ok: false, text: "Model switch failed: " + errorMessage(error) };
-		}
+		const switched = yield* Effect.result(switchChildModel(ctx.runDir, args, from));
+		if (Result.isFailure(switched))
+			return { ok: false, text: "Model switch failed: " + errorMessage(switched.failure) };
+		const { message, status } = switched.success;
+		const id = typeof args["child_id"] === "string" ? args["child_id"].trim() : "";
+		return { ok: true, data: { action: "switched", child_id: id, status, message } };
 	}
 	if ("agent" in args) {
 		return {
@@ -260,12 +255,9 @@ export async function runDelegate(
 	// Agents used to Agent-style tools sometimes say `prompt`; take it as the task.
 	const given = [args["task"], args["prompt"]].find(value => typeof value === "string" && value.trim());
 	const task = typeof given === "string" ? given.trim() : "";
-	let target;
-	try {
-		target = modelTarget(args, "delegate");
-	} catch (error) {
-		return { ok: false, text: `${errorMessage(error)}. Nothing was started.` };
-	}
+	const parsed = yield* Effect.result(fromSync(() => modelTarget(args, "delegate")));
+	if (Result.isFailure(parsed)) return { ok: false, text: `${errorMessage(parsed.failure)}. Nothing was started.` };
+	const target = parsed.success;
 	const { provider, model } = target;
 	const attachments = pathList(args["attachments"]);
 	if (!attachments)
@@ -277,48 +269,51 @@ export async function runDelegate(
 			text: `delegate needs \`task\`: the complete, self-contained instruction for the child (got: ${keys}). Nothing was started.`,
 		};
 	}
-	try {
-		const child = createChild(ctx.runDir, run, {
-			workspace,
-			worktree: worktree ?? false,
-			parentId: from,
-			name: typeof args["name"] === "string" ? args["name"] : undefined,
-			task,
-			...target,
-			attachments,
-		});
-		const files = child.attachments?.length
-			? ` with ${child.attachments.length} attachment${child.attachments.length === 1 ? "" : "s"}`
-			: "";
-		const checkout = child.worktree ? ` Worktree ${child.worktree.path} on branch ${child.worktree.branch}.` : "";
-		const chosen = `${child.agent}${child.effort ? ` · ${child.effort}` : ""}`;
-		const message =
-			`Delegated to ${child.childId}${child.name ? ` · ${child.name}` : ""} (${chosen})${files}.${checkout} It opens in its own pane and works there; its result will ` +
-			"arrive as a message from Pirex when it finishes. Don't wait or poll for it: carry on, or end your turn.";
-		return {
-			ok: true,
-			data: {
-				action: "delegated",
-				child_id: child.childId,
-				...identity(child),
-				workspace: child.workspace,
-				...(child.worktree ? { worktree: { path: child.worktree.path, branch: child.worktree.branch } } : {}),
-				attachments: child.attachments?.length ?? 0,
-				message,
-			},
-		};
-	} catch (error) {
-		// A model without a provider is for the default provider: never record the model as an agent name.
-		const requested = provider || model ? `${provider ?? "(default)"}${model ? `:${model}` : ""}` : null;
-		appendEvent(runPaths(ctx.runDir).events, {
-			at: new Date().toISOString(),
-			type: "delegation_refused",
-			agent: requested,
-			reason: errorMessage(error),
-		});
-		return { ok: false, text: `Delegation refused: ${errorMessage(error)}. Nothing was started.` };
-	}
-}
+	const delegated = yield* Effect.result(
+		fromSync((): ToolResult<DelegateData> => {
+			const child = createChild(ctx.runDir, run, {
+				workspace,
+				worktree: worktree ?? false,
+				parentId: from,
+				name: typeof args["name"] === "string" ? args["name"] : undefined,
+				task,
+				...target,
+				attachments,
+			});
+			const files = child.attachments?.length
+				? ` with ${child.attachments.length} attachment${child.attachments.length === 1 ? "" : "s"}`
+				: "";
+			const checkout = child.worktree ? ` Worktree ${child.worktree.path} on branch ${child.worktree.branch}.` : "";
+			const chosen = `${child.agent}${child.effort ? ` · ${child.effort}` : ""}`;
+			const message =
+				`Delegated to ${child.childId}${child.name ? ` · ${child.name}` : ""} (${chosen})${files}.${checkout} It opens in its own pane and works there; its result will ` +
+				"arrive as a message from Pirex when it finishes. Don't wait or poll for it: carry on, or end your turn.";
+			return {
+				ok: true,
+				data: {
+					action: "delegated",
+					child_id: child.childId,
+					...identity(child),
+					workspace: child.workspace,
+					...(child.worktree ? { worktree: { path: child.worktree.path, branch: child.worktree.branch } } : {}),
+					attachments: child.attachments?.length ?? 0,
+					message,
+				},
+			};
+		}),
+	);
+	if (Result.isSuccess(delegated)) return delegated.success;
+	const error = delegated.failure;
+	// A model without a provider is for the default provider: never record the model as an agent name.
+	const requested = provider || model ? `${provider ?? "(default)"}${model ? `:${model}` : ""}` : null;
+	appendEvent(runPaths(ctx.runDir).events, {
+		at: new Date().toISOString(),
+		type: "delegation_refused",
+		agent: requested,
+		reason: errorMessage(error),
+	});
+	return { ok: false, text: `Delegation refused: ${errorMessage(error)}. Nothing was started.` };
+});
 
 export function runChildren(ctx: PirexToolContext): ToolResult<ChildrenData> {
 	const { from } = resolveCall(ctx);

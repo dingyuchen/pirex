@@ -1,5 +1,6 @@
 // Focused ChatUI tests for `/diff` Hunk integration, Git fallback, review routing, queueing while busy,
 // composer preservation, UI exit cleanup, and `/resume` isolation.
+import { Effect } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -28,10 +29,14 @@ class FakeSession extends SessionBase {
 		this.message(text);
 		this.finish("completed");
 	}
-	async interrupt(): Promise<void> {
-		this.finish("interrupted");
+	interrupt() {
+		return Effect.sync(() => {
+			this.finish("interrupted");
+		});
 	}
-	async close(): Promise<void> {}
+	close() {
+		return Effect.void;
+	}
 }
 
 let tmp = "";
@@ -58,7 +63,7 @@ async function openPane(
 		history,
 	}: {
 		diff?: DiffLauncher;
-		intercept?: (text: string, attachments: readonly Attachment[]) => boolean | Promise<boolean>;
+		intercept?: (text: string, attachments: readonly Attachment[]) => boolean | Effect.Effect<boolean, unknown>;
 		history?: ThreadHistory;
 	} = {},
 ) {
@@ -67,16 +72,18 @@ async function openPane(
 	const session = new FakeSession();
 	const transcript = path.join(dir, "transcript.jsonl");
 	const conversation = new Conversation(session, transcript);
-	const ui = await ChatUI.open(
-		{
-			header: { left: chatTitle(session.agent, session.model, dir) },
-			conversation,
-			cwd: dir,
-			...(diff ? { diff } : {}),
-			...(intercept ? { intercept } : {}),
-			...(history ? { history } : {}),
-		},
-		setup.renderer,
+	const ui = await Effect.runPromise(
+		ChatUI.open(
+			{
+				header: { left: chatTitle(session.agent, session.model, dir) },
+				conversation,
+				cwd: dir,
+				...(diff ? { diff } : {}),
+				...(intercept ? { intercept } : {}),
+				...(history ? { history } : {}),
+			},
+			setup.renderer,
+		),
 	);
 	uis.push(ui);
 	const frame = async (until: () => boolean, what: string): Promise<string> => {
@@ -117,17 +124,18 @@ test("/diff and /diff --staged launch Hunk when available, preserve /changes, an
 	const launches: { staged: boolean; closed: number }[] = [];
 	let available = true;
 	const { frame, type, text } = await openPane(dir, {
-		diff: async ({ staged }) => {
-			if (!available) return { ok: false, reason: "hunk not found" };
-			const record = { staged, closed: 0 };
-			launches.push(record);
-			return {
-				ok: true,
-				close: () => {
-					record.closed++;
-				},
-			};
-		},
+		diff: ({ staged }) =>
+			Effect.sync(() => {
+				if (!available) return { ok: false as const, reason: "hunk not found" };
+				const record = { staged, closed: 0 };
+				launches.push(record);
+				return {
+					ok: true as const,
+					close: () => {
+						record.closed++;
+					},
+				};
+			}),
 	});
 
 	await type("/diff");
@@ -163,10 +171,11 @@ test("Hunk reviews route through the normal user prompt path (including parent i
 	let firstPrompt = true;
 
 	const { setup, session, ui, frame, type, text } = await openPane(dir, {
-		diff: async ({ onReview }) => {
-			triggerReview = onReview;
-			return { ok: true, close: () => {} };
-		},
+		diff: ({ onReview }) =>
+			Effect.sync(() => {
+				triggerReview = onReview;
+				return { ok: true as const, close: () => {} };
+			}),
 		intercept: (prompt, attachments) => {
 			if (!firstPrompt) return false;
 			firstPrompt = false;
@@ -209,10 +218,11 @@ test("Hunk reviews arriving while busy queue FIFO and deliver one per turn when 
 	let triggerReview!: (prompt: string) => void;
 
 	const { session, frame, type, text } = await openPane(dir, {
-		diff: async ({ onReview }) => {
-			triggerReview = onReview;
-			return { ok: true, close: () => {} };
-		},
+		diff: ({ onReview }) =>
+			Effect.sync(() => {
+				triggerReview = onReview;
+				return { ok: true as const, close: () => {} };
+			}),
 	});
 
 	await type("/diff");
@@ -247,18 +257,19 @@ test("UI exit closes all active diff launches and drops queued reviews", async (
 	let signalAborted = false;
 
 	const { session, ui, frame, type, text } = await openPane(dir, {
-		diff: async ({ signal, onReview }) => {
-			triggerReview = onReview;
-			signal.addEventListener("abort", () => {
-				signalAborted = true;
-			});
-			return {
-				ok: true,
-				close: () => {
-					closedCount++;
-				},
-			};
-		},
+		diff: ({ signal, onReview }) =>
+			Effect.sync(() => {
+				triggerReview = onReview;
+				signal.addEventListener("abort", () => {
+					signalAborted = true;
+				});
+				return {
+					ok: true as const,
+					close: () => {
+						closedCount++;
+					},
+				};
+			}),
 	});
 
 	await type("/diff");
@@ -303,25 +314,27 @@ test("/resume cleans up originating diff launches and never routes reviews to th
 
 	const history: ThreadHistory = {
 		threads: () => [threadB],
-		open: async () => ({
-			runDir: dirB,
-			commit: () => {
-				committed = true;
-			},
-			cancel: async () => {},
-		}),
+		open: () =>
+			Effect.succeed({
+				runDir: dirB,
+				commit: () => {
+					committed = true;
+				},
+				cancel: () => Effect.void,
+			}),
 	};
 
 	const paneA = await openPane(dirA, {
-		diff: async ({ onReview }) => {
-			triggerReviewA = onReview;
-			return {
-				ok: true,
-				close: () => {
-					closedA++;
-				},
-			};
-		},
+		diff: ({ onReview }) =>
+			Effect.sync(() => {
+				triggerReviewA = onReview;
+				return {
+					ok: true as const,
+					close: () => {
+						closedA++;
+					},
+				};
+			}),
 		history,
 	});
 
@@ -329,7 +342,7 @@ test("/resume cleans up originating diff launches and never routes reviews to th
 	await paneA.frame(() => paneA.text().includes("opened Hunk"), "Hunk opened in thread A");
 
 	// Start run() and trigger /resume to switch from thread A to thread B.
-	const runningA = paneA.ui.run();
+	const runningA = Effect.runPromise(paneA.ui.run());
 	await paneA.type("/resume");
 	await paneA.frame(() => paneA.text().includes("Other thread"), "resume picker shown");
 	paneA.setup.mockInput.pressEnter();
@@ -371,28 +384,31 @@ test("review arriving while /resume is opening cancels the switch and stays in t
 
 	const history: ThreadHistory = {
 		threads: () => [threadB],
-		open: async () => {
-			await new Promise<void>(resolve => {
-				resolveOpen = resolve;
-			});
-			return {
-				runDir: dirB,
-				commit: () => {
-					committed = true;
-				},
-				cancel: async () => {
-					cancelled = true;
-				},
-			};
-		},
+		open: () =>
+			Effect.gen(function* () {
+				yield* Effect.callback<void>(resume => {
+					resolveOpen = () => resume(Effect.void);
+				});
+				return {
+					runDir: dirB,
+					commit: () => {
+						committed = true;
+					},
+					cancel: () =>
+						Effect.sync(() => {
+							cancelled = true;
+						}),
+				};
+			}),
 	};
 
 	const paneA = await openPane(dirA, {
-		diff: async ({ onReview, onError }) => {
-			triggerReviewA = onReview;
-			triggerErrorA = onError;
-			return { ok: true, close: () => {} };
-		},
+		diff: ({ onReview, onError }) =>
+			Effect.sync(() => {
+				triggerReviewA = onReview;
+				triggerErrorA = onError;
+				return { ok: true as const, close: () => {} };
+			}),
 		history,
 	});
 

@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 // A child worker that hits a usage limit, driven without Rex (no terminal, so the worker runs the task and exits): it
 // waits for the reset with no result recorded (so the parent sees it working), and a relaunched worker picks up a
 // recorded wait instead of starting the task over. The delegated child's result carries the failure kind.
@@ -102,7 +103,7 @@ const nextLoop = () => new Promise<void>(resolve => setImmediate(resolve));
 async function recoverParent(runDir: string, reset?: number) {
 	using clock = recoveryClock();
 	const paths = runPaths(runDir);
-	const parent = driveParent(runDir, { continueRun: reset !== undefined, log: () => {} });
+	const parent = Effect.runPromise(driveParent(runDir, { continueRun: reset !== undefined, log: () => {} }));
 	await written(paths.events, () => readEvents(paths.events).some(e => e.type === "parent_opened"));
 	if (reset !== undefined) clock.advance(reset - Date.now() + 1);
 	await written(paths.transcript, () => readTranscript(paths.transcript).at(-1)?.kind === "idle");
@@ -132,7 +133,7 @@ test("worker: recover the delegated outcome before later interactive turns", asy
 	])
 		appendJsonl(paths.transcript, { at, ...entry });
 
-	assert.equal(await runWorker({ runDir, childId, interactive: false }), 0);
+	assert.equal(await Effect.runPromise(runWorker({ runDir, childId, interactive: false })), 0);
 	const result = readRecord(Records.childResult, paths.result);
 	assert.equal(result?.status, "failed");
 	assert.equal(result?.answer, "partial answer");
@@ -166,7 +167,7 @@ test("worker: a usage limit leaves the child working until the reset, then it fi
 	const { runDir, childId, workspace } = childRun("build it [fail:usage_limit:2]");
 	const paths = childPaths(runDir, childId);
 	using clock = recoveryClock();
-	const worker = runWorker({ runDir, childId, launch: 1, interactive: false });
+	const worker = Effect.runPromise(runWorker({ runDir, childId, launch: 1, interactive: false }));
 	await written(paths.usageWait, () => fs.existsSync(paths.usageWait));
 	const [state] = listChildren(runDir);
 	assert.ok(state?.usageWait, "the wait is visible to the parent");
@@ -216,7 +217,7 @@ test("worker: a relaunched worker picks up the recorded wait instead of sending 
 	};
 	writeJsonAtomic(paths.usageWait, wait);
 
-	const worker = runWorker({ runDir, childId, launch: 1, interactive: false });
+	const worker = Effect.runPromise(runWorker({ runDir, childId, launch: 1, interactive: false }));
 	await written(paths.transcript, () =>
 		readTranscript(paths.transcript).some(e => e.kind === "notice" && e.text?.includes("waiting for usage reset")),
 	);
@@ -232,7 +233,7 @@ test("worker: a relaunched worker picks up the recorded wait instead of sending 
 
 test("worker: with --no-auto-resume a usage limit fails the child, and its result says so", async () => {
 	const { runDir, childId } = childRun("build it [fail:usage_limit:60]", { autoResume: false });
-	assert.equal(await runWorker({ runDir, childId, launch: 1, interactive: false }), 0);
+	assert.equal(await Effect.runPromise(runWorker({ runDir, childId, launch: 1, interactive: false })), 0);
 	const result = readRecord(Records.childResult, childPaths(runDir, childId).result);
 	assert.equal(result?.status, "failed");
 	assert.equal(result?.failure?.kind, "usage_limit");
@@ -329,7 +330,7 @@ test("worker: an error after the worker takes its lock releases the lock and clo
 		const { runDir, childId } = childRun("build it");
 		const paths = childPaths(runDir, childId);
 		fs.writeFileSync(paths.session, "{ not json");
-		await assert.rejects(runWorker({ runDir, childId, launch: 1, interactive: false }));
+		await assert.rejects(Effect.runPromise(runWorker({ runDir, childId, launch: 1, interactive: false })));
 		assert.equal(probeStoreLock(paths.lock).held, false, "the lock is released");
 	}
 	// After it starts: the task's attachment cannot be read when it is sent.
@@ -344,7 +345,7 @@ test("worker: an error after the worker takes its lock releases the lock and clo
 				{ kind: "image", name: "gone.png", path: missing, mime: "image/png", bytes: 1, sha256: "0", source: missing },
 			],
 		});
-		await assert.rejects(runWorker({ runDir, childId, launch: 1, interactive: false }));
+		await assert.rejects(Effect.runPromise(runWorker({ runDir, childId, launch: 1, interactive: false })));
 		assert.equal(probeStoreLock(paths.lock).held, false, "the lock is released");
 		assert.equal(fs.existsSync(paths.approval), false, "no approvals record is left");
 		assert.equal(readRecord(Records.childResult, paths.result), undefined);
@@ -373,8 +374,12 @@ class ScriptedSession extends SessionBase {
 			} else this.finish("failed", "overloaded", { kind: "transient", message: "overloaded" });
 		}, 0);
 	}
-	async interrupt(): Promise<void> {}
-	async close(): Promise<void> {}
+	interrupt() {
+		return Effect.void;
+	}
+	close() {
+		return Effect.void;
+	}
 }
 
 const settled = <T>(promise: Promise<T>, ms = 3_000): Promise<T> =>
@@ -398,13 +403,13 @@ test("conversation: a recorded wait whose resume time does not parse carries on 
 	let states = 0;
 	conversation.on(event => void (event.type === "state" && states++));
 	try {
-		const done = conversation.nextIdle();
+		const done = Effect.runPromise(conversation.nextIdle());
 		assert.ok(conversation.restoreWait());
 		assert.equal((await settled(done)).status, "completed");
 		assert.equal(session.sent.length, 1);
 		assert.ok(states < 10, `no busy loop of timers: ${states} state events`);
 	} finally {
-		await conversation.close();
+		await Effect.runPromise(conversation.close());
 	}
 });
 
@@ -413,7 +418,7 @@ test("conversation: a retry or resume that cannot be sent ends the busy period w
 	const retrying = new ScriptedSession(["transient", "throw"]);
 	const first = new Conversation(retrying, path.join(dir, "a", "transcript.jsonl"), { backoffMs: 1 });
 	try {
-		const done = first.nextIdle();
+		const done = Effect.runPromise(first.nextIdle());
 		first.send("work");
 		const outcome = await settled(done);
 		assert.equal(outcome.status, "failed");
@@ -421,7 +426,7 @@ test("conversation: a retry or resume that cannot be sent ends the busy period w
 		assert.match(outcome.error ?? "", /could not carry on: the session is closed/);
 		assert.equal(first.busy, false);
 	} finally {
-		await first.close();
+		await Effect.runPromise(first.close());
 	}
 
 	const resuming = new ScriptedSession(["throw"]);
@@ -437,14 +442,14 @@ test("conversation: a retry or resume that cannot be sent ends the busy period w
 	} satisfies UsageWait);
 	const second = new Conversation(resuming, path.join(dir, "b", "transcript.jsonl"), { waitFile });
 	try {
-		const done = second.nextIdle();
+		const done = Effect.runPromise(second.nextIdle());
 		second.restoreWait();
 		const outcome = await settled(done);
 		assert.equal(outcome.status, "failed");
 		assert.equal(outcome.failure?.kind, "usage_limit");
 		assert.equal(second.busy, false);
 	} finally {
-		await second.close();
+		await Effect.runPromise(second.close());
 	}
 });
 
@@ -454,7 +459,7 @@ test("conversation: a message that cannot be sent during a usage wait or retry d
 	const retrying = new ScriptedSession(["transient", "throw"]);
 	const first = new Conversation(retrying, path.join(dir, "a", "transcript.jsonl"), { backoffMs: 60_000 });
 	try {
-		const done = first.nextIdle();
+		const done = Effect.runPromise(first.nextIdle());
 		first.send("work");
 		await settled(
 			new Promise<void>(resolve => {
@@ -469,7 +474,7 @@ test("conversation: a message that cannot be sent during a usage wait or retry d
 		assert.equal(first.busy, false);
 		assert.equal(endsBusy(first.recorded), false, "the busy period is closed in the transcript");
 	} finally {
-		await first.close();
+		await Effect.runPromise(first.close());
 	}
 
 	// A usage wait: the message ends the wait, and fails.
@@ -486,7 +491,7 @@ test("conversation: a message that cannot be sent during a usage wait or retry d
 	} satisfies UsageWait);
 	const second = new Conversation(waiting, path.join(dir, "b", "transcript.jsonl"), { waitFile });
 	try {
-		const done = second.nextIdle();
+		const done = Effect.runPromise(second.nextIdle());
 		assert.ok(second.restoreWait());
 		assert.throws(() => second.send("go"), /the session is closed/);
 		const outcome = await settled(done);
@@ -494,7 +499,7 @@ test("conversation: a message that cannot be sent during a usage wait or retry d
 		assert.equal(outcome.failure?.kind, "usage_limit");
 		assert.equal(second.busy, false);
 	} finally {
-		await second.close();
+		await Effect.runPromise(second.close());
 	}
 });
 
@@ -506,17 +511,23 @@ class SwitchingSession extends SessionBase {
 	readonly steering = "native" as const;
 	finishSwitch: (() => void) | undefined;
 	send(): void {}
-	async listModels(): Promise<ModelChoice[]> {
-		return [
+	listModels(): Effect.Effect<ModelChoice[]> {
+		return Effect.succeed([
 			{ id: "a", label: "A", current: true },
 			{ id: "b", label: "B" },
-		];
+		]);
 	}
-	setModel(): Promise<void> {
-		return new Promise(resolve => (this.finishSwitch = resolve));
+	setModel() {
+		return Effect.callback<void>(resume => {
+			this.finishSwitch = () => resume(Effect.void);
+		});
 	}
-	async interrupt(): Promise<void> {}
-	async close(): Promise<void> {}
+	interrupt() {
+		return Effect.void;
+	}
+	close() {
+		return Effect.void;
+	}
 }
 
 test("models: the pane is busy while its model changes, and a change that ends after the pane closed writes nothing", async () => {
@@ -539,8 +550,8 @@ test("models: the pane is busy while its model changes, and a change that ends a
 		record: { ...record },
 		options: { cwd: dir, access: "full" },
 	});
-	const catalog = await models.open("fake", new AbortController().signal);
-	const selected = catalog.select(catalog.models.find(m => m.id === "b")!);
+	const catalog = await Effect.runPromise(models.open("fake", new AbortController().signal));
+	const selected = Effect.runPromise(catalog.select(catalog.models.find(m => m.id === "b")!));
 	await settled(
 		new Promise<void>(resolve => {
 			const check = () => (session.finishSwitch ? resolve() : setTimeout(check, 5));
@@ -549,7 +560,7 @@ test("models: the pane is busy while its model changes, and a change that ends a
 	);
 	assert.equal(conversation.busy, true, "/resume and /new refuse while the model changes");
 	const before = fs.readFileSync(sessionFile, "utf8");
-	await conversation.close();
+	await Effect.runPromise(conversation.close());
 	session.finishSwitch?.();
 	await selected.catch(() => {});
 	assert.equal(fs.readFileSync(sessionFile, "utf8"), before, "session.json is left as the pane left it");
@@ -604,10 +615,10 @@ test("parent: a thread opened but not started (an abandoned /resume) is left as 
 
 	{
 		using clock = recoveryClock();
-		const abandoned = await openParent(runDir, { log: () => {}, supervisorOptions: { pollMs: 10 } });
+		const abandoned = await Effect.runPromise(openParent(runDir, { log: () => {}, supervisorOptions: { pollMs: 10 } }));
 		clock.advance(300);
 		await nextLoop();
-		await abandoned.close();
+		await Effect.runPromise(abandoned.close());
 	}
 	assert.deepEqual(snapshot(), before, "session.json, run.json and events.jsonl are untouched");
 	assert.equal(fs.existsSync(delivered), false, "the child's result was not delivered");
@@ -616,7 +627,7 @@ test("parent: a thread opened but not started (an abandoned /resume) is left as 
 	assert.equal(probeStoreLock(paths.lock).held, false);
 
 	// Started, the same thread takes up its work.
-	const shown = await openParent(runDir, { log: () => {}, supervisorOptions: { pollMs: 10 } });
+	const shown = await Effect.runPromise(openParent(runDir, { log: () => {}, supervisorOptions: { pollMs: 10 } }));
 	try {
 		shown.start();
 		assert.match(fs.readFileSync(paths.events, "utf8"), /"parent_opened"/, "started, the thread records its opening");
@@ -630,7 +641,7 @@ test("parent: a thread opened but not started (an abandoned /resume) is left as 
 		);
 		assert.equal(fs.existsSync(paths.usageWait), false);
 	} finally {
-		await shown.close();
+		await Effect.runPromise(shown.close());
 	}
 });
 
@@ -639,7 +650,7 @@ test("parent: an error after the parent's agent starts releases the lock", async
 	const paths = runPaths(runDir);
 	fs.mkdirSync(paths.events, { recursive: true });
 	// Opening writes nothing; taking up the work (start) fails, and the run is left unlocked.
-	await assert.rejects(driveParent(runDir, { log: () => {} }));
+	await assert.rejects(Effect.runPromise(driveParent(runDir, { log: () => {} })));
 	assert.equal(probeStoreLock(paths.lock).held, false, "the lock is released");
 });
 
@@ -666,16 +677,23 @@ class HeldSession extends SessionBase {
 			resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
 		});
 	}
-	async interrupt(): Promise<void> {
-		if (this.busy) this.finish("interrupted");
+	interrupt() {
+		return Effect.sync(() => {
+			if (this.busy) this.finish("interrupted");
+		});
 	}
-	async close(): Promise<void> {}
+	close() {
+		return Effect.void;
+	}
 }
 
 /** A model change in flight, finished by the test. */
-function modelChange(): { promise: Promise<void>; finish: () => void } {
+function modelChange() {
 	let finish!: () => void;
-	return { promise: new Promise<void>(resolve => (finish = resolve)), finish };
+	const work = Effect.callback<void>(resume => {
+		finish = () => resume(Effect.void);
+	});
+	return { work, finish: () => finish() };
 }
 test("parent: a child's result held back for a model change is recorded delivered only once the agent is sent it", async () => {
 	for (const ending of ["sent", "closed", "failed"] as const) {
@@ -697,12 +715,12 @@ test("parent: a child's result held back for a model change is recorded delivere
 		const session = new HeldSession();
 		const conversation = new Conversation(session, runPaths(runDir).transcript);
 		const change = modelChange();
-		void conversation.hold(change.promise);
+		Effect.runFork(conversation.hold(change.work));
 		const run = readRecord(Records.run, runPaths(runDir).manifest)!;
 		const supervisor = new ChildSupervisor(runDir, run, conversation, () => {}, { pollMs: 10 });
 		using clock = recoveryClock();
 		supervisor.start();
-		await supervisor.drain();
+		await Effect.runPromise(supervisor.drain());
 		clock.advance(150);
 		await nextLoop();
 		assert.equal(fs.existsSync(delivered), false, `${ending}: not delivered while held back`);
@@ -716,7 +734,7 @@ test("parent: a child's result held back for a model change is recorded delivere
 		} else if (ending === "closed") {
 			// As a pane's close does: the supervisor stops, then the conversation closes before the change settles.
 			supervisor.stop();
-			await conversation.close();
+			await Effect.runPromise(conversation.close());
 			change.finish();
 			await nextLoop();
 			assert.equal(fs.existsSync(delivered), false, "closed: the result waits for the thread to be opened again");
@@ -735,7 +753,7 @@ test("parent: a child's result held back for a model change is recorded delivere
 			assert.equal(session.sent.length, 1);
 		}
 		supervisor.stop();
-		await conversation.close();
+		await Effect.runPromise(conversation.close());
 	}
 });
 
@@ -744,11 +762,11 @@ test("conversation: /cancel drops the prompts held back for a model change", asy
 	const session = new HeldSession();
 	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"));
 	const change = modelChange();
-	void conversation.hold(change.promise);
+	Effect.runFork(conversation.hold(change.work));
 	conversation.send("typed while switching");
-	const delivery = conversation.deliver("a child's result");
+	const delivery = Effect.runPromise(conversation.deliver("a child's result"));
 	assert.equal(conversation.busy, true);
-	await conversation.interrupt();
+	await Effect.runPromise(conversation.interrupt());
 	await assert.rejects(delivery, /cancelled/, "the result is not lost: its supervisor delivers it again");
 	assert.ok(
 		conversation.recorded.some(
@@ -759,7 +777,7 @@ test("conversation: /cancel drops the prompts held back for a model change", asy
 	await nextLoop();
 	assert.deepEqual(session.sent, [], "nothing cancelled is sent once the change settles");
 	assert.equal(conversation.busy, false);
-	await conversation.close();
+	await Effect.runPromise(conversation.close());
 });
 
 test("conversation: /cancel of a message that ended a usage wait, held back for a model change, ends the busy period", async () => {
@@ -769,12 +787,12 @@ test("conversation: /cancel of a message that ended a usage wait, held back for 
 	conversation.send("work");
 	session.limit();
 	assert.ok(conversation.usageWait, "waiting for the usage reset");
-	const idle = conversation.nextIdle();
+	const idle = Effect.runPromise(conversation.nextIdle());
 	const change = modelChange();
-	void conversation.hold(change.promise);
+	Effect.runFork(conversation.hold(change.work));
 	conversation.send("go on");
 	assert.equal(conversation.usageWait, undefined, "the message ended the wait");
-	await conversation.interrupt();
+	await Effect.runPromise(conversation.interrupt());
 	const outcome = await settled(idle);
 	assert.equal(outcome.status, "failed");
 	assert.equal(outcome.failure?.kind, "usage_limit");
@@ -782,7 +800,7 @@ test("conversation: /cancel of a message that ended a usage wait, held back for 
 	await nextLoop();
 	assert.deepEqual(session.sent, ["work"]);
 	assert.equal(conversation.busy, false);
-	await conversation.close();
+	await Effect.runPromise(conversation.close());
 });
 
 for (const state of ["missing", "damaged", "unused"] as const) {
@@ -811,8 +829,8 @@ for (const state of ["missing", "damaged", "unused"] as const) {
 			});
 		writeJsonAtomic(paths.result, { runId: "r1", finishedAt: at, status: "done", answer: "old", reason: null });
 		fs.writeFileSync(paths.usageWait, "{");
-		const abandoned = await openParent(runDir, { log: () => {} });
-		await abandoned.close();
+		const abandoned = await Effect.runPromise(openParent(runDir, { log: () => {} }));
+		await Effect.runPromise(abandoned.close());
 		assert.equal(fs.existsSync(paths.usageWait), true);
 		assert.equal(
 			fs.readdirSync(runDir).some(file => file.includes(".damaged-")),
@@ -879,7 +897,7 @@ test("worker: a damaged session does not strand a started task with a transcript
 	fs.writeFileSync(paths.session, "not JSON");
 	for (const entry of [{ kind: "task", text: "build it" }, { kind: "busy" }, { kind: "message", text: "partial work" }])
 		appendJsonl(paths.transcript, { at, ...entry });
-	assert.equal(await runWorker({ runDir, childId, launch: 1, interactive: false }), 0);
+	assert.equal(await Effect.runPromise(runWorker({ runDir, childId, launch: 1, interactive: false })), 0);
 	assert.match(
 		readPromptLog(workspace)[0]!
 			.blocks.map(b => b.text)

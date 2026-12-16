@@ -1,3 +1,4 @@
+import { attempt, Result } from "./effect.ts";
 import fs from "node:fs";
 import path from "node:path";
 import type { ChildWorktree } from "./domain.ts";
@@ -17,29 +18,29 @@ export function createWorktree(
 	worktree: ChildWorktree;
 	workspace: string;
 } {
-	let repoRoot: string;
-	let baseCommit: string;
-	try {
-		repoRoot = git(parentWorkspace, "rev-parse", "--show-toplevel");
-		baseCommit = git(parentWorkspace, "rev-parse", "--verify", "HEAD^{commit}");
-	} catch (cause) {
-		throw new Error("worktree requires a Git repository with at least one commit", { cause });
-	}
+	const repo = attempt(() => ({
+		repoRoot: git(parentWorkspace, "rev-parse", "--show-toplevel"),
+		baseCommit: git(parentWorkspace, "rev-parse", "--verify", "HEAD^{commit}"),
+	}));
+	if (Result.isFailure(repo))
+		throw new Error("worktree requires a Git repository with at least one commit", { cause: repo.failure });
+	const { repoRoot, baseCommit } = repo.success;
 	const relative = path.relative(repoRoot, fs.realpathSync(parentWorkspace));
 	const worktree = { path: worktreeDir, branch, baseCommit, repoRoot };
 	const workspace = path.join(worktreeDir, relative);
 	const existed = fs.existsSync(worktreeDir);
-	try {
+	const added = attempt(() => {
 		git(repoRoot, "worktree", "add", "-b", branch, worktreeDir, baseCommit);
 		if (!fs.statSync(workspace, { throwIfNoEntry: false })?.isDirectory())
 			throw new Error(`workspace ${relative} is missing from the worktree at HEAD`);
-		return { worktree, workspace };
-	} catch (error) {
+	});
+	if (Result.isFailure(added)) {
 		// A post-checkout hook can fail after Git registered the worktree. Never remove a pre-existing checkout.
 		if (!existed && fs.existsSync(path.join(worktreeDir, ".git")))
 			removeWorktree(worktree, { deleteBranchIfMerged: true });
-		throw error;
+		throw added.failure;
 	}
+	return { worktree, workspace };
 }
 
 export function inspectWorktree({ path: dir, baseCommit }: ChildWorktree): {
@@ -49,16 +50,22 @@ export function inspectWorktree({ path: dir, baseCommit }: ChildWorktree): {
 	branch?: string;
 } {
 	const missing = { exists: false, commitsAhead: 0, dirty: 0 };
-	try {
-		// A missing .git file would otherwise make Git report the enclosing workspace's status.
-		if (!fs.existsSync(path.join(dir, ".git"))) return missing;
-		const branch = git(dir, "branch", "--show-current");
-		const commitsAhead = Number(git(dir, "rev-list", "--count", `${baseCommit}..HEAD`));
-		const status = git(dir, "status", "--porcelain");
-		return { exists: true, commitsAhead, dirty: status ? status.split("\n").length : 0, ...(branch ? { branch } : {}) };
-	} catch {
-		return missing;
-	}
+	return Result.getOrElse(
+		attempt(() => {
+			// A missing .git file would otherwise make Git report the enclosing workspace's status.
+			if (!fs.existsSync(path.join(dir, ".git"))) return missing;
+			const branch = git(dir, "branch", "--show-current");
+			const commitsAhead = Number(git(dir, "rev-list", "--count", `${baseCommit}..HEAD`));
+			const status = git(dir, "status", "--porcelain");
+			return {
+				exists: true,
+				commitsAhead,
+				dirty: status ? status.split("\n").length : 0,
+				...(branch ? { branch } : {}),
+			};
+		}),
+		() => missing,
+	);
 }
 
 /** Best effort, including when someone already removed the checkout. Leave unmerged branches for review. */
@@ -66,11 +73,10 @@ export function removeWorktree(
 	{ repoRoot, path: dir, branch }: ChildWorktree,
 	{ deleteBranchIfMerged = false }: { deleteBranchIfMerged?: boolean } = {},
 ): void {
-	try {
+	// Git refuses to delete a branch with outstanding commits or a checkout still in use.
+	attempt(() => {
 		if (fs.existsSync(dir)) git(repoRoot, "worktree", "remove", "--force", dir);
 		else git(repoRoot, "worktree", "prune");
 		if (deleteBranchIfMerged) git(repoRoot, "branch", "-d", "--", branch);
-	} catch {
-		// Git refuses to delete a branch with outstanding commits or a checkout still in use.
-	}
+	});
 }

@@ -1,6 +1,7 @@
 // Pirex's OpenTUI interface with attachments, in OpenTUI's headless test renderer: the composer's chips with their
 // previews, what is sent, the pictures in the transcript (sent, and sent back by the agent), reopening a conversation,
 // and resizing. Pictures are checked cell by cell: half-block glyphs, their truecolor, and an aspect-correct size.
+import { Effect, fromPromise } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -50,17 +51,11 @@ class FakeSession extends SessionBase {
 	}
 	/** The agent asks for approval: resolves with the answer, which is also recorded in `answers`. */
 	answers: boolean[] = [];
-	ask(title: string): Promise<boolean> {
-		return new Promise(resolve =>
-			this.emit({
-				type: "approval",
-				request: {
-					title,
-					respond: allow => {
-						this.answers.push(allow);
-						resolve(allow);
-					},
-				},
+	ask(title: string) {
+		return this.requestApproval({ title }).pipe(
+			Effect.map(allow => {
+				this.answers.push(allow);
+				return allow;
 			}),
 		);
 	}
@@ -77,8 +72,12 @@ class FakeSession extends SessionBase {
 	end(status: "completed" | "interrupted" | "failed" = "completed"): void {
 		this.finish(status);
 	}
-	async interrupt(): Promise<void> {}
-	async close(): Promise<void> {}
+	interrupt() {
+		return Effect.void;
+	}
+	close() {
+		return Effect.void;
+	}
 }
 
 type Cell = { x: number; y: number; ch: string; fg: readonly number[]; bg: readonly number[] };
@@ -199,33 +198,35 @@ async function open(
 	const session = new FakeSession();
 	const transcript = path.join(dir, "transcript.jsonl");
 	const conversation = new Conversation(session, transcript);
-	ui = await ChatUI.open(
-		{
-			header: {
-				left: chatTitle(session.agent, session.model, dir),
-				right: () => ({ kind: "parent", asking: [], working: 0, waiting: 0, done: 1, failed: 0 }),
+	ui = await Effect.runPromise(
+		ChatUI.open(
+			{
+				header: {
+					left: chatTitle(session.agent, session.model, dir),
+					right: () => ({ kind: "parent", asking: [], working: 0, waiting: 0, done: 1, failed: 0 }),
+				},
+				details: () => ({
+					kind: "parent",
+					runId: "r-test",
+					agent: session.agent,
+					model: session.model,
+					childAgent: "fake",
+					access: "test access",
+					workspace: dir,
+					rexSession: "test session",
+				}),
+				conversation,
+				cwd: dir,
+				...pickers,
+				...(taskLabel ? { taskLabel } : {}),
+				...(models ? { models } : {}),
+				...(replay ? { replay: readTranscript(transcript) } : {}),
+				...(clipboard ? { clipboard: () => Effect.succeed({ bytes: clipboard, mime: "image/png" }) } : {}),
+				...(copied ? { copy: (text: string) => Effect.sync(() => void copied.push(text)) } : {}),
+				openLink: openLink ?? (href => Effect.sync(() => void opened?.push(href))),
 			},
-			details: () => ({
-				kind: "parent",
-				runId: "r-test",
-				agent: session.agent,
-				model: session.model,
-				childAgent: "fake",
-				access: "test access",
-				workspace: dir,
-				rexSession: "test session",
-			}),
-			conversation,
-			cwd: dir,
-			...pickers,
-			...(taskLabel ? { taskLabel } : {}),
-			...(models ? { models } : {}),
-			...(replay ? { replay: readTranscript(transcript) } : {}),
-			...(clipboard ? { clipboard: () => Promise.resolve({ bytes: clipboard, mime: "image/png" }) } : {}),
-			...(copied ? { copy: (text: string) => Promise.resolve(void copied.push(text)) } : {}),
-			openLink: openLink ?? (href => Promise.resolve(void opened?.push(href))),
-		},
-		setup.renderer,
+			setup.renderer,
+		),
 	);
 	const t = setup;
 	const frame = async (until: (frame: CapturedFrame) => boolean, what: string): Promise<CapturedFrame> => {
@@ -684,8 +685,8 @@ test("inline transcript images fit the group width and preserve their aspect rat
 	conversation.record({ kind: "tool", id: "t1", name: "Shot" });
 	conversation.record({ kind: "tool", id: "t2", name: "Check" });
 	conversation.record({ kind: "media", id: "t1", attachments: [wide] });
-	conversation.record({ kind: "tool-done", id: "t1", ok: true });
-	conversation.record({ kind: "tool-done", id: "t2", ok: true });
+	conversation.record({ kind: "tool-done", id: "t1", ok: true as const });
+	conversation.record({ kind: "tool-done", id: "t2", ok: true as const });
 	await frame(() => ui.views.length === 5, "tool attachment added");
 	const toolImg = imagesOf(ui.views[4]!.node)[0]!;
 	// inner = 90, WorkGroup.body paddingLeft = 2, ToolGroup gutter ("▾ 2 ") = 4, attachment indent = 2 → 82 cols.
@@ -753,7 +754,7 @@ test("tool starts fold earlier assistant prose within a turn, live and on replay
 	conversation.record({ kind: "busy" });
 	conversation.record({ kind: "message", text: "First update" });
 	conversation.record({ kind: "tool", name: "Read", id: "a" });
-	conversation.record({ kind: "tool-done", id: "a", ok: true });
+	conversation.record({ kind: "tool-done", id: "a", ok: true as const });
 	conversation.record({ kind: "message", text: "Checking **details** in `source.ts`" });
 	await live.frame(
 		() => live.text().includes("Checking details in source.ts"),
@@ -766,7 +767,7 @@ test("tool starts fold earlier assistant prose within a turn, live and on replay
 		"latest inferred preview",
 	);
 	assert.doesNotMatch(live.text(), /First update|Checking|▏ ─/);
-	conversation.record({ kind: "tool-done", id: "b", ok: true });
+	conversation.record({ kind: "tool-done", id: "b", ok: true as const });
 	conversation.record({ kind: "message", text: "Final answer" });
 	conversation.record({ kind: "idle", status: "completed" });
 
@@ -815,7 +816,7 @@ test("explicit phases override tool inference live and on replay", async () => {
 		questions: [{ title: "Choose now", options: null }],
 	});
 	conversation.record({ kind: "tool", name: "Read", id: "read" });
-	conversation.record({ kind: "tool-done", id: "read", ok: true });
+	conversation.record({ kind: "tool-done", id: "read", ok: true as const });
 	conversation.record({ kind: "message", text: "Ordinary answer" });
 	conversation.record({ kind: "message", text: "Reading **more** in `file.ts`", phase: "commentary" });
 
@@ -871,7 +872,7 @@ test("work previews clip to cells, then give way to a bright final reply and a c
 	t.resize(42, 40);
 	await frame(() => text().includes("1 running") && !text().includes("1 update"), "update count dropped next");
 	t.resize(100, 40);
-	conversation.record({ kind: "tool-done", id: "r", ok: true });
+	conversation.record({ kind: "tool-done", id: "r", ok: true as const });
 	conversation.record({ kind: "message", phase: "final_answer", text: "Fixed `result.ts`" });
 	screen = await frame(() => text().includes("Fixed result.ts"), "final before idle");
 	assert.ok(highlighted(screen, "▸ ✓ Work · 1 call · 1 update · 2 thoughts"));
@@ -943,7 +944,7 @@ test("parent tasks, peer messages, child results and steering each start indepen
 		conversation.record({ kind: "message", text: "Progress " + i, phase: i % 2 ? null : "unknown" });
 		conversation.record({ kind: "reasoning", text: "Processing" });
 		conversation.record({ kind: "tool", id: String(i), name: "Check" });
-		conversation.record({ kind: "tool-done", id: String(i), ok: true });
+		conversation.record({ kind: "tool-done", id: String(i), ok: true as const });
 		conversation.record({ kind: "message", text: "Reply " + i });
 	}
 	conversation.record({ kind: "idle", status: "completed" });
@@ -1252,7 +1253,7 @@ test("each child result opens on click and keeps the person's choice through new
 		{ from: "c-2", agent: "codex" },
 	);
 	conversation.record({ kind: "tool", name: "Read", id: "r", text: "file.ts" });
-	conversation.record({ kind: "tool-done", id: "r", ok: true });
+	conversation.record({ kind: "tool-done", id: "r", ok: true as const });
 	await type("/tools expand");
 	await frame(() => text().includes("▸ ✗ cancelled · check UI · ⚠ · 1 line"), "a new, cancelled reply");
 	t.resize(70, 40);
@@ -1330,16 +1331,15 @@ test("live images renumber the tray, and usage reports stay local", async () => 
 	let reads = 0;
 	const models: ModelSource = {
 		providers: () => [],
-		open: async () => {
-			throw new Error("no model lookup expected");
-		},
-		usage: async () => {
-			if (++reads === 1) await first.promise;
-			return [
-				{ label: "Codex", limits: [{ window: "5h", used: reads * 20, reset: 1800000000 }] },
-				{ label: "Claude Code", limits: [], note: "Usage query timed out" },
-			];
-		},
+		open: () => Effect.fail(new Error("no model lookup expected")),
+		usage: () =>
+			Effect.gen(function* () {
+				if (++reads === 1) yield* fromPromise(() => first.promise);
+				return [
+					{ label: "Codex", limits: [{ window: "5h", used: reads * 20, reset: 1800000000 }] },
+					{ label: "Claude Code", limits: [], note: "Usage query timed out" },
+				];
+			}),
 	};
 	const { t, session, conversation, ui, type, frame, text } = await open(dir, { models });
 	await type("/attach file.md");
@@ -1390,17 +1390,16 @@ test("/usage cancels dismissed checks and scrolls long reports inside the picker
 	let pending: AbortSignal | undefined;
 	const models: ModelSource = {
 		providers: () => [],
-		open: async () => {
-			throw new Error("no model lookup expected");
-		},
-		usage: async signal => {
-			if (!pending) {
-				pending = signal;
-				await first.promise;
-				return [{ label: "Stale report", limits: [] }];
-			}
-			return Array.from({ length: 8 }, (_, i) => ({ label: "Provider " + i, limits: [] }));
-		},
+		open: () => Effect.fail(new Error("no model lookup expected")),
+		usage: signal =>
+			Effect.gen(function* () {
+				if (!pending) {
+					pending = signal;
+					yield* fromPromise(() => first.promise);
+					return [{ label: "Stale report", limits: [] }];
+				}
+				return Array.from({ length: 8 }, (_, i) => ({ label: "Provider " + i, limits: [] }));
+			}),
 	};
 	const { t, frame, type, text } = await open(fs.mkdtempSync(path.join(tmp, "usage-scroll-")), { models, height: 16 });
 	await type("/usage");
@@ -1424,18 +1423,17 @@ test.each([48, 100])("/usage shows model scopes, remaining quota and reset times
 	const dir = fs.mkdtempSync(path.join(tmp, "usage-"));
 	const models: ModelSource = {
 		providers: () => [],
-		open: async () => {
-			throw new Error("no model lookup expected");
-		},
-		usage: async () => [
-			{
-				label: "Antigravity",
-				limits: [
-					{ window: "Gemini · Week", used: 17, reset: Math.floor(Date.now() / 1000) + 3590 },
-					{ window: "Claude and GPT · 5h", used: 100 },
-				],
-			},
-		],
+		open: () => Effect.fail(new Error("no model lookup expected")),
+		usage: () =>
+			Effect.succeed([
+				{
+					label: "Antigravity",
+					limits: [
+						{ window: "Gemini · Week", used: 17, reset: Math.floor(Date.now() / 1000) + 3590 },
+						{ window: "Claude and GPT · 5h", used: 100 },
+					],
+				},
+			]),
 	};
 	const { type, frame, text } = await open(dir, { width, models });
 	await type("/usage");
@@ -1455,11 +1453,11 @@ test("tool rows collapse arguments, output and results without hiding status or 
 	const { t, conversation, type, text, frame } = await open(dir);
 	conversation.record({ kind: "tool", name: "Read", id: "a", text: "source.ts" });
 	conversation.record({ kind: "tool", name: "Bash", id: "b", text: "npm run build" });
-	conversation.record({ kind: "tool-done", id: "a", ok: true, text: "file contents" });
-	conversation.record({ kind: "tool-done", id: "b", ok: false, text: "compiler failed" });
+	conversation.record({ kind: "tool-done", id: "a", ok: true as const, text: "file contents" });
+	conversation.record({ kind: "tool-done", id: "b", ok: false as const, text: "compiler failed" });
 	for (let i = 0; i < 5; i++) {
 		conversation.record({ kind: "tool", name: "Edit" + i, id: "e" + i });
-		conversation.record({ kind: "tool-done", id: "e" + i, ok: true });
+		conversation.record({ kind: "tool-done", id: "e" + i, ok: true as const });
 	}
 	conversation.record({ kind: "idle", status: "failed", text: "broken build" });
 	const folded = await frame(() => text().includes("▸ ✗ Work · 7 calls · 1 failed (Bash)"), "failed work");
@@ -1539,27 +1537,26 @@ async function openKeymaps(draft = "my draft") {
 	const chat = await open(fs.mkdtempSync(path.join(tmp, "keymaps-")), {
 		models: {
 			providers: () => [{ id: "fake", label: "Fake", current: true }],
-			open: async provider => ({
-				provider,
-				context: "new",
-				handoff: undefined,
-				models: [{ id: "large", label: "Large" }],
-				select: async () => "applied",
-			}),
-			newSession: async () => {},
+			open: provider =>
+				Effect.succeed({
+					provider,
+					context: "new" as const,
+					handoff: undefined,
+					models: [{ id: "large", label: "Large" }],
+					select: () => Effect.succeed("applied" as const),
+				}),
+			newSession: () => Effect.void,
 		},
 		history: {
 			threads: () => [],
-			open: async () => {
-				throw new Error("unexpected thread switch");
-			},
+			open: () => Effect.fail(new Error("unexpected thread switch")),
 		},
 		lineage: {
 			runId: "test-run",
 			current: "parent",
 			snapshot: () => [],
-			refresh: async () => [],
-			activate: async () => ({ action: "current" }),
+			refresh: () => Effect.succeed([]),
+			activate: () => Effect.succeed({ action: "current" as const }),
 		},
 	});
 	const keys = chat.t.mockInput;
@@ -1691,6 +1688,18 @@ test("which-key waits 350 ms per prefix and arrows and Enter select a nested com
 		assert.match(text(), /t +Threads/);
 		assert.match(text(), /my draft/);
 
+		keys.pressKey("t");
+		keys.pressBackspace();
+		jest.advanceTimersByTime(350);
+		await t.renderOnce();
+		assert.match(text(), /C-x +1\/4/);
+		keys.pressBackspace();
+		await t.renderOnce();
+		assert.doesNotMatch(text(), /Choose model|is undefined/);
+		assert.match(text(), /my draft/);
+		prefix();
+		jest.advanceTimersByTime(350);
+
 		keys.pressKey("ARROW_DOWN");
 		await t.renderOnce();
 		assert.match(text(), /> +l +Show lineage/);
@@ -1764,16 +1773,17 @@ test("model picker cycles effort with Ctrl-B and Ctrl-F while keeping Ctrl-K for
 	const { t, type, text, frame } = await open(fs.mkdtempSync(path.join(tmp, "model-edit-")), {
 		models: {
 			providers: () => [{ id: "fake", label: "Fake" }],
-			open: async provider => ({
-				provider,
-				context: "active",
-				handoff: undefined,
-				models: [
-					{ id: "one", label: "One" },
-					{ id: "two", label: "Two", efforts: ["low", "high"], defaultEffort: "low" },
-				],
-				select: async () => "applied",
-			}),
+			open: provider =>
+				Effect.succeed({
+					provider,
+					context: "active" as const,
+					handoff: undefined,
+					models: [
+						{ id: "one", label: "One" },
+						{ id: "two", label: "Two", efforts: ["low", "high"], defaultEffort: "low" },
+					],
+					select: () => Effect.succeed("applied" as const),
+				}),
 		},
 	});
 	await type("/model");
@@ -1861,7 +1871,7 @@ test("which-key resets on blur and yields to an approval without losing the draf
 		jest.advanceTimersByTime(350);
 		await t.renderOnce();
 		assert.match(text(), /Choose model/);
-		session.ask("run tests");
+		Effect.runFork(session.ask("run tests"));
 		await t.renderOnce();
 		assert.match(text(), /Approve\? +run tests.*y +Allow.*n +Deny.*Choose model/s);
 		prefix();
@@ -1893,8 +1903,8 @@ test("queued approvals own Enter and navigation above a nested which-key selecti
 		await t.renderOnce();
 		assert.match(text(), /C-x t.*> +r +Resume thread/s);
 
-		session.ask("run tests");
-		session.ask("write file");
+		Effect.runFork(session.ask("run tests"));
+		Effect.runFork(session.ask("write file"));
 		await t.renderOnce();
 		assert.match(text(), /Approve\? +run tests.*C-x t.*> +r +Resume thread/s);
 		keys.pressEnter();
@@ -1962,7 +1972,7 @@ test("a question above which-key owns arrows and Escape, then restores the selec
 		const questionComposer = renderer.currentFocusedRenderable;
 		assert.ok(questionComposer instanceof ComposerInput && questionComposer !== composer);
 
-		const approval = session.ask("run tests");
+		const approval = Effect.runPromise(session.ask("run tests"));
 		assert.ok(mounted.includes(renderer.currentFocusedRenderable as ComposerInput));
 		assert.notEqual(renderer.currentFocusedRenderable, questionComposer);
 		assert.notEqual(renderer.currentFocusedRenderable, composer);
@@ -2041,12 +2051,10 @@ test("/new blocks sends during startup and clears scrollback and the tray on suc
 	let ready!: () => void;
 	const models: ModelSource = {
 		providers: () => [],
-		open: async () => {
-			throw new Error("unexpected picker");
-		},
+		open: () => Effect.fail(new Error("unexpected picker")),
 		newSession: () =>
-			new Promise<void>(resolve => {
-				ready = resolve;
+			Effect.callback<void>(resume => {
+				ready = () => resume(Effect.void);
 			}),
 	};
 	const { t, frame, type, text, ui, session, conversation } = await open(dir, { models });
@@ -2080,10 +2088,8 @@ test("/clear removes rendered messages and attachments but keeps the saved trans
 	fs.writeFileSync(path.join(dir, "notes.md"), "notes");
 	const models: ModelSource = {
 		providers: () => [],
-		open: async () => {
-			throw new Error("unexpected picker");
-		},
-		newSession: async () => {},
+		open: () => Effect.fail(new Error("unexpected picker")),
+		newSession: () => Effect.void,
 	};
 	const { frame, type, text, ui, session, transcript } = await open(dir, { models });
 	await type("/attach notes.md");
@@ -2107,13 +2113,12 @@ test("/clear rejects arguments and reports a refused reset without losing attach
 	let calls = 0;
 	const models: ModelSource = {
 		providers: () => [],
-		open: async () => {
-			throw new Error("unexpected picker");
-		},
-		newSession: async () => {
-			calls++;
-			throw new Error("child still working");
-		},
+		open: () => Effect.fail(new Error("unexpected picker")),
+		newSession: () =>
+			Effect.gen(function* () {
+				calls++;
+				return yield* Effect.fail(new Error("child still working"));
+			}),
 	};
 	const { frame, type, text, ui, session } = await open(dir, { models });
 	await type("/attach notes.md");
@@ -2133,25 +2138,27 @@ test("the picker selects the model default unless a saved effort takes precedenc
 	const selected: (string | undefined)[] = [];
 	const models: ModelSource = {
 		providers: () => [{ id: "fake", label: "Fake" }],
-		open: async provider => ({
-			provider,
-			context: "active",
-			handoff: undefined,
-			models: [
-				{
-					id: "smart",
-					label: "Smart",
-					current: true,
-					efforts: ["low", "medium", "high"],
-					defaultEffort: "medium",
-					...(selected.length ? { effort: "high" } : {}),
-				},
-			],
-			select: async (_, effort) => {
-				selected.push(effort);
-				return "applied";
-			},
-		}),
+		open: provider =>
+			Effect.succeed({
+				provider,
+				context: "active" as const,
+				handoff: undefined,
+				models: [
+					{
+						id: "smart",
+						label: "Smart",
+						current: true,
+						efforts: ["low", "medium", "high"],
+						defaultEffort: "medium",
+						...(selected.length ? { effort: "high" } : {}),
+					},
+				],
+				select: (_, effort) =>
+					Effect.sync(() => {
+						selected.push(effort);
+						return "applied" as const;
+					}),
+			}),
 	};
 	const { t, frame, type, text } = await open(fs.mkdtempSync(path.join(tmp, "effort-")), { models });
 	for (const track of [/◀ +●─+●─+○ +▶/, /◀ +●─+●─+● +▶/]) {
@@ -2167,21 +2174,22 @@ test("the picker selects the model default unless a saved effort takes precedenc
 test("the effort track scrolls with the selected level in a narrow pane", async () => {
 	const models: ModelSource = {
 		providers: () => [{ id: "fake", label: "Fake" }],
-		open: async provider => ({
-			provider,
-			context: "active",
-			handoff: undefined,
-			models: [
-				{
-					id: "smart",
-					label: "Smart",
-					current: true,
-					defaultEffort: "minimal",
-					efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
-				},
-			],
-			select: async () => "applied",
-		}),
+		open: provider =>
+			Effect.succeed({
+				provider,
+				context: "active" as const,
+				handoff: undefined,
+				models: [
+					{
+						id: "smart",
+						label: "Smart",
+						current: true,
+						defaultEffort: "minimal",
+						efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
+					},
+				],
+				select: () => Effect.succeed("applied" as const),
+			}),
 	};
 	const { t, frame, type, text } = await open(fs.mkdtempSync(path.join(tmp, "effort-")), { models, width: 42 });
 	await type("/model fake");
@@ -2203,24 +2211,26 @@ test("late and unavailable providers leave the highlighted model selectable and 
 	const chosen: string[] = [];
 	const models: ModelSource = {
 		providers: () => ["slow", "broken", "fast"].map(id => ({ id, label: id })),
-		open: async (provider, signal) => {
-			signals.push(signal);
-			if (provider === "broken") throw new Error("offline");
-			if (provider === "slow") await slow.promise;
-			return {
-				provider,
-				context: "new",
-				handoff: "full_thread_summary",
-				models: [
-					{ id: "a", label: "First" },
-					{ id: "b", label: "Second" },
-				],
-				select: async choice => {
-					chosen.push(provider + ":" + choice.id);
-					return "applied";
-				},
-			};
-		},
+		open: (provider, signal) =>
+			Effect.gen(function* () {
+				signals.push(signal);
+				if (provider === "broken") return yield* Effect.fail(new Error("offline"));
+				if (provider === "slow") yield* fromPromise(() => slow.promise);
+				return {
+					provider,
+					context: "new" as const,
+					handoff: "full_thread_summary",
+					models: [
+						{ id: "a", label: "First" },
+						{ id: "b", label: "Second" },
+					],
+					select: choice =>
+						Effect.sync(() => {
+							chosen.push(provider + ":" + choice.id);
+							return "applied" as const;
+						}),
+				};
+			}),
 	};
 	const { t, frame, type, text } = await open(fs.mkdtempSync(path.join(tmp, "combined-")), { models });
 	await type("/model");
@@ -2233,7 +2243,7 @@ test("late and unavailable providers leave the highlighted model selectable and 
 	slow.resolve();
 	await frame(() => /Switch Model +4\/4/.test(text()) && /> +Second/.test(text()), "preserve highlight");
 	t.mockInput.pressEnter();
-	await frame(() => !text().includes("Switch Model"), "applied");
+	await frame(() => !text().includes("Switch Model"), "applied" as const);
 	assert.deepEqual(chosen, ["fast:b"]);
 	assert.ok(signals.every(signal => signal.aborted));
 });
@@ -2246,22 +2256,24 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 			{ id: "fake", label: "Fake", current: true },
 			{ id: "claude", label: "Claude Code" },
 		],
-		open: async (provider, _signal, options) => {
-			opened.push({ provider, fresh: options?.fresh === true });
-			return {
-				provider,
-				context: "new",
-				handoff: options?.fresh ? undefined : "full_thread_summary",
-				models: [
-					{ id: "quick", label: "Quick" },
-					{ id: "large", label: "Large model with a label wider than the entire terminal", efforts: ["low", "high"] },
-				],
-				select: async (choice, effort) => {
-					chosen.push(provider + ":" + choice.id + (effort ? ":" + effort : ""));
-					return "applied";
-				},
-			};
-		},
+		open: (provider, _signal, options) =>
+			Effect.sync(() => {
+				opened.push({ provider, fresh: options?.fresh === true });
+				return {
+					provider,
+					context: "new" as const,
+					handoff: options?.fresh ? undefined : "full_thread_summary",
+					models: [
+						{ id: "quick", label: "Quick" },
+						{ id: "large", label: "Large model with a label wider than the entire terminal", efforts: ["low", "high"] },
+					],
+					select: (choice, effort) =>
+						Effect.sync(() => {
+							chosen.push(provider + ":" + choice.id + (effort ? ":" + effort : ""));
+							return "applied" as const;
+						}),
+				};
+			}),
 	};
 	const { t, frame, type, text, session } = await open(fs.mkdtempSync(path.join(tmp, "model-")), { models, width: 50 });
 	await type("/model");
@@ -2405,7 +2417,7 @@ test("tool images stay in their group while displays and Markdown replies split 
 	const image = conversation.attachBytes(redOverBlue(8, 4), "plot.png", "tool");
 	conversation.record({ kind: "tool", id: "a", name: "Read" });
 	conversation.record({ kind: "media", id: "a", attachments: [image] });
-	conversation.record({ kind: "tool-done", id: "a", ok: true });
+	conversation.record({ kind: "tool-done", id: "a", ok: true as const });
 	conversation.record({ kind: "tool", id: "b", name: "Build" });
 	// Older display entries carried the Markdown and image without an explicit display flag.
 	conversation.record({ kind: "media", text: "**Preview**", attachments: [image] });
@@ -2529,13 +2541,14 @@ test("slash suggestions leave the model picker and approvals alone", async () =>
 			{ id: "fake", label: "Fake", current: true },
 			{ id: "claude", label: "Claude Code" },
 		],
-		open: async provider => ({
-			provider,
-			context: "active",
-			handoff: undefined,
-			models: [{ id: "quick", label: "Quick" }],
-			select: async () => "applied" as const,
-		}),
+		open: provider =>
+			Effect.succeed({
+				provider,
+				context: "active" as const,
+				handoff: undefined,
+				models: [{ id: "quick", label: "Quick" }],
+				select: () => Effect.succeed("applied" as const),
+			}),
 	};
 	const { t, session, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "suggest-model-")), {
 		models,
@@ -2563,7 +2576,7 @@ test("slash suggestions leave the model picker and approvals alone", async () =>
 	}
 	assert.deepEqual(session.sent, []);
 
-	const answer = session.ask("run tests");
+	const answer = Effect.runPromise(session.ask("run tests"));
 	await frame(() => text().includes("allow run tests"), "approval");
 	await t.mockInput.typeText("/st");
 	await new Promise(resolve => setTimeout(resolve, 30));
@@ -2580,7 +2593,7 @@ test("Rex program status follows live work, restores working after approval, and
 	const { t, session, conversation, ui, type } = await open(dir);
 	const report = spyOn(t.renderer, "setProgramStatus").mockReturnValue(true);
 	conversation.send("go");
-	session.ask("run npm test");
+	Effect.runFork(session.ask("run npm test"));
 	ui.refresh();
 	await type("y");
 	session.end();
@@ -2613,8 +2626,8 @@ test("approvals: y answers the oldest question; a question withdrawn when the wo
 	const dir = fs.mkdtempSync(path.join(tmp, "approvals-"));
 	const { session, conversation, frame, type } = await open(dir);
 	conversation.send("go");
-	session.ask("run npm test");
-	session.ask("write a.txt");
+	Effect.runFork(session.ask("run npm test"));
+	Effect.runFork(session.ask("write a.txt"));
 	await frame(
 		f => /approve\? y \/ n/.test(f.lines.map(l => l.spans.map(s => s.text).join("")).join("\n")),
 		"the approval prompt",
@@ -2693,7 +2706,7 @@ test("async questions preserve drafts, yield to approvals, and steer with a cust
 	assert.equal(session.sent[0]?.text, "my draft");
 	await frame(() => text().includes("› Here"), "question ready");
 	await t.mockInput.typeText("elsewhere");
-	const approval = session.ask("run tests");
+	const approval = Effect.runPromise(session.ask("run tests"));
 	await frame(() => text().includes("approve?") && !text().includes("Esc dismiss"), "approval takes precedence");
 	await type("n");
 	assert.equal(await approval, false);
@@ -2781,7 +2794,7 @@ test("Alt-n/p selects a single tool call, toggles its details, and preserves hig
 	assert.ok(highlighted(screen, "▸ ⚙ Read"), "running tool row is highlighted");
 
 	// Finishing while selected keeps the highlight on the updated row.
-	conversation.record({ kind: "tool-done", id: "t1", ok: true, text: "file contents" });
+	conversation.record({ kind: "tool-done", id: "t1", ok: true as const, text: "file contents" });
 	screen = await frame(() => text().includes("▸ ✓ Read"), "finished tool");
 	assert.ok(highlighted(screen, "▸ ✓ Read"), "highlight survives finish()");
 
@@ -2810,9 +2823,9 @@ test("Alt-n/p selects a multi-call tool group, steps into its calls and media wh
 	const img = conversation.attachBytes(redOverBlue(8, 4), "plot.png", "tool");
 	conversation.record({ kind: "tool", id: "a", name: "Read", text: "first.ts" });
 	conversation.record({ kind: "media", id: "a", attachments: [img] });
-	conversation.record({ kind: "tool-done", id: "a", ok: true, text: "read ok" });
+	conversation.record({ kind: "tool-done", id: "a", ok: true as const, text: "read ok" });
 	conversation.record({ kind: "tool", id: "b", name: "Bash", text: "bun test" });
-	conversation.record({ kind: "tool-done", id: "b", ok: true, text: "passed" });
+	conversation.record({ kind: "tool-done", id: "b", ok: true as const, text: "passed" });
 	transcriptKey(t, "n");
 	await frame(() => text().includes("work selected"), "work selected");
 	t.mockInput.pressKey("z");
@@ -2834,7 +2847,7 @@ test("Alt-n/p selects a multi-call tool group, steps into its calls and media wh
 		"3rd call joined",
 	);
 	assert.ok(highlighted(screen, "▸ ⚙ 3 tool calls · 1 running"), "highlight survives start() refresh");
-	conversation.record({ kind: "tool-done", id: "c", ok: true });
+	conversation.record({ kind: "tool-done", id: "c", ok: true as const });
 	screen = await frame(() => text().includes("▸ ✓ 3 tool calls"), "3rd call finished");
 	assert.ok(highlighted(screen, "▸ ✓ 3 tool calls"), "highlight survives finish() refresh");
 
@@ -2996,7 +3009,7 @@ test("Alt-n/p selects mixed transcript items, scrolls nested items into view, an
 	conversation.record({ kind: "media", attachments: [a1] });
 	// 2. Single tool call (no group summary)
 	conversation.record({ kind: "tool", id: "s1", name: "SingleTool", text: "solo" });
-	conversation.record({ kind: "tool-done", id: "s1", ok: true });
+	conversation.record({ kind: "tool-done", id: "s1", ok: true as const });
 	// Padding messages to force scrolling in the 14-row viewport
 	for (let i = 0; i < 6; i++) conversation.record({ kind: "message", text: `spacer line ${i}` });
 	// 3. Handoff disclosure
@@ -3012,8 +3025,8 @@ test("Alt-n/p selects mixed transcript items, scrolls nested items into view, an
 	conversation.record({ kind: "tool", id: "m1", name: "FirstTool", text: "one" });
 	conversation.record({ kind: "tool", id: "m2", name: "SecondTool", text: "two" });
 	conversation.record({ kind: "media", id: "m1", attachments: [a2] });
-	conversation.record({ kind: "tool-done", id: "m1", ok: true });
-	conversation.record({ kind: "tool-done", id: "m2", ok: true });
+	conversation.record({ kind: "tool-done", id: "m1", ok: true as const });
+	conversation.record({ kind: "tool-done", id: "m2", ok: true as const });
 	// 5. Child reply with attachment #3
 	conversation.send(await delivery("c-1", "child answer"), "pirex", [a3], { from: "c-1", agent: "codex" });
 	await frame(() => text().includes("▸ ✓ finished · check UI"), "bottom rendered");
@@ -3363,15 +3376,18 @@ test("Enter opens the focused link without sending the draft", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "open-link-"));
 	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"));
 	const opened: string[] = [];
-	ui = await ChatUI.open(
-		{
-			conversation,
-			header: { left: chatTitle(session.agent, session.model, dir) },
-			openLink: async href => {
-				opened.push(href);
+	ui = await Effect.runPromise(
+		ChatUI.open(
+			{
+				conversation,
+				header: { left: chatTitle(session.agent, session.model, dir) },
+				openLink: href =>
+					Effect.sync(() => {
+						opened.push(href);
+					}),
 			},
-		},
-		setup.renderer,
+			setup.renderer,
+		),
 	);
 	conversation.record({
 		kind: "message",
@@ -3683,7 +3699,7 @@ test("queued steers survive approvals and commands, guard thread changes and cle
 	await type("work");
 	await type("later");
 	for (const reply of ["y", "n"]) {
-		const approval = session.ask("continue");
+		const approval = Effect.runPromise(session.ask("continue"));
 		await type(reply);
 		assert.equal(await approval, reply === "y");
 	}
@@ -3705,13 +3721,14 @@ test("queued steers survive approvals and commands, guard thread changes and cle
 test("queued steer waits for the model picker to close and model changes to settle", async () => {
 	const models: ModelSource = {
 		providers: () => [{ id: "fake", label: "Fake", current: true }],
-		open: async provider => ({
-			provider,
-			context: "active",
-			handoff: undefined,
-			models: [{ id: "quick", label: "Quick" }],
-			select: async () => "applied" as const,
-		}),
+		open: provider =>
+			Effect.succeed({
+				provider,
+				context: "active" as const,
+				handoff: undefined,
+				models: [{ id: "quick", label: "Quick" }],
+				select: () => Effect.succeed("applied" as const),
+			}),
 	};
 	const { session, conversation, frame, text, type, t } = await open(fs.mkdtempSync(path.join(tmp, "queue-picker-")), {
 		models,
@@ -3724,10 +3741,12 @@ test("queued steer waits for the model picker to close and model changes to sett
 	await t.renderOnce();
 	assert.equal(session.sent.length, 1);
 	let release!: () => void;
-	void conversation.hold(
-		new Promise<void>(resolve => {
-			release = resolve;
-		}),
+	Effect.runFork(
+		conversation.hold(
+			Effect.callback<void>(resume => {
+				release = () => resume(Effect.void);
+			}),
+		),
 	);
 	t.mockInput.pressEscape();
 	await frame(() => !text().includes("Switch Model"), "picker closed");
@@ -3792,7 +3811,7 @@ test("Ctrl+Enter sends an immediate steering message while busy, withdraws pendi
 	assert.equal(session.sent[1]?.immediate, true);
 
 	// Ctrl+Enter (Kitty CSI u) while busy sends an immediate steer and withdraws any pending approval.
-	const approval = session.ask("run rm -rf tmp");
+	const approval = Effect.runPromise(session.ask("run rm -rf tmp"));
 	await frame(() => text().includes("approve? y / n"), "approval prompt shown");
 	await t.mockInput.typeText("stop, do not run that");
 	kitty.pressEnter({ ctrl: true });
@@ -4095,7 +4114,7 @@ test("peer messages, display captions and opened child replies draw inline math"
 });
 
 test("image surfaces ignore clicks while full-resolution links and Enter remain available", async () => {
-	await initMermaidEngine();
+	await Effect.runPromise(initMermaidEngine());
 	const dir = fs.mkdtempSync(path.join(tmp, "click-open-images-"));
 	const localImg = path.join(dir, "diagram.png");
 	fs.writeFileSync(localImg, redOverBlue(16, 8));
@@ -4185,9 +4204,7 @@ test("failing openLink on Enter for a selected image reports the same notice as 
 	const { t, conversation, frame, text } = await open(dir, {
 		width: 80,
 		height: 30,
-		openLink: async () => {
-			throw new Error("Could not open link");
-		},
+		openLink: () => Effect.fail(new Error("Could not open link")),
 	});
 	const image = conversation.attachBytes(redOverBlue(16, 8), "fail.png", "agent");
 	conversation.record({ kind: "media", display: true, attachments: [image] });

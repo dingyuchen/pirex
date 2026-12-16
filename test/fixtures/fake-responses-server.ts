@@ -7,6 +7,7 @@
 // rate-limit headers showing the window used up), 401 a refused key, any other status a server error.
 import fs from "node:fs";
 import path from "node:path";
+import { attempt, Result } from "../../src/effect.ts";
 
 /** A content part of a user message: its type, and its text or image URL. */
 export type FakePart = { type: string; text?: string; imageUrl?: string };
@@ -71,11 +72,10 @@ function userParts(body: unknown): FakePart[] {
 }
 
 function parseBody(raw: string): unknown {
-	try {
-		return JSON.parse(raw);
-	} catch {
-		return {};
-	}
+	return Result.getOrElse(
+		attempt((): unknown => JSON.parse(raw)),
+		() => ({}),
+	);
 }
 
 /** Answer with an error, as the Responses API (and ChatGPT's usage limits) would. */

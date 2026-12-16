@@ -1,3 +1,4 @@
+import { Effect } from "../../src/effect.ts";
 import { describe, expect, test } from "bun:test";
 import { NativeImage, RGBA } from "@opentui/core";
 import {
@@ -36,7 +37,9 @@ describe("tui/latex", () => {
 		expect(cache.size).toBe(warm ? 1 : 0);
 
 		// Concurrent init calls share one promise and settle cleanly.
-		await Promise.all([initMathEngine(), initMathEngine(), cache.ensureReady()]);
+		await Effect.runPromise(
+			Effect.all([initMathEngine(), initMathEngine(), cache.ensureReady()], { concurrency: "unbounded" }),
+		);
 
 		expect(isMathEngineReady()).toBe(true);
 		expect(cache.ready).toBe(true);
@@ -82,7 +85,7 @@ describe("tui/latex", () => {
 	});
 
 	test("rasterizes inline and display LaTeX with cellPixels scaling, baseline metrics, and caps", async () => {
-		await initMathEngine();
+		await Effect.runPromise(initMathEngine());
 
 		const cell1x = { width: 10, height: 20 };
 		const cell2x = { width: 20, height: 40 };
@@ -152,7 +155,7 @@ describe("tui/latex", () => {
 	});
 
 	test("returns errors cleanly on empty, invalid, or oversized LaTeX and invalid sizing", async () => {
-		await initMathEngine();
+		await Effect.runPromise(initMathEngine());
 
 		for (const badTex of ["", "   ", "\\nonexistentcommand{1}", "\\frac{1}{", "x".repeat(9000)]) {
 			const res = renderLatex(badTex, { mode: "inline", cell: { width: 10, height: 20 } });
@@ -187,7 +190,7 @@ describe("tui/latex", () => {
 	});
 
 	test("MathCache caches by content/mode/color/scale, evicts LRU with disposal, and tracks cache.color", async () => {
-		await initMathEngine();
+		await Effect.runPromise(initMathEngine());
 
 		expect(MATH_CACHE_MAX).toBeGreaterThan(0);
 		const cache = new MathCache(2);

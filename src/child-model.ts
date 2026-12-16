@@ -2,17 +2,10 @@
 // Keep it separate from the chat inbox and acknowledge only the live catalog's decision.
 import fs from "node:fs";
 import path from "node:path";
+import { attempt, Effect, fromSync, Result } from "./effect.ts";
 import { canonicalProvider } from "./agents/registry.ts";
 import { Records, type StoreOwner } from "./domain.ts";
-import {
-	errorCode,
-	errorMessage,
-	readJson,
-	readRecordLenient,
-	requireRecord,
-	sleep,
-	writeJsonAtomic,
-} from "./fsutil.ts";
+import { errorCode, errorMessage, readJson, readRecordLenient, requireRecord, writeJsonAtomic } from "./fsutil.ts";
 import { childPaths, isChildId, runPaths } from "./layout.ts";
 import { PARENT } from "./messages.ts";
 import { probeStoreLock } from "./lock.ts";
@@ -25,11 +18,10 @@ const channel = (dir: string, owner: StoreOwner) =>
 /** Read-only check for an in-flight remote model switch request in this worker's control channel (`child-model.ts`). */
 export function hasPendingModelRequest(childDir: string, owner: StoreOwner): boolean {
 	const dir = channel(childDir, owner);
-	try {
-		return fs.readdirSync(dir).some(name => name.endsWith(".request"));
-	} catch {
-		return false;
-	}
+	return Result.getOrElse(
+		attempt(() => fs.readdirSync(dir).some(name => name.endsWith(".request"))),
+		() => false,
+	);
 }
 
 export function modelTarget(input: Record<string, unknown>, mode: "switch" | "delegate") {
@@ -67,54 +59,64 @@ function targetLabel(target: ReturnType<typeof modelTarget>): string {
 
 const SWITCH_KEYS = new Set(["child_id", "provider", "model", "effort"]);
 
-export async function switchChildModel(
+export function switchChildModel(
 	runDir: string,
 	args: Record<string, unknown>,
 	parentId: string = PARENT,
-): Promise<{ status: "applied" | "queued"; message: string }> {
-	if (Object.keys(args).some(key => !SWITCH_KEYS.has(key))) {
-		throw new Error(
-			"For an existing child, supply only child_id with provider, model, and/or effort. Use send_message for follow-ups.",
+): Effect.Effect<{ status: "applied" | "queued"; message: string }, unknown> {
+	return Effect.gen(function* () {
+		const { id, spec, current, dir, file, deadline } = yield* fromSync(() => {
+			if (Object.keys(args).some(key => !SWITCH_KEYS.has(key))) {
+				throw new Error(
+					"For an existing child, supply only child_id with provider, model, and/or effort. Use send_message for follow-ups.",
+				);
+			}
+			const id = typeof args["child_id"] === "string" ? args["child_id"].trim() : "";
+			if (!isChildId(id)) throw new Error("Expected child_id such as c-1a2b3c4d5e");
+			const spec = modelTarget(args, "switch");
+			const paths = childPaths(runDir, id);
+			const run = requireRecord(Records.run, runPaths(runDir).manifest);
+			const child = readRecordLenient(Records.child, paths.manifest);
+			if (child?.childId !== id || child.runId !== run.runId) throw new Error(`${id} is not a child of this run`);
+			if (id === parentId || (child.parentId ?? PARENT) !== parentId) throw new Error(`${id} is not your direct child`);
+			const current = () => {
+				const lock = probeStoreLock(paths.lock);
+				const owner = lock.held ? lock.owner : undefined;
+				if (owner?.role === "worker" && owner.childId === id && owner.runId === run.runId)
+					return channel(paths.dir, owner);
+				return undefined;
+			};
+			const dir = current();
+			if (!dir || !fs.existsSync(dir)) throw new Error(`${id}'s worker is closed or unavailable`);
+			const file = path.join(dir, crypto.randomUUID());
+			const deadline = Date.now() + 25000;
+			return { id, spec, current, dir, file, deadline };
+		});
+		const closed = () => new Error(`${id}'s worker closed before confirming the switch`);
+		return yield* Effect.gen(function* () {
+			// Publish by rename without recreating a channel that closed meanwhile.
+			yield* fromSync(() => {
+				fs.writeFileSync(file, JSON.stringify({ ...spec, deadline }), { flag: "wx" });
+				fs.renameSync(file, file + ".request");
+			});
+			while (Date.now() < deadline) {
+				yield* Effect.sleep(50);
+				const reply = yield* fromSync(() => readJson(file + ".reply"));
+				if (reply === "queued" || reply === "applied")
+					return { status: reply, message: `${id}: switch to ${targetLabel(spec)} ${reply}.` } as const;
+				if (typeof reply === "string") return yield* Effect.fail(new Error(reply));
+				if (!(yield* fromSync(() => current() === dir && fs.existsSync(dir)))) return yield* Effect.fail(closed());
+			}
+			return yield* Effect.fail(new Error(`${id}'s worker timed out. Switch status unknown`));
+		}).pipe(
+			Effect.mapError(error => (errorCode(error) === "ENOENT" ? closed() : error)),
+			Effect.ensuring(
+				Effect.sync(() => {
+					for (const suffix of ["", ".request", ".reply"]) fs.rmSync(file + suffix, { force: true });
+				}),
+			),
 		);
-	}
-	const id = typeof args["child_id"] === "string" ? args["child_id"].trim() : "";
-	if (!isChildId(id)) throw new Error("Expected child_id such as c-1a2b3c4d5e");
-	const spec = modelTarget(args, "switch");
-	const paths = childPaths(runDir, id);
-	const run = requireRecord(Records.run, runPaths(runDir).manifest);
-	const child = readRecordLenient(Records.child, paths.manifest);
-	if (child?.childId !== id || child.runId !== run.runId) throw new Error(`${id} is not a child of this run`);
-	if (id === parentId || (child.parentId ?? PARENT) !== parentId) throw new Error(`${id} is not your direct child`);
-	const current = () => {
-		const lock = probeStoreLock(paths.lock);
-		const owner = lock.held ? lock.owner : undefined;
-		if (owner?.role === "worker" && owner.childId === id && owner.runId === run.runId) return channel(paths.dir, owner);
-		return undefined;
-	};
-	const dir = current();
-	if (!dir || !fs.existsSync(dir)) throw new Error(`${id}'s worker is closed or unavailable`);
-	const file = path.join(dir, crypto.randomUUID());
-	const deadline = Date.now() + 25000;
-	try {
-		// Publish by rename without recreating a channel that closed meanwhile.
-		fs.writeFileSync(file, JSON.stringify({ ...spec, deadline }), { flag: "wx" });
-		fs.renameSync(file, file + ".request");
-		while (Date.now() < deadline) {
-			await sleep(50);
-			const reply = readJson(file + ".reply");
-			if (reply === "queued" || reply === "applied")
-				return { status: reply, message: `${id}: switch to ${targetLabel(spec)} ${reply}.` };
-			if (typeof reply === "string") throw new Error(reply);
-			if (current() !== dir || !fs.existsSync(dir))
-				throw new Error(`${id}'s worker closed before confirming the switch`);
-		}
-		throw new Error(`${id}'s worker timed out. Switch status unknown`);
-	} catch (error) {
-		if (errorCode(error) === "ENOENT") throw new Error(`${id}'s worker closed before confirming the switch`);
-		throw error;
-	} finally {
-		for (const suffix of ["", ".request", ".reply"]) fs.rmSync(file + suffix, { force: true });
-	}
+	});
 }
 
 export function serveChildModels(dir: string, owner: StoreOwner, models: ModelSource, log: (message: string) => void) {
@@ -122,90 +124,108 @@ export function serveChildModels(dir: string, owner: StoreOwner, models: ModelSo
 	fs.mkdirSync(root, { mode: 0o700 });
 	let active: AbortController | undefined;
 	let closed = false;
-	async function handle(file: string) {
-		const request = readJson(file + ".request") as Record<string, unknown> | undefined;
+	const handle = Effect.fnUntraced(function* (file: string) {
+		const request = yield* fromSync(() => readJson(file + ".request") as Record<string, unknown> | undefined);
 		if (!request || typeof request["deadline"] !== "number" || request["deadline"] <= Date.now()) return;
 		const controller = new AbortController();
 		active = controller;
 		const timer = setTimeout(() => controller.abort(), Math.min(15000, request["deadline"] - Date.now()));
-		let reply: string;
-		try {
-			const spec = modelTarget(request, "switch");
-			const provider = spec.provider ?? models.providers().find(p => p.current)?.id;
-			if (!provider) throw new Error("No active provider");
-			const catalog = await models.open(provider, controller.signal);
-			controller.signal.throwIfAborted();
+		const select = Effect.gen(function* () {
+			const spec = yield* fromSync(() => modelTarget(request, "switch"));
+			const provider = spec.provider ?? (yield* fromSync(() => models.providers().find(p => p.current)?.id));
+			if (!provider) return yield* Effect.fail(new Error("No active provider"));
+			const catalog = yield* models.open(provider, controller.signal);
+			if (controller.signal.aborted) return yield* Effect.fail(controller.signal.reason);
 			clearTimeout(timer);
-			// Without a model, keep the current one. Guess only for another provider; on the active one, an effort-only
-			// request must never switch models.
-			const choice = spec.model
-				? directModel(catalog, spec.model)
-				: (catalog.models.find(m => m.current) ?? (catalog.context === "active" ? undefined : catalog.models[0]));
-			if (!choice) {
-				throw new Error(
-					catalog.models.length
-						? `${catalog.provider} reports no current model; pass \`model\` too`
-						: `${catalog.provider} offers no models`,
-				);
-			}
-			if (spec.effort !== undefined && !choice.efforts?.includes(spec.effort)) {
-				const known = choice.efforts?.length
-					? ` (supported: ${choice.efforts.join(", ")})`
-					: " (this model has no effort levels)";
-				throw new Error(
-					`${catalog.provider}${choice.id ? `:${choice.id}` : ""} does not support effort "${spec.effort}"${known}`,
-				);
-			}
-			const effort = spec.effort ?? modelEffort(choice);
-			reply = await catalog.select(choice, effort);
-		} catch (error) {
-			reply = controller.signal.aborted ? "Model lookup timed out" : "Selection failed: " + errorMessage(error);
-		} finally {
-			clearTimeout(timer);
-			controller.abort();
-			active = undefined;
-		}
-		if (!closed && Date.now() < request["deadline"]) writeJsonAtomic(file + ".reply", reply);
-	}
+			const { choice, effort } = yield* fromSync(() => {
+				// Without a model, keep the current one. Guess only for another provider; on the active one, an effort-only
+				// request must never switch models.
+				const choice = spec.model
+					? directModel(catalog, spec.model)
+					: (catalog.models.find(m => m.current) ?? (catalog.context === "active" ? undefined : catalog.models[0]));
+				if (!choice) {
+					throw new Error(
+						catalog.models.length
+							? `${catalog.provider} reports no current model; pass \`model\` too`
+							: `${catalog.provider} offers no models`,
+					);
+				}
+				if (spec.effort !== undefined && !choice.efforts?.includes(spec.effort)) {
+					const known = choice.efforts?.length
+						? ` (supported: ${choice.efforts.join(", ")})`
+						: " (this model has no effort levels)";
+					throw new Error(
+						`${catalog.provider}${choice.id ? `:${choice.id}` : ""} does not support effort "${spec.effort}"${known}`,
+					);
+				}
+				return { choice, effort: spec.effort ?? modelEffort(choice) };
+			});
+			return yield* catalog.select(choice, effort);
+		});
+		const reply = yield* select.pipe(
+			Effect.catch(error =>
+				Effect.succeed(
+					controller.signal.aborted ? "Model lookup timed out" : "Selection failed: " + errorMessage(error),
+				),
+			),
+			Effect.ensuring(
+				Effect.sync(() => {
+					clearTimeout(timer);
+					controller.abort();
+					active = undefined;
+				}),
+			),
+		);
+		if (!closed && Date.now() < request["deadline"]) yield* fromSync(() => writeJsonAtomic(file + ".reply", reply));
+	});
 	// Watch only this channel. Drain on notification so idle panes do no polling,
 	// coalesced events lose no requests and catalog lookups never overlap.
-	async function drain() {
-		if (active) return;
+	let draining = false;
+	const drain = Effect.gen(function* () {
 		while (!closed) {
-			const name = fs.readdirSync(root).find(n => /^[a-f0-9-]{36}\.request$/.test(n));
+			const name = yield* fromSync(() => fs.readdirSync(root).find(n => /^[a-f0-9-]{36}\.request$/.test(n)));
 			if (!name) return;
 			// Keep the request visible to autoclose throughout lookup and selection.
-			try {
-				await handle(path.join(root, path.basename(name, ".request")));
-			} finally {
-				fs.rmSync(path.join(root, name), { force: true });
-			}
+			yield* handle(path.join(root, path.basename(name, ".request"))).pipe(
+				Effect.ensuring(Effect.sync(() => fs.rmSync(path.join(root, name), { force: true }))),
+			);
 		}
-	}
+	});
 	const report = (error: unknown) => log("Model control: " + errorMessage(error));
-	const wake = () => void drain().catch(report);
+	const wake = () => {
+		if (draining) return;
+		draining = true;
+		Effect.runFork(
+			drain.pipe(
+				Effect.catch(error => Effect.sync(() => report(error))),
+				Effect.ensuring(
+					Effect.sync(() => {
+						draining = false;
+					}),
+				),
+			),
+		);
+	};
 	let watcher: fs.FSWatcher | undefined;
 	function close() {
 		if (closed) return;
 		closed = true;
 		watcher?.close();
 		active?.abort();
-		try {
-			fs.rmSync(root, { recursive: true, force: true });
-		} catch (error) {
-			log(errorMessage(error));
-		}
+		const removed = attempt(() => fs.rmSync(root, { recursive: true, force: true }));
+		if (Result.isFailure(removed)) log(errorMessage(removed.failure));
 	}
-	try {
+	const started = attempt(() => {
 		watcher = fs.watch(root, { persistent: false }, wake);
 		watcher.on("error", error => {
 			close();
 			report(error);
 		});
 		wake();
-		return close;
-	} catch (error) {
+	});
+	if (Result.isFailure(started)) {
 		close();
-		throw error;
+		throw started.failure;
 	}
+	return close;
 }

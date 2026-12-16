@@ -1,3 +1,4 @@
+import { Effect } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import { afterEach, beforeAll, spyOn, test } from "bun:test";
 import { type MarkdownInlineSpan, OptimizedBuffer } from "@opentui/core";
@@ -23,7 +24,7 @@ const setups: TestSetup[] = [];
 const caches: MathCache[] = [];
 
 beforeAll(async () => {
-	await initMathEngine();
+	await Effect.runPromise(initMathEngine());
 });
 
 afterEach(() => {

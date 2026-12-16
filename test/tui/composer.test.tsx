@@ -2,6 +2,7 @@
 // auto-grow, Shift+Enter newlines, plain Enter submit without soft-wrap breaks, overflow scrolling,
 // resizing, shrinking on clear/send/edit, history recall vs intra-composer navigation, paste,
 // suggestions, attachments, async questions, approvals, and shortcuts.
+import { Effect } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -27,19 +28,18 @@ class FakeSession extends SessionBase {
 		this.sent.push({ text, attachments });
 		this.begin();
 	}
-	ask(title: string): Promise<boolean> {
-		return new Promise(resolve =>
-			this.emit({
-				type: "approval",
-				request: { title, respond: allow => resolve(allow) },
-			}),
-		);
+	ask(title: string) {
+		return this.requestApproval({ title });
 	}
 	end(): void {
 		this.finish("completed");
 	}
-	async interrupt(): Promise<void> {}
-	async close(): Promise<void> {}
+	interrupt() {
+		return Effect.void;
+	}
+	close() {
+		return Effect.void;
+	}
 }
 
 let tmp = "";
@@ -75,13 +75,15 @@ async function open({ width = 44, height = 24 }: { width?: number; height?: numb
 	setup = await createTestRenderer({ width, height, exitOnCtrlC: false });
 	const session = new FakeSession();
 	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"));
-	ui = await ChatUI.open(
-		{
-			header: { left: chatTitle(session.agent, session.model, dir) },
-			conversation,
-			cwd: dir,
-		},
-		setup.renderer,
+	ui = await Effect.runPromise(
+		ChatUI.open(
+			{
+				header: { left: chatTitle(session.agent, session.model, dir) },
+				conversation,
+				cwd: dir,
+			},
+			setup.renderer,
+		),
 	);
 	const t = setup;
 	const text = () => t.captureCharFrame();
@@ -371,7 +373,7 @@ test("preserves paste (multiline text + file paths), attachments, suggestions, q
 	await t.mockInput.typeText("!");
 	await frame(() => composerRows(text())[0]?.includes("!") ?? false, "Up edits first line of custom answer");
 
-	const approval = session.ask("run check");
+	const approval = Effect.runPromise(session.ask("run check"));
 	await frame(() => text().includes("approve?") && composerRows(text()).length === 1, "approval shrinks composer");
 	await t.mockInput.typeText("y");
 	t.mockInput.pressEnter();

@@ -1,4 +1,5 @@
 import { executePirex } from "./fixtures/execute.ts";
+import { Effect } from "effect";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -183,7 +184,7 @@ test("inspect shows total starts and concurrent usage", async () => {
 	const a = createChild(runDir, run, { task: "a" });
 	createChild(runDir, run, { task: "b" });
 	finish(runDir, a.childId);
-	const view = await inspectRun(runDir, { rexStatus: false });
+	const view = await Effect.runPromise(inspectRun(runDir, { rexStatus: false }));
 	assert.deepEqual(view.childLimits, { started: 2, working: 1 });
 	assert.match(formatInspection(view), /^ {2}children {3}2 started, 1 working/m);
 });
@@ -215,7 +216,9 @@ test("supervision uses the recorded worker exit even during the startup grace pe
 	writeJsonAtomic(paths.manifest, child);
 	writeJsonAtomic(paths.launchExit(1), { code: 7, at, pid: process.pid });
 
-	const result = await superviseChild({ runDir, run: { ...run, maxWorkerLaunches: 1 }, childId: child.childId });
+	const result = await Effect.runPromise(
+		superviseChild({ runDir, run: { ...run, maxWorkerLaunches: 1 }, childId: child.childId }),
+	);
 	assert.equal(result.status, "worker_missing");
 	assert.equal(result.reason, "no result after 1 worker launch(es): worker exited (code 7) without a result");
 });
@@ -265,7 +268,14 @@ test("a Rex that cannot place the worker counts toward --max-worker-launches, so
 		else process.env["PIREX_REX_BIN"] = saved;
 	});
 	const supervise = () =>
-		superviseChild({ runDir, run: { ...run, maxWorkerLaunches: 2 }, childId: child.childId, options: { pollMs: 10 } });
+		Effect.runPromise(
+			superviseChild({
+				runDir,
+				run: { ...run, maxWorkerLaunches: 2 },
+				childId: child.childId,
+				options: { pollMs: 10 },
+			}),
+		);
 	// The parent's supervisor retries after each failure, as here.
 	await assert.rejects(supervise, /rex run failed/);
 	await assert.rejects(supervise, /rex run failed/);
@@ -289,7 +299,9 @@ test("a stopped child supervisor starts no more supervision, however often it is
 		else process.env["PIREX_REX_BIN"] = saved;
 	});
 	const sent: string[] = [];
-	const conversation = { deliver: async (text: string) => void sent.push(text) } as unknown as Conversation;
+	const conversation = {
+		deliver: (text: string) => Effect.sync(() => void sent.push(text)),
+	} as unknown as Conversation;
 	const supervisor = new ChildSupervisor(runDir, { ...run, maxWorkerLaunches: 50 }, conversation, () => {}, {
 		pollMs: 10,
 	});

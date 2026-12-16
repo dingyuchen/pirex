@@ -4,6 +4,7 @@
 import { batch, createSignal } from "solid-js";
 import stringWidth from "string-width";
 import { displaySafe } from "../attachments.ts";
+import { Effect, Result } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import type { LineageActionResult, LineageNode, LineageSource } from "../lineage.ts";
 import type { Shortcut } from "./keys.ts";
@@ -91,47 +92,48 @@ export class LineagePicker extends BrowserPicker<LineageRow, LineageActionResult
 			this.#collapsed[1](new Set<string>());
 			return this.rows.findIndex(row => row.node.current);
 		});
-		void this.#refresh(generation);
+		Effect.runFork(this.#refresh(generation));
 	}
 
-	async #refresh(generation: number): Promise<void> {
-		let refreshed: readonly LineageNode[];
-		try {
-			refreshed = await this.source.refresh();
-		} catch {
-			return;
-		}
-		if (generation !== this.generation || !this.active) return;
-		const selectedAddress = this.rows[this.state.index]?.node.address;
-		batch(() => {
-			this.#nodes[1](refreshed);
-			const rows = this.rows;
-			const next = rows.findIndex(row => row.node.address === selectedAddress);
-			this.state.index = next >= 0 ? next : Math.min(this.index, Math.max(0, rows.length - 1));
+	#refresh(generation: number): Effect.Effect<void> {
+		return Effect.gen({ self: this }, function* () {
+			const refreshed = yield* Effect.result(this.source.refresh());
+			if (Result.isFailure(refreshed)) return;
+			if (generation !== this.generation || !this.active) return;
+			const selectedAddress = this.rows[this.state.index]?.node.address;
+			batch(() => {
+				this.#nodes[1](refreshed.success);
+				const rows = this.rows;
+				const next = rows.findIndex(row => row.node.address === selectedAddress);
+				this.state.index = next >= 0 ? next : Math.min(this.index, Math.max(0, rows.length - 1));
+			});
 		});
 	}
 
-	protected async pick({ node }: LineageRow): Promise<void> {
+	protected pick({ node }: LineageRow): void {
 		if (this.busy[0]()) return;
 		if (node.current) return this.close({ action: "current" });
 		const generation = this.generation;
 		this.state.message = undefined;
 		const verb = node.pane === "open" ? "Focusing" : "Reopening";
 		this.busy[1](`${verb} ${displaySafe(node.label, 40)}…`);
-		try {
-			const result = await this.source.activate(node);
-			if (generation !== this.generation || !this.active) return;
-			this.busy[1](undefined);
-			if (result.action === "unavailable") {
-				this.state.message = { text: result.reason, color: "yellow" };
-				return;
-			}
-			this.close(result);
-		} catch (error) {
-			if (generation !== this.generation || !this.active) return;
-			this.busy[1](undefined);
-			this.state.message = { text: errorMessage(error), color: "red" };
-		}
+		Effect.runFork(
+			Effect.gen({ self: this }, function* () {
+				const action = yield* Effect.result(this.source.activate(node));
+				if (generation !== this.generation || !this.active) return;
+				this.busy[1](undefined);
+				if (Result.isFailure(action)) {
+					this.state.message = { text: errorMessage(action.failure), color: "red" };
+					return;
+				}
+				const result = action.success;
+				if (result.action === "unavailable") {
+					this.state.message = { text: result.reason, color: "yellow" };
+					return;
+				}
+				this.close(result);
+			}),
+		);
 	}
 
 	protected navigate({ name }: Shortcut, rows: readonly LineageRow[]): void {

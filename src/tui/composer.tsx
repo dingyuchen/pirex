@@ -123,6 +123,7 @@ export class ComposerInput extends TextareaRenderable {
 			},
 			ctx.nativeScene,
 		);
+		let initialized = false;
 		try {
 			super(ctx, {
 				...rest,
@@ -133,9 +134,9 @@ export class ComposerInput extends TextareaRenderable {
 				keyBindings: COMPOSER_KEY_BINDINGS,
 				onContentChange: () => this.#notify(),
 			});
-		} catch (error) {
-			syntaxStyle.destroy();
-			throw error;
+			initialized = true;
+		} finally {
+			if (!initialized) syntaxStyle.destroy();
 		}
 		this.#syntaxStyle = syntaxStyle;
 		this.#pillStyleId = syntaxStyle.getStyleId("pill") ?? 0;

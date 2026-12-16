@@ -6,8 +6,9 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { listAgents } from "../agents/registry.ts";
+import { listAgents, providerLabel } from "../agents/registry.ts";
 import type { ModelChoice } from "../agents/types.ts";
+import { attempt, Effect, Result } from "../effect.ts";
 import { modelEffort } from "../model-choice.ts";
 import type { ModelSource } from "../models.ts";
 import { fuzzyMatch, quotePath, type Suggestion, type Suggestions } from "./commands.tsx";
@@ -92,16 +93,7 @@ export function formatFileMention(filePath: string): string {
 	return "@" + quotePath(filePath);
 }
 
-/** Human-readable provider label matching `paneModels`. */
-export function providerLabel(name: string): string {
-	return name === "claude"
-		? "Claude Code"
-		: name === "codex"
-			? "Codex"
-			: name === "agy"
-				? "Antigravity (agy)"
-				: `${name} (ACP)`;
-}
+export { providerLabel };
 
 /** Available providers discovered without spawning any external CLI. */
 export function defaultProviders(): ModelChoice[] {
@@ -121,28 +113,28 @@ export function clearProjectFileCache(cwd?: string): void {
 }
 
 function gitLsFiles(root: string, maxFiles: number): string[] | undefined {
-	try {
-		const raw = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
-			cwd: root,
-			encoding: "utf8",
-			timeout: 2000,
-			maxBuffer: 16 * 1024 * 1024,
-			stdio: ["ignore", "pipe", "ignore"],
-		});
-		const seen = new Set<string>();
-		const files: string[] = [];
-		for (const part of raw.split("\0")) {
-			if (!part) continue;
-			const normalized = part.replace(/\\/g, "/");
-			if (seen.has(normalized)) continue;
-			seen.add(normalized);
-			files.push(normalized);
-			if (files.length >= maxFiles) break;
-		}
-		return files.sort((a, b) => a.localeCompare(b));
-	} catch {
-		return undefined;
-	}
+	return Result.getOrUndefined(
+		attempt(() => {
+			const raw = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
+				cwd: root,
+				encoding: "utf8",
+				timeout: 2000,
+				maxBuffer: 16 * 1024 * 1024,
+				stdio: ["ignore", "pipe", "ignore"],
+			});
+			const seen = new Set<string>();
+			const files: string[] = [];
+			for (const part of raw.split("\0")) {
+				if (!part) continue;
+				const normalized = part.replace(/\\/g, "/");
+				if (seen.has(normalized)) continue;
+				seen.add(normalized);
+				files.push(normalized);
+				if (files.length >= maxFiles) break;
+			}
+			return files.sort((a, b) => a.localeCompare(b));
+		}),
+	);
 }
 
 function walkProjectFiles(root: string, maxFiles: number): string[] {
@@ -151,12 +143,8 @@ function walkProjectFiles(root: string, maxFiles: number): string[] {
 	while (queue.length > 0 && files.length < maxFiles) {
 		const relDir = queue.shift()!;
 		const absDir = relDir ? path.join(root, relDir) : root;
-		let entries: fs.Dirent[];
-		try {
-			entries = fs.readdirSync(absDir, { withFileTypes: true });
-		} catch {
-			continue;
-		}
+		const entries = Result.getOrUndefined(attempt(() => fs.readdirSync(absDir, { withFileTypes: true })));
+		if (!entries) continue;
 		entries.sort((a, b) => a.name.localeCompare(b.name));
 		for (const entry of entries) {
 			if (files.length >= maxFiles) break;
@@ -166,11 +154,10 @@ function walkProjectFiles(root: string, maxFiles: number): string[] {
 			} else if (entry.isFile()) {
 				files.push(rel);
 			} else if (entry.isSymbolicLink()) {
-				try {
+				// Ignore broken or unreadable symlinks.
+				attempt(() => {
 					if (fs.statSync(path.join(absDir, entry.name)).isFile()) files.push(rel);
-				} catch {
-					// Ignore broken or unreadable symlinks.
-				}
+				});
 			}
 		}
 	}
@@ -199,18 +186,21 @@ export function listProjectFiles(cwd: string, options?: { maxFiles?: number; ttl
 
 // ── Delegate model cache ──────────────────────────────────────────────────
 
-async function fetchProviderModels(source: ModelSource, provider: string, signal: AbortSignal): Promise<ModelChoice[]> {
+function fetchProviderModels(
+	source: ModelSource,
+	provider: string,
+	signal: AbortSignal,
+): Effect.Effect<ModelChoice[], unknown> {
 	if (source.listModels) return source.listModels(provider, signal);
-	const local = new AbortController();
-	const onAbort = () => local.abort();
-	signal.addEventListener("abort", onAbort, { once: true });
-	try {
-		const catalog = await source.open(provider, local.signal, { fresh: true });
-		return catalog.models;
-	} finally {
-		signal.removeEventListener("abort", onAbort);
-		local.abort();
-	}
+	return Effect.acquireUseRelease(
+		Effect.sync(() => new AbortController()),
+		local =>
+			Effect.map(
+				source.open(provider, AbortSignal.any([signal, local.signal]), { fresh: true }),
+				catalog => catalog.models,
+			),
+		local => Effect.sync(() => local.abort()),
+	);
 }
 
 /** Session-scoped cache for delegate providers and asynchronously discovered models. */
@@ -288,19 +278,22 @@ export class MentionModelCache {
 			this.#inFlight.set(id, controller);
 			const timer = setTimeout(() => controller.abort(), this.#timeoutMs);
 			timer.unref?.();
-			void (async () => {
-				try {
-					const models = await fetchProviderModels(source, id, controller.signal);
+			Effect.runFork(
+				Effect.gen({ self: this }, function* () {
+					const loaded = yield* Effect.result(fetchProviderModels(source, id, controller.signal));
 					if (controller.signal.aborted || this.#closed) return;
-					this.#cache.set(id, models);
-				} catch {
-					if (!controller.signal.aborted && !this.#closed) this.#failed.add(id);
-				} finally {
-					clearTimeout(timer);
-					if (this.#inFlight.get(id) === controller) this.#inFlight.delete(id);
-					if (!this.#closed) onUpdate();
-				}
-			})();
+					if (Result.isFailure(loaded)) this.#failed.add(id);
+					else this.#cache.set(id, loaded.success);
+				}).pipe(
+					Effect.ensuring(
+						Effect.sync(() => {
+							clearTimeout(timer);
+							if (this.#inFlight.get(id) === controller) this.#inFlight.delete(id);
+							if (!this.#closed) onUpdate();
+						}),
+					),
+				),
+			);
 		}
 	}
 

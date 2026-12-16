@@ -15,9 +15,11 @@
 // exponential backoff: Pirex asks the agent, on the same session, to continue. One that fails on a usage limit whose
 // reset is known *waits* instead of ending: the conversation stays busy, `usage-wait.json` records the wait (so a
 // reopened conversation picks it up), and at the reset plus a small jitter Pirex tells the agent it was paused and to
-// continue. `/continue` (resumeNow) ends the wait early, `/cancel` (interrupt) ends it with the usage-limit failure, and a
+// continue. `/continue` ends the wait early, `/cancel` disables automatic resume before a second stops the work, and a
 // message sent meanwhile goes at once. Only the outcome after recovery ends the busy period for listeners.
 import fs from "node:fs";
+import { Deferred } from "effect";
+import { attempt, Effect, fromSync, Result } from "./effect.ts";
 import { drainDisplays } from "./display.ts";
 export { attachmentsDir } from "./attachments.ts";
 import { attachmentsDir, displaySafe, importBytes, importFile, LIMITS } from "./attachments.ts";
@@ -86,7 +88,7 @@ export type RecoveryOptions = {
 
 /** What the agent is told when its usage limit has reset. */
 export const USAGE_RESUME_PROMPT =
-	"[Pirex] Your work was paused because the account hit its usage limit. The limit has reset: continue where you left off.";
+	"[Pirex] Your work was paused because the account hit its usage limit. The limit has reset: continue the unfinished request now from where you stopped, without waiting for another user message.";
 
 const EARLY_USAGE_RESUME_PROMPT =
 	"[Pirex] Your work was paused because the account hit its usage limit. The user asked to try again now: continue where you left off.";
@@ -111,6 +113,10 @@ export function resumeLabel(iso: string, now = new Date()): string {
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 type Held = { readonly text: string; readonly attachments: readonly Attachment[] };
+export const HANDOFF_CONTINUE_PROMPT =
+	"[Pirex] The previous agent's work was paused because its account hit a usage limit, and the user switched this " +
+	"conversation to you. Continue where it left off.";
+
 type Wait = {
 	readonly record: UsageWait;
 	readonly outcome: TurnOutcome;
@@ -127,7 +133,7 @@ export type SenderMeta = { readonly from?: string; readonly agent?: string; read
 /** How a caller learns whether its message reached the agent (`Conversation.deliver`). */
 type Delivery = {
 	readonly sent: () => void;
-	readonly onTurn?: (outcome: Promise<TurnOutcome>) => void;
+	readonly onTurn?: (outcome: Effect.Effect<TurnOutcome>) => void;
 	readonly unsent: (error: unknown) => void;
 };
 
@@ -150,7 +156,7 @@ export class Conversation {
 	readonly attachments: string;
 	#listeners = new Set<ConversationListener>();
 	#recorded: TranscriptEntry[] = [];
-	#idleWaiters: ((outcome: TurnOutcome) => void)[] = [];
+	#idle = Deferred.makeUnsafe<TurnOutcome>();
 	/** Approval questions not yet answered: what listeners were given, and the runtime's own request. */
 	#approvals = new Map<ApprovalRequest, ApprovalRequest>();
 	#off: () => void;
@@ -162,10 +168,11 @@ export class Conversation {
 	#wait: Wait | undefined;
 	#closed = false;
 	#pendingPrelude: Prelude | undefined;
+	#unaccepted: Held | undefined;
 	/** Apply a provider change queued for the next prompt before preparing that prompt. */
 	beforePrompt: (() => void) | undefined;
 	/** A change of the session's model in flight (`hold`), and the prompts that wait for it. */
-	#held: Promise<void> | undefined;
+	#held: symbol | undefined;
 	#deferred: Deferred[] = [];
 	/**
 	 * Asked before a prompt starts new work: context owed to this session (a provider handoff), sent inline before the
@@ -203,12 +210,12 @@ export class Conversation {
 		this.#withdrawApprovals();
 		this.#session = session;
 		this.#off = this.#listen(session);
-		void old.close().catch(() => {});
+		Effect.runFork(Effect.ignore(old.close()));
 		this.#emit({ type: "session" });
 	}
 
 	drainDisplays(): void {
-		try {
+		const drained = attempt(() => {
 			drainDisplays(this.transcript, ({ text, attachments }) => {
 				this.record({
 					kind: "media",
@@ -217,8 +224,9 @@ export class Conversation {
 					...(attachments ? { attachments } : {}),
 				});
 			});
-		} catch (error) {
-			this.#notice("warn", displaySafe(errorMessage(error), 200));
+		});
+		if (Result.isFailure(drained)) {
+			this.#notice("warn", displaySafe(errorMessage(drained.failure), 200));
 		}
 	}
 
@@ -235,6 +243,7 @@ export class Conversation {
 					this.record({ kind: "busy" });
 					break;
 				case "prompt-accepted": {
+					this.#unaccepted = undefined;
 					const prelude = this.#pendingPrelude;
 					if (!prelude) break;
 					this.#pendingPrelude = undefined;
@@ -292,6 +301,7 @@ export class Conversation {
 					this.#withdrawApprovals();
 					outputs.clear();
 					if (!this.#recover(event.outcome)) this.#settle(event.outcome);
+					this.#unaccepted = undefined;
 					break;
 				}
 			}
@@ -361,7 +371,9 @@ export class Conversation {
 			...(outcome.error ? { text: outcome.error } : {}),
 			...(outcome.failure ? { failure: outcome.failure } : {}),
 		});
-		for (const waiter of this.#idleWaiters.splice(0)) waiter(outcome);
+		const idle = this.#idle;
+		this.#idle = Deferred.makeUnsafe<TurnOutcome>();
+		Deferred.doneUnsafe(idle, Effect.succeed(outcome));
 	}
 
 	/** Retry a transient failure, or wait out a usage limit. False when the outcome ends the busy period. */
@@ -403,11 +415,8 @@ export class Conversation {
 	 */
 	#carryOn(text: string, attachments: readonly Attachment[], outcome: TurnOutcome): void {
 		const failed = (error: unknown): void => this.#giveUp(outcome, error);
-		try {
-			this.#sendNow(text, "pirex", attachments, { name: RECOVERY }, failed);
-		} catch (error) {
-			failed(error);
-		}
+		const sent = attempt(() => this.#sendNow(text, "pirex", attachments, { name: RECOVERY }, failed));
+		if (Result.isFailure(sent)) failed(sent.failure);
 	}
 
 	/** Recovering from `outcome` failed with `error`: unless other work has started meanwhile, the busy period ends. */
@@ -427,20 +436,23 @@ export class Conversation {
 			since: new Date().toISOString(),
 			resetsAt: new Date(reset).toISOString(),
 			resumeAt: new Date(reset + jitter).toISOString(),
+			...(this.#unaccepted
+				? { unaccepted: { text: this.#unaccepted.text, attachments: [...this.#unaccepted.attachments] } }
+				: {}),
 			agent: this.session.agent,
 			sessionId: this.session.sessionId,
 			failure,
 		};
-		if (this.#recovery.waitFile) {
-			try {
-				writeJsonAtomic(this.#recovery.waitFile, record);
-			} catch (error) {
-				this.#notice("warn", `the usage wait was not saved: ${displaySafe(errorMessage(error), 200)}`);
+		const waitFile = this.#recovery.waitFile;
+		if (waitFile) {
+			const saved = attempt(() => writeJsonAtomic(waitFile, record));
+			if (Result.isFailure(saved)) {
+				this.#notice("warn", `the usage wait was not saved: ${displaySafe(errorMessage(saved.failure), 200)}`);
 			}
 		}
 		this.#notice(
 			"warn",
-			`usage limit reached; waiting for usage reset · resumes ${resumeLabel(record.resumeAt)} (/continue to try now, /cancel to stop)`,
+			`usage limit reached; waiting for usage reset · resumes ${resumeLabel(record.resumeAt)} (/continue to try now, /cancel to pause)`,
 		);
 		this.#recovery.event?.({
 			type: "usage_wait_started",
@@ -448,13 +460,28 @@ export class Conversation {
 			resumeAt: record.resumeAt,
 			agent: record.agent,
 		});
-		this.#wait = { record, outcome, timer: undefined, prompt: undefined };
+		this.#wait = { record, outcome, timer: undefined, prompt: record.unaccepted };
 		this.#armWait();
+	}
+
+	cancelAutoResume(): boolean {
+		const wait = this.#wait;
+		if (!wait || wait.record.manual) return false;
+		clearTimeout(wait.timer);
+		wait.record.manual = true;
+		const file = this.#recovery.waitFile;
+		if (file) {
+			const saved = attempt(() => writeJsonAtomic(file, wait.record));
+			if (Result.isFailure(saved)) this.#notice("warn", `could not save pause: ${errorMessage(saved.failure)}`);
+		}
+		this.#notice("warn", "Auto-resume cancelled. /continue to resume, or /cancel again to stop the task.");
+		this.#emit({ type: "state" });
+		return true;
 	}
 
 	#armWait(): void {
 		const wait = this.#wait;
-		if (!wait) return;
+		if (!wait || wait.record.manual) return;
 		const left = Date.parse(wait.record.resumeAt) - Date.now();
 		// A time that does not parse (a damaged record) is taken as already past.
 		if (!(left > 0)) {
@@ -495,10 +522,12 @@ export class Conversation {
 		}
 		this.#period = record.sessionId === this.session.sessionId;
 		const outcome: TurnOutcome = { status: "failed", text: "", error: record.failure.message, failure: record.failure };
-		this.#wait = { record, outcome, timer: undefined, prompt };
+		this.#wait = { record, outcome, timer: undefined, prompt: prompt ?? record.unaccepted };
 		this.#notice(
 			"warn",
-			`waiting for usage reset · resumes ${resumeLabel(record.resumeAt)} (/continue to try now, /cancel to stop)`,
+			record.manual
+				? "Auto-resume cancelled. /continue to resume, /cancel to stop."
+				: `waiting for usage reset · resumes ${resumeLabel(record.resumeAt)} (/continue to try now, /cancel to pause)`,
 		);
 		this.#armWait();
 		return record;
@@ -508,7 +537,7 @@ export class Conversation {
 	 * Carry on now: end the usage wait (or skip the retry delay) and tell the agent to continue. `reason` is `reset`
 	 * when the wait ran its course. Returns false when nothing was waiting.
 	 */
-	resumeNow(reason: "reset" | "resumed" = "resumed"): boolean {
+	resumeNow(reason: "reset" | "resumed" = "resumed", promptOverride?: string): boolean {
 		if (this.#retry) {
 			this.#retryNow();
 			return true;
@@ -519,7 +548,7 @@ export class Conversation {
 			"info",
 			reason === "reset" ? "the usage limit has reset; continuing" : "resuming before the usage reset",
 		);
-		const prompt = reason === "reset" ? USAGE_RESUME_PROMPT : EARLY_USAGE_RESUME_PROMPT;
+		const prompt = promptOverride ?? (reason === "reset" ? USAGE_RESUME_PROMPT : EARLY_USAGE_RESUME_PROMPT);
 		this.#carryOn(wait.prompt?.text ?? prompt, wait.prompt?.attachments ?? [], wait.outcome);
 		return true;
 	}
@@ -538,23 +567,25 @@ export class Conversation {
 		// Dispatch to the current listeners even if a callback changes subscriptions.
 		const listeners = [...this.#listeners];
 		for (const listener of listeners) {
-			try {
-				listener(event);
-			} catch {}
+			attempt(() => listener(event));
 		}
 	}
 
 	/** Keep an image an agent sent back, and record it. */
 	#media(media: IncomingMedia, toolId: string | undefined): void {
 		const from = toolId === undefined ? "agent" : "tool";
-		try {
+		const imported = attempt(() => {
 			const attachment =
 				"data" in media
 					? importBytes(media.data, this.attachments, { name: media.name ?? `${from}-image`, source: from })
 					: importFile(media.path, this.attachments, { source: media.path });
 			this.record({ kind: "media", attachments: [attachment], ...(toolId === undefined ? {} : { id: toolId }) });
-		} catch (error) {
-			this.#notice("warn", `an image from the ${from} was not kept: ${displaySafe(errorMessage(error), 200)}`);
+		});
+		if (Result.isFailure(imported)) {
+			this.#notice(
+				"warn",
+				`an image from the ${from} was not kept: ${displaySafe(errorMessage(imported.failure), 200)}`,
+			);
 		}
 	}
 
@@ -577,7 +608,7 @@ export class Conversation {
 			...fields,
 		} as TranscriptEntry;
 		this.#recorded.push(entry);
-		try {
+		attempt(() => {
 			// A crash may have left the last JSON line unterminated. Separate it from the first new entry.
 			if (this.#recorded.length === 1) {
 				const size = fs.statSync(this.transcript, { throwIfNoEntry: false })?.size;
@@ -593,7 +624,7 @@ export class Conversation {
 				}
 			}
 			appendJsonl(this.transcript, entry);
-		} catch {}
+		});
 		this.#emit({ type: "entry", entry });
 	}
 
@@ -620,10 +651,18 @@ export class Conversation {
 		text: string,
 		attachments: readonly Attachment[] = [],
 		meta?: SenderMeta,
-		onTurn?: (outcome: Promise<TurnOutcome>) => void,
-	): Promise<void> {
-		return new Promise((sent, unsent) => {
-			this.#submit(text, "pirex", attachments, meta, { sent, unsent, ...(onTurn ? { onTurn } : {}) });
+		onTurn?: Delivery["onTurn"],
+	): Effect.Effect<void, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			const delivery = yield* Deferred.make<void, unknown>();
+			yield* fromSync(() =>
+				this.#submit(text, "pirex", attachments, meta, {
+					sent: () => Deferred.doneUnsafe(delivery, Effect.void),
+					unsent: error => Deferred.doneUnsafe(delivery, Effect.fail(error)),
+					...(onTurn ? { onTurn } : {}),
+				}),
+			);
+			yield* Deferred.await(delivery);
 		});
 	}
 
@@ -647,9 +686,9 @@ export class Conversation {
 		}
 		this.#endWait("message");
 		const failed = pending && ((error: unknown) => this.#giveUp(pending, error));
-		try {
-			this.#sendNow(text, kind, attachments, meta, failed, delivery, options);
-		} catch (error) {
+		const sent = attempt(() => this.#sendNow(text, kind, attachments, meta, failed, delivery, options));
+		if (Result.isFailure(sent)) {
+			const error = sent.failure;
 			failed?.(error);
 			throw error;
 		}
@@ -659,21 +698,23 @@ export class Conversation {
 	 * Hold prompts that would start new work until `work` (a change of the session's model) settles, then send them in
 	 * order, so none reaches the agent halfway through the change. Returns `work`.
 	 */
-	hold<T>(work: Promise<T>): Promise<T> {
-		const gate: Promise<void> = work
-			.then(
-				() => {},
-				() => {},
-			)
-			.then(() => {
-				if (this.#held !== gate) return;
-				this.#held = undefined;
-				for (const deferred of this.#deferred.splice(0)) deferred.send();
+	hold<T, E>(work: Effect.Effect<T, E>): Effect.Effect<T, E> {
+		return Effect.acquireUseRelease(
+			Effect.sync(() => {
+				const gate = Symbol();
+				this.#held = gate;
 				this.#emit({ type: "state" });
-			});
-		this.#held = gate;
-		this.#emit({ type: "state" });
-		return work;
+				return gate;
+			}),
+			() => work,
+			gate =>
+				Effect.sync(() => {
+					if (this.#held !== gate) return;
+					this.#held = undefined;
+					for (const deferred of this.#deferred.splice(0)) deferred.send();
+					this.#emit({ type: "state" });
+				}),
+		);
 	}
 
 	/**
@@ -696,9 +737,9 @@ export class Conversation {
 			this.#deferred.push({
 				kind,
 				send: () => {
-					try {
-						this.#sendNow(text, kind, attachments, meta, failed, delivery, options);
-					} catch (error) {
+					const sent = attempt(() => this.#sendNow(text, kind, attachments, meta, failed, delivery, options));
+					if (Result.isFailure(sent)) {
+						const error = sent.failure;
 						delivery?.unsent(error);
 						if (failed) failed(error);
 						else this.#notice("error", `Could not send the message: ${errorMessage(error)}`);
@@ -719,22 +760,29 @@ export class Conversation {
 		const recorded = kind === "user" && busy ? "steer" : kind;
 		const prelude = busy ? undefined : this.prelude?.();
 		this.record({ ...meta, kind: recorded, text, ...(attachments.length ? { attachments: [...attachments] } : {}) });
-		if (!busy) this.#pendingPrelude = prelude;
+		if (!busy) {
+			this.#pendingPrelude = prelude;
+			this.#unaccepted = { text, attachments };
+		}
 		const previousOutcome = this.lastOutcome;
-		try {
+		const sent = attempt(() => {
 			this.session.send(
 				prelude ? withHandoff(prelude.context, text) : text,
 				attachments,
 				immediate ? { immediate: true } : undefined,
 			);
-		} catch (error) {
-			if (!busy) this.#pendingPrelude = undefined;
-			throw error;
+		});
+		if (Result.isFailure(sent)) {
+			if (!busy) {
+				this.#pendingPrelude = undefined;
+				this.#unaccepted = undefined;
+			}
+			throw sent.failure;
 		}
 		if (delivery?.onTurn) {
 			// Bind replies at the actual send, including prompts held back for a model change.
 			const settled = this.lastOutcome;
-			delivery.onTurn(settled && settled !== previousOutcome ? Promise.resolve(settled) : this.nextIdle());
+			delivery.onTurn(settled && settled !== previousOutcome ? Effect.succeed(settled) : this.nextIdle());
 		}
 		delivery?.sent();
 	}
@@ -749,43 +797,55 @@ export class Conversation {
 	}
 
 	/** The outcome of the busy period in progress, or of the next one to end. */
-	nextIdle(): Promise<TurnOutcome> {
-		return new Promise(resolve => this.#idleWaiters.push(resolve));
+	nextIdle(): Effect.Effect<TurnOutcome> {
+		// Capture this period before a synchronous send can finish it.
+		return Deferred.await(this.#idle);
 	}
 
 	/** Stop the work in progress. A usage wait or pending retry ends with the failure that started it. */
-	interrupt(): Promise<void> {
-		this.#withdrawApprovals();
-		// Prompts waiting for a model change to finish are cancelled with it: none starts work after /cancel.
-		const dropped = this.#dropDeferred(new Error("cancelled before it was sent"), false);
-		const typed = dropped.filter(deferred => deferred.kind !== "pirex").length;
-		if (typed)
-			this.#notice("warn", `${typed === 1 ? "a message" : `${typed} messages`} waiting for the model change cancelled`);
-		const pending = this.#retry?.outcome ?? this.#wait?.outcome;
-		if (pending) {
-			if (this.#retry) clearTimeout(this.#retry.timer);
-			this.#retry = undefined;
-			const wait = this.#endWait("cancelled");
-			this.#emit({ type: "state" });
-			this.#notice("warn", wait ? "stopped waiting for the usage reset" : "retry cancelled");
-			this.#settle({
-				...pending,
-				error: `${pending.error ?? pending.failure?.message ?? "failed"}${wait ? " (the wait for the usage reset was cancelled)" : ""}`,
-			});
-			return Promise.resolve();
-		}
-		return this.session.interrupt();
+	interrupt(): Effect.Effect<void, unknown> {
+		return Effect.flatten(
+			fromSync(() => {
+				this.#withdrawApprovals();
+				// Prompts waiting for a model change to finish are cancelled with it: none starts work after /cancel.
+				const dropped = this.#dropDeferred(new Error("cancelled before it was sent"), false);
+				const typed = dropped.filter(deferred => deferred.kind !== "pirex").length;
+				if (typed)
+					this.#notice(
+						"warn",
+						`${typed === 1 ? "a message" : `${typed} messages`} waiting for the model change cancelled`,
+					);
+				const pending = this.#retry?.outcome ?? this.#wait?.outcome;
+				if (pending) {
+					if (this.#retry) clearTimeout(this.#retry.timer);
+					this.#retry = undefined;
+					const wait = this.#endWait("cancelled");
+					this.#emit({ type: "state" });
+					this.#notice("warn", wait ? "stopped waiting for the usage reset" : "retry cancelled");
+					this.#settle({
+						...pending,
+						error: `${pending.error ?? pending.failure?.message ?? "failed"}${wait ? " (the wait for the usage reset was cancelled)" : ""}`,
+					});
+					return Effect.void;
+				}
+				return this.session.interrupt();
+			}),
+		);
 	}
 
 	/** Close the session. A usage wait stays recorded, for whoever reopens the conversation. */
-	async close(): Promise<void> {
-		this.#withdrawApprovals();
-		this.#closed = true;
-		this.#dropDeferred(new Error("the conversation closed before the message was sent"), true);
-		if (this.#retry) clearTimeout(this.#retry.timer);
-		if (this.#wait) clearTimeout(this.#wait.timer);
-		this.#off();
-		this.#emit({ type: "closed" });
-		await this.session.close();
+	close(): Effect.Effect<void, unknown> {
+		return Effect.flatten(
+			fromSync(() => {
+				this.#withdrawApprovals();
+				this.#closed = true;
+				this.#dropDeferred(new Error("the conversation closed before the message was sent"), true);
+				if (this.#retry) clearTimeout(this.#retry.timer);
+				if (this.#wait) clearTimeout(this.#wait.timer);
+				this.#off();
+				this.#emit({ type: "closed" });
+				return this.session.close();
+			}),
+		);
 	}
 }

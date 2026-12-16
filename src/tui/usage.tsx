@@ -3,6 +3,7 @@ import { useTerminalDimensions } from "@opentui/solid";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import stringWidth from "string-width";
 import { displaySafe } from "../attachments.ts";
+import { Effect, Result } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import type { ModelSource } from "../models.ts";
 import type { UsageReport } from "../usage.ts";
@@ -96,21 +97,21 @@ export class UsagePicker {
 		return !!this.#request[0]();
 	}
 
-	async show(read: ModelSource["usage"]) {
-		this.close();
-		const request = new AbortController();
-		this.#result[1](undefined);
-		this.#request[1](request);
-		if (!read) {
-			this.#result[1]("Account usage unavailable in this pane");
-			return;
-		}
-		try {
-			const reports = await read(request.signal);
-			if (!request.signal.aborted) this.#result[1](reports.length ? reports : "No plan limits reported");
-		} catch (error) {
-			if (!request.signal.aborted) this.#result[1](displaySafe(errorMessage(error)));
-		}
+	show(read: ModelSource["usage"]) {
+		return Effect.gen({ self: this }, function* () {
+			this.close();
+			const request = new AbortController();
+			this.#result[1](undefined);
+			this.#request[1](request);
+			if (!read) {
+				this.#result[1]("Account usage unavailable in this pane");
+				return;
+			}
+			const loaded = yield* Effect.result(read(request.signal));
+			if (request.signal.aborted) return;
+			if (Result.isFailure(loaded)) this.#result[1](displaySafe(errorMessage(loaded.failure)));
+			else this.#result[1](loaded.success.length ? loaded.success : "No plan limits reported");
+		});
 	}
 
 	close() {
@@ -142,6 +143,7 @@ export class UsagePicker {
 						setRows(1);
 					}}
 					height={Math.min(rows(), budget())}
+					scrollbarOptions={{ visible: false }}
 					flexGrow={0}
 				>
 					<box

@@ -1,3 +1,4 @@
+import { Effect, fromPromise } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import type { TestRendererSetup } from "@opentui/core/testing";
 import { testRender } from "@opentui/solid";
@@ -24,7 +25,7 @@ test("late catalogs keep a moved selection, even when their rows shift the viewp
 				{ id: "slow", label: "Slow" },
 				{ id: "rapid", label: "Rapid" },
 			],
-			open: provider => (provider === "slow" ? late.promise : early.promise),
+			open: provider => fromPromise(() => (provider === "slow" ? late.promise : early.promise)),
 		},
 		done.resolve,
 	);
@@ -38,23 +39,24 @@ test("late catalogs keep a moved selection, even when their rows shift the viewp
 	assert.match(await frame(), /Loading slow, rapid/);
 	early.resolve({
 		provider: "rapid",
-		context: "active",
+		context: "active" as const,
 		handoff: undefined,
 		models: [{ id: "primary", label: "Primary model" }, second],
-		select: async (choice, effort) => {
-			picked.push({ choice, effort });
-			return "applied";
-		},
+		select: (choice, effort) =>
+			Effect.sync(() => {
+				picked.push({ choice, effort });
+				return "applied" as const;
+			}),
 	});
 	await early.promise;
 	key("down");
 	assert.match(await frame(), /> Second model/);
 	late.resolve({
 		provider: "slow",
-		context: "new",
+		context: "new" as const,
 		handoff: undefined,
 		models: Array.from({ length: 6 }, (_, index) => ({ id: `slow-${index}`, label: `Slow model ${index}` })),
-		select: async () => "applied",
+		select: () => Effect.succeed("applied" as const),
 	});
 	await late.promise;
 	assert.match(await frame(), /Switch Model +8\/8[\s\S]*> Second model/);

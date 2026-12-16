@@ -1,3 +1,4 @@
+import { Effect } from "../src/effect.ts";
 // Messages between the agents of a run (messages.ts): addresses, the mailbox records, the inbox pump that delivers
 // them (steering a busy recipient, starting a turn in an idle one), automatic replies, the per-run limit, messages
 // that wait for a closed recipient, and children's results delivered through the parent's inbox.
@@ -118,10 +119,14 @@ class ScriptedSession extends SessionBase {
 		this.message(text);
 		this.finish("completed");
 	}
-	async interrupt(): Promise<void> {
-		if (this.busy) this.finish("interrupted");
+	interrupt(): Effect.Effect<void> {
+		return Effect.sync(() => {
+			if (this.busy) this.finish("interrupted");
+		});
 	}
-	async close(): Promise<void> {}
+	close(): Effect.Effect<void> {
+		return Effect.void;
+	}
 }
 
 /** A conversation of `address` in `runDir` on a scripted session, with its inbox pump started. */
@@ -133,7 +138,7 @@ function open(runDir: string, address: string) {
 	pump.start();
 	onTestFinished(async () => {
 		pump.stop();
-		await conversation.close();
+		await Effect.runPromise(conversation.close());
 	});
 	return { session, conversation, pump };
 }
@@ -346,7 +351,7 @@ test("a child's message reaches the parent mid-task (through the child's MCP ser
 	const paths = childPaths(runDir, CHILD);
 	const manifest = readRecord(Records.child, paths.manifest)!;
 	writeJsonAtomic(paths.manifest, { ...manifest, task: "send[to=parent]: which database should I use?" });
-	assert.equal(await runWorker({ runDir, childId: CHILD, launch: 1, interactive: false }), 0);
+	assert.equal(await Effect.runPromise(runWorker({ runDir, childId: CHILD, launch: 1, interactive: false })), 0);
 	const recorded = readRecord(Records.childResult, paths.result)!;
 	assert.equal(recorded.status, "done");
 	assert.match(
@@ -394,7 +399,7 @@ test("a message to a closed parent waits, is delivered when the parent reopens, 
 	const question = sendMessage(runDir, run, { from: CHILD, to: PARENT, text: "may I refactor the db layer?" });
 	await pause(100);
 	assert.equal(readInbox(runPaths(runDir).inbox)[0]?.delivered, false);
-	const parent = await openParent(runDir, { log: () => {}, supervisorOptions: { pollMs: 20 } });
+	const parent = await Effect.runPromise(openParent(runDir, { log: () => {}, supervisorOptions: { pollMs: 20 } }));
 	try {
 		assert.equal(readInbox(runPaths(runDir).inbox)[0]?.delivered, false, "opened but not started: nothing is taken up");
 		parent.start();
@@ -408,7 +413,7 @@ test("a message to a closed parent waits, is delivered when the parent reopens, 
 		assert.equal(readInbox(runPaths(runDir).inbox)[0]?.delivered, true);
 		assert.equal(parent.supervisor.scan(), 0, "nothing outstanding: the child is closed, so its reply is not awaited");
 	} finally {
-		await parent.close();
+		await Effect.runPromise(parent.close());
 	}
 });
 
@@ -418,7 +423,7 @@ test("a parent's message to a working child waits until its worker starts, and s
 	const manifest = readRecord(Records.child, paths.manifest)!;
 	writeJsonAtomic(paths.manifest, { ...manifest, task: "build it [slow:800]" });
 	const message = sendMessage(runDir, run, { from: PARENT, to: CHILD, text: "use postgres" });
-	assert.equal(await runWorker({ runDir, childId: CHILD, launch: 1, interactive: false }), 0);
+	assert.equal(await Effect.runPromise(runWorker({ runDir, childId: CHILD, launch: 1, interactive: false })), 0);
 	const files = inboxFiles(paths.inbox, message.id);
 	assert.ok(fs.existsSync(files.delivered) && fs.existsSync(files.answered));
 	// ACP queues input sent while the agent works: the message is the last prompt of the task's work.
@@ -437,9 +442,9 @@ test("a child's result goes through the parent's inbox, delivered exactly once p
 	const sent: { text: string; from?: string | undefined; name?: string | undefined }[] = [];
 	const conversation = {
 		session: { agent: "fake" },
-		deliver: async (text: string, _attachments: unknown, meta?: { from?: string; name?: string }) =>
-			void sent.push({ text, from: meta?.from, name: meta?.name }),
-		nextIdle: () => new Promise(() => {}),
+		deliver: (text: string, _attachments: unknown, meta?: { from?: string; name?: string }) =>
+			Effect.sync(() => void sent.push({ text, from: meta?.from, name: meta?.name })),
+		nextIdle: () => Effect.never,
 	} as unknown as Conversation;
 	const supervisor = new ChildSupervisor(runDir, run, conversation, () => {}, { pollMs: 10 });
 	supervisor.start();
@@ -499,8 +504,8 @@ test("a result posted and delivered by a parent that died before recording the c
 	const sent: string[] = [];
 	const conversation = {
 		session: { agent: "fake" },
-		deliver: async (text: string) => void sent.push(text),
-		nextIdle: () => new Promise(() => {}),
+		deliver: (text: string) => Effect.sync(() => void sent.push(text)),
+		nextIdle: () => Effect.never,
 	} as unknown as Conversation;
 	const supervisor = new ChildSupervisor(runDir, run, conversation, () => {}, { pollMs: 10 });
 	supervisor.start();
@@ -536,7 +541,7 @@ test("a worker delivers a nested result once to its own conversation without rep
 	const lock = acquireStoreLock(cp.lock, { role: "worker" });
 	const owner = childPaths(runDir, CHILD);
 	writeJsonAtomic(childPaths(runDir, SIBLING).result, result(SIBLING, "unrelated"));
-	const worker = runWorker({ runDir, childId: CHILD, launch: 1, interactive: false });
+	const worker = Effect.runPromise(runWorker({ runDir, childId: CHILD, launch: 1, interactive: false }));
 	try {
 		await until(() => readTranscript(owner.transcript).some(entry => entry.kind === "idle"));
 		assert.equal(fs.existsSync(owner.result), false);
@@ -568,7 +573,7 @@ test("cancelling a worker cancels the work it delegated, and its result waits fo
 	const nested = createChild(runDir, run, { task: "nested", parentId: CHILD });
 	const cp = childPaths(runDir, nested.childId);
 	const lock = acquireStoreLock(cp.lock, { role: "worker" });
-	const worker = runWorker({ runDir, childId: CHILD, launch: 1, interactive: false });
+	const worker = Effect.runPromise(runWorker({ runDir, childId: CHILD, launch: 1, interactive: false }));
 	try {
 		await until(() => fs.existsSync(owner.started));
 		// Only the direct owner may cancel: the run's parent cannot reach its grandchild.
@@ -591,7 +596,7 @@ test("a worker keeps the effort a normalized legacy model ID carried, for a reop
 	const paths = childPaths(runDir, CHILD);
 	const manifest = readRecord(Records.child, paths.manifest)!;
 	writeJsonAtomic(paths.manifest, { ...manifest, agent: "fake-agy:fake-smart-high", task: "hello" });
-	assert.equal(await runWorker({ runDir, childId: CHILD, launch: 1, interactive: false }), 0);
+	assert.equal(await Effect.runPromise(runWorker({ runDir, childId: CHILD, launch: 1, interactive: false })), 0);
 	const session = readRecord(Records.session, paths.session)!;
 	assert.equal(session.agent, "fake-agy:fake-smart");
 	assert.equal(session.effort, "high");

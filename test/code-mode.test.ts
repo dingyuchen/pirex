@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -64,33 +65,38 @@ test("paneMcpServer always attaches codeMode with empty env and full tool guidan
 	assert.match(spec.codeMode.description, /Top-level `await`/);
 });
 
-test("only fresh parents can set a safe terminal title, once across runtimes", async () => {
-	const { runDir } = makeRun("set-title");
-	const invoke = (title: string) => `return await tools.pirex.set_title({ title: ${JSON.stringify(title)} })`;
-	for (const spec of [paneMcpServer(runDir), paneMcpServer(runDir, "c-1234567890", true)]) {
-		assert.doesNotMatch(spec.codeMode!.description, /set_title/);
-		assert.equal((await spec.codeMode!.execute(invoke("Blocked"))).isError, true);
-	}
-	const mode = paneMcpServer(runDir, undefined, true).codeMode!;
-	assert.match(mode.description, /tools.pirex.set_title/);
-	assert.equal((await mode.execute(invoke("  \n"))).isError, true);
-	const result = await mode.execute(invoke("  Login\n tests\x07\x1b  "));
-	assert.equal(result.isError, false, result.text);
-	assert.equal(JSON.parse(result.text).value.title, "Login tests??");
-	const other = paneMcpServer(runDir, undefined, true).codeMode!;
-	assert.equal((await other.execute(invoke("Replacement"))).isError, true);
-	assert.equal(JSON.parse(fs.readFileSync(runPaths(runDir).title, "utf8")), "Login tests??");
-});
+test("only fresh parents can set a safe terminal title, once across runtimes", () =>
+	Effect.runPromise(
+		Effect.gen(function* () {
+			const { runDir } = makeRun("set-title");
+			const invoke = (title: string) => `return await tools.pirex.set_title({ title: ${JSON.stringify(title)} })`;
+			for (const spec of [paneMcpServer(runDir), paneMcpServer(runDir, "c-1234567890", true)]) {
+				assert.doesNotMatch(spec.codeMode!.description, /set_title/);
+				assert.equal((yield* spec.codeMode!.execute(invoke("Blocked"))).isError, true);
+			}
+			const mode = paneMcpServer(runDir, undefined, true).codeMode!;
+			assert.match(mode.description, /tools.pirex.set_title/);
+			assert.equal((yield* mode.execute(invoke("  \n"))).isError, true);
+			const result = yield* mode.execute(invoke("  Login\n tests\x07\x1b  "));
+			assert.equal(result.isError, false, result.text);
+			assert.equal(JSON.parse(result.text).value.title, "Login tests??");
+			const other = paneMcpServer(runDir, undefined, true).codeMode!;
+			assert.equal((yield* other.execute(invoke("Replacement"))).isError, true);
+			assert.equal(JSON.parse(fs.readFileSync(runPaths(runDir).title, "utf8")), "Login tests??");
+		}),
+	));
 
-test("Code Mode runtime executes the six shared Pirex tools with structured rows and preserves validation", async () => {
-	const { runDir, workspace } = makeRun("all-tools", "supervised");
-	const png = redOverBlue(8, 4);
-	fs.writeFileSync(path.join(workspace, "chart.png"), png);
-	fs.writeFileSync(path.join(tmp, "secret.png"), png);
-	fs.symlinkSync(path.join(tmp, "secret.png"), path.join(workspace, "escape.png"));
+test("Code Mode runtime executes the six shared Pirex tools with structured rows and preserves validation", () =>
+	Effect.runPromise(
+		Effect.gen(function* () {
+			const { runDir, workspace } = makeRun("all-tools", "supervised");
+			const png = redOverBlue(8, 4);
+			fs.writeFileSync(path.join(workspace, "chart.png"), png);
+			fs.writeFileSync(path.join(tmp, "secret.png"), png);
+			fs.symlinkSync(path.join(tmp, "secret.png"), path.join(workspace, "escape.png"));
 
-	const parentCodeMode = createPirexCodeMode(runDir);
-	const res = await parentCodeMode.execute(`
+			const parentCodeMode = createPirexCodeMode(runDir);
+			const res = yield* parentCodeMode.execute(`
 		const first = await tools.pirex.delegate({ name: "Auth tests", task: "Write auth tests" });
 		const second = await tools.pirex.delegate({ name: "Docs pass", task: "Update README" });
 		const kids = await tools.pirex.children();
@@ -110,130 +116,136 @@ test("Code Mode runtime executes the six shared Pirex tools with structured rows
 		};
 	`);
 
-	assert.equal(res.isError, false, res.text);
-	const parsed = parseResult(res);
-	assert.equal(parsed["ok"], true);
-	const value = parsed["value"] as {
-		ids: string[];
-		childCount: number;
-		usage: { started: number; working: number };
-		agentRelations: [string, string, string][];
-		sentTo: string;
-		sentId: string;
-		displayed: boolean;
-		cancelled: boolean;
-	};
-	assert.equal(value.ids.length, 2);
-	assert.match(value.ids[0]!, /^c-[0-9a-f]{10}$/);
-	assert.match(value.ids[1]!, /^c-[0-9a-f]{10}$/);
-	assert.equal(value.childCount, 2);
-	assert.deepEqual(value.usage, { started: 2, working: 2 });
-	assert.deepEqual(value.agentRelations, [
-		[value.ids[0]!, "your child", "working"],
-		[value.ids[1]!, "your child", "working"],
-	]);
-	assert.equal(value.sentTo, value.ids[0]);
-	assert.ok(value.sentId.length > 0);
-	assert.equal(value.displayed, true);
-	assert.equal(value.cancelled, true);
+			assert.equal(res.isError, false, res.text);
+			const parsed = parseResult(res);
+			assert.equal(parsed["ok"], true);
+			const value = parsed["value"] as {
+				ids: string[];
+				childCount: number;
+				usage: { started: number; working: number };
+				agentRelations: [string, string, string][];
+				sentTo: string;
+				sentId: string;
+				displayed: boolean;
+				cancelled: boolean;
+			};
+			assert.equal(value.ids.length, 2);
+			assert.match(value.ids[0]!, /^c-[0-9a-f]{10}$/);
+			assert.match(value.ids[1]!, /^c-[0-9a-f]{10}$/);
+			assert.equal(value.childCount, 2);
+			assert.deepEqual(value.usage, { started: 2, working: 2 });
+			assert.deepEqual(value.agentRelations, [
+				[value.ids[0]!, "your child", "working"],
+				[value.ids[1]!, "your child", "working"],
+			]);
+			assert.equal(value.sentTo, value.ids[0]);
+			assert.ok(value.sentId.length > 0);
+			assert.equal(value.displayed, true);
+			assert.equal(value.cancelled, true);
 
-	// Verify side effects: display inbox, cancel file, and child perspective of agents().
-	const displayed: TranscriptEntry[] = [];
-	drainDisplays(runPaths(runDir).transcript, entry => displayed.push(entry));
-	assert.equal(displayed.length, 1);
-	assert.equal(displayed[0]!.text, "**Chart**");
-	assert.ok(fs.existsSync(childPaths(runDir, value.ids[1]!).cancel));
+			// Verify side effects: display inbox, cancel file, and child perspective of agents().
+			const displayed: TranscriptEntry[] = [];
+			drainDisplays(runPaths(runDir).transcript, entry => displayed.push(entry));
+			assert.equal(displayed.length, 1);
+			assert.equal(displayed[0]!.text, "**Chart**");
+			assert.ok(fs.existsSync(childPaths(runDir, value.ids[1]!).cancel));
 
-	const childCodeMode = createPirexCodeMode(runDir, value.ids[0]);
-	const childRoster = parseResult(await childCodeMode.execute("await tools.pirex.agents()"));
-	assert.equal(childRoster["ok"], true);
-	const childAgents = (childRoster["value"] as { agents: { id: string; relation: string }[] }).agents;
-	assert.deepEqual(
-		childAgents.map(a => [a.id, a.relation]),
-		[
-			["parent", "the coordinator that delegated your task"],
-			[value.ids[1]!, "sibling"],
-		],
-	);
+			const childCodeMode = createPirexCodeMode(runDir, value.ids[0]);
+			const childRoster = parseResult(yield* childCodeMode.execute("await tools.pirex.agents()"));
+			assert.equal(childRoster["ok"], true);
+			const childAgents = (childRoster["value"] as { agents: { id: string; relation: string }[] }).agents;
+			assert.deepEqual(
+				childAgents.map(a => [a.id, a.relation]),
+				[
+					["parent", "the coordinator that delegated your task"],
+					[value.ids[1]!, "sibling"],
+				],
+			);
 
-	// Validation & refusal parity.
-	const badAgent = await parentCodeMode.execute(`await tools.pirex.delegate({ agent: "claude", task: "nope" })`);
-	assert.equal(badAgent.isError, true);
-	assert.match(badAgent.text, /provider.*model.*effort/);
+			// Validation & refusal parity.
+			const badAgent = yield* parentCodeMode.execute(`await tools.pirex.delegate({ agent: "claude", task: "nope" })`);
+			assert.equal(badAgent.isError, true);
+			assert.match(badAgent.text, /provider.*model.*effort/);
 
-	const escapeDisplay = await parentCodeMode.execute(`await tools.pirex.display({ path: "escape.png" })`);
-	assert.equal(escapeDisplay.isError, true);
-	assert.match(escapeDisplay.text, /Display failed/);
+			const escapeDisplay = yield* parentCodeMode.execute(`await tools.pirex.display({ path: "escape.png" })`);
+			assert.equal(escapeDisplay.isError, true);
+			assert.match(escapeDisplay.text, /Display failed/);
 
-	const badMessage = await parentCodeMode.execute(`await tools.pirex.send_message({ to: "parent", text: "self" })`);
-	assert.equal(badMessage.isError, true);
-	assert.match(badMessage.text, /Message refused/);
-	assert.ok(readEvents(runPaths(runDir).events).some(event => event.type === "message_refused"));
-});
+			const badMessage = yield* parentCodeMode.execute(
+				`await tools.pirex.send_message({ to: "parent", text: "self" })`,
+			);
+			assert.equal(badMessage.isError, true);
+			assert.match(badMessage.text, /Message refused/);
+			assert.ok(readEvents(runPaths(runDir).events).some(event => event.type === "message_refused"));
+		}),
+	));
 
-test("Code Mode enforces bounds, restricts host capabilities, and does not leak host errors", async () => {
-	const { runDir } = makeRun("bounds");
-	const codeMode = createPirexCodeMode(runDir, undefined, {
-		maxProgramBytes: 256,
-		timeoutMs: 150,
-		maxToolCalls: 2,
-		maxOutputBytes: 200,
-	});
+test("Code Mode enforces bounds, restricts host capabilities, and does not leak host errors", () =>
+	Effect.runPromise(
+		Effect.gen(function* () {
+			const { runDir } = makeRun("bounds");
+			const codeMode = createPirexCodeMode(runDir, undefined, {
+				maxProgramBytes: 256,
+				timeoutMs: 150,
+				maxToolCalls: 2,
+				maxOutputBytes: 200,
+			});
 
-	// Empty input.
-	const empty = await codeMode.execute("   ");
-	assert.equal(empty.isError, true);
-	assert.match(empty.text, /InvalidInput/);
+			// Empty input.
+			const empty = yield* codeMode.execute("   ");
+			assert.equal(empty.isError, true);
+			assert.match(empty.text, /InvalidInput/);
 
-	// Program size bound.
-	const tooBig = await codeMode.execute(`return "${"x".repeat(300)}"`);
-	assert.equal(tooBig.isError, true);
-	assert.match(tooBig.text, /ProgramTooLarge/);
+			// Program size bound.
+			const tooBig = yield* codeMode.execute(`return "${"x".repeat(300)}"`);
+			assert.equal(tooBig.isError, true);
+			assert.match(tooBig.text, /ProgramTooLarge/);
 
-	// Capability confinement.
-	const confined = parseResult(
-		await codeMode.execute(`return [typeof process, typeof Bun, typeof fetch, typeof setTimeout].join(",")`),
-	);
-	assert.equal(confined["ok"], true);
-	assert.equal(confined["value"], "undefined,undefined,undefined,undefined");
+			// Capability confinement.
+			const confined = parseResult(
+				yield* codeMode.execute(`return [typeof process, typeof Bun, typeof fetch, typeof setTimeout].join(",")`),
+			);
+			assert.equal(confined["ok"], true);
+			assert.equal(confined["value"], "undefined,undefined,undefined,undefined");
 
-	const fsImport = await codeMode.execute(`import fs from "node:fs"; return fs`);
-	assert.equal(fsImport.isError, true);
-	assert.match(fsImport.text, /Cannot import/);
+			const fsImport = yield* codeMode.execute(`import fs from "node:fs"; return fs`);
+			assert.equal(fsImport.isError, true);
+			assert.match(fsImport.text, /Cannot import/);
 
-	// Tool call bound.
-	const tooManyCalls = await codeMode.execute(`
+			// Tool call bound.
+			const tooManyCalls = yield* codeMode.execute(`
 		await tools.pirex.children();
 		await tools.pirex.children();
 		await tools.pirex.children();
 	`);
-	assert.equal(tooManyCalls.isError, true);
-	assert.match(tooManyCalls.text, /ToolCallLimitExceeded/);
+			assert.equal(tooManyCalls.isError, true);
+			assert.match(tooManyCalls.text, /ToolCallLimitExceeded/);
 
-	// Timeout bound.
-	const timedOut = await codeMode.execute(`while (true) {}`);
-	assert.equal(timedOut.isError, true);
-	assert.match(timedOut.text, /TimeoutExceeded/);
+			// Timeout bound.
+			const timedOut = yield* codeMode.execute(`while (true) {}`);
+			assert.equal(timedOut.isError, true);
+			assert.match(timedOut.text, /TimeoutExceeded/);
 
-	// Output size bound.
-	const bigOutput = parseResult(await codeMode.execute(`return "a".repeat(500)`));
-	assert.equal(bigOutput["ok"], true);
-	assert.equal(bigOutput["truncated"], true);
+			// Output size bound.
+			const bigOutput = parseResult(yield* codeMode.execute(`return "a".repeat(500)`));
+			assert.equal(bigOutput["ok"], true);
+			assert.equal(bigOutput["truncated"], true);
 
-	// Keep the wire response parseable if JSON encoding pushes it over the response limit.
-	const tinyResponse = createPirexCodeMode(runDir, undefined, { maxResponseBytes: 256 });
-	const oversized = await tinyResponse.execute('return "x".repeat(512)');
-	assert.equal(oversized.isError, true);
-	assert.equal(JSON.parse(oversized.text).error.kind, "ResponseTooLarge");
+			// Keep the wire response parseable if JSON encoding pushes it over the response limit.
+			const tinyResponse = createPirexCodeMode(runDir, undefined, { maxResponseBytes: 256 });
+			const oversized = yield* tinyResponse.execute('return "x".repeat(512)');
+			assert.equal(oversized.isError, true);
+			assert.equal(JSON.parse(oversized.text).error.kind, "ResponseTooLarge");
 
-	// Host error sanitization: missing manifest should not leak host path.
-	const missingDir = path.join(tmp, "nonexistent-secret-dir-999");
-	const brokenMode = createPirexCodeMode(missingDir);
-	const failed = await brokenMode.execute(`await tools.pirex.agents()`);
-	assert.equal(failed.isError, true);
-	assert.match(failed.text, /Pirex tool failed unexpectedly/);
-	assert.doesNotMatch(failed.text, /nonexistent-secret-dir-999/);
-});
+			// Host error sanitization: missing manifest should not leak host path.
+			const missingDir = path.join(tmp, "nonexistent-secret-dir-999");
+			const brokenMode = createPirexCodeMode(missingDir);
+			const failed = yield* brokenMode.execute(`await tools.pirex.agents()`);
+			assert.equal(failed.isError, true);
+			assert.match(failed.text, /Pirex tool failed unexpectedly/);
+			assert.doesNotMatch(failed.text, /nonexistent-secret-dir-999/);
+		}),
+	));
 
 test("stdio MCP server exposes only pirex_execute and runs Code Mode end-to-end", async () => {
 	const { runDir } = makeRun("stdio");

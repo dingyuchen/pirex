@@ -25,12 +25,13 @@ async function submit() {
 
 	const id = crypto.randomUUID();
 	const tmp = path.join(dir, "." + id + ".tmp");
+	let published = false;
 	try {
 		await fs.writeFile(tmp, JSON.stringify({ sessionId }), { flag: "wx", mode: 0o600 });
 		await fs.rename(tmp, path.join(dir, id + ".json"));
-	} catch (error) {
-		await fs.rm(tmp, { force: true }).catch(() => {});
-		throw error;
+		published = true;
+	} finally {
+		if (!published) await fs.rm(tmp, { force: true }).catch(() => {});
 	}
 }
 
@@ -42,11 +43,12 @@ export default function (hunk) {
 			if (submitting) return ctx.notify("Already sending review to Pirex.", "info");
 			submitting = true;
 			try {
-				await submit();
-				ctx.notify("Sent saved review comments to Pirex.", "info");
-			} catch (error) {
-				const reason = error.code === "ENOENT" ? "Check that the Pirex conversation is still open and Hunk is installed." : error.message;
-				ctx.notify("Could not send review to Pirex: " + reason, "error");
+				await submit().then(() => {
+					ctx.notify("Sent saved review comments to Pirex.", "info");
+				}).catch(error => {
+					const reason = error.code === "ENOENT" ? "Check that the Pirex conversation is still open and Hunk is installed." : error.message;
+					ctx.notify("Could not send review to Pirex: " + reason, "error");
+				});
 			} finally {
 				submitting = false;
 			}

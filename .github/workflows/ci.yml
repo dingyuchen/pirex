@@ -12,9 +12,10 @@ on:
 
 env:
   BUN_VERSION: "1.4.5"
-  # The agent CLIs the Codex and Claude tests drive against local fake APIs (the versions docs/reference.md lists).
+  # Agent CLIs driven against local fake APIs.
   CODEX_VERSION: "0.175.0"
   CLAUDE_CODE_VERSION: "2.1.341"
+  OPENCODE_VERSION: "2.5.1"
 
 jobs:
   test:
@@ -32,10 +33,9 @@ jobs:
       - run: bun run lint
       - run: bun run format:check
       - run: bun run typecheck
-      # Without these the Codex and Claude tests skip. They talk only to the fake Responses and Messages servers in
-      # test/fixtures, with throwaway config directories and dummy keys: no login or network model access is needed.
-      - name: Install the Codex and Claude Code CLIs
-        run: npm install --global "@openai/codex@${CODEX_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+      # Native adapter tests use throwaway config directories, local APIs and dummy keys.
+      - name: Install the Codex, Claude Code and OpenCode CLIs
+        run: npm install --global "@openai/codex@${CODEX_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@opencode/cli@${OPENCODE_VERSION}"
       - run: bun run test
       - name: Build the binary and run it from an empty directory
         run: |

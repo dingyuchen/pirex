@@ -1,22 +1,22 @@
 // Which agents Pirex can run, and how to start one from a reference.
 //
-// A reference is `NAME` or `NAME:MODEL`. Two names are built in: `codex` (Codex app-server) and `claude` (Claude Agent
-// SDK). Every other name is an ACP agent registered in the agents file:
+// A reference is `NAME` or `NAME:MODEL`. Besides the native providers, ACP agents are detected on PATH or registered:
 //
 //   { "agents": { "gemini": { "command": "gemini", "args": ["--experimental-acp"], "env": {} } } }
 //
 // at $PIREX_AGENTS_FILE, else $XDG_CONFIG_HOME/pirex/agents.json, else ~/.config/pirex/agents.json.
 // `pirex agents add NAME -- COMMAND [ARGS...]` writes it.
+import { attempt, Result, Effect, fromSync, fromPromise } from "../effect.ts";
 import os from "node:os";
 import path from "node:path";
 import { arr, map, opt, str } from "@earendil-works/pi-schema";
 import { openObject, recordKind } from "../domain.ts";
 import { findExecutable, readRecord, writeJsonAtomic } from "../fsutil.ts";
 import type { AcpCommand } from "./acp.ts";
-import { claudeBin, claudeUnavailable, codexBin } from "./binaries.ts";
+import { claudeBin, claudeUnavailable, codexBin, opencodeBin } from "./binaries.ts";
 import type { AgentSession, StartOptions } from "./types.ts";
 
-export const BUILTIN_AGENTS = ["codex", "claude"] as const;
+export const BUILTIN_AGENTS = ["codex", "claude", "opencode"] as const;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const AgentsFileKind = recordKind(
@@ -84,9 +84,21 @@ export function unregisterAgent(name: string): boolean {
 
 export { findExecutable };
 
+const labels = new Map([
+	["claude", "Claude Code"],
+	["codex", "Codex"],
+	["agy", "Antigravity (agy)"],
+	["opencode", "OpenCode"],
+]);
+
+export function providerLabel(name: string): string {
+	return labels.get(name) ?? `${name} (ACP)`;
+}
+
 /** Prefer an explicit ACP registration, including an alias for Antigravity. */
 export function acpAgents(): Map<string, AcpCommand> {
 	const agents = registeredAgents();
+	agents.delete("opencode");
 	if (
 		!agents.has("agy") &&
 		![...agents.values()].some(a => path.basename(a.command) === "agy") &&
@@ -104,7 +116,7 @@ export function canonicalProvider(name: string): string {
 
 export type AgentInfo = {
 	name: string;
-	kind: "codex app-server" | "Claude Agent SDK" | "ACP";
+	kind: "codex app-server" | "Claude Agent SDK" | "OpenCode API" | "ACP";
 	command: string;
 	available: boolean;
 };
@@ -127,6 +139,12 @@ export function listAgents(): AgentInfo[] {
 			command:
 				claude ?? (unbundled ? "(not found: put claude on PATH or set PIREX_CLAUDE_BIN)" : "(bundled Claude Code)"),
 			available: claude ? Boolean(findExecutable(claude)) : !unbundled,
+		},
+		{
+			name: "opencode",
+			kind: "OpenCode API",
+			command: `${opencodeBin()} serve`,
+			available: Boolean(findExecutable(opencodeBin())),
 		},
 	];
 	for (const [name, command] of acpAgents()) {
@@ -163,26 +181,27 @@ export function saveModelPreference(agent: string, effort?: string): void {
 export function defaultModel(): { agent: string; effort?: string | undefined } {
 	const explicit = process.env["PIREX_AGENT"];
 	if (explicit) return { agent: resolveAgentRef(explicit) };
-	try {
+	// A damaged preference should not prevent startup.
+	const preference = attempt(() => {
 		const saved = readRecord(preferenceKind, preferenceFile());
 		if (saved && listAgents().some(a => a.available && a.name === parseAgentRef(saved.agent).name)) {
 			return { agent: saved.agent, ...(saved.effort ? { effort: saved.effort } : {}) };
 		}
-	} catch {
-		// A damaged preference should not prevent startup.
-	}
+		return undefined;
+	});
+	if (Result.isSuccess(preference) && preference.success) return preference.success;
 	if (findExecutable(codexBin())) return { agent: "codex" };
 	const claude = claudeBin();
 	if (claude && findExecutable(claude)) return { agent: "claude" };
-	// Prefer an installed Antigravity CLI (including aliases) over the SDK's bundled Claude.
 	for (const [name, command] of acpAgents()) {
 		if ((name === "agy" || path.basename(command.command) === "agy") && findExecutable(command.command)) {
 			return { agent: name };
 		}
 	}
+	if (findExecutable(opencodeBin())) return { agent: "opencode" };
 	if (!claude && !claudeUnavailable()) return { agent: "claude" };
 	throw new AgentRefError(
-		"No coding agent found. Install codex, claude or agy, or select a registered ACP agent with --agent.",
+		"No coding agent found. Install codex, claude, agy or opencode, or select a registered ACP agent with --agent.",
 	);
 }
 
@@ -191,12 +210,18 @@ export function defaultAgentRef(): string {
 }
 
 /** Start a session with the agent `ref` refers to. */
-export async function startAgent(ref: string, options: StartOptions): Promise<AgentSession> {
-	const { name, model } = parseAgentRef(ref);
-	const withModel: StartOptions = { ...options, model: model ?? options.model };
-	if (name === "codex") return (await import("./codex.ts")).CodexSession.start(ref, withModel);
-	if (name === "claude") return (await import("./claude.ts")).ClaudeSession.start(ref, withModel);
-	const command = acpAgents().get(name);
-	if (!command) throw new AgentRefError(`unknown agent "${name}"`);
-	return (await import("./acp.ts")).AcpSession.start(ref, command, withModel);
+export function startAgent(ref: string, options: StartOptions): Effect.Effect<AgentSession, unknown> {
+	return Effect.gen(function* () {
+		const { name, model } = yield* fromSync(() => parseAgentRef(ref));
+		const withModel: StartOptions = { ...options, model: model ?? options.model };
+		if (name === "codex")
+			return yield* (yield* fromPromise(() => import("./codex.ts"))).CodexSession.start(ref, withModel);
+		if (name === "claude")
+			return yield* (yield* fromPromise(() => import("./claude.ts"))).ClaudeSession.start(ref, withModel);
+		if (name === "opencode")
+			return yield* (yield* fromPromise(() => import("./opencode.ts"))).OpenCodeSession.start(ref, withModel);
+		const command = yield* fromSync(() => acpAgents().get(name));
+		if (!command) return yield* Effect.fail(new AgentRefError(`unknown agent "${name}"`));
+		return yield* (yield* fromPromise(() => import("./acp.ts"))).AcpSession.start(ref, command, withModel);
+	});
 }

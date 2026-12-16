@@ -1,9 +1,10 @@
 // Read-only account queries. None of these start a turn, read chat history or reuse an earlier reading.
+import { Effect, fromPromise, fromSync } from "./effect.ts";
 import { commandOutput } from "./fsutil.ts";
 import path from "node:path";
 import { accountLimits, type Limit } from "./agents/limits.ts";
 import { acpAgents } from "./agents/registry.ts";
-import type { ModelChoice } from "./agents/types.ts";
+import { aborted, type ModelChoice } from "./agents/types.ts";
 
 export type UsageReport = { label: string; limits: Limit[]; note?: string };
 type Reading = Omit<UsageReport, "label">;
@@ -72,47 +73,61 @@ export function antigravityPlan(data: unknown): Reading {
 	return { limits };
 }
 
-export async function queryUsage(providers: ModelChoice[], cwd: string, cancel: AbortSignal): Promise<UsageReport[]> {
-	const agents = acpAgents();
-	return Promise.all(
-		providers.map(async ({ id, label }): Promise<UsageReport> => {
-			const signal = AbortSignal.any([cancel, AbortSignal.timeout(15000)]);
-			const command = agents.get(id);
-			const read = async (): Promise<Reading> => {
-				if (id === "claude") return claudePlan(await (await import("./agents/claude.ts")).claudeUsage(cwd, signal));
-				if (id === "codex") return codexPlan(await (await import("./agents/codex.ts")).codexUsage(cwd, signal));
-				if (command && path.basename(command.command) === "agy") {
-					const proc = Bun.spawn([command.command, "usage", "--json"], {
-						cwd,
-						stdin: "ignore",
-						stdout: "pipe",
-						stderr: "pipe",
-						signal,
-						env: { ...process.env, ...command.env },
-					});
-					const { stdout, stderr, ok } = await commandOutput(proc);
-					signal.throwIfAborted();
-					if (!ok) {
-						throw new Error(stderr.trim() || `agy usage failed (${proc.signalCode ?? `code ${proc.exitCode}`})`);
+export function queryUsage(
+	providers: ModelChoice[],
+	cwd: string,
+	cancel: AbortSignal,
+): Effect.Effect<UsageReport[], unknown> {
+	return Effect.gen(function* () {
+		const agents = yield* fromSync(() => acpAgents());
+		return yield* Effect.forEach(
+			providers,
+			({ id, label }) => {
+				const signal = AbortSignal.any([cancel, AbortSignal.timeout(15000)]);
+				const command = agents.get(id);
+				const read = Effect.gen(function* (): Effect.fn.Return<Reading, unknown> {
+					if (signal.aborted) return yield* Effect.fail(signal.reason);
+					if (id === "opencode") return { limits: [], note: "OpenCode does not report account quotas" };
+					if (id === "claude") {
+						const { claudeUsage } = yield* fromPromise(() => import("./agents/claude.ts"));
+						return claudePlan(yield* claudeUsage(cwd, signal));
 					}
-					return antigravityPlan(JSON.parse(stdout));
-				}
-				return { limits: [], note: "Account quotas unavailable over ACP" };
-			};
-			try {
-				signal.throwIfAborted();
-				const aborted = new Promise<never>((_, reject) =>
-					signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
-				);
-				const result = await Promise.race([read(), aborted]);
-				return { label, ...result };
-			} catch {
-				return {
-					label,
-					limits: [],
-					note: signal.aborted ? "Usage query timed out" : "Unable to read usage · check CLI login and version",
-				};
-			}
-		}),
-	);
+					if (id === "codex") {
+						const { codexUsage } = yield* fromPromise(() => import("./agents/codex.ts"));
+						return codexPlan(yield* codexUsage(cwd, signal));
+					}
+					if (command && path.basename(command.command) === "agy") {
+						const proc = yield* fromSync(() =>
+							Bun.spawn([command.command, "usage", "--json"], {
+								cwd,
+								stdin: "ignore",
+								stdout: "pipe",
+								stderr: "pipe",
+								signal,
+								env: { ...process.env, ...command.env },
+							}),
+						);
+						const { stdout, stderr, ok } = yield* commandOutput(proc);
+						if (signal.aborted) return yield* Effect.fail(signal.reason);
+						if (!ok) {
+							return yield* Effect.fail(
+								new Error(stderr.trim() || `agy usage failed (${proc.signalCode ?? `code ${proc.exitCode}`})`),
+							);
+						}
+						return yield* fromSync(() => antigravityPlan(JSON.parse(stdout)));
+					}
+					return { limits: [], note: "Account quotas unavailable over ACP" };
+				});
+				return Effect.match(Effect.raceFirst(read, aborted(signal)), {
+					onSuccess: result => ({ label, ...result }),
+					onFailure: () => ({
+						label,
+						limits: [],
+						note: signal.aborted ? "Usage query timed out" : "Unable to read usage · check CLI login and version",
+					}),
+				});
+			},
+			{ concurrency: "unbounded" },
+		);
+	});
 }

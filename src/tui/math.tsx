@@ -12,6 +12,7 @@ import { extend, useRenderer } from "@opentui/solid";
 import { createEffect, createMemo, Index, onCleanup, Show, splitProps, untrack } from "solid-js";
 import stringWidth from "string-width";
 import { displaySafe } from "../attachments.ts";
+import { attempt, Result } from "../effect.ts";
 import { cellPixels } from "../images.ts";
 import {
 	createGraphic,
@@ -47,18 +48,17 @@ function prepareInlineBitmap(math: RenderedMath, cell: CellPixels, maxCols: numb
 		const baseline = Math.round(boxHeight * CELL_BASELINE_RATIO);
 		const top = Math.max(0, Math.min(extraHeight, baseline - math.baselinePx));
 		const left = Math.floor(extraWidth / 2);
-		try {
-			const image = math.image.extend({
+		// Native size limits can prevent padding. Use the original bitmap instead.
+		const padded = attempt(() =>
+			math.image.extend({
 				left,
 				right: extraWidth - left,
 				top,
 				bottom: extraHeight - top,
 				background: [0, 0, 0, 0],
-			});
-			return { image, cols };
-		} catch {
-			// Native size limits can prevent padding. Use the original bitmap instead.
-		}
+			}),
+		);
+		if (Result.isSuccess(padded)) return { image: padded.success, cols };
 	}
 	return { image: math.image.retain(), cols };
 }

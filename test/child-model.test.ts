@@ -1,3 +1,4 @@
+import { Effect, Deferred } from "effect";
 import { executePirex } from "./fixtures/execute.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -33,7 +34,7 @@ async function until(ready: () => boolean) {
 	const limit = Date.now() + 5000;
 	while (!ready()) {
 		assert.ok(Date.now() < limit, "worker did not reach expected state");
-		await sleep(20);
+		await Effect.runPromise(sleep(20));
 	}
 }
 
@@ -41,17 +42,19 @@ test("only a parent can switch its own live child, during work and after deliver
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-switch-"));
 	const saved = process.env["PIREX_AGENTS_FILE"];
 	process.env["PIREX_AGENTS_FILE"] = path.join(dir, "agents.json");
-	const exit = Promise.withResolvers<void>();
-	const ui = spyOn(ChatUI, "open").mockResolvedValue({
-		// A draft keeps the original pane open for post-delivery model changes.
-		hasPendingInteraction: true,
-		line() {},
-		refresh() {},
-		close() {
-			exit.resolve();
-		},
-		run: () => exit.promise,
-	} as unknown as ChatUI);
+	const exit = Deferred.makeUnsafe<void>();
+	const ui = spyOn(ChatUI, "open").mockReturnValue(
+		Effect.succeed({
+			// A draft keeps the original pane open for post-delivery model changes.
+			hasPendingInteraction: true,
+			line() {},
+			refresh() {},
+			close() {
+				Deferred.doneUnsafe(exit, Effect.void);
+			},
+			run: () => Deferred.await(exit),
+		} as unknown as ChatUI),
+	);
 	let parent: Client | undefined;
 	let child: Client | undefined;
 	let worker: Promise<number> | undefined;
@@ -120,7 +123,7 @@ test("only a parent can switch its own live child, during work and after deliver
 			assert.equal(reply.isError, true);
 		}
 		assert.equal(listChildren(dir).length, 1);
-		worker = runWorker({ runDir: dir, childId, launch: 1, interactive: true });
+		worker = Effect.runPromise(runWorker({ runDir: dir, childId, launch: 1, interactive: true }));
 		await until(() => ui.mock.calls.length > 0);
 		assert.equal(session().effort, "low");
 		assert.match(await call({ model: "fake-smart", effort: "high" }, childId, parent, false), /queued/);
@@ -152,7 +155,7 @@ test("only a parent can switch its own live child, during work and after deliver
 		assert.deepEqual(readInbox(paths.inbox), []);
 		assert.equal(listChildren(dir).length, 1);
 		const conversation = ui.mock.calls[0]![0].conversation;
-		const followup = conversation.nextIdle();
+		const followup = Effect.runPromise(conversation.nextIdle());
 		conversation.send("continue");
 		assert.equal((await followup).status, "completed");
 		assert.equal(session().handoff?.state, "injected");
@@ -161,8 +164,8 @@ test("only a parent can switch its own live child, during work and after deliver
 		const sibling = createChild(dir, run, { task: "sibling" });
 		assert.match(await call({ effort: "low" }, sibling.childId, child), /not your direct child/);
 		const nested = createChild(dir, run, { task: "nested", parentId: childId });
-		nestedWorker = runWorker({ runDir: dir, childId: nested.childId, interactive: true });
-		await assert.rejects(ui.mock.calls[0]![0].models!.newSession!(), /outstanding children/);
+		nestedWorker = Effect.runPromise(runWorker({ runDir: dir, childId: nested.childId, interactive: true }));
+		await assert.rejects(Effect.runPromise(ui.mock.calls[0]![0].models!.newSession!()), /outstanding children/);
 		await until(() => ui.mock.calls.length === 2);
 		assert.match(await call({ effort: "low" }, nested.childId, parent), /not your direct child/);
 		assert.match(await call({ effort: "low" }, nested.childId, child, false), /applied|queued/);
@@ -172,11 +175,11 @@ test("only a parent can switch its own live child, during work and after deliver
 		} finally {
 			await grandchild.close();
 		}
-		exit.resolve();
+		Deferred.doneUnsafe(exit, Effect.void);
 		assert.equal(await worker, 0);
 		assert.match(await call({ provider: "fake", model: "fake-fast" }), /closed or unavailable/);
 	} finally {
-		exit.resolve();
+		Deferred.doneUnsafe(exit, Effect.void);
 		await worker;
 		await nestedWorker;
 		ui.mockRestore();
@@ -218,10 +221,11 @@ test("an effort-only switch never picks a model for the active provider", async 
 			context: provider === "codex" ? "active" : "new",
 			handoff: undefined,
 			models,
-			select: async (choice, effort) => {
-				selected.push({ provider, id: choice.id, effort });
-				return "applied";
-			},
+			select: (choice, effort) =>
+				Effect.sync(() => {
+					selected.push({ provider, id: choice.id, effort });
+					return "applied" as const;
+				}),
 		};
 	};
 	const stop = serveChildModels(
@@ -232,17 +236,26 @@ test("an effort-only switch never picks a model for the active provider", async 
 				{ id: "codex", label: "codex", current: true },
 				{ id: "claude", label: "claude" },
 			],
-			open: async provider => catalog(provider),
+			open: provider => Effect.succeed(catalog(provider)),
 		},
 		() => {},
 	);
 	try {
-		await assert.rejects(switchChildModel(dir, { child_id: childId, effort: "high" }), /no current model/);
+		await assert.rejects(
+			Effect.runPromise(switchChildModel(dir, { child_id: childId, effort: "high" })),
+			/no current model/,
+		);
 		assert.deepEqual(selected, []);
 		// Another provider without a current model starts on its first.
-		assert.equal((await switchChildModel(dir, { child_id: childId, provider: "claude" })).status, "applied");
+		assert.equal(
+			(await Effect.runPromise(switchChildModel(dir, { child_id: childId, provider: "claude" }))).status,
+			"applied",
+		);
 		current = true;
-		assert.equal((await switchChildModel(dir, { child_id: childId, effort: "high" })).status, "applied");
+		assert.equal(
+			(await Effect.runPromise(switchChildModel(dir, { child_id: childId, effort: "high" }))).status,
+			"applied",
+		);
 		assert.deepEqual(selected, [
 			{ provider: "claude", id: "a", effort: undefined },
 			{ provider: "codex", id: "b", effort: "high" },

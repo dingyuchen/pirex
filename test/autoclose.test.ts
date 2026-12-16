@@ -1,3 +1,4 @@
+import { Effect, fromPromise } from "../src/effect.ts";
 // Automatic closure of completed delegated subagents (autoclose.ts, worker.ts, pane.ts, tui.ts).
 //
 // Covers eligibility, pure safety predicates, real headless ChatUI composer draft/tray/picker guards, steering vs
@@ -110,17 +111,21 @@ class FakeSession extends SessionBase {
 		this.message(text);
 		this.finish("completed");
 	}
-	override async interrupt(): Promise<void> {
-		if (this.busy) this.finish("interrupted");
+	override interrupt(): Effect.Effect<void> {
+		return Effect.sync(() => {
+			if (this.busy) this.finish("interrupted");
+		});
 	}
-	override async close(): Promise<void> {}
+	override close(): Effect.Effect<void> {
+		return Effect.void;
+	}
 }
 
 async function until(ready: () => boolean, label: string, timeoutMs = 6000): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
 	while (!ready()) {
 		assert.ok(Date.now() < deadline, `timed out waiting for: ${label}`);
-		await sleep(20);
+		await Effect.runPromise(sleep(20));
 	}
 }
 
@@ -137,13 +142,15 @@ function useHeadlessChatUI() {
 		assert.equal(closer.triggered, false);
 	}
 	const opened: { ui: ChatUI; mockInput: Awaited<ReturnType<typeof createTestRenderer>>["mockInput"] }[] = [];
-	const spy = spyOn(ChatUI, "open").mockImplementation(async (options, provided) => {
-		if (provided) return realOpen(options, provided);
-		const testRenderer = await createTestRenderer({ width: 100, height: 28 });
-		const ui = await realOpen(options, testRenderer.renderer);
-		opened.push({ ui, mockInput: testRenderer.mockInput });
-		return ui;
-	});
+	const spy = spyOn(ChatUI, "open").mockImplementation((options, provided) =>
+		Effect.gen(function* () {
+			if (provided) return yield* realOpen(options, provided);
+			const testRenderer = yield* fromPromise(() => createTestRenderer({ width: 100, height: 28 }));
+			const ui = yield* realOpen(options, testRenderer.renderer);
+			opened.push({ ui, mockInput: testRenderer.mockInput });
+			return ui;
+		}),
+	);
 	onTestFinished(() => {
 		for (const item of opened) item.ui.close();
 		spy.mockRestore();
@@ -307,14 +314,14 @@ test("SubagentAutoCloser defers on UI draft/interaction, respects grace period, 
 			providers: () => [],
 			open: () => {
 				started = true;
-				return lookup.promise;
+				return fromPromise(() => lookup.promise);
 			},
 		},
 		() => {},
 	);
 	onTestFinished(stop);
 	// Allow the native directory watcher to register before publishing the request.
-	await sleep(50);
+	await Effect.runPromise(sleep(50));
 	const reqFile = path.join(modelChannel, "00000000-0000-0000-0000-000000000001.request");
 	writeJsonAtomic(reqFile, { provider: "fake", model: "fake-smart", deadline: Date.now() + 10000 });
 	await until(() => started, "catalog lookup");
@@ -405,7 +412,7 @@ test("original delegated worker auto-closes once delivered, preserves state, and
 	const { opened, checkStaysOpen } = useHeadlessChatUI();
 	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:c1" });
 
-	const workerPromise = runWorker({ runDir, childId: child.childId, launch: 1, interactive: true });
+	const workerPromise = Effect.runPromise(runWorker({ runDir, childId: child.childId, launch: 1, interactive: true }));
 
 	// Wait for delegated result to be recorded; before delivery the worker must stay open.
 	await until(() => fs.existsSync(cp.result), "child result written");
@@ -431,19 +438,22 @@ test("original delegated worker auto-closes once delivered, preserves state, and
 	assert.equal(node.pane, "closed");
 
 	const spawned: { argv: readonly string[]; env?: Readonly<Record<string, string>> }[] = [];
-	const action = await activateLineageNode(runDir, PARENT, node, {
-		runInSession: async (_sid, argv, opts) => {
-			spawned.push({ argv, ...(opts?.env ? { env: opts.env } : {}) });
-			return { windowId: "w-reopen", blockId: "block:reopened" };
-		},
-	});
+	const action = await Effect.runPromise(
+		activateLineageNode(runDir, PARENT, node, {
+			runInSession: (_sid, argv, opts) =>
+				Effect.sync(() => {
+					spawned.push({ argv, ...(opts?.env ? { env: opts.env } : {}) });
+					return { windowId: "w-reopen", blockId: "block:reopened" };
+				}),
+		}),
+	);
 	assert.equal(action.action, "reopened");
 	assert.ok(spawned[0]?.argv.includes("attach"));
 	assert.ok(spawned[0]?.argv.includes(child.childId));
 
 	// Reopening via `attach` (`launch: undefined`, even with OWNED_PANE_ENV=1) must NEVER auto-close!
 	const originalExit = fs.readFileSync(cp.launchExit(1), "utf8");
-	const reopenedPromise = runWorker({ runDir, childId: child.childId, interactive: true });
+	const reopenedPromise = Effect.runPromise(runWorker({ runDir, childId: child.childId, interactive: true }));
 	await until(() => opened.length === 2, "reopened worker UI opened");
 	checkStaysOpen();
 	assert.equal(probeStoreLock(cp.lock).held, true, "reopened conversation stays open");
@@ -462,7 +472,7 @@ test("unsent composer draft, pending tray attachment, and open /lineage picker b
 	const { opened, checkStaysOpen } = useHeadlessChatUI();
 	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:u1" });
 
-	const workerPromise = runWorker({ runDir, childId: child.childId, launch: 1, interactive: true });
+	const workerPromise = Effect.runPromise(runWorker({ runDir, childId: child.childId, launch: 1, interactive: true }));
 	await until(() => opened.length === 1 && fs.existsSync(cp.result), "worker UI and result ready");
 	const { ui, mockInput } = opened[0]!;
 
@@ -581,7 +591,7 @@ test("pending and unanswered inbox messages block autoclose until the reply fini
 	useHeadlessChatUI();
 	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:i1" });
 
-	const workerPromise = runWorker({ runDir, childId: child.childId, launch: 1, interactive: true });
+	const workerPromise = Effect.runPromise(runWorker({ runDir, childId: child.childId, launch: 1, interactive: true }));
 	await until(() => fs.existsSync(cp.result), "initial task finished");
 
 	const posted = postMessage(runDir, {
@@ -621,7 +631,7 @@ test("superseded workers record their refusal without touching the newer launch"
 	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "superseded" }));
 	addPlacedLaunch(runDir, child, 2);
 	const cp = childPaths(runDir, child.childId);
-	assert.equal(await runWorker({ runDir, childId: child.childId, launch: 1 }), EXIT_SUPERSEDED);
+	assert.equal(await Effect.runPromise(runWorker({ runDir, childId: child.childId, launch: 1 })), EXIT_SUPERSEDED);
 	assertExit(cp.launchExit(1), EXIT_SUPERSEDED);
 	assert.equal(fs.existsSync(cp.launchExit(2)), false);
 	assert.equal(fs.existsSync(cp.started), false);
@@ -632,7 +642,7 @@ test("worker records a startup error before propagating it", async () => {
 	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "invalid manifest" }));
 	const cp = childPaths(runDir, child.childId);
 	fs.writeFileSync(cp.manifest, "invalid json");
-	await assert.rejects(runWorker({ runDir, childId: child.childId, launch: 1 }), SyntaxError);
+	await assert.rejects(Effect.runPromise(runWorker({ runDir, childId: child.childId, launch: 1 })), SyntaxError);
 	assertExit(cp.launchExit(1), 1);
 });
 
@@ -665,9 +675,11 @@ for (const stop of ["parent", "SIGTERM"] as const) {
 test("supervisor uses the Rex exit code when a killed worker left no exit record", async () => {
 	const { runDir, run } = makeRun("killed");
 	const { childId } = addPlacedLaunch(runDir, createChild(runDir, run, { task: "interrupted" }));
-	const proc = spyOn(rex, "launchProcess").mockResolvedValue({ state: "exited", exitCode: 137, detail: {} });
+	const proc = spyOn(rex, "launchProcess").mockReturnValue(
+		Effect.succeed({ state: "exited", exitCode: 137, detail: {} }),
+	);
 	onTestFinished(() => proc.mockRestore());
-	const result = await superviseChild({ runDir, run: { ...run, maxWorkerLaunches: 1 }, childId });
+	const result = await Effect.runPromise(superviseChild({ runDir, run: { ...run, maxWorkerLaunches: 1 }, childId }));
 	assert.equal(result.status, "worker_missing");
 	assert.match(result.reason, /worker exited \(code 137\) without a result/);
 });
@@ -684,10 +696,10 @@ test("supervisor delivers result and never relaunches an auto-closed worker", as
 	const supervisor = new ChildSupervisor(runDir, run, parentConversation, () => {}, { pollMs: 30 });
 	onTestFinished(async () => {
 		supervisor.stop();
-		await supervisor.drain();
+		await Effect.runPromise(supervisor.drain());
 	});
 
-	const workerPromise = runWorker({ runDir, childId: child.childId, launch: 1, interactive: true });
+	const workerPromise = Effect.runPromise(runWorker({ runDir, childId: child.childId, launch: 1, interactive: true }));
 	supervisor.start();
 
 	// Supervisor delivers the result to parent -> writes delivered.json -> worker auto-closes cleanly.
@@ -699,7 +711,7 @@ test("supervisor delivers result and never relaunches an auto-closed worker", as
 	// Let supervisor scan several more times: it must NEVER mark worker_missing or start launch 2!
 	for (let i = 0; i < 3; i++) {
 		supervisor.scan();
-		await supervisor.drain();
+		await Effect.runPromise(supervisor.drain());
 	}
 
 	const manifest = requireRecord(Records.child, cp.manifest);
@@ -722,7 +734,7 @@ test("pending tray attachment and open /lineage picker block autoclose; relaunch
 	const { opened, checkStaysOpen } = useHeadlessChatUI();
 	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:t1" });
 
-	const workerPromise = runWorker({ runDir, childId: child.childId, launch: 1, interactive: true });
+	const workerPromise = Effect.runPromise(runWorker({ runDir, childId: child.childId, launch: 1, interactive: true }));
 	await until(() => opened.length === 1 && fs.existsSync(cp.result), "worker UI and result ready");
 	const { ui, mockInput } = opened[0]!;
 	assert.equal(ui.attachFile(noteFile), true);
@@ -767,7 +779,9 @@ test("pending tray attachment and open /lineage picker block autoclose; relaunch
 			},
 		],
 	});
-	const relaunchWorker = runWorker({ runDir, childId: child2.childId, launch: 2, interactive: true });
+	const relaunchWorker = Effect.runPromise(
+		runWorker({ runDir, childId: child2.childId, launch: 2, interactive: true }),
+	);
 	await until(() => fs.existsSync(cp2.result), "launch 2 result written");
 	writeJsonAtomic(cp2.delivered, { at: new Date().toISOString(), status: "done" });
 	assert.equal(await relaunchWorker, 0);
@@ -782,7 +796,7 @@ test("cancelled_before_start records a clean exit", async () => {
 	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:cbs" });
 	writeJsonAtomic(cp.cancel, { requestedAt: new Date().toISOString(), by: "parent", pid: process.pid });
 
-	const code = await runWorker({ runDir, childId: child.childId, launch: 1, interactive: true });
+	const code = await Effect.runPromise(runWorker({ runDir, childId: child.childId, launch: 1, interactive: true }));
 	assert.equal(code, 0);
 	assert.equal(readRecord(Records.childResult, cp.result)?.reason, "cancelled_before_start");
 	assertExit(cp.launchExit(1));

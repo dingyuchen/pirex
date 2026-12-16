@@ -8,10 +8,13 @@
 // only one of them. A registered ACP agent that does not start always fails, since someone registered it to use it.
 import fs from "node:fs";
 import path from "node:path";
+import type { Scope } from "effect";
+import { attempt, Effect, fromPromise, fromSync, Result } from "./effect.ts";
 import { displaySafe } from "./attachments.ts";
 import { PROTOCOL_VERSION, type AcpCommand } from "./agents/acp.ts";
 import { claudeBin, claudeUnavailable } from "./agents/claude.ts";
 import { codexBin } from "./agents/codex.ts";
+import { opencodeBin } from "./agents/binaries.ts";
 import { JsonRpcError, JsonRpcProcess } from "./agents/jsonrpc.ts";
 import {
 	acpAgents,
@@ -35,6 +38,7 @@ export const TESTED_VERSIONS = {
 	rex: { min: "1.0.0", below: "2.0.0" },
 	codex: { min: "0.175.0", below: "0.200.0" },
 	claude: { min: "2.1.341", below: "3.0.0" },
+	opencode: { min: "2.5.1", below: "3.0.0" },
 } as const;
 
 export type VersionRange = { readonly min: string; readonly below?: string };
@@ -96,31 +100,45 @@ type Ran = {
 };
 
 /** Run a command without a shell, within `timeoutMs`; never rejects. */
-async function run(command: string, args: readonly string[], timeoutMs: number): Promise<Ran> {
-	let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
-	try {
-		proc = Bun.spawn([command, ...args], {
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
-			timeout: timeoutMs,
-			killSignal: "SIGKILL",
-			maxBuffer: 4 * 1024 * 1024,
-		});
-	} catch (error) {
-		return { ok: false, code: errorCode(error) ?? null, stdout: "", stderr: "", reason: errorMessage(error) };
-	}
-	const { stdout, stderr, ok } = await commandOutput(proc);
-	if (ok) return { ok: true, code: 0, stdout, stderr, reason: "" };
-	const timedOut = proc.signalCode === "SIGKILL";
-	const code = proc.exitCode;
-	const reason = timedOut
-		? `no answer within ${timeoutMs / 1000}s`
-		: firstLine(stderr) ||
-			firstLine(stdout) ||
-			(code !== null ? `exit code ${code}` : `terminated by ${proc.signalCode}`);
-	return { ok: false, code, stdout, stderr, reason };
-}
+const run = Effect.fnUntraced(
+	function* (command: string, args: readonly string[], timeoutMs: number): Effect.fn.Return<Ran, unknown> {
+		const proc = yield* fromSync(() =>
+			Bun.spawn([command, ...args], {
+				stdin: "ignore",
+				stdout: "pipe",
+				stderr: "pipe",
+				timeout: timeoutMs,
+				killSignal: "SIGKILL",
+				maxBuffer: 4 * 1024 * 1024,
+			}),
+		);
+		const { stdout, stderr, ok } = yield* commandOutput(proc).pipe(
+			Effect.onError(() =>
+				Effect.sync(() => {
+					if (proc.exitCode === null) proc.kill("SIGKILL");
+				}),
+			),
+		);
+		if (ok) return { ok: true, code: 0, stdout, stderr, reason: "" };
+		const timedOut = proc.signalCode === "SIGKILL";
+		const code = proc.exitCode;
+		const reason = timedOut
+			? `no answer within ${timeoutMs / 1000}s`
+			: firstLine(stderr) ||
+				firstLine(stdout) ||
+				(code !== null ? `exit code ${code}` : `terminated by ${proc.signalCode}`);
+		return { ok: false, code, stdout, stderr, reason };
+	},
+	Effect.catch(error =>
+		Effect.succeed<Ran>({
+			ok: false,
+			code: errorCode(error) ?? null,
+			stdout: "",
+			stderr: "",
+			reason: errorMessage(error),
+		}),
+	),
+);
 
 /** The first non-empty line of `text`, display-safe. */
 const firstLine = (text: string): string =>
@@ -138,16 +156,15 @@ const obj = (value: unknown): Obj =>
 const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 
 function parseJson(text: string): Obj {
-	try {
-		return obj(JSON.parse(text));
-	} catch {
-		return {};
-	}
+	return Result.getOrElse(
+		attempt(() => obj(JSON.parse(text))),
+		() => ({}),
+	);
 }
 
 // ── runtime ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-async function runtimeChecks(): Promise<Check[]> {
+const runtimeChecks = Effect.fnUntraced(function* (): Effect.fn.Return<Check[], unknown> {
 	const checks: Check[] = [];
 	const bun = process.versions["bun"];
 	const { min } = TESTED_VERSIONS.bun;
@@ -157,27 +174,30 @@ async function runtimeChecks(): Promise<Check[]> {
 	else if (compareVersions(version, min) < 0)
 		checks.push(check("runtime", "fail", `Bun ${bun} is below the required version ${min}`, fixRuntime));
 	else checks.push(ok("runtime", `Bun ${bun}${COMPILED ? " (embedded)" : ""}`));
-	try {
-		const { resolveRenderLib } = await import("@opentui/core");
-		resolveRenderLib();
-		checks.push(ok("opentui", "native library loaded"));
-	} catch (error) {
+	const loaded = yield* fromPromise(() => import("@opentui/core")).pipe(
+		Effect.flatMap(({ resolveRenderLib }) => fromSync(() => resolveRenderLib())),
+		Effect.result,
+	);
+	if (Result.isSuccess(loaded)) checks.push(ok("opentui", "native library loaded"));
+	else {
 		const fix = COMPILED
 			? "download the Pirex binary for this operating system and architecture"
 			: "reinstall Pirex's dependencies with `bun install`";
-		checks.push(check("opentui", "fail", `native library did not load: ${displaySafe(errorMessage(error), 160)}`, fix));
+		checks.push(
+			check("opentui", "fail", `native library did not load: ${displaySafe(errorMessage(loaded.failure), 160)}`, fix),
+		);
 	}
 	return checks;
-}
+});
 
 // ── Rex ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-async function rexChecks(timeoutMs: number): Promise<Check[]> {
+const rexChecks = Effect.fnUntraced(function* (timeoutMs: number): Effect.fn.Return<Check[], unknown> {
 	const bin = REX_BIN();
 	const where = findExecutable(bin);
 	if (!where)
 		return [missingBinary("rex", bin, "fail", "install Rex and put `rex` on PATH, or set PIREX_REX_BIN to its CLI")];
-	const status = await run(where, ["server", "status", "--json"], timeoutMs);
+	const status = yield* run(where, ["server", "status", "--json"], timeoutMs);
 	if (!status.ok) {
 		return [
 			ok("rex", displaySafe(where, 160)),
@@ -200,20 +220,20 @@ async function rexChecks(timeoutMs: number): Promise<Check[]> {
 			? check("rex server", "warn", `Rex ${displaySafe(version, 20)}${at}, ${outside}`, "install a tested Rex version")
 			: ok("rex server", `Rex ${displaySafe(version, 20)}${at}`);
 	return [ok("rex", displaySafe(where, 160)), server];
-}
+});
 
 // ── Codex and Claude Code ──────────────────────────────────────────────────────────────────────────────────────────
 
 /** The version check for an agent CLI at `bin`. */
-async function versionCheck(
+const versionCheck = Effect.fnUntraced(function* (
 	name: string,
 	bin: string,
 	range: VersionRange,
 	severity: CheckStatus,
 	timeoutMs: number,
 	label = "",
-): Promise<Check> {
-	const ran = await run(bin, ["--version"], timeoutMs);
+): Effect.fn.Return<Check, unknown> {
+	const ran = yield* run(bin, ["--version"], timeoutMs);
 	const version = ran.ok ? parseVersion(ran.stdout) : undefined;
 	if (!version) {
 		return check(
@@ -226,7 +246,7 @@ async function versionCheck(
 	const outside = outsideRange(version, range);
 	const detail = `${version}${label}`;
 	return outside ? check(name, "warn", `${detail}, ${outside}`, `install a tested ${name} version`) : ok(name, detail);
-}
+});
 
 function missingBinary(name: string, bin: string, severity: CheckStatus, fix: string) {
 	const variable = "PIREX_" + name.toUpperCase() + "_BIN";
@@ -234,39 +254,49 @@ function missingBinary(name: string, bin: string, severity: CheckStatus, fix: st
 	return check(name, severity, `${displaySafe(bin, 200)} not found (${source})`, fix);
 }
 
-async function codexChecks(severity: CheckStatus, timeoutMs: number): Promise<Check[]> {
+const codexChecks = Effect.fnUntraced(function* (
+	severity: CheckStatus,
+	timeoutMs: number,
+): Effect.fn.Return<Check[], unknown> {
 	const bin = codexBin();
 	const where = findExecutable(bin);
 	const fixInstall =
 		"install the Codex CLI (`npm install -g @openai/codex`) and run `codex login`, or use another agent";
 	if (!where) return [missingBinary("codex", bin, severity, fixInstall)];
-	const [version, login] = await Promise.all([
-		versionCheck("codex", where, TESTED_VERSIONS.codex, severity, timeoutMs),
-		run(where, ["login", "status"], timeoutMs),
-	]);
+	const [version, login] = yield* Effect.all(
+		[
+			versionCheck("codex", where, TESTED_VERSIONS.codex, severity, timeoutMs),
+			run(where, ["login", "status"], timeoutMs),
+		],
+		{ concurrency: "unbounded" },
+	);
 	const signIn = login.ok
 		? ok("codex login", firstLine(login.stdout) || firstLine(login.stderr) || "signed in")
 		: check("codex login", severity, `not signed in: ${login.reason}`, "run `codex login`");
 	return [version, signIn];
-}
+});
 
 /** The Claude Code the Agent SDK bundles for this platform, when installed. */
 function bundledClaudeBin(): string | undefined {
 	const exe = process.platform === "win32" ? "claude.exe" : "claude";
 	for (const suffix of ["", "-musl"]) {
-		try {
+		const binary = attempt(() => {
 			const pkg = Bun.resolveSync(
 				`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}${suffix}/package.json`,
 				import.meta.dir,
 			);
 			const candidate = path.join(path.dirname(pkg), exe);
-			if (fs.existsSync(candidate)) return candidate;
-		} catch {}
+			return fs.existsSync(candidate) ? candidate : undefined;
+		});
+		if (Result.isSuccess(binary) && binary.success) return binary.success;
 	}
 	return undefined;
 }
 
-async function claudeChecks(severity: CheckStatus, timeoutMs: number): Promise<Check[]> {
+const claudeChecks = Effect.fnUntraced(function* (
+	severity: CheckStatus,
+	timeoutMs: number,
+): Effect.fn.Return<Check[], unknown> {
 	const fixInstall = "install Claude Code on PATH or set PIREX_CLAUDE_BIN, then sign in";
 	const unavailable = claudeUnavailable();
 	if (unavailable) return [check("claude", severity, unavailable, fixInstall)];
@@ -279,10 +309,13 @@ async function claudeChecks(severity: CheckStatus, timeoutMs: number): Promise<C
 	const where = findExecutable(bin);
 	if (!where) return [missingBinary("claude", bin, severity, fixInstall)];
 	const label = explicit ? "" : " (bundled with the Agent SDK)";
-	const [version, status] = await Promise.all([
-		versionCheck("claude", where, TESTED_VERSIONS.claude, severity, timeoutMs, label),
-		run(where, ["auth", "status", "--json"], timeoutMs),
-	]);
+	const [version, status] = yield* Effect.all(
+		[
+			versionCheck("claude", where, TESTED_VERSIONS.claude, severity, timeoutMs, label),
+			run(where, ["auth", "status", "--json"], timeoutMs),
+		],
+		{ concurrency: "unbounded" },
+	);
 	// `claude auth status` exits non-zero when signed out, still printing its JSON.
 	const info = parseJson(status.stdout);
 	const loggedIn = info["loggedIn"];
@@ -299,7 +332,7 @@ async function claudeChecks(severity: CheckStatus, timeoutMs: number): Promise<C
 			"update Claude Code, then run `claude auth status`",
 		);
 	return [version, signIn];
-}
+});
 
 // ── ACP agents ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -308,95 +341,112 @@ export type AcpProbe =
 	| { readonly ok: false; readonly reason: string };
 
 /** Start an ACP agent, send `initialize`, and end it: whether it answers within `timeoutMs`. */
-export async function probeAcpAgent(
+export const probeAcpAgent = Effect.fnUntraced(function* (
 	command: AcpCommand,
 	{ timeoutMs, cwd }: { timeoutMs: number; cwd: string },
-): Promise<AcpProbe> {
-	const rpc = new JsonRpcProcess(command.command, command.args, {
-		cwd,
-		env: { ...process.env, ...command.env },
-		jsonrpc2: true,
-		handlers: {
-			request: async method => {
-				throw new JsonRpcError(`pirex doctor does not serve ${method}`, -32601);
-			},
-		},
-	});
-	let timer: NodeJS.Timeout | undefined;
-	let timedOut = false;
-	try {
-		const init = rpc.request("initialize", {
+): Effect.fn.Return<AcpProbe, unknown, Scope.Scope> {
+	const rpc = yield* Effect.acquireRelease(
+		Effect.sync(
+			() =>
+				new JsonRpcProcess(command.command, command.args, {
+					cwd,
+					env: { ...process.env, ...command.env },
+					jsonrpc2: true,
+					handlers: {
+						request: method => Effect.fail(new JsonRpcError(`pirex doctor does not serve ${method}`, -32601)),
+					},
+				}),
+		),
+		rpc => Effect.orDie(rpc.close()),
+	);
+	const probe = yield* rpc
+		.request("initialize", {
 			protocolVersion: PROTOCOL_VERSION,
 			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
 			clientInfo: { name: "pirex", title: "Pirex doctor", version: VERSION },
-		});
-		const deadline = new Promise<never>((_, reject) => {
-			timer = setTimeout(() => {
-				timedOut = true;
-				reject(new Error(`no answer to initialize within ${timeoutMs / 1000}s`));
-			}, timeoutMs);
-		});
-		const result = obj(await Promise.race([init, deadline]));
-		const version = result["protocolVersion"];
-		const info = obj(result["agentInfo"]);
-		const name = str(info["title"]) ?? str(info["name"]);
-		const agent = name ? [name, str(info["version"])].filter(Boolean).join(" ") : undefined;
-		return { ok: true, protocolVersion: typeof version === "number" ? version : undefined, agent };
-	} catch (error) {
-		return { ok: false, reason: errorMessage(error).replace(/^initialize: /, "") };
-	} finally {
-		clearTimeout(timer);
-		if (timedOut) rpc.child?.kill("SIGTERM");
-		await rpc.close();
-	}
-}
+		})
+		.pipe(
+			Effect.timeoutOrElse({
+				duration: timeoutMs,
+				orElse: () => {
+					rpc.child?.kill("SIGTERM");
+					return Effect.fail(new Error(`no answer to initialize within ${timeoutMs / 1000}s`));
+				},
+			}),
+			Effect.result,
+		);
+	if (Result.isFailure(probe)) return { ok: false, reason: errorMessage(probe.failure).replace(/^initialize: /, "") };
+	const result = obj(probe.success);
+	const version = result["protocolVersion"];
+	const info = obj(result["agentInfo"]);
+	const name = str(info["title"]) ?? str(info["name"]);
+	const agent = name ? [name, str(info["version"])].filter(Boolean).join(" ") : undefined;
+	return { ok: true, protocolVersion: typeof version === "number" ? version : undefined, agent };
+}, Effect.scoped);
 
-async function acpChecks(timeoutMs: number, cwd: string, defaultName: string | undefined): Promise<Check[]> {
-	let agents: Map<string, AcpCommand>;
-	let detectedAgy = false;
-	try {
-		agents = registeredAgents();
-		if (defaultName === "agy" && !agents.has("agy")) {
-			agents = acpAgents();
-			detectedAgy = true;
-		}
-	} catch (error) {
-		return [check("agents file", "fail", displaySafe(errorMessage(error), 200), `fix or remove ${agentsFile()}`)];
-	}
-	return Promise.all(
-		[...agents].map(async ([name, command]): Promise<Check> => {
-			const label = `acp ${name}`;
-			const line = displaySafe([command.command, ...command.args].join(" "), 80);
-			let fix = `check that \`${line}\` starts an ACP agent`;
-			if (!(detectedAgy && name === "agy")) fix += `, or \`pirex agents remove ${name}\``;
-			if (!findExecutable(command.command))
-				return check(label, "fail", `${displaySafe(command.command, 200)} not found`, fix);
-			const probe = await probeAcpAgent(command, { timeoutMs, cwd });
-			if (!probe.ok) return check(label, "fail", displaySafe(probe.reason.replace(/\s+/g, " "), 200), fix);
-			const who = probe.agent ? `${displaySafe(probe.agent, 60)}, ` : "";
-			if (probe.protocolVersion !== undefined && probe.protocolVersion !== PROTOCOL_VERSION) {
-				return check(
-					label,
-					"warn",
-					`${who}speaks ACP v${probe.protocolVersion}; Pirex speaks v${PROTOCOL_VERSION}`,
-					"update the agent or Pirex",
-				);
-			}
-			return ok(label, `${who}initialize answered`);
+const acpChecks = Effect.fnUntraced(function* (
+	timeoutMs: number,
+	cwd: string,
+	defaultName: string | undefined,
+): Effect.fn.Return<Check[], unknown> {
+	const loaded = yield* Effect.result(
+		fromSync(() => {
+			const registered = registeredAgents();
+			registered.delete("opencode");
+			const detectedAgy = defaultName === "agy" && !registered.has("agy");
+			return { agents: detectedAgy ? acpAgents() : registered, detectedAgy };
 		}),
 	);
-}
+	if (Result.isFailure(loaded)) {
+		return [
+			check("agents file", "fail", displaySafe(errorMessage(loaded.failure), 200), `fix or remove ${agentsFile()}`),
+		];
+	}
+	const { agents, detectedAgy } = loaded.success;
+	return yield* Effect.forEach(
+		agents,
+		([name, command]) =>
+			Effect.gen(function* () {
+				const label = `acp ${name}`;
+				const line = displaySafe([command.command, ...command.args].join(" "), 80);
+				let fix = `check that \`${line}\` starts an ACP agent`;
+				if (!(detectedAgy && name === "agy")) fix += `, or \`pirex agents remove ${name}\``;
+				if (!findExecutable(command.command))
+					return check(label, "fail", `${displaySafe(command.command, 200)} not found`, fix);
+				const probe = yield* probeAcpAgent(command, { timeoutMs, cwd });
+				if (!probe.ok) return check(label, "fail", displaySafe(probe.reason.replace(/\s+/g, " "), 200), fix);
+				const who = probe.agent ? `${displaySafe(probe.agent, 60)}, ` : "";
+				if (probe.protocolVersion !== undefined && probe.protocolVersion !== PROTOCOL_VERSION) {
+					return check(
+						label,
+						"warn",
+						`${who}speaks ACP v${probe.protocolVersion}; Pirex speaks v${PROTOCOL_VERSION}`,
+						"update the agent or Pirex",
+					);
+				}
+				return ok(label, `${who}initialize answered`);
+			}),
+		{ concurrency: "unbounded" },
+	);
+});
 
 // ── images and git ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-async function imageCheck(): Promise<Check> {
+const imageCheck = Effect.fnUntraced(function* (): Effect.fn.Return<Check, unknown> {
 	const wanted = process.env["PIREX_IMAGE_PROTOCOL"];
-	let protocol: string;
-	try {
-		protocol = (await import("./images.ts")).imageProtocol();
-	} catch (error) {
-		return check("images", "warn", `cannot tell: ${displaySafe(errorMessage(error), 120)}`, "see the opentui check");
+	const detected = yield* fromPromise(() => import("./images.ts")).pipe(
+		Effect.flatMap(({ imageProtocol }) => fromSync(imageProtocol)),
+		Effect.result,
+	);
+	if (Result.isFailure(detected)) {
+		return check(
+			"images",
+			"warn",
+			`cannot tell: ${displaySafe(errorMessage(detected.failure), 120)}`,
+			"see the opentui check",
+		);
 	}
+	const protocol = detected.success;
 	if (wanted && wanted !== protocol) {
 		return check(
 			"images",
@@ -412,16 +462,20 @@ async function imageCheck(): Promise<Check> {
 		"images",
 		`auto: kitty or sixel when the terminal supports them, else half-blocks${nested ? " (tmux or screen inside Rex may not pass graphics through)" : ""}`,
 	);
-}
+});
 
-async function gitCheck(workspace: string, stateDir: string, timeoutMs: number): Promise<Check> {
-	const top = await run("git", ["-C", workspace, "rev-parse", "--show-toplevel"], timeoutMs);
+const gitCheck = Effect.fnUntraced(function* (
+	workspace: string,
+	stateDir: string,
+	timeoutMs: number,
+): Effect.fn.Return<Check, unknown> {
+	const top = yield* run("git", ["-C", workspace, "rev-parse", "--show-toplevel"], timeoutMs);
 	if (!top.ok) return ok("git", "the workspace is not in a git repository");
 	const root = realish(top.stdout.trim());
 	const rel = path.relative(root, realish(stateDir));
 	if (!rel || leavesDir(rel)) return ok("git", `the state directory is outside the repository`);
 	const entry = `${rel.split(path.sep).join("/")}/`;
-	const ignored = await run("git", ["-C", root, "check-ignore", "-q", "--", entry], timeoutMs);
+	const ignored = yield* run("git", ["-C", root, "check-ignore", "-q", "--", entry], timeoutMs);
 	if (ignored.ok) return ok("git", `${displaySafe(entry)} is ignored`);
 	if (ignored.code === 1) {
 		return check(
@@ -437,41 +491,58 @@ async function gitCheck(workspace: string, stateDir: string, timeoutMs: number):
 		`could not check whether ${displaySafe(entry)} is ignored: ${ignored.reason}`,
 		"check that `git check-ignore` works in the workspace",
 	);
-}
+});
 
 // ── the report ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export async function doctor(options: DoctorOptions): Promise<DoctorReport> {
+export const doctor = Effect.fnUntraced(function* (options: DoctorOptions): Effect.fn.Return<DoctorReport, unknown> {
 	const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-	let defaultCheck: Check;
+
 	let defaultName: string | undefined;
-	try {
-		const ref = defaultAgentRef();
-		defaultName = parseAgentRef(ref).name;
-		defaultCheck = ok("default agent", `${ref}${process.env["PIREX_AGENT"] ? " (PIREX_AGENT)" : ""}`);
-	} catch (error) {
-		defaultCheck = check(
+	const selected = yield* Effect.result(
+		fromSync(() => {
+			const ref = defaultAgentRef();
+			defaultName = parseAgentRef(ref).name;
+			return ok("default agent", `${ref}${process.env["PIREX_AGENT"] ? " (PIREX_AGENT)" : ""}`);
+		}),
+	);
+	const defaultCheck = Result.getOrElse(selected, error =>
+		check(
 			"default agent",
 			"fail",
 			displaySafe(errorMessage(error), 200),
-			"set PIREX_AGENT to codex, claude or a registered agent, or unset it",
-		);
-	}
+			"set PIREX_AGENT to an agent listed by `pirex agents`, or unset it",
+		),
+	);
 	// A built-in agent's problems fail only when it is the default; otherwise Pirex works without it.
 	const severity = (name: string): CheckStatus => (defaultName === name ? "fail" : "warn");
-	const groups = await Promise.all([
-		runtimeChecks(),
-		rexChecks(timeoutMs),
-		defaultCheck,
-		codexChecks(severity("codex"), timeoutMs),
-		claudeChecks(severity("claude"), timeoutMs),
-		acpChecks(timeoutMs, options.workspace, defaultName),
-		imageCheck(),
-		gitCheck(options.workspace, options.stateDir, timeoutMs),
-	]);
+	const opencode = findExecutable(opencodeBin());
+	const groups = yield* Effect.all(
+		[
+			runtimeChecks(),
+			rexChecks(timeoutMs),
+			Effect.succeed(defaultCheck),
+			codexChecks(severity("codex"), timeoutMs),
+			claudeChecks(severity("claude"), timeoutMs),
+			opencode
+				? versionCheck("opencode", opencode, TESTED_VERSIONS.opencode, severity("opencode"), timeoutMs)
+				: Effect.succeed(
+						missingBinary(
+							"opencode",
+							opencodeBin(),
+							severity("opencode"),
+							"install OpenCode v2 or set PIREX_OPENCODE_BIN",
+						),
+					),
+			acpChecks(timeoutMs, options.workspace, defaultName),
+			imageCheck(),
+			gitCheck(options.workspace, options.stateDir, timeoutMs),
+		],
+		{ concurrency: "unbounded" },
+	);
 	const checks = groups.flat();
 	return { ok: !checks.some(c => c.status === "fail"), checks };
-}
+});
 
 const ICONS: Record<CheckStatus, string> = { ok: "✓", warn: "⚠", fail: "✗" };
 

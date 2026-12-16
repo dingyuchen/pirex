@@ -3,6 +3,7 @@
 // `ChatUI` sets the title through OpenTUI (`renderer.setTerminalTitle`), which clears it automatically on destroy.
 // `withTerminalTitle` sets the same OSC 0 sequence before the agent finishes starting up so new Rex panes show their
 // task name right away instead of the wrapper shell, and clears it on early exit if the UI never opened.
+import { attempt, Effect, Result } from "./effect.ts";
 import { writeSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -23,12 +24,12 @@ export function terminalTitle(text: string): string {
 
 /** Saved titles are optional and never trusted as terminal output. */
 export function savedTerminalTitle(runDir: string): string | undefined {
-	try {
-		const value = readJson(runPaths(runDir).title);
-		return typeof value === "string" ? terminalTitle(value) || undefined : undefined;
-	} catch {
-		return undefined;
-	}
+	return Result.getOrUndefined(
+		attempt(() => {
+			const value = readJson(runPaths(runDir).title);
+			return typeof value === "string" ? terminalTitle(value) || undefined : undefined;
+		}),
+	);
 }
 
 /** Terminal title for an interactive parent pane. */
@@ -57,25 +58,21 @@ export function writeTerminalTitle(
 	{ write = seq => void writeSync(1, seq), isTTY = Boolean(process.stdout.isTTY) }: TerminalTitleOptions = {},
 ): void {
 	if (!isTTY) return;
-	try {
-		write(terminalTitleSequence(title));
-	} catch {
-		// A disappearing terminal must not interrupt startup or cleanup.
-	}
+	// A disappearing terminal must not interrupt startup or cleanup.
+	attempt(() => write(terminalTitleSequence(title)));
 }
 
 /** Set an OSC 0 title around `fn` when on a TTY, and clear it when `fn` finishes or throws. */
-export async function withTerminalTitle<T>(
+export function withTerminalTitle<T, E, R>(
 	title: string | undefined,
-	fn: () => Promise<T>,
+	fn: () => Effect.Effect<T, E, R>,
 	options?: TerminalTitleOptions,
-): Promise<T> {
+): Effect.Effect<T, E, R> {
 	const safe = title ? terminalTitle(title) : "";
-	if (!safe) return fn();
-	writeTerminalTitle(safe, options);
-	try {
-		return await fn();
-	} finally {
-		writeTerminalTitle("", options);
-	}
+	if (!safe) return Effect.suspend(fn);
+	return Effect.acquireUseRelease(
+		Effect.sync(() => writeTerminalTitle(safe, options)),
+		fn,
+		() => Effect.sync(() => writeTerminalTitle("", options)),
+	);
 }

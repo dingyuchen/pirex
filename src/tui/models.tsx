@@ -5,6 +5,7 @@ import stringWidth from "string-width";
 import { shortcut, type Shortcut } from "./keys.ts";
 import type { ModelChoice } from "../agents/types.ts";
 import { displaySafe } from "../attachments.ts";
+import { attempt, Effect, fromSync, Result } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import { directModel, modelEffort } from "../model-choice.ts";
 import type { Catalog, ModelSource } from "../models.ts";
@@ -110,7 +111,7 @@ export class ModelPicker {
 	}
 
 	show(arg = ""): void {
-		try {
+		const shown = attempt(() => {
 			this.#state.active = true;
 			this.#cancelLookups();
 			this.#state.efforts = new Map();
@@ -135,9 +136,15 @@ export class ModelPicker {
 					error: undefined,
 				}));
 			if (!this.#state.lookups.length) throw new Error(`Unknown or unavailable provider "${name}". See pirex agents`);
-			for (const lookup of this.#state.lookups) void this.#load(lookup, name ? model.join(":") : "");
-		} catch (error) {
-			this.close(errorMessage(error));
+			Effect.runFork(
+				Effect.forEach(this.#state.lookups, lookup => this.#load(lookup, name ? model.join(":") : ""), {
+					concurrency: "unbounded",
+					discard: true,
+				}),
+			);
+		});
+		if (Result.isFailure(shown)) {
+			this.close(errorMessage(shown.failure));
 		}
 	}
 
@@ -146,19 +153,20 @@ export class ModelPicker {
 		this.#state.lookups = [];
 	}
 
-	async #load(lookup: Lookup, direct: string): Promise<void> {
-		const { controller, provider } = lookup;
-		const timeout = setTimeout(() => {
-			controller.abort();
-			this.#failed(lookup, provider + " model lookup timed out");
-		}, 15000);
-		controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
-		try {
-			const catalog = await this.source.open(provider, controller.signal, { fresh: this.#fresh });
+	#load(lookup: Lookup, direct: string): Effect.Effect<void> {
+		return Effect.gen({ self: this }, function* () {
+			const { controller, provider } = lookup;
+			const timeout = setTimeout(() => {
+				controller.abort();
+				this.#failed(lookup, provider + " model lookup timed out");
+			}, 15000);
+			controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
+			const catalog = yield* this.source.open(provider, controller.signal, { fresh: this.#fresh });
 			if (controller.signal.aborted) return;
 			clearTimeout(timeout);
 			if (direct) {
-				await this.#pick(catalog, directModel(catalog, direct));
+				const row = yield* fromSync(() => directModel(catalog, direct));
+				yield* this.#pick(catalog, row);
 				return;
 			}
 			// Preserve the highlighted model when a slower provider inserts rows above it.
@@ -175,11 +183,16 @@ export class ModelPicker {
 					),
 				);
 			});
-		} catch (error) {
-			if (controller.signal.aborted) return;
-			controller.abort();
-			this.#failed(lookup, errorMessage(error));
-		}
+		}).pipe(
+			Effect.catch(error =>
+				Effect.sync(() => {
+					const { controller } = lookup;
+					if (controller.signal.aborted) return;
+					controller.abort();
+					this.#failed(lookup, errorMessage(error));
+				}),
+			),
+		);
 	}
 
 	#failed(lookup: Lookup, message: string): void {
@@ -187,16 +200,14 @@ export class ModelPicker {
 		if (this.#state.lookups.every(l => l.error)) this.close(this.#state.lookups.map(l => l.error).join(" · "));
 	}
 
-	async #pick(catalog: Catalog, row: ModelChoice): Promise<void> {
-		if (this.#applying) return;
-		this.#applying = true;
-		this.#state.loading = "Selecting " + row.label + "…";
-		try {
-			await catalog.select(row, this.#effort(row));
-			this.close();
-		} catch (error) {
-			this.close(errorMessage(error));
-		}
+	#pick(catalog: Catalog, row: ModelChoice): Effect.Effect<void> {
+		return Effect.gen({ self: this }, function* () {
+			if (this.#applying) return;
+			this.#applying = true;
+			this.#state.loading = "Selecting " + row.label + "…";
+			const picked = yield* Effect.result(catalog.select(row, this.#effort(row)));
+			this.close(Result.isFailure(picked) ? errorMessage(picked.failure) : undefined);
+		});
 	}
 
 	close(error?: string): void {
@@ -232,7 +243,7 @@ export class ModelPicker {
 		if (name === "escape" || (key.ctrl && name === "c")) return this.close();
 		if (name === "return" || name === "enter" || name === "kpenter") {
 			const entry = this.#matches()[this.#state.index];
-			if (entry) void this.#pick(entry.catalog, entry.choice);
+			if (entry) Effect.runFork(this.#pick(entry.catalog, entry.choice));
 			return;
 		}
 		// Ctrl-J can arrive as linefeed. Neither form edits a single-line input.
@@ -336,7 +347,7 @@ export class ModelPicker {
 						)}
 						onPick={index => {
 							const entry = rows()[index]!;
-							void this.#pick(entry.catalog, entry.choice);
+							Effect.runFork(this.#pick(entry.catalog, entry.choice));
 						}}
 					/>
 					<Show when={choice() && !effort()}>

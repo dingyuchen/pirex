@@ -40,8 +40,10 @@ import { approvalBadge } from "../approvals.ts";
 import type { Limit } from "../agents/limits.ts";
 import { displaySafe, LIMITS, pastedPaths, shellWords } from "../attachments.ts";
 import type { ApprovalRequest } from "../agents/types.ts";
-import { type Conversation, resumeLabel } from "../conversation.ts";
+import { type Conversation, HANDOFF_CONTINUE_PROMPT, resumeLabel } from "../conversation.ts";
 import type { ApprovalOutcome, Attachment, TranscriptEntry } from "../domain.ts";
+import { Deferred } from "effect";
+import { attempt, Effect, fromPromise, fromSync, Result } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import type { HistoryThread, OpenedThread, ThreadHistory } from "../history.ts";
 import type { LineageSource } from "../lineage.ts";
@@ -145,10 +147,7 @@ function headerParts(summary: HeaderSummary, limits: readonly Limit[], width: nu
 
 const messagePlaceholder = "type a message, /help for commands";
 
-/** What `/continue` sends when a usage wait ends on the provider queued with /model rather than the one that waited. */
-export const HANDOFF_CONTINUE_PROMPT =
-	"[Pirex] The previous agent's work was paused because its account hit a usage limit, and the user switched this " +
-	"conversation to you. Continue where it left off.";
+export { HANDOFF_CONTINUE_PROMPT };
 
 type ComposerRole = "message" | "approval" | "question";
 const pickerOrder = ["model", "resume", "lineage", "usage"] as const;
@@ -224,15 +223,15 @@ export type ChatOptions = {
 	/** Why leaving is refused, if it is. */
 	canExit?: () => string | undefined;
 	/** Runs before the work is interrupted by /cancel. */
-	onCancel?: () => void | Promise<void>;
+	onCancel?: () => void | Effect.Effect<void, unknown>;
 	/** May take a typed line (and its attachments) instead of sending it (returns true when it did). */
-	intercept?: (text: string, attachments: readonly Attachment[]) => boolean | Promise<boolean>;
+	intercept?: (text: string, attachments: readonly Attachment[]) => boolean | Effect.Effect<boolean, unknown>;
 	/** Where relative attachment paths start (default: the current directory). */
 	cwd?: string;
 	/** `/resume`: this workspace's saved threads, and how to open one in this pane. */
 	history?: ThreadHistory;
 	/** `/new` / `/clear` in a parent pane: create and open a fresh run in place of this one. */
-	newRun?: (signal: AbortSignal) => Promise<OpenedThread>;
+	newRun?: (signal: AbortSignal) => Effect.Effect<OpenedThread, unknown>;
 	/** Show the fresh-context divider on open (after `/new` switched to a fresh run). */
 	fresh?: boolean;
 	/** Initial composer text (e.g. text drafted while `/new` was starting). */
@@ -240,10 +239,10 @@ export type ChatOptions = {
 	/** `/lineage`: this run's parent and subagents, and how to focus or reopen one. */
 	lineage?: LineageSource;
 	/** Reads a screenshot from the clipboard (default: the system clipboard). */
-	clipboard?: () => Promise<ClipboardImage | string>;
+	clipboard?: () => Effect.Effect<ClipboardImage | string, unknown>;
 	/** Puts copied transcript text on the clipboard (default: system clipboard and OSC 52 in Rex). */
-	copy?: (text: string) => Promise<void>;
-	openLink?: (href: string) => Promise<void>;
+	copy?: (text: string) => Effect.Effect<void, unknown>;
+	openLink?: (href: string) => Effect.Effect<void, unknown>;
 	/** `/diff`: launch an interactive diff viewer (Hunk) that feeds review prompts back to this conversation. */
 	diff?: DiffLauncher;
 };
@@ -300,7 +299,7 @@ export class ChatUI {
 	/** A thread chosen with /resume is opening: the composer waits. */
 	#switching = false;
 	/** The /resume switch in flight, if any: run() waits for it, so a thread opened late is released. */
-	#switch: Promise<void> | undefined;
+	#switch: Deferred.Deferred<void> | undefined;
 	/** The opening thread was given up on (Esc): it is released when it arrives. */
 	#openingThread: AbortController | undefined;
 	#suggestions: SuggestionList;
@@ -322,8 +321,8 @@ export class ChatUI {
 	#reviewsClosed = false;
 	#reviewQueue: string[] = [];
 	#drainingQueue = false;
-	#closed: Promise<void>;
-	#leave: (next?: OpenedThread) => void = () => {};
+
+	readonly #leave = Deferred.makeUnsafe<OpenedThread | undefined>();
 
 	private constructor(renderer: CliRenderer, options: ChatOptions) {
 		this.#renderer = renderer;
@@ -393,7 +392,7 @@ export class ChatUI {
 				options.history &&
 				new HistoryPicker(
 					options.history.threads,
-					thread => void this.#switchTo(thread),
+					thread => Effect.runFork(this.#switchTo(thread)),
 					closed(cancelled => {
 						if (cancelled) this.#openingThread?.abort();
 						else this.#cancelPrefix();
@@ -414,7 +413,10 @@ export class ChatUI {
 		this.#whichKey = new WhichKey(key => {
 			if (this.#prefix && !this.#covered) this.#bindings.send(key);
 		});
-		this.#closed = new Promise<void>(resolve => renderer.once("destroy", resolve));
+		renderer.once("destroy", () => {
+			this.#exitReason ??= "closed";
+			Deferred.doneUnsafe(this.#leave, Effect.succeed(undefined));
+		});
 	}
 
 	get #transcript(): TranscriptView {
@@ -621,7 +623,7 @@ export class ChatUI {
 							this.#syncComposerHeight();
 							this.refresh();
 						}}
-						onSubmit={() => void this.#answerQuestion()}
+						onSubmit={() => Effect.runFork(this.#answerQuestion())}
 					/>
 				</box>
 				<box
@@ -655,14 +657,15 @@ export class ChatUI {
 		};
 		// The pixel-size reply can arrive after resize and capability events.
 		let resolution = this.#ctx.resolution;
-		const frame = async () => {
+		const update = Effect.sync(() => {
 			if (resolution === this.#ctx.resolution) return;
 			resolution = this.#ctx.resolution;
 			relayout();
-		};
+		});
+		const frame = () => Effect.runPromise(update);
 		const blur = () => this.#cancelPrefix();
 		// Mouse reporting hands drags to OpenTUI, which highlights the text but copies nothing.
-		const selection = () => void this.#copySelection();
+		const selection = () => Effect.runFork(this.#copySelection());
 		const paste = (event: PasteEvent) => {
 			if (this.#popup[0]() === "model") return;
 			if (this.#popup[0]() === "pick") {
@@ -698,13 +701,15 @@ export class ChatUI {
 		renderer.on("theme_mode", theme);
 		renderer.on("palette", applyPalette);
 		applyPalette();
-		void renderer
-			.getPalette()
-			.then(palette => applyPalette(palette))
-			.catch(() => {});
-		void initMathEngine()
-			.then(refitMath)
-			.catch(() => {});
+		Effect.runFork(
+			Effect.ignore(
+				Effect.map(
+					fromPromise(() => renderer.getPalette()),
+					applyPalette,
+				),
+			),
+		);
+		Effect.runFork(Effect.ignore(Effect.map(initMathEngine(), refitMath)));
 		onCleanup(() => {
 			renderer.off("resize", resize);
 			renderer.off("capabilities", capabilities);
@@ -728,54 +733,57 @@ export class ChatUI {
 			this.#thumbnails.dispose();
 			this.#math.dispose();
 			this.#mermaid.dispose();
-			void destroyMarkdownResources(this.#ctx);
+			Effect.runFork(destroyMarkdownResources(this.#ctx));
 		});
 	}
 
 	/** Take over the terminal (alternate screen) and show the conversation; or use `renderer` (tests). */
-	static async open(options: ChatOptions, renderer?: CliRenderer): Promise<ChatUI> {
-		const ui = new ChatUI(
-			renderer ??
-				(await createCliRenderer({
-					exitOnCtrlC: false,
-					exitSignals: ["SIGTERM", "SIGHUP", "SIGQUIT"],
-					useMouse: true,
-				})),
-			options,
-		);
-		await render(() => ui.#view(), ui.#renderer);
-		if (!renderer) {
-			const onHangup = () => {
-				if (!ui.#renderer.isDestroyed) ui.#renderer.destroy();
-			};
-			process.stdin.once("end", onHangup);
-			process.stdin.once("close", onHangup);
-			if (process.stdin.readableEnded || process.stdin.destroyed) queueMicrotask(onHangup);
-			ui.#renderer.once("destroy", () => {
-				process.stdin.off("end", onHangup);
-				process.stdin.off("close", onHangup);
-			});
-			if (options.resume) {
-				const target = options.resume;
-				const refresh = () => {
-					if (!ui.#exitReason) reportResume(target);
+	static open(options: ChatOptions, renderer?: CliRenderer): Effect.Effect<ChatUI, unknown> {
+		return Effect.gen(function* () {
+			const terminal =
+				renderer ??
+				(yield* fromPromise(() =>
+					createCliRenderer({
+						exitOnCtrlC: false,
+						exitSignals: ["SIGTERM", "SIGHUP", "SIGQUIT"],
+						useMouse: true,
+					}),
+				));
+			const ui = yield* fromSync(() => new ChatUI(terminal, options));
+			yield* fromPromise(() => render(() => ui.#view(), terminal)).pipe(
+				Effect.onError(() => Effect.sync(() => ui.close())),
+			);
+			if (!renderer) {
+				const onHangup = () => {
+					if (!ui.#renderer.isDestroyed) ui.#renderer.destroy();
 				};
-				refresh();
-				ui.#renderer.on("focus", refresh);
-				ui.#renderer.once("destroy", () => ui.#renderer.off("focus", refresh));
+				process.stdin.once("end", onHangup);
+				process.stdin.once("close", onHangup);
+				if (process.stdin.readableEnded || process.stdin.destroyed) queueMicrotask(onHangup);
+				ui.#renderer.once("destroy", () => {
+					process.stdin.off("end", onHangup);
+					process.stdin.off("close", onHangup);
+				});
+				if (options.resume) {
+					const target = options.resume;
+					const refresh = () => {
+						if (!ui.#exitReason) reportResume(target);
+					};
+					refresh();
+					ui.#renderer.on("focus", refresh);
+					ui.#renderer.once("destroy", () => ui.#renderer.off("focus", refresh));
+				}
 			}
-		}
-		ui.#start();
-		return ui;
+			ui.#start();
+			return ui;
+		});
 	}
 
 	setTerminalTitle(title: string | undefined): void {
 		if (!title || this.#renderer.isDestroyed) return;
 		const safe = terminalTitle(title);
 		if (!safe) return;
-		try {
-			this.#renderer.setTerminalTitle(safe);
-		} catch {}
+		attempt(() => this.#renderer.setTerminalTitle(safe));
 	}
 
 	#start(): void {
@@ -848,14 +856,13 @@ export class ChatUI {
 	#updateHeader(): void {
 		const right = this.#options.header.right;
 		if (!right) return;
-		try {
+		const updated = attempt(() => {
 			this.#right[1]({
 				summary: right(),
 				limits: this.#options.conversation.session.limits ?? [],
 			});
-		} catch {
-			this.#right[1](null);
-		}
+		});
+		if (Result.isFailure(updated)) this.#right[1](null);
 	}
 
 	/** A thread chosen with /resume is opening and not given up on: the composer waits for it. */
@@ -1060,7 +1067,14 @@ export class ChatUI {
 		}
 		const { name } = input;
 		if (input.ctrl && name === "g") this.#cancelPrefix();
-		else if (name === "up" || name === "down") {
+		else if (name === "backspace") {
+			this.#cancelPrefix();
+			// Replay the parent prefix so all sibling commands are available again.
+			if (prefix.path.length > 1) {
+				this.#bindings.send("x", true);
+				for (const part of prefix.path.slice(1, -1)) this.#bindings.send(part);
+			}
+		} else if (name === "up" || name === "down") {
 			const count = prefix.rows.length;
 			prefix.index = (prefix.index + count + (name === "up" ? -1 : 1)) % count;
 			if (this.#whichKey.visible) this.#showHints();
@@ -1072,7 +1086,7 @@ export class ChatUI {
 	}
 
 	#runAction(action: Action, name: string): boolean {
-		if (action === "new" || opensPicker(action)) void this.#command("/" + action);
+		if (action === "new" || opensPicker(action)) Effect.runFork(this.#command("/" + action));
 		else if (action === "suggest.accept") return this.#acceptSuggestion(this.#suggestions.index, "enter");
 		else {
 			const step = name === "up" || name === "k" || name === "p" ? -1 : 1;
@@ -1132,7 +1146,7 @@ export class ChatUI {
 				));
 		},
 		exit: () => this.#exit(),
-		paste: () => void this.pasteClipboard(),
+		paste: () => Effect.runFork(this.pasteClipboard()),
 		detach: () => this.detach(this.#pending.length - 1),
 		edit: () => this.#editLastSteer(),
 		page: ({ name }) => {
@@ -1224,7 +1238,7 @@ export class ChatUI {
 		if (run) {
 			this.#input.replaceRange(cmd.removeStart, cmd.removeEnd, "");
 			this.#historyIndex = this.#history.length;
-			void this.#command(next.trim());
+			Effect.runFork(this.#command(next.trim()));
 		} else {
 			this.#input.replaceRange(cmd.start, cmd.end, next);
 			this.#input.focus();
@@ -1325,9 +1339,15 @@ export class ChatUI {
 
 	/** Put an attachment in the composer's tray (and insert an inline pill for images). */
 	#openHref(href: string, opener = openLink): void {
-		void (this.#options.openLink ?? opener)(href).catch(() => {
-			if (!this.#renderer.isDestroyed) this.note("Could not open link", "yellow");
-		});
+		Effect.runFork(
+			(this.#options.openLink ?? opener)(href).pipe(
+				Effect.catch(() =>
+					Effect.sync(() => {
+						if (!this.#renderer.isDestroyed) this.note("Could not open link", "yellow");
+					}),
+				),
+			),
+		);
 	}
 
 	#addPending(attachment: Attachment): void {
@@ -1357,36 +1377,35 @@ export class ChatUI {
 
 	/** Attach the file `spec` names (relative to the workspace). Returns whether it was attached. */
 	attachFile(spec: string): boolean {
-		try {
+		const attached = attempt(() => {
 			this.#addPending(this.#options.conversation.attach(spec, this.#options.cwd ? { cwd: this.#options.cwd } : {}));
-			return true;
-		} catch (error) {
-			this.note(`not attached: ${displaySafe(errorMessage(error), 300)}`, "red");
-			return false;
-		}
+		});
+		if (Result.isFailure(attached))
+			this.note(`not attached: ${displaySafe(errorMessage(attached.failure), 300)}`, "red");
+		return Result.isSuccess(attached);
 	}
 
 	#attachBytes(bytes: Uint8Array, name: string, source: string): void {
-		try {
-			this.#addPending(this.#options.conversation.attachBytes(bytes, name, source));
-		} catch (error) {
-			this.note(`not attached: ${displaySafe(errorMessage(error), 300)}`, "red");
+		const attached = attempt(() => this.#addPending(this.#options.conversation.attachBytes(bytes, name, source)));
+		if (Result.isFailure(attached)) {
+			this.note(`not attached: ${displaySafe(errorMessage(attached.failure), 300)}`, "red");
 		}
 	}
 
 	/** Copy on drag end and briefly show the result without adding a transcript entry. */
-	async #copySelection(): Promise<void> {
-		const text = this.#renderer.getSelection()?.getSelectedText();
-		if (!text) return;
-		let notice: Segment;
-		try {
-			const target = this.#options.copy ? await this.#options.copy(text) : await copyText(this.#renderer, text);
-			notice = [target === "terminal" ? " Sent to terminal" : " Copied to clipboard", "green"];
-		} catch {
-			notice = [" Could not copy to clipboard", "yellow"];
-		}
-		if (this.#renderer.isDestroyed) return;
-		this.#showNotice(notice);
+	#copySelection(): Effect.Effect<void> {
+		return Effect.gen({ self: this }, function* () {
+			const text = this.#renderer.getSelection()?.getSelectedText();
+			if (!text) return;
+			const copied = yield* Effect.result<void | "terminal" | "clipboard", unknown, never>(
+				this.#options.copy ? this.#options.copy(text) : copyText(this.#renderer, text),
+			);
+			const notice: Segment = Result.isFailure(copied)
+				? [" Could not copy to clipboard", "yellow"]
+				: [copied.success === "terminal" ? " Sent to terminal" : " Copied to clipboard", "green"];
+			if (this.#renderer.isDestroyed) return;
+			this.#showNotice(notice);
+		});
 	}
 
 	#showNotice(notice: Segment): void {
@@ -1398,19 +1417,19 @@ export class ChatUI {
 	}
 
 	/** Attach the screenshot on the clipboard (Ctrl-V, /paste). */
-	async pasteClipboard(): Promise<void> {
-		let image: ClipboardImage | string;
-		try {
-			image = await (this.#options.clipboard ?? readClipboardImage)();
-		} catch (error) {
-			image = `could not read the clipboard: ${errorMessage(error)}`;
-		}
-		if (typeof image === "string") {
-			this.note(image, "yellow");
-			return;
-		}
-		const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
-		this.#attachBytes(image.bytes, `screenshot-${stamp}`, "clipboard");
+	pasteClipboard(): Effect.Effect<void> {
+		return Effect.gen({ self: this }, function* () {
+			const image = Result.getOrElse(
+				yield* Effect.result((this.#options.clipboard ?? readClipboardImage)()),
+				error => `could not read the clipboard: ${errorMessage(error)}`,
+			);
+			if (typeof image === "string") {
+				this.note(image, "yellow");
+				return;
+			}
+			const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+			this.#attachBytes(image.bytes, `screenshot-${stamp}`, "clipboard");
+		});
 	}
 
 	/** A paste of file paths (or dragged files) attaches them; a pasted image attaches it; other text is typed. */
@@ -1424,7 +1443,7 @@ export class ChatUI {
 		if (event.bytes.length === 0) {
 			// Terminals paste nothing when the clipboard holds only an image: take it from the clipboard itself.
 			event.preventDefault();
-			void this.pasteClipboard();
+			Effect.runFork(this.pasteClipboard());
 			return;
 		}
 		const files = pastedPaths(decodePasteBytes(event.bytes), this.#options.cwd ?? process.cwd());
@@ -1505,25 +1524,43 @@ ${remove}`;
 		this.refresh();
 	}
 
-	async #answerQuestion(): Promise<void> {
-		const text = this.#stackedQuestions.answer(this.#questionInput.value);
-		if (!text) {
-			this.#questionInput.value = "";
-			this.refresh();
-			return;
-		}
-		this.#sendingAnswer = true;
-		try {
-			const intercepted = this.#options.intercept?.(text, []);
-			const handled = intercepted instanceof Promise ? await intercepted : intercepted;
-			if (this.#renderer.isDestroyed) return;
-			if (!handled) this.#options.conversation.send(text, "user", []);
-			this.#dismissQuestion();
-		} catch (error) {
-			if (!this.#renderer.isDestroyed) this.note(`could not send: ${errorMessage(error)}`, "red");
-		} finally {
-			this.#sendingAnswer = false;
-		}
+	// Keep synchronous interceptions in the same turn as the input event.
+	#intercept(text: string, attachments: readonly Attachment[]) {
+		return Effect.flatMap(
+			fromSync(() => this.#options.intercept?.(text, attachments)),
+			handled => (Effect.isEffect(handled) ? handled : Effect.succeed(handled)),
+		);
+	}
+
+	#answerQuestion(): Effect.Effect<void> {
+		return Effect.gen({ self: this }, function* () {
+			const text = this.#stackedQuestions.answer(this.#questionInput.value);
+			if (!text) {
+				this.#questionInput.value = "";
+				this.refresh();
+				return;
+			}
+			this.#sendingAnswer = true;
+			yield* this.#intercept(text, []).pipe(
+				Effect.flatMap(handled =>
+					fromSync(() => {
+						if (this.#renderer.isDestroyed) return;
+						if (!handled) this.#options.conversation.send(text, "user", []);
+						this.#dismissQuestion();
+					}),
+				),
+				Effect.catch(error =>
+					Effect.sync(() => {
+						if (!this.#renderer.isDestroyed) this.note(`could not send: ${errorMessage(error)}`, "red");
+					}),
+				),
+				Effect.ensuring(
+					Effect.sync(() => {
+						this.#sendingAnswer = false;
+					}),
+				),
+			);
+		});
 	}
 
 	#showApproval(request: ApprovalRequest | undefined): void {
@@ -1539,10 +1576,9 @@ ${remove}`;
 		this.#approvalInput.value = "";
 		if (/^(y(es)?|no?)$/i.test(text)) this.#respond(/^y/i.test(text));
 		else if (immediate) {
-			try {
-				this.#options.conversation.send(text, "user", [], undefined, { immediate: true });
-			} catch (error) {
-				this.note(`could not send: ${errorMessage(error)}`, "red");
+			const sent = attempt(() => this.#options.conversation.send(text, "user", [], undefined, { immediate: true }));
+			if (Result.isFailure(sent)) {
+				this.note(`could not send: ${errorMessage(sent.failure)}`, "red");
 			}
 		} else this.note("answer y or n");
 	}
@@ -1621,7 +1657,7 @@ ${remove}`;
 						? "error"
 						: "idle");
 		if (this.#reported === status) return;
-		try {
+		attempt(() => {
 			const sent = this.#renderer.setProgramStatus(
 				typeof status === "string"
 					? { state: status, app: "pirex" }
@@ -1633,7 +1669,7 @@ ${remove}`;
 						},
 			);
 			if (sent) this.#reported = status;
-		} catch {}
+		});
 	}
 
 	/** Redraw the status line and the input box's title for the conversation's state. */
@@ -1701,7 +1737,9 @@ ${remove}`;
 				: action + (wide ? " · Shift+Enter newline" : "") + " · Alt-n/p select · /help";
 		const paused = wait || conversation.retrying;
 		const label = wait
-			? `◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`
+			? wait.manual
+				? "◷ paused · auto-resume off"
+				: `◷ waiting for usage reset · resumes ${resumeLabel(wait.resumeAt)}`
 			: conversation.retrying
 				? "◷ retrying after a temporary error"
 				: busy
@@ -1750,7 +1788,7 @@ ${remove}`;
 		if (cmd) {
 			this.#input.replaceRange(cmd.removeStart, cmd.removeEnd, "");
 			this.#historyIndex = this.#history.length;
-			void this.#command(cmd.text.trim());
+			Effect.runFork(this.#command(cmd.text.trim()));
 			return;
 		}
 		const rawText = this.#input.strippedText();
@@ -1790,46 +1828,54 @@ ${remove}`;
 			this.#input.value = "";
 		});
 		this.#historyIndex = this.#history.length;
-		void this.#submit(text, answering, immediate, draft);
+		Effect.runFork(this.#submit(text, answering, immediate, draft));
 	}
 
-	async #submit(text: string, answering: boolean, immediate: boolean, draft: ComposerDraft): Promise<void> {
-		if (!answering && text.startsWith("/") && !text.includes("\n")) return this.#command(text);
-		const o = this.#options;
-		const { conversation } = o;
-		if (!answering && !immediate && conversation.busy && !conversation.usageWait && !conversation.retrying) {
-			const pillIds = new Map<Attachment, string>();
-			for (const attachment of this.#pending) {
-				const id = this.#attachmentPills.get(attachment);
-				if (id) pillIds.set(attachment, id);
-			}
-			this.#steers.push({ text, draft, attachments: this.#pending, pillIds });
-			this.#renderQueue();
-			this.#emptyTray();
-			return;
-		}
-		const batch = immediate && !answering ? this.#steers.slice() : [];
-		const attachments = [...batch.flatMap(item => item.attachments), ...this.#pending];
-		if (batch.length) text = [...batch.map(item => item.text), text].filter(Boolean).join("\n\n");
-		try {
-			const intercepted = o.intercept?.(text, attachments);
-			if (!(intercepted instanceof Promise ? await intercepted : intercepted))
-				o.conversation.send(text, "user", attachments, undefined, immediate ? { immediate: true } : undefined);
-			if (answering) this.#questions.dismiss(!!this.#input.value);
-			if (batch.length) {
-				this.#steers.splice(0, batch.length);
+	#submit(text: string, answering: boolean, immediate: boolean, draft: ComposerDraft): Effect.Effect<void> {
+		return Effect.gen({ self: this }, function* () {
+			if (!answering && text.startsWith("/") && !text.includes("\n")) return yield* this.#command(text);
+			const o = this.#options;
+			const { conversation } = o;
+			if (!answering && !immediate && conversation.busy && !conversation.usageWait && !conversation.retrying) {
+				const pillIds = new Map<Attachment, string>();
+				for (const attachment of this.#pending) {
+					const id = this.#attachmentPills.get(attachment);
+					if (id) pillIds.set(attachment, id);
+				}
+				this.#steers.push({ text, draft, attachments: this.#pending, pillIds });
 				this.#renderQueue();
+				this.#emptyTray();
+				return;
 			}
-			this.#emptyTray();
-		} catch (error) {
-			if (!this.#input.value && !this.#renderer.isDestroyed) {
-				this.#withoutPillSync(() => {
-					this.#input.restoreDraft(draft);
-				});
+			const batch = immediate && !answering ? this.#steers.slice() : [];
+			const attachments = [...batch.flatMap(item => item.attachments), ...this.#pending];
+			if (batch.length) text = [...batch.map(item => item.text), text].filter(Boolean).join("\n\n");
+			const sent = yield* Effect.result(
+				this.#intercept(text, attachments).pipe(
+					Effect.flatMap(handled =>
+						fromSync(() => {
+							if (!handled)
+								o.conversation.send(text, "user", attachments, undefined, immediate ? { immediate: true } : undefined);
+							if (answering) this.#questions.dismiss(!!this.#input.value);
+							if (batch.length) {
+								this.#steers.splice(0, batch.length);
+								this.#renderQueue();
+							}
+							this.#emptyTray();
+						}),
+					),
+				),
+			);
+			if (Result.isFailure(sent)) {
+				if (!this.#input.value && !this.#renderer.isDestroyed) {
+					this.#withoutPillSync(() => {
+						this.#input.restoreDraft(draft);
+					});
+				}
+				this.note(`could not send: ${errorMessage(sent.failure)}`, "red");
 			}
-			this.note(`could not send: ${errorMessage(error)}`, "red");
-		}
-		this.refresh();
+			this.refresh();
+		});
 	}
 
 	#emptyTray(): void {
@@ -1854,188 +1900,205 @@ ${remove}`;
 		this.#queue[1]([...this.#steers]);
 	}
 
-	async #command(line: string): Promise<void> {
-		const [typed = ""] = line.slice(1).split(" ");
-		const o = this.#options;
-		const rest = line.slice(1 + typed.length).trim();
-		const command = findCommand(typed);
-		if (!command) return this.note(`unknown command /${typed} (try /help)`, "yellow");
-		const name: CommandName = command.name;
-		switch (name) {
-			case "model":
-			case "resume":
-			case "lineage":
-			case "usage":
-				return this.#showPicker(name, rest);
-			case "pick":
-				if (rest) return this.note(usage(name), "yellow");
-				this.#pick[1](
-					new Picker(this.#transcript, () => {
-						this.#pick[1](undefined);
-						if (this.#renderer.isDestroyed) return;
-						this.#scheduleDrain();
-						this.#suggest();
-						this.refresh();
-					}),
-				);
-				this.#suggest();
-				this.refresh();
-				return;
-			case "new": {
-				if (rest) return this.note(usage(name), "yellow");
-				if (this.#steers.length) return this.note("Send or remove queued steers first", "yellow");
-				if (o.newRun) {
-					await this.#startNewRun(o.newRun);
+	#command(line: string): Effect.Effect<void> {
+		return Effect.gen({ self: this }, function* () {
+			const [typed = ""] = line.slice(1).split(" ");
+			const o = this.#options;
+			const rest = line.slice(1 + typed.length).trim();
+			const command = findCommand(typed);
+			if (!command) return this.note(`unknown command /${typed} (try /help)`, "yellow");
+			const name: CommandName = command.name;
+			switch (name) {
+				case "model":
+				case "resume":
+				case "lineage":
+				case "usage":
+					return this.#showPicker(name, rest);
+				case "pick":
+					if (rest) return this.note(usage(name), "yellow");
+					this.#pick[1](
+						new Picker(this.#transcript, () => {
+							this.#pick[1](undefined);
+							if (this.#renderer.isDestroyed) return;
+							this.#scheduleDrain();
+							this.#suggest();
+							this.refresh();
+						}),
+					);
+					this.#suggest();
+					this.refresh();
+					return;
+				case "new": {
+					if (rest) return this.note(usage(name), "yellow");
+					if (this.#steers.length) return this.note("Send or remove queued steers first", "yellow");
+					if (o.newRun) {
+						yield* this.#startNewRun(o.newRun);
+						break;
+					}
+					if (!o.models?.newSession) return this.note("Starting a new session is unavailable in this pane", "yellow");
+					this.#startingSession = true;
+					this.#suggest();
+					this.refresh();
+					yield* o.models.newSession().pipe(
+						Effect.match({
+							onFailure: error => {
+								if (!this.#renderer.isDestroyed)
+									this.note(`Could not start a new session: ${displaySafe(errorMessage(error), 300)}`, "yellow");
+							},
+							onSuccess: () => {
+								if (this.#renderer.isDestroyed) return;
+								this.#clearPendingPills();
+								this.#pillAttachments.clear();
+								this.#attachmentPills.clear();
+								this.#pending = [];
+								this.#renderTray();
+								while (this.#questions.pending) this.#questions.dismiss(false);
+								this.#transcriptState[1](this.#transcript.clear());
+								this.#transcript.system(() => (
+									<span style={{ fg: COLORS.cyan }}>── new session · fresh context ──</span>
+								));
+							},
+						}),
+						Effect.ensuring(
+							Effect.sync(() => {
+								this.#startingSession = false;
+								if (!this.#renderer.isDestroyed) {
+									this.#suggest();
+									this.refresh();
+									this.#scheduleDrain();
+								}
+							}),
+						),
+					);
 					break;
 				}
-				if (!o.models?.newSession) return this.note("Starting a new session is unavailable in this pane", "yellow");
-				this.#startingSession = true;
-				this.#suggest();
-				this.refresh();
-				try {
-					await o.models.newSession();
-					if (this.#renderer.isDestroyed) return;
-					this.#clearPendingPills();
-					this.#pillAttachments.clear();
-					this.#attachmentPills.clear();
-					this.#pending = [];
-					this.#renderTray();
-					while (this.#questions.pending) this.#questions.dismiss(false);
-					this.#transcriptState[1](this.#transcript.clear());
-					this.#transcript.system(() => <span style={{ fg: COLORS.cyan }}>── new session · fresh context ──</span>);
-				} catch (error) {
-					if (!this.#renderer.isDestroyed)
-						this.note(`Could not start a new session: ${displaySafe(errorMessage(error), 300)}`, "yellow");
-				} finally {
-					this.#startingSession = false;
-					if (!this.#renderer.isDestroyed) {
-						this.#suggest();
-						this.refresh();
-						this.#scheduleDrain();
+				case "work":
+					if (rest === "expand" || rest === "collapse" || rest === "auto") this.#transcript.work(rest);
+					else this.note(usage("work"), "yellow");
+					break;
+				case "tools":
+					if (!rest) this.#transcript.tools();
+					else if (rest === "expand" || rest === "list" || rest === "collapse") this.#transcript.tools(rest);
+					else this.note(usage("tools"), "yellow");
+					break;
+				case "help":
+					for (const help of helpLines()) this.note(help);
+					break;
+				case "attach": {
+					const specs = shellWords(rest);
+					if (!specs?.length) this.note(usage("attach") + " (quote paths with spaces)", "yellow");
+					for (const spec of specs ?? []) {
+						if (!/^#\d+$/.test(spec)) this.attachFile(spec);
+						else {
+							const view = this.views.find(v => v.number === Number(spec.slice(1)));
+							if (view) this.#addPending(view.attachment);
+							else this.note("no attachment " + spec, "yellow");
+						}
 					}
-				}
-				break;
-			}
-			case "work":
-				if (rest === "expand" || rest === "collapse" || rest === "auto") this.#transcript.work(rest);
-				else this.note(usage("work"), "yellow");
-				break;
-			case "tools":
-				if (!rest) this.#transcript.tools();
-				else if (rest === "expand" || rest === "list" || rest === "collapse") this.#transcript.tools(rest);
-				else this.note(usage("tools"), "yellow");
-				break;
-			case "help":
-				for (const help of helpLines()) this.note(help);
-				break;
-			case "attach": {
-				const specs = shellWords(rest);
-				if (!specs?.length) this.note(usage("attach") + " (quote paths with spaces)", "yellow");
-				for (const spec of specs ?? []) {
-					if (!/^#\d+$/.test(spec)) this.attachFile(spec);
-					else {
-						const view = this.views.find(v => v.number === Number(spec.slice(1)));
-						if (view) this.#addPending(view.attachment);
-						else this.note("no attachment " + spec, "yellow");
-					}
-				}
-				break;
-			}
-			case "fold":
-			case "unfold": {
-				const n = !rest || rest === "all" ? undefined : Number(rest);
-				if (!this.#transcript.fold(n, name === "fold") && n !== undefined)
-					this.note("no attachment #" + rest, "yellow");
-				break;
-			}
-			case "paste":
-				await this.pasteClipboard();
-				break;
-			case "detach": {
-				if (!rest || rest === "all") {
-					this.#clearPendingPills();
-					this.#pending = [];
-					this.#renderTray();
 					break;
 				}
-				const index = /^#\d+$/.test(rest) ? this.#trayNumbers[0]().indexOf(Number(rest.slice(1))) : Number(rest) - 1;
-				if (Number.isInteger(index) && this.#pending[index]) this.detach(index);
-				else
+				case "fold":
+				case "unfold": {
+					const n = !rest || rest === "all" ? undefined : Number(rest);
+					if (!this.#transcript.fold(n, name === "fold") && n !== undefined)
+						this.note("no attachment #" + rest, "yellow");
+					break;
+				}
+				case "paste":
+					yield* this.pasteClipboard();
+					break;
+				case "detach": {
+					if (!rest || rest === "all") {
+						this.#clearPendingPills();
+						this.#pending = [];
+						this.#renderTray();
+						break;
+					}
+					const index = /^#\d+$/.test(rest) ? this.#trayNumbers[0]().indexOf(Number(rest.slice(1))) : Number(rest) - 1;
+					if (Number.isInteger(index) && this.#pending[index]) this.detach(index);
+					else
+						this.note(
+							`no attachment ${rest} (there ${this.#pending.length === 1 ? "is 1" : `are ${this.#pending.length}`})`,
+							"yellow",
+						);
+					break;
+				}
+				case "exit":
+					this.#exit();
+					break;
+				case "continue":
+					if (rest) return this.note(usage(name), "yellow");
+					this.#continue();
+					break;
+				case "cancel": {
+					if (o.conversation.cancelAutoResume()) break;
+					if (this.#steers.length) {
+						this.#steers = [];
+						this.#renderQueue();
+						this.note("cleared queued steers");
+					}
+					if (!o.conversation.busy) {
+						this.note("nothing is running");
+						break;
+					}
 					this.note(
-						`no attachment ${rest} (there ${this.#pending.length === 1 ? "is 1" : `are ${this.#pending.length}`})`,
+						o.conversation.usageWait ? "cancelling the wait for the usage reset…" : "stopping the work in progress…",
 						"yellow",
 					);
-				break;
-			}
-			case "exit":
-				this.#exit();
-				break;
-			case "continue":
-				if (rest) return this.note(usage(name), "yellow");
-				this.#continue();
-				break;
-			case "cancel":
-				if (this.#steers.length) {
-					this.#steers = [];
-					this.#renderQueue();
-					this.note("cleared queued steers");
-				}
-				if (!o.conversation.busy) {
-					this.note("nothing is running");
+					const cancelled = yield* Effect.result(
+						Effect.gen(function* () {
+							const cancel = yield* fromSync(() => o.onCancel?.());
+							if (cancel) yield* cancel;
+							yield* o.conversation.interrupt();
+						}),
+					);
+					if (Result.isFailure(cancelled)) this.note(`cancel failed: ${errorMessage(cancelled.failure)}`, "red");
 					break;
 				}
-				this.note(
-					o.conversation.usageWait ? "cancelling the wait for the usage reset…" : "stopping the work in progress…",
-					"yellow",
-				);
-				try {
-					await o.onCancel?.();
-					await o.conversation.interrupt();
-				} catch (error) {
-					this.note(`cancel failed: ${errorMessage(error)}`, "red");
+				case "find": {
+					if (!rest) return this.note(usage("find"), "yellow");
+					const matches = findEntries([...(o.replay ?? []), ...o.conversation.recorded], rest);
+					if (!matches.length) this.note("No matches");
+					for (const match of matches) this.note(match);
+					break;
 				}
-				break;
-			case "find": {
-				if (!rest) return this.note(usage("find"), "yellow");
-				const matches = findEntries([...(o.replay ?? []), ...o.conversation.recorded], rest);
-				if (!matches.length) this.note("No matches");
-				for (const match of matches) this.note(match);
-				break;
-			}
-			case "changes":
-			case "diff": {
-				const staged = name === "diff" && rest === "--staged";
-				if (rest && !staged) return this.note(`${usage("changes")} or ${usage("diff")}`, "yellow");
-				if (name === "diff" && o.diff) {
-					const launched = await o
-						.diff({
-							staged,
-							signal: this.#reviewsAbort.signal,
-							onReview: prompt => this.#receiveReview(prompt),
-							onError: error => {
-								if (!this.#reviewsClosed && !this.#renderer.isDestroyed)
-									this.note(`Hunk review error: ${displaySafe(errorMessage(error), 300)}`, "yellow");
-							},
-						})
-						.catch(error => ({ ok: false as const, reason: errorMessage(error) }));
-					if (this.#reviewsClosed || this.#renderer.isDestroyed) {
-						if (launched.ok) launched.close();
-						return;
+				case "changes":
+				case "diff": {
+					const staged = name === "diff" && rest === "--staged";
+					if (rest && !staged) return this.note(`${usage("changes")} or ${usage("diff")}`, "yellow");
+					if (name === "diff" && o.diff) {
+						const launched = yield* o
+							.diff({
+								staged,
+								signal: this.#reviewsAbort.signal,
+								onReview: prompt => this.#receiveReview(prompt),
+								onError: error => {
+									if (!this.#reviewsClosed && !this.#renderer.isDestroyed)
+										this.note(`Hunk review error: ${displaySafe(errorMessage(error), 300)}`, "yellow");
+								},
+							})
+							.pipe(Effect.catch(error => Effect.succeed({ ok: false as const, reason: errorMessage(error) })));
+						if (this.#reviewsClosed || this.#renderer.isDestroyed) {
+							if (launched.ok) launched.close();
+							return;
+						}
+						if (launched.ok) {
+							this.#reviewClosers.add(launched.close);
+							this.note(
+								`opened Hunk (${staged ? "staged" : "working tree"} diff) — press Ctrl+Enter in Hunk to send review comments here`,
+							);
+							return;
+						}
+						this.note(`Hunk unavailable (${displaySafe(launched.reason, 200)}); showing git diff`);
 					}
-					if (launched.ok) {
-						this.#reviewClosers.add(launched.close);
-						this.note(
-							`opened Hunk (${staged ? "staged" : "working tree"} diff) — press Ctrl+Enter in Hunk to send review comments here`,
-						);
-						return;
-					}
-					this.note(`Hunk unavailable (${displaySafe(launched.reason, 200)}); showing git diff`);
-				}
-				try {
-					const lines = await gitReview(o.cwd ?? process.cwd(), name, staged);
+					const reviewed = yield* Effect.result(gitReview(o.cwd ?? process.cwd(), name, staged));
 					if (this.#renderer.isDestroyed) return;
+					if (Result.isFailure(reviewed)) {
+						this.note(displaySafe(errorMessage(reviewed.failure), 300), "red");
+						break;
+					}
 					this.note(line);
-					for (const output of lines) {
+					for (const output of reviewed.success) {
 						const color =
 							name === "changes"
 								? "text"
@@ -2048,22 +2111,20 @@ ${remove}`;
 											: "dim";
 						this.#transcript.system(() => <span style={{ fg: COLORS[color] }}>{output}</span>);
 					}
-				} catch (error) {
-					if (!this.#renderer.isDestroyed) this.note(displaySafe(errorMessage(error), 300), "red");
+					break;
 				}
-				break;
+				case "status": {
+					if (o.details) this.#showDetails(o.details());
+					for (const statusLine of o.status?.() ?? []) this.note(statusLine);
+					this.note(
+						`conversation: ${o.conversation.usageWait?.manual ? "paused; auto-resume off" : o.conversation.usageWait ? `waiting for usage reset, resumes ${resumeLabel(o.conversation.usageWait.resumeAt)}` : o.conversation.busy ? "working" : "idle"} (${o.conversation.session.agent}, session ${o.conversation.session.sessionId})`,
+					);
+					break;
+				}
+				default:
+					name satisfies never;
 			}
-			case "status": {
-				if (o.details) this.#showDetails(o.details());
-				for (const statusLine of o.status?.() ?? []) this.note(statusLine);
-				this.note(
-					`conversation: ${o.conversation.usageWait ? `waiting for usage reset, resumes ${resumeLabel(o.conversation.usageWait.resumeAt)}` : o.conversation.busy ? "working" : "idle"} (${o.conversation.session.agent}, session ${o.conversation.session.sessionId})`,
-				);
-				break;
-			}
-			default:
-				name satisfies never;
-		}
+		});
 	}
 
 	/**
@@ -2074,10 +2135,9 @@ ${remove}`;
 	#continue(): void {
 		const conversation = this.#options.conversation;
 		if (conversation.usageWait && !conversation.retrying && this.#options.models?.hasQueuedProvider?.()) {
-			try {
-				conversation.send(HANDOFF_CONTINUE_PROMPT, "pirex");
-			} catch (error) {
-				this.note(`could not continue: ${displaySafe(errorMessage(error), 300)}`, "red");
+			const sent = attempt(() => conversation.send(HANDOFF_CONTINUE_PROMPT, "pirex"));
+			if (Result.isFailure(sent)) {
+				this.note(`could not continue: ${displaySafe(errorMessage(sent.failure), 300)}`, "red");
 			}
 			return;
 		}
@@ -2104,7 +2164,7 @@ ${remove}`;
 		if (!prompt.trim()) return;
 		this.#reviewQueue.push(prompt);
 		if (this.#canDrain() && !this.#drainingQueue) {
-			void this.#drainQueue();
+			Effect.runFork(this.#drainQueue());
 		} else {
 			this.note("Hunk review queued (will send when idle)");
 		}
@@ -2113,35 +2173,45 @@ ${remove}`;
 	#scheduleDrain(): void {
 		if ((!this.#steers.length && !this.#reviewQueue.length) || this.#reviewsClosed || this.#renderer.isDestroyed)
 			return;
-		queueMicrotask(() => void this.#drainQueue());
+		queueMicrotask(() => Effect.runFork(this.#drainQueue()));
 	}
 
-	async #drainQueue(): Promise<void> {
-		if (this.#drainingQueue) return;
-		this.#drainingQueue = true;
-		try {
+	#drainQueue(): Effect.Effect<void> {
+		return Effect.gen({ self: this }, function* () {
+			if (this.#drainingQueue) return;
+			this.#drainingQueue = true;
+			yield* Effect.addFinalizer(() =>
+				Effect.sync(() => {
+					this.#drainingQueue = false;
+				}),
+			);
 			while ((this.#steers.length || this.#reviewQueue.length) && this.#canDrain()) {
 				const steer = this.#steers[0];
 				const prompt = steer?.text ?? this.#reviewQueue[0]!;
 				const attachments = steer?.attachments ?? [];
 				const o = this.#options;
-				try {
-					const intercepted = o.intercept && (await o.intercept(prompt, attachments));
+				const interception = o.intercept
+					? yield* Effect.result(this.#intercept(prompt, attachments))
+					: Result.succeed(false);
+				if (Result.isSuccess(interception)) {
 					if (this.#renderer.isDestroyed || this.#reviewsClosed) return;
 					// An edit, cancellation or immediate send may have removed this item during interception.
 					if (steer && this.#steers[0] !== steer) continue;
-					if (!intercepted) {
-						if (!this.#canDrain()) break;
-						o.conversation.send(prompt, "user", attachments);
-					}
-					if (steer) {
-						this.#steers.shift();
-						this.#renderQueue();
-					}
-				} catch (error) {
+					if (!interception.success && !this.#canDrain()) break;
+				}
+				const sent = Result.flatMap(interception, intercepted =>
+					attempt(() => {
+						if (!intercepted) o.conversation.send(prompt, "user", attachments);
+						if (steer) {
+							this.#steers.shift();
+							this.#renderQueue();
+						}
+					}),
+				);
+				if (Result.isFailure(sent)) {
 					if (this.#renderer.isDestroyed) return;
 					this.note(
-						`could not send ${steer ? "queued steer" : "review"}: ${displaySafe(errorMessage(error), 300)}`,
+						`could not send ${steer ? "queued steer" : "review"}: ${displaySafe(errorMessage(sent.failure), 300)}`,
 						"red",
 					);
 					if (steer) return;
@@ -2149,9 +2219,7 @@ ${remove}`;
 				if (!steer) this.#reviewQueue.shift();
 				if (!this.#renderer.isDestroyed) this.refresh();
 			}
-		} finally {
-			this.#drainingQueue = false;
-		}
+		}).pipe(Effect.scoped);
 	}
 
 	/** Close all active Hunk review inboxes for this conversation and drop any unsent queued reviews. Idempotent. */
@@ -2161,9 +2229,7 @@ ${remove}`;
 		this.#reviewQueue = [];
 		this.#reviewsAbort.abort();
 		for (const close of this.#reviewClosers) {
-			try {
-				close();
-			} catch {}
+			attempt(close);
 		}
 		this.#reviewClosers.clear();
 	}
@@ -2185,7 +2251,7 @@ ${remove}`;
 
 	#showPicker(name: PickerName, arg: string): void {
 		const { usage: quota, model, lineage } = this.#pickers;
-		if (name === "usage") void quota.show(this.#options.models?.usage);
+		if (name === "usage") Effect.runFork(quota.show(this.#options.models?.usage));
 		else if (name === "model") {
 			// While the pane works, a choice is queued and applies when the work ends.
 			lineage?.close();
@@ -2205,12 +2271,11 @@ ${remove}`;
 				if (refusal) return this.note(refusal, "yellow");
 			}
 			this.#closePickers(true, name);
-			try {
-				picker.show(arg);
-			} catch (error) {
+			const shown = attempt(() => picker.show(arg));
+			if (Result.isFailure(shown)) {
 				picker.close();
 				const source = name === "resume" ? "saved threads" : "run lineage";
-				return this.note(`Could not read ${source}: ${displaySafe(errorMessage(error), 300)}`, "red");
+				return this.note(`Could not read ${source}: ${displaySafe(errorMessage(shown.failure), 300)}`, "red");
 			}
 		}
 		this.#suggest();
@@ -2222,72 +2287,76 @@ ${remove}`;
 	 * The current thread stays as it is until the new one is ready; anything that makes it busy meanwhile (a child's
 	 * result arriving, say) cancels the switch.
 	 */
-	async #switchTo(thread: HistoryThread): Promise<void> {
-		const history = this.#options.history;
-		const picker = this.#pickers.resume;
-		if (!history || !picker || this.#switching) return;
-		const refusal = this.#switchRefusal();
-		if (refusal) return picker.fail(refusal);
-		this.#switch = this.#openThread(signal => history.open(thread, signal), { picker, thread });
-		await this.#switch;
+	#switchTo(thread: HistoryThread): Effect.Effect<void> {
+		return Effect.gen({ self: this }, function* () {
+			const history = this.#options.history;
+			const picker = this.#pickers.resume;
+			if (!history || !picker || this.#switching) return;
+			const refusal = this.#switchRefusal();
+			if (refusal) return picker.fail(refusal);
+			yield* this.#openThread(signal => history.open(thread, signal), { picker, thread });
+		});
 	}
 
-	async #startNewRun(create: (signal: AbortSignal) => Promise<OpenedThread>): Promise<void> {
-		if (this.#switching) return this.note("A thread is already opening", "yellow");
-		const refusal = this.#switchRefusal("new");
-		if (refusal) return this.note(refusal, "yellow");
-		this.#switch = this.#openThread(create);
-		await this.#switch;
+	#startNewRun(create: (signal: AbortSignal) => Effect.Effect<OpenedThread, unknown>): Effect.Effect<void> {
+		return Effect.gen({ self: this }, function* () {
+			if (this.#switching) return this.note("A thread is already opening", "yellow");
+			const refusal = this.#switchRefusal("new");
+			if (refusal) return this.note(refusal, "yellow");
+			yield* this.#openThread(create);
+		});
 	}
 
-	async #openThread(
-		open: (signal: AbortSignal) => Promise<OpenedThread>,
+	#openThread(
+		open: (signal: AbortSignal) => Effect.Effect<OpenedThread, unknown>,
 		resume?: { picker: HistoryPicker; thread: HistoryThread },
-	): Promise<void> {
-		this.#switching = true;
-		if (!resume) {
-			this.#startingSession = true;
-			this.#closePickers(true);
-		}
-		const controller = new AbortController();
-		this.#openingThread = controller;
-		resume?.picker.opened(resume.thread);
-		this.#suggest();
-		this.refresh();
-
-		const failed = (reason: string, error = false) => {
-			this.#openingThread = undefined;
-			this.#switching = false;
-			if (!resume) this.#startingSession = false;
-			if (this.#renderer.isDestroyed) return;
-			if (!resume) this.note(`Could not start a new session: ${reason}`, "yellow");
-			else if (!controller.signal.aborted) {
-				const message = error ? `Could not open that thread: ${reason}` : reason;
-				if (resume.picker.active) resume.picker.fail(message, error ? "red" : undefined);
-				else this.note(message, error ? "red" : "yellow");
+	): Effect.Effect<void> {
+		return Effect.gen({ self: this }, function* () {
+			const done = yield* Deferred.make<void>();
+			this.#switch = done;
+			yield* Effect.addFinalizer(() => Deferred.succeed(done, undefined));
+			this.#switching = true;
+			if (!resume) {
+				this.#startingSession = true;
+				this.#closePickers(true);
 			}
+			const controller = new AbortController();
+			this.#openingThread = controller;
+			resume?.picker.opened(resume.thread);
 			this.#suggest();
 			this.refresh();
-			this.#scheduleDrain();
-		};
 
-		let opened: OpenedThread;
-		try {
-			opened = await open(controller.signal);
-		} catch (error) {
-			return failed(displaySafe(errorMessage(error), 300), true);
-		}
-		const refusal = this.#switchRefusal(resume ? "resume" : "starting");
-		if (this.#renderer.isDestroyed || controller.signal.aborted || refusal) {
-			// Keep switching until the thread is released so another resume cannot race it.
-			await opened.cancel().catch(() => {});
-			return failed(refusal ?? "Cancelled");
-		}
-		this.#openingThread = undefined;
-		this.#closeReviews();
-		opened.commit();
-		this.#exitReason = "switch";
-		this.#leave(opened);
+			const failed = (reason: string, error = false) => {
+				this.#openingThread = undefined;
+				this.#switching = false;
+				if (!resume) this.#startingSession = false;
+				if (this.#renderer.isDestroyed) return;
+				if (!resume) this.note(`Could not start a new session: ${reason}`, "yellow");
+				else if (!controller.signal.aborted) {
+					const message = error ? `Could not open that thread: ${reason}` : reason;
+					if (resume.picker.active) resume.picker.fail(message, error ? "red" : undefined);
+					else this.note(message, error ? "red" : "yellow");
+				}
+				this.#suggest();
+				this.refresh();
+				this.#scheduleDrain();
+			};
+
+			const opening = yield* Effect.result(open(controller.signal));
+			if (Result.isFailure(opening)) return failed(displaySafe(errorMessage(opening.failure), 300), true);
+			const opened = opening.success;
+			const refusal = this.#switchRefusal(resume ? "resume" : "starting");
+			if (this.#renderer.isDestroyed || controller.signal.aborted || refusal) {
+				// Keep switching until the thread is released so another resume cannot race it.
+				yield* Effect.ignore(opened.cancel());
+				return failed(refusal ?? "Cancelled");
+			}
+			this.#openingThread = undefined;
+			this.#closeReviews();
+			opened.commit();
+			this.#exitReason = "switch";
+			yield* Deferred.succeed(this.#leave, opened);
+		}).pipe(Effect.scoped);
 	}
 
 	#exit(): void {
@@ -2296,7 +2365,7 @@ ${remove}`;
 		else {
 			this.#closeReviews();
 			this.#exitReason = "exit";
-			this.#leave();
+			Deferred.doneUnsafe(this.#leave, Effect.succeed(undefined));
 		}
 	}
 
@@ -2304,19 +2373,14 @@ ${remove}`;
 	 * Resolves when the person leaves (/exit, Ctrl-D), the terminal goes away, or /resume opened another thread (the
 	 * result: the caller shows it next, and closes this conversation). Gives the terminal back.
 	 */
-	async run(): Promise<OpenedThread | undefined> {
-		const next = await Promise.race([
-			new Promise<OpenedThread | undefined>(resolve => (this.#leave = resolve)),
-			this.#closed.then(() => {
-				if (this.#exitReason === undefined) this.#exitReason = "closed";
-				return undefined;
-			}),
-		]);
-		this.close();
-		await this.#renderer.closed.catch(() => {});
-		// A thread still opening (given up with Esc, or the terminal went away) is released before the caller exits.
-		await this.#switch;
-		return next;
+	run(): Effect.Effect<OpenedThread | undefined> {
+		return Effect.gen({ self: this }, function* () {
+			const next = yield* Deferred.await(this.#leave).pipe(Effect.ensuring(Effect.sync(() => this.close())));
+			yield* Effect.ignore(fromPromise(() => this.#renderer.closed));
+			// Wait for an abandoned thread to be released before the caller exits.
+			if (this.#switch) yield* Deferred.await(this.#switch);
+			return next;
+		});
 	}
 
 	/** Give the terminal back. Idempotent. */
@@ -2327,14 +2391,10 @@ ${remove}`;
 		// snapshot in that case, and leave a committed /resume replacement intact.
 		if (this.#options.resume && !this.#renderer.isDestroyed && this.#exitReason !== "switch") reportResume();
 		if (this.#reported && !this.#renderer.isDestroyed) {
-			try {
-				this.#renderer.setProgramStatus({ state: "clear" });
-			} catch {}
+			attempt(() => this.#renderer.setProgramStatus({ state: "clear" }));
 		}
 		if (this.#options.title && !this.#renderer.isDestroyed) {
-			try {
-				this.#renderer.setTerminalTitle("");
-			} catch {}
+			attempt(() => this.#renderer.setTerminalTitle(""));
 		}
 		this.#renderer.destroy();
 	}

@@ -34,25 +34,16 @@ export const CODE_MODE_LIMITS = {
 
 export type CodeModeLimits = Partial<Record<keyof typeof CODE_MODE_LIMITS, number>>;
 
-function wrapSync<T>(fn: (args: Record<string, unknown>) => ToolResult<T>) {
+function wrapTool<T>(fn: (args: Record<string, unknown>) => Effect.Effect<ToolResult<T>, unknown>) {
 	return (input: unknown) =>
-		Effect.suspend(() => {
-			let result: ToolResult<T>;
-			try {
-				result = fn(obj(input));
-			} catch {
-				return Effect.fail(toolError("Pirex tool failed unexpectedly."));
-			}
-			return result.ok ? Effect.succeed(result.data) : Effect.fail(toolError(result.text));
-		});
+		Effect.suspend(() => fn(obj(input))).pipe(
+			Effect.catchCause(() => Effect.fail(toolError("Pirex tool failed unexpectedly."))),
+			Effect.flatMap(result => (result.ok ? Effect.succeed(result.data) : Effect.fail(toolError(result.text)))),
+		);
 }
 
-function wrapAsync<T>(fn: (args: Record<string, unknown>) => Promise<ToolResult<T>>) {
-	return (input: unknown) =>
-		Effect.tryPromise({
-			try: () => fn(obj(input)),
-			catch: () => toolError("Pirex tool failed unexpectedly."),
-		}).pipe(Effect.flatMap(result => (result.ok ? Effect.succeed(result.data) : Effect.fail(toolError(result.text)))));
+function wrapSync<T>(fn: (args: Record<string, unknown>) => ToolResult<T>) {
+	return wrapTool(args => Effect.sync(() => fn(args)));
 }
 
 const stringInput = (description: string) => opt(str({ description }));
@@ -148,7 +139,7 @@ export function createPirexCodeMode(
 					attachments: filePaths("Optional file paths to send with a new child task (up to 10, <= 20 MB each)."),
 				}),
 				output: outputs.delegate,
-				execute: wrapAsync(args => runDelegate(ctx, args)),
+				execute: wrapTool(args => runDelegate(ctx, args)),
 			}),
 			agents: Tool.make({
 				description: "List other agents in this run with structured rows and a 120-character task preview.",
@@ -208,23 +199,24 @@ export function createPirexCodeMode(
 
 	return {
 		description,
-		execute: async (code: string) => {
-			if (typeof code !== "string" || !code.trim()) {
-				return errorPayload("InvalidInput", "`code` must be a non-empty string.");
-			}
-			const size = Buffer.byteLength(code, "utf8");
-			if (size > resolvedLimits.maxProgramBytes) {
-				return errorPayload(
-					"ProgramTooLarge",
-					`Program size (${size} bytes) exceeds the ${resolvedLimits.maxProgramBytes}-byte limit.`,
-				);
-			}
-			try {
-				const result = await Effect.runPromise(runtime.execute(code));
+		execute: Effect.fnUntraced(
+			function* (code: string) {
+				if (typeof code !== "string" || !code.trim()) {
+					return errorPayload("InvalidInput", "`code` must be a non-empty string.");
+				}
+				const size = Buffer.byteLength(code, "utf8");
+				if (size > resolvedLimits.maxProgramBytes) {
+					return errorPayload(
+						"ProgramTooLarge",
+						`Program size (${size} bytes) exceeds the ${resolvedLimits.maxProgramBytes}-byte limit.`,
+					);
+				}
+				const result = yield* runtime.execute(code);
 				return formatResult(result, resolvedLimits.maxResponseBytes);
-			} catch {
-				return errorPayload("ExecutionFailure", "Code Mode execution failed unexpectedly.");
-			}
-		},
+			},
+			Effect.catchCause(() =>
+				Effect.succeed(errorPayload("ExecutionFailure", "Code Mode execution failed unexpectedly.")),
+			),
+		),
 	};
 }

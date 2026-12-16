@@ -1,6 +1,7 @@
 // Only the live conversation that launched Hunk consumes this directory. The ordinary agent inbox ignores subdirectories.
 import fs from "node:fs";
 import path from "node:path";
+import { attempt, Result } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -39,30 +40,29 @@ export function createReviewInbox(
 
 	// Match InboxPump's cadence. The extension publishes by atomic rename and this directory has a single reader.
 	const timer = setInterval(() => {
-		let names: string[];
-		try {
-			names = fs.readdirSync(dir);
-		} catch (error) {
+		const names = attempt(() => fs.readdirSync(dir));
+		if (Result.isFailure(names)) {
 			clearInterval(timer);
-			onError(new Error(`Cannot read Hunk inbox: ${errorMessage(error)}`));
+			onError(new Error(`Cannot read Hunk inbox: ${errorMessage(names.failure)}`));
 			return;
 		}
-		for (const name of names) {
+		for (const name of names.success) {
 			if (closed) return;
 			if (!name.endsWith(".json") || !uuid.test(name.slice(0, -5))) continue;
 			const file = path.join(dir, name);
-			try {
+			const submission = attempt(() => {
 				let sessionId: string;
 				try {
-					if (seen.has(name)) continue;
+					if (seen.has(name)) return;
 					seen.add(name);
 					sessionId = readSubmission(file);
 				} finally {
 					fs.rmSync(file, { recursive: true, force: true });
 				}
 				onReview(sessionId);
-			} catch (error) {
-				onError(new Error(`Hunk submission failed: ${errorMessage(error)}`));
+			});
+			if (Result.isFailure(submission)) {
+				onError(new Error(`Hunk submission failed: ${errorMessage(submission.failure)}`));
 			}
 		}
 	}, 300);

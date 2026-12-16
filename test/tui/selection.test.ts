@@ -1,3 +1,4 @@
+import { Effect } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import type { HostClipboardService, RendererClipboardBoundary } from "@opentui/core";
@@ -33,7 +34,7 @@ function clipboard(remote: boolean, native = true, osc = true) {
 test("Rex forwards a copy after native success, including when a remote client attaches", async () => {
 	for (const remote of [false, true]) {
 		const { renderer, host, writes } = clipboard(remote);
-		assert.equal(await copyText(renderer, "hi", host, "Rex"), "clipboard");
+		assert.equal(await Effect.runPromise(copyText(renderer, "hi", host, "Rex")), "clipboard");
 		assert.deepEqual(writes, ["native hi", "terminal hi"]);
 	}
 });
@@ -41,16 +42,19 @@ test("Rex forwards a copy after native success, including when a remote client a
 test("outside Rex local copies stop at native success and SSH copies stay terminal-only", async () => {
 	for (const remote of [false, true]) {
 		const { renderer, host, writes } = clipboard(remote);
-		assert.equal(await copyText(renderer, "hi", host, "other"), remote ? "terminal" : "clipboard");
+		assert.equal(await Effect.runPromise(copyText(renderer, "hi", host, "other")), remote ? "terminal" : "clipboard");
 		assert.deepEqual(writes, [remote ? "terminal hi" : "native hi"]);
 	}
 });
 
 test("Rex distinguishes terminal-only delivery from failure and native success", async () => {
 	const terminal = clipboard(false, false);
-	assert.equal(await copyText(terminal.renderer, "hi", terminal.host, "rex"), "terminal");
+	assert.equal(await Effect.runPromise(copyText(terminal.renderer, "hi", terminal.host, "rex")), "terminal");
 	const native = clipboard(false, true, false);
-	assert.equal(await copyText(native.renderer, "hi", native.host, "rex"), "clipboard");
+	assert.equal(await Effect.runPromise(copyText(native.renderer, "hi", native.host, "rex")), "clipboard");
 	const neither = clipboard(false, false, false);
-	await assert.rejects(copyText(neither.renderer, "hi", neither.host, "rex"), /Clipboard unavailable/);
+	await assert.rejects(
+		Effect.runPromise(copyText(neither.renderer, "hi", neither.host, "rex")),
+		/Clipboard unavailable/,
+	);
 });

@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import { Database } from "bun:sqlite";
+import { attempt, Result } from "./effect.ts";
 import { type LockRole, Records, type StoreOwner, type StoreOwnerInfo } from "./domain.ts";
 import { errorMessage, readRecordLenient, writeJsonAtomic } from "./fsutil.ts";
 
@@ -62,9 +63,9 @@ export function acquireStoreLock(
 	const lockPath = `${store}.lock`;
 	const ownerPath = `${store}.owner.json`;
 	const db = openLockDb(lockPath, waitMs);
-	try {
-		db.exec("BEGIN EXCLUSIVE");
-	} catch (error) {
+	const begun = attempt(() => db.exec("BEGIN EXCLUSIVE"));
+	if (Result.isFailure(begun)) {
+		const error = begun.failure;
 		db.close();
 		if (isBusy(error)) throw new StoreLockedError(store, readOwner(store));
 		throw error;
@@ -76,12 +77,11 @@ export function acquireStoreLock(
 		acquiredAt: new Date().toISOString(),
 		...info,
 	};
-	try {
-		writeJsonAtomic(ownerPath, owner);
-	} catch (error) {
+	const published = attempt(() => writeJsonAtomic(ownerPath, owner));
+	if (Result.isFailure(published)) {
 		// No caller will receive a handle to release this transaction.
 		db.close();
-		throw error;
+		throw published.failure;
 	}
 	held.add(db);
 
@@ -106,10 +106,12 @@ export function probeStoreLock(store: string): LockProbe {
 	if (!fs.existsSync(lockPath)) return { held: false };
 	const db = openLockDb(lockPath, 0);
 	try {
-		db.exec("BEGIN EXCLUSIVE");
-		db.exec("ROLLBACK");
-		return { held: false };
-	} catch (error) {
+		const probe = attempt(() => {
+			db.exec("BEGIN EXCLUSIVE");
+			db.exec("ROLLBACK");
+		});
+		if (Result.isSuccess(probe)) return { held: false };
+		const error = probe.failure;
 		if (isBusy(error)) return { held: true, owner: readOwner(store) };
 		throw error;
 	} finally {

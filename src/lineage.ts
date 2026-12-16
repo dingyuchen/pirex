@@ -10,6 +10,7 @@
 // Pirex-owned worker panes, preserving unrelated user shells, siblings, and ancestors.
 import fs from "node:fs";
 import os from "node:os";
+import { attempt, Effect, fromSync, Result } from "./effect.ts";
 import { pendingApprovals } from "./approvals.ts";
 import {
 	requestCancellation,
@@ -112,9 +113,9 @@ export type LineageSource = {
 	/** Immediate synchronous snapshot from disk and writer locks (no Rex calls). */
 	snapshot: () => readonly LineageNode[];
 	/** Authoritative snapshot verified against live Rex blocks. */
-	refresh: () => Promise<readonly LineageNode[]>;
+	refresh: () => Effect.Effect<readonly LineageNode[], unknown>;
 	/** Focus the live Rex pane for `node`, or reopen it via `pirex attach`. */
-	activate: (node: LineageNode) => Promise<LineageActionResult>;
+	activate: (node: LineageNode) => Effect.Effect<LineageActionResult, unknown>;
 };
 
 export type LineageRex = {
@@ -278,61 +279,71 @@ export function buildLineageNodes(runDir: string, currentAddress: string, verifi
 }
 
 /** Verify whether `blockId` is alive and running in Rex, returning its explicit session ID if so. */
-async function verifyRunningBlock(
+function verifyRunningBlock(
 	blockId: string,
 	preferredSession: string,
 	runSession: string,
 	allowResolveFallback: boolean,
 	rexDeps: LineageRex,
-): Promise<string | undefined> {
-	const proc = await rexDeps.blockProcess(preferredSession, blockId);
-	if (proc.state === "running") return preferredSession;
-	if (proc.state === "gone" && allowResolveFallback && preferredSession === runSession) {
-		try {
-			const otherSession = await rexDeps.resolveSession(blockId);
-			if (otherSession !== preferredSession) {
-				const otherProc = await rexDeps.blockProcess(otherSession, blockId);
-				if (otherProc.state === "running") return otherSession;
-			}
-		} catch {}
-	}
-	return undefined;
+): Effect.Effect<string | undefined, unknown> {
+	return Effect.gen(function* () {
+		const proc = yield* rexDeps.blockProcess(preferredSession, blockId);
+		if (proc.state === "running") return preferredSession;
+		if (proc.state === "gone" && allowResolveFallback && preferredSession === runSession) {
+			return yield* Effect.gen(function* () {
+				const otherSession = yield* rexDeps.resolveSession(blockId);
+				if (otherSession !== preferredSession) {
+					const otherProc = yield* rexDeps.blockProcess(otherSession, blockId);
+					if (otherProc.state === "running") return otherSession;
+				}
+				return undefined;
+			}).pipe(Effect.orElseSucceed(() => undefined));
+		}
+		return undefined;
+	});
 }
 
 /** Verify every candidate live block in `nodes` against Rex, returning a map of live `blockId -> sessionId`. */
-async function verifyCandidateBlocks(
+function verifyCandidateBlocks(
 	run: RunManifest,
 	nodes: readonly LineageNode[],
 	rexDeps: LineageRex,
-): Promise<Map<string, string>> {
-	const live = new Map<string, string>();
-	const candidates = nodes.filter(node => !node.current && node.pane === "open" && node.blockId);
-	if (!candidates.length) return live;
+): Effect.Effect<Map<string, string>, unknown> {
+	return Effect.gen(function* () {
+		const live = new Map<string, string>();
+		const candidates = nodes.filter(node => !node.current && node.pane === "open" && node.blockId);
+		if (!candidates.length) return live;
 
-	const sessions = new Set<string>([run.rex.sessionId]);
-	for (const node of candidates) if (node.rexSessionId) sessions.add(node.rexSessionId);
+		const sessions = new Set<string>([run.rex.sessionId]);
+		for (const node of candidates) if (node.rexSessionId) sessions.add(node.rexSessionId);
 
-	const blocksBySession = new Map<string, Set<string>>();
-	await Promise.all(
-		[...sessions].map(async sessionId => {
-			try {
-				const blocks = await rexDeps.listBlocks(sessionId);
-				blocksBySession.set(sessionId, new Set(blocks.map(block => block.block_id)));
-			} catch {}
-		}),
-	);
-
-	await Promise.all(
-		candidates.map(async node => {
-			const blockId = node.blockId!;
-			const preferred = node.rexSessionId ?? run.rex.sessionId;
-			// Only resolve another session when the block was absent from the listing.
-			const unlisted = !blocksBySession.get(preferred)?.has(blockId);
-			const found = await verifyRunningBlock(blockId, preferred, run.rex.sessionId, unlisted, rexDeps);
-			if (found) live.set(blockId, found);
-		}),
-	);
-	return live;
+		const blocksBySession = new Map<string, Set<string>>();
+		yield* Effect.forEach(
+			sessions,
+			sessionId =>
+				Effect.ignore(
+					Effect.gen(function* () {
+						const blocks = yield* rexDeps.listBlocks(sessionId);
+						blocksBySession.set(sessionId, new Set(blocks.map(block => block.block_id)));
+					}),
+				),
+			{ concurrency: "unbounded", discard: true },
+		);
+		yield* Effect.forEach(
+			candidates,
+			node =>
+				Effect.gen(function* () {
+					const blockId = node.blockId!;
+					const preferred = node.rexSessionId ?? run.rex.sessionId;
+					// Only resolve another session when the block was absent from the listing.
+					const unlisted = !blocksBySession.get(preferred)?.has(blockId);
+					const found = yield* verifyRunningBlock(blockId, preferred, run.rex.sessionId, unlisted, rexDeps);
+					if (found) live.set(blockId, found);
+				}),
+			{ concurrency: "unbounded", discard: true },
+		);
+		return live;
+	});
 }
 
 type ResolvedPane =
@@ -341,116 +352,122 @@ type ResolvedPane =
 	| { readonly kind: "closed" };
 
 /** Authoritative check right before focusing or reopening: never duplicates a live instance or targets a stale shell. */
-async function resolveLivePane(
+function resolveLivePane(
 	runDir: string,
 	run: RunManifest,
 	address: string,
 	rexDeps: LineageRex,
-): Promise<ResolvedPane> {
-	const running = async (owner: StoreOwner | undefined, child?: ChildManifest): Promise<ResolvedPane> => {
-		const target = owner?.role === (child ? "worker" : "parent") ? ownerTarget(run, owner, child) : undefined;
-		if (target) {
-			const sessionId = await verifyRunningBlock(
-				target.blockId,
-				target.sessionId,
-				run.rex.sessionId,
-				!owner?.rexSessionId,
-				rexDeps,
-			);
-			if (sessionId) return { kind: "live", sessionId, blockId: target.blockId };
+): Effect.Effect<ResolvedPane, unknown> {
+	return Effect.gen(function* () {
+		const running = (owner: StoreOwner | undefined, child?: ChildManifest): Effect.Effect<ResolvedPane, unknown> =>
+			Effect.gen(function* () {
+				const target = owner?.role === (child ? "worker" : "parent") ? ownerTarget(run, owner, child) : undefined;
+				if (target) {
+					const sessionId = yield* verifyRunningBlock(
+						target.blockId,
+						target.sessionId,
+						run.rex.sessionId,
+						!owner?.rexSessionId,
+						rexDeps,
+					);
+					if (sessionId) return { kind: "live", sessionId, blockId: target.blockId };
+				}
+				const who = owner ? `${owner.role} pid ${owner.pid}` : "another Pirex process";
+				return { kind: "locked", reason: `${address} is already running without a Rex pane (${who})` };
+			});
+		if (address === PARENT) {
+			const probe = probeStoreLock(runPaths(runDir).lock);
+			if (!probe.held) return { kind: "closed" };
+			return yield* running(probe.owner);
 		}
-		const who = owner ? `${owner.role} pid ${owner.pid}` : "another Pirex process";
-		return { kind: "locked", reason: `${address} is already running without a Rex pane (${who})` };
-	};
-	if (address === PARENT) {
-		const probe = probeStoreLock(runPaths(runDir).lock);
-		if (!probe.held) return { kind: "closed" };
-		return running(probe.owner);
-	}
 
-	if (!isChildId(address)) return { kind: "locked", reason: `unknown instance ${address}` };
-	const cp = childPaths(runDir, address);
-	const child = readRecordLenient(Records.child, cp.manifest);
-	if (!child) return { kind: "locked", reason: `child ${address} is missing` };
-	const result = readRecordLenient(Records.childResult, cp.result);
-	const delivered = fs.existsSync(cp.delivered);
-	const probe = probeStoreLock(cp.lock);
+		if (!isChildId(address)) return { kind: "locked", reason: `unknown instance ${address}` };
+		const cp = childPaths(runDir, address);
+		const child = readRecordLenient(Records.child, cp.manifest);
+		if (!child) return { kind: "locked", reason: `child ${address} is missing` };
+		const result = readRecordLenient(Records.childResult, cp.result);
+		const delivered = fs.existsSync(cp.delivered);
+		const probe = probeStoreLock(cp.lock);
 
-	if (probe.held) {
-		if (probe.owner?.role === "worker") return running(probe.owner, child);
-		if (probe.owner?.role === "supervisor") {
-			return { kind: "locked", reason: `${address} is launching right now; try again in a moment` };
-		}
-		const who = probe.owner ? `${probe.owner.role} pid ${probe.owner.pid}` : "another Pirex process";
-		return { kind: "locked", reason: `${address} is locked by ${who}` };
-	}
-
-	if (!result && !delivered) {
-		const starting = startupLaunch(child, cp);
-		if (starting?.blockId) {
-			const proc = await rexDeps.blockProcess(starting.sessionId, starting.blockId);
-			if (proc.state === "running") {
-				return { kind: "live", sessionId: starting.sessionId, blockId: starting.blockId };
+		if (probe.held) {
+			if (probe.owner?.role === "worker") return yield* running(probe.owner, child);
+			if (probe.owner?.role === "supervisor") {
+				return { kind: "locked", reason: `${address} is launching right now; try again in a moment` };
 			}
-		} else if (starting?.placement === "pending") {
-			return { kind: "locked", reason: `${address} is launching right now; try again in a moment` };
+			const who = probe.owner ? `${probe.owner.role} pid ${probe.owner.pid}` : "another Pirex process";
+			return { kind: "locked", reason: `${address} is locked by ${who}` };
 		}
-	}
 
-	return { kind: "closed" };
+		if (!result && !delivered) {
+			const starting = startupLaunch(child, cp);
+			if (starting?.blockId) {
+				const proc = yield* rexDeps.blockProcess(starting.sessionId, starting.blockId);
+				if (proc.state === "running") {
+					return { kind: "live", sessionId: starting.sessionId, blockId: starting.blockId };
+				}
+			} else if (starting?.placement === "pending") {
+				return { kind: "locked", reason: `${address} is launching right now; try again in a moment` };
+			}
+		}
+
+		return { kind: "closed" };
+	});
 }
 
 /** Focus the live Rex pane for `node`, or reopen it with `pirex attach` in a focused tab of the run's Rex session. */
-export async function activateLineageNode(
+export function activateLineageNode(
 	runDir: string,
 	currentAddress: string,
 	node: LineageNode,
 	rexDeps: Partial<LineageRex> = {},
-): Promise<LineageActionResult> {
-	if (node.address === currentAddress) return { action: "current" };
-	const deps: LineageRex = { ...defaultRex, ...rexDeps };
-	const run = requireRecord(Records.run, runPaths(runDir).manifest);
-	const resolved = await resolveLivePane(runDir, run, node.address, deps);
+): Effect.Effect<LineageActionResult, unknown> {
+	return Effect.gen(function* () {
+		if (node.address === currentAddress) return { action: "current" };
+		const deps: LineageRex = { ...defaultRex, ...rexDeps };
+		const run = yield* fromSync(() => requireRecord(Records.run, runPaths(runDir).manifest));
+		const resolved = yield* resolveLivePane(runDir, run, node.address, deps);
 
-	if (resolved.kind === "live") {
-		await deps.focus(resolved.sessionId, resolved.blockId);
-		return { action: "focused", address: node.address, blockId: resolved.blockId, sessionId: resolved.sessionId };
-	}
-	if (resolved.kind === "locked") {
-		return { action: "unavailable", reason: resolved.reason };
-	}
+		if (resolved.kind === "live") {
+			yield* deps.focus(resolved.sessionId, resolved.blockId);
+			return { action: "focused", address: node.address, blockId: resolved.blockId, sessionId: resolved.sessionId };
+		}
+		if (resolved.kind === "locked") {
+			return { action: "unavailable", reason: resolved.reason };
+		}
 
-	const isParent = node.address === PARENT;
-	const argv = isParent
-		? [...PIREX_COMMAND, "attach", runDir]
-		: [...PIREX_COMMAND, "attach", runDir, "--child", node.address];
-	const label = isParent ? `pirex ${run.runId}` : childPaneLabel(node.address, node.name);
-	let sessionId = run.rex.sessionId;
-	const place = (targetSessionId: string) =>
-		deps.runInSession(targetSessionId, argv, {
-			cwd: callerWorkspace(runDir, run, node.address),
-			label,
-			focus: true,
-			env: {
-				...forwardedEnv(),
-				[REX_SESSION_ENV]: targetSessionId,
-				...(isParent ? {} : { [OWNED_PANE_ENV]: "1" }),
-			},
-		});
-	let placed: rex.Placement;
-	try {
-		placed = await place(sessionId);
-	} catch (error) {
-		if (!rex.isTargetNotFound(error)) throw error;
-		sessionId = await rebindDeadRexSession(runDir, run, sessionId, { rex: deps });
-		placed = await place(sessionId);
-	}
-	return {
-		action: "reopened",
-		address: node.address,
-		...(placed.blockId ? { blockId: placed.blockId } : {}),
-		sessionId,
-	};
+		const isParent = node.address === PARENT;
+		const argv = isParent
+			? [...PIREX_COMMAND, "attach", runDir]
+			: [...PIREX_COMMAND, "attach", runDir, "--child", node.address];
+		const label = isParent ? `pirex ${run.runId}` : childPaneLabel(node.address, node.name);
+		let sessionId = run.rex.sessionId;
+		const place = (targetSessionId: string) =>
+			deps.runInSession(targetSessionId, argv, {
+				cwd: callerWorkspace(runDir, run, node.address),
+				label,
+				focus: true,
+				env: {
+					...forwardedEnv(),
+					[REX_SESSION_ENV]: targetSessionId,
+					...(isParent ? {} : { [OWNED_PANE_ENV]: "1" }),
+				},
+			});
+		const placed = yield* place(sessionId).pipe(
+			Effect.catch(error =>
+				Effect.gen(function* () {
+					if (!rex.isTargetNotFound(error)) return yield* Effect.fail(error);
+					sessionId = yield* rebindDeadRexSession(runDir, run, sessionId, { rex: deps });
+					return yield* place(sessionId);
+				}),
+			),
+		);
+		return {
+			action: "reopened",
+			address: node.address,
+			...(placed.blockId ? { blockId: placed.blockId } : {}),
+			sessionId,
+		};
+	});
 }
 
 /** Create a `/lineage` source bound to `runDir` and the pane's address (`"parent"` or a child ID). */
@@ -461,12 +478,13 @@ export function runLineage(runDir: string, currentAddress: string, rexDeps: Part
 		runId: run.runId,
 		current: currentAddress,
 		snapshot: () => buildLineageNodes(runDir, currentAddress),
-		refresh: async () => {
-			const freshRun = requireRecord(Records.run, runPaths(runDir).manifest);
-			const initial = buildLineageNodes(runDir, currentAddress);
-			const verified = await verifyCandidateBlocks(freshRun, initial, deps);
-			return buildLineageNodes(runDir, currentAddress, verified);
-		},
+		refresh: () =>
+			Effect.gen(function* () {
+				const freshRun = yield* fromSync(() => requireRecord(Records.run, runPaths(runDir).manifest));
+				const initial = yield* fromSync(() => buildLineageNodes(runDir, currentAddress));
+				const verified = yield* verifyCandidateBlocks(freshRun, initial, deps);
+				return yield* fromSync(() => buildLineageNodes(runDir, currentAddress, verified));
+			}),
 		activate: node => activateLineageNode(runDir, currentAddress, node, deps),
 	};
 }
@@ -499,9 +517,9 @@ export type StopDescendantsResult = {
 
 const defaultSignalPid = (pid: number, signal: NodeJS.Signals): void => {
 	if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return;
-	try {
-		process.kill(pid, signal);
-	} catch (error) {
+	const signaled = attempt(() => process.kill(pid, signal));
+	if (Result.isFailure(signaled)) {
+		const error = signaled.failure;
 		const code = errorCode(error);
 		if (code !== "ESRCH" && code !== "EPERM") throw error;
 	}
@@ -557,161 +575,174 @@ function ownedWorkerPane(
  * Stop all active and idle descendants of `parentId` in `runDir` and close their Pirex-owned worker panes.
  * Call after the parent's supervisor has been stopped and drained, and the parent's own agent has closed.
  */
-export async function stopDescendants(runDir: string, options: StopDescendantsOptions): Promise<StopDescendantsResult> {
-	// Traverse through finished intermediates too. Creation timestamps can tie, so do not rely on disk order.
-	const byParent = new Map<string, ChildState[]>();
-	for (const state of listChildren(runDir)) {
-		const parent = state.child.parentId ?? PARENT;
-		const children = byParent.get(parent) ?? [];
-		children.push(state);
-		byParent.set(parent, children);
-	}
-	const descendants: ChildState[] = [];
-	const seen = new Set([options.parentId]);
-	for (const address of seen) {
-		for (const state of byParent.get(address) ?? []) {
-			if (seen.has(state.child.childId)) continue;
-			seen.add(state.child.childId);
-			descendants.push(state);
+export function stopDescendants(
+	runDir: string,
+	options: StopDescendantsOptions,
+): Effect.Effect<StopDescendantsResult, unknown> {
+	return Effect.gen(function* () {
+		// Traverse through finished intermediates too. Creation timestamps can tie, so do not rely on disk order.
+		const byParent = new Map<string, ChildState[]>();
+		for (const state of yield* fromSync(() => listChildren(runDir))) {
+			const parent = state.child.parentId ?? PARENT;
+			const children = byParent.get(parent) ?? [];
+			children.push(state);
+			byParent.set(parent, children);
 		}
-	}
+		const descendants: ChildState[] = [];
+		const seen = new Set([options.parentId]);
+		for (const address of seen) {
+			for (const state of byParent.get(address) ?? []) {
+				if (seen.has(state.child.childId)) continue;
+				seen.add(state.child.childId);
+				descendants.push(state);
+			}
+		}
 
-	const deps: LineageRex = { ...defaultRex, ...options.rex };
-	const signalPid = options.signalPid ?? defaultSignalPid;
-	const graceMs = options.graceMs ?? 2500;
-	const killMs = options.killMs ?? 1500;
-	const pollMs = options.pollMs ?? 50;
-	const run = requireRecord(Records.run, runPaths(runDir).manifest);
-	const localHost = os.hostname();
-	const now = new Date().toISOString();
+		const deps: LineageRex = { ...defaultRex, ...options.rex };
+		const signalPid = options.signalPid ?? defaultSignalPid;
+		const graceMs = options.graceMs ?? 2500;
+		const killMs = options.killMs ?? 1500;
+		const pollMs = options.pollMs ?? 50;
+		const run = yield* fromSync(() => requireRecord(Records.run, runPaths(runDir).manifest));
+		const localHost = os.hostname();
+		const now = new Date().toISOString();
 
-	type PendingWorker = {
-		readonly child: ChildManifest;
-		readonly cp: ChildPaths;
-		readonly pid: number | undefined;
-		readonly launch: number;
-		readonly hadResult: boolean;
-	};
-
-	const pendingWorkers: PendingWorker[] = [];
-	const stopped: string[] = [];
-	const blocksToClose = new Map<string, PaneTarget>(); // keyed by blockId
-	const stopFilesToClean: string[] = [];
-
-	const scheduleLiveWorker = (state: ChildState, cp: ChildPaths, owner: StoreOwner): void => {
-		const childId = state.child.childId;
-		const pid = owner.host === localHost ? owner.pid : undefined;
-		const pane = ownedWorkerPane(run, state.child, cp, owner, options.selfBlockId);
-		if (!state.result && !state.delivered) writeCancelIfMissing(runDir, cp, childId);
-		const stopReq: StopRequest = {
-			requestedAt: now,
-			...(pid !== undefined ? { pid } : {}),
-			closePane: Boolean(pane),
+		type PendingWorker = {
+			readonly child: ChildManifest;
+			readonly cp: ChildPaths;
+			readonly pid: number | undefined;
+			readonly launch: number;
+			readonly hadResult: boolean;
 		};
-		writeJsonAtomic(cp.stop, stopReq);
-		stopFilesToClean.push(cp.stop);
-		if (pane) blocksToClose.set(pane.blockId, pane);
-		pendingWorkers.push({
-			child: state.child,
-			cp,
-			pid,
-			launch: owner.launch ?? state.child.launches.at(-1)?.n ?? 0,
-			hadResult: Boolean(state.result),
-		});
-		stopped.push(childId);
-	};
 
-	for (const state of descendants) {
-		const childId = state.child.childId;
-		const cp = childPaths(runDir, childId);
-		const probe = probeStoreLock(cp.lock);
+		const pendingWorkers: PendingWorker[] = [];
+		const stopped: string[] = [];
+		const blocksToClose = new Map<string, PaneTarget>(); // keyed by blockId
+		const stopFilesToClean: string[] = [];
 
-		if (probe.held && probe.owner?.role === "worker") {
-			scheduleLiveWorker(state, cp, probe.owner);
-			continue;
-		}
-
-		// Already finished or delivered and no worker holds its lock: leave any leftover shell untouched.
-		if (!probe.held && (state.result || state.delivered)) continue;
-
-		// Unfinished child without a live worker yet (unstarted, or worker still booting). Fence under the lock.
-		let lock;
-		try {
-			lock = acquireStoreLock(cp.lock, { role: "supervisor", waitMs: 250 });
-		} catch (error) {
-			if (error instanceof StoreLockedError) {
-				// A booting worker took the lock in the meantime: stop it gracefully now.
-				const fresh = probeStoreLock(cp.lock);
-				if (fresh.held && fresh.owner?.role === "worker") scheduleLiveWorker(state, cp, fresh.owner);
-				continue;
-			}
-			throw error;
-		}
-		using _lock = lock;
-		if (readRecordLenient(Records.childResult, cp.result) || fs.existsSync(cp.delivered)) continue;
-		const manifest = requireRecord(Records.child, cp.manifest);
-		const last = manifest.launches.at(-1);
-		if (last && last.ended === undefined) {
-			last.ended = { at: now, reason: "parent exited" };
-			writeJsonAtomic(cp.manifest, manifest);
-			if (last.blockId && last.blockId !== options.selfBlockId && !fs.existsSync(cp.launchExit(last.n))) {
-				blocksToClose.set(last.blockId, { sessionId: last.sessionId, blockId: last.blockId });
-			}
-		}
-		writeCancelIfMissing(runDir, cp, childId);
-		writeJsonAtomic(cp.stop, { requestedAt: now, closePane: true } satisfies StopRequest);
-		stopFilesToClean.push(cp.stop);
-		writeCancelledResultIfMissing(runDir, cp, manifest, last?.n ?? 0);
-		stopped.push(childId);
-	}
-
-	const stillHeld = (): PendingWorker[] => pendingWorkers.filter(worker => probeStoreLock(worker.cp.lock).held);
-
-	try {
-		if (pendingWorkers.length) {
-			const waitForRelease = async (ms: number) => {
-				const deadline = Date.now() + ms;
-				while (Date.now() < deadline && stillHeld().length) await sleep(pollMs);
+		const scheduleLiveWorker = (state: ChildState, cp: ChildPaths, owner: StoreOwner): void => {
+			const childId = state.child.childId;
+			const pid = owner.host === localHost ? owner.pid : undefined;
+			const pane = ownedWorkerPane(run, state.child, cp, owner, options.selfBlockId);
+			if (!state.result && !state.delivered) writeCancelIfMissing(runDir, cp, childId);
+			const stopReq: StopRequest = {
+				requestedAt: now,
+				...(pid !== undefined ? { pid } : {}),
+				closePane: Boolean(pane),
 			};
-			await waitForRelease(graceMs);
-			for (const [signal, delay] of [
-				["SIGTERM", killMs],
-				["SIGKILL", 300],
-			] as const) {
-				const remaining = stillHeld();
-				if (!remaining.length) continue;
-				for (const { pid } of remaining) if (pid !== undefined) signalPid(pid, signal);
-				await waitForRelease(delay);
-			}
+			writeJsonAtomic(cp.stop, stopReq);
+			stopFilesToClean.push(cp.stop);
+			if (pane) blocksToClose.set(pane.blockId, pane);
+			pendingWorkers.push({
+				child: state.child,
+				cp,
+				pid,
+				launch: owner.launch ?? state.child.launches.at(-1)?.n ?? 0,
+				hadResult: Boolean(state.result),
+			});
+			stopped.push(childId);
+		};
 
-			// Ensure every unfinished worker that was forced down has a clean cancelled result and no stale approvals.
-			for (const worker of pendingWorkers) {
-				if (worker.hadResult) continue;
-				if (readRecordLenient(Records.childResult, worker.cp.result)) continue;
-				try {
-					using _lock = acquireStoreLock(worker.cp.lock, { role: "supervisor", waitMs: 100 });
-					writeCancelledResultIfMissing(runDir, worker.cp, worker.child, worker.launch);
-				} catch {}
-			}
-		}
+		return yield* Effect.gen(function* () {
+			yield* fromSync(() => {
+				for (const state of descendants) {
+					const childId = state.child.childId;
+					const cp = childPaths(runDir, childId);
+					const probe = probeStoreLock(cp.lock);
 
-		// Close owned worker panes explicitly (idempotent if pane.ts already exited cleanly on stop.json).
-		const closedPanes: string[] = [];
-		await Promise.all(
-			[...blocksToClose.values()].map(async ({ sessionId, blockId }) => {
-				try {
-					const closed = await deps.closeBlock(sessionId, blockId);
-					if (closed) closedPanes.push(blockId);
-				} catch (error) {
-					options.log?.(`could not close pane ${blockId}: ${error instanceof Error ? error.message : String(error)}`);
+					if (probe.held && probe.owner?.role === "worker") {
+						scheduleLiveWorker(state, cp, probe.owner);
+						continue;
+					}
+
+					// Already finished or delivered and no worker holds its lock: leave any leftover shell untouched.
+					if (!probe.held && (state.result || state.delivered)) continue;
+
+					// Unfinished child without a live worker yet (unstarted, or worker still booting). Fence under the lock.
+					const lock = attempt(() => acquireStoreLock(cp.lock, { role: "supervisor", waitMs: 250 }));
+					if (Result.isFailure(lock)) {
+						const error = lock.failure;
+						if (error instanceof StoreLockedError) {
+							// A booting worker took the lock in the meantime: stop it gracefully now.
+							const fresh = probeStoreLock(cp.lock);
+							if (fresh.held && fresh.owner?.role === "worker") scheduleLiveWorker(state, cp, fresh.owner);
+							continue;
+						}
+						throw error;
+					}
+					using _lock = lock.success;
+					if (readRecordLenient(Records.childResult, cp.result) || fs.existsSync(cp.delivered)) continue;
+					const manifest = requireRecord(Records.child, cp.manifest);
+					const last = manifest.launches.at(-1);
+					if (last && last.ended === undefined) {
+						last.ended = { at: now, reason: "parent exited" };
+						writeJsonAtomic(cp.manifest, manifest);
+						if (last.blockId && last.blockId !== options.selfBlockId && !fs.existsSync(cp.launchExit(last.n))) {
+							blocksToClose.set(last.blockId, { sessionId: last.sessionId, blockId: last.blockId });
+						}
+					}
+					writeCancelIfMissing(runDir, cp, childId);
+					writeJsonAtomic(cp.stop, { requestedAt: now, closePane: true } satisfies StopRequest);
+					stopFilesToClean.push(cp.stop);
+					writeCancelledResultIfMissing(runDir, cp, manifest, last?.n ?? 0);
+					stopped.push(childId);
 				}
-			}),
-		);
+			});
+			const stillHeld = (): PendingWorker[] => pendingWorkers.filter(worker => probeStoreLock(worker.cp.lock).held);
+			if (pendingWorkers.length) {
+				const waitForRelease = (ms: number) =>
+					Effect.gen(function* () {
+						const deadline = Date.now() + ms;
+						while (Date.now() < deadline && stillHeld().length) yield* sleep(pollMs);
+					});
+				yield* waitForRelease(graceMs);
+				for (const [signal, delay] of [
+					["SIGTERM", killMs],
+					["SIGKILL", 300],
+				] as const) {
+					const remaining = stillHeld();
+					if (!remaining.length) continue;
+					for (const { pid } of remaining) if (pid !== undefined) yield* fromSync(() => signalPid(pid, signal));
+					yield* waitForRelease(delay);
+				}
 
-		return { stopped, closedPanes };
-	} finally {
-		for (const file of stopFilesToClean) fs.rmSync(file, { force: true });
-	}
+				// Ensure every unfinished worker that was forced down has a clean cancelled result and no stale approvals.
+				for (const worker of pendingWorkers) {
+					if (worker.hadResult) continue;
+					if (readRecordLenient(Records.childResult, worker.cp.result)) continue;
+					attempt(() => {
+						using _lock = acquireStoreLock(worker.cp.lock, { role: "supervisor", waitMs: 100 });
+						writeCancelledResultIfMissing(runDir, worker.cp, worker.child, worker.launch);
+					});
+				}
+			}
+
+			// Close owned worker panes explicitly (idempotent if pane.ts already exited cleanly on stop.json).
+			const closedPanes: string[] = [];
+			yield* Effect.forEach(
+				blocksToClose.values(),
+				({ sessionId, blockId }) =>
+					Effect.gen(function* () {
+						const closing = yield* Effect.result(deps.closeBlock(sessionId, blockId));
+						if (Result.isSuccess(closing) && closing.success) closedPanes.push(blockId);
+						if (Result.isFailure(closing)) {
+							const error = closing.failure;
+							options.log?.(
+								`could not close pane ${blockId}: ${error instanceof Error ? error.message : String(error)}`,
+							);
+						}
+					}),
+				{ concurrency: "unbounded", discard: true },
+			);
+			return { stopped, closedPanes };
+		}).pipe(
+			Effect.ensuring(
+				Effect.sync(() => {
+					for (const file of stopFilesToClean) fs.rmSync(file, { force: true });
+				}),
+			),
+		);
+	});
 }
 
 /** Check whether `stop.json` is targeting this running worker process. */

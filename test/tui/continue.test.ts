@@ -1,6 +1,7 @@
 // /continue against real sessions of the fake ACP agent (registered as two providers), through /model's model source:
 // a usage wait carries on in the same session, or, with a switch to another provider queued during the wait, ends on
 // that provider, which gets the handoff of the conversation before the continue prompt.
+import { Effect } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -32,7 +33,7 @@ let conversation: Conversation | undefined;
 afterEach(async () => {
 	ui?.close();
 	ui = undefined;
-	await conversation?.close().catch(() => {});
+	if (conversation) await Effect.runPromise(Effect.ignore(conversation.close()));
 	conversation = undefined;
 	await setup?.dispose().catch(() => {});
 	setup = undefined;
@@ -46,7 +47,7 @@ afterAll(() => {
 async function waitingPane(name: string) {
 	const dir = fs.mkdtempSync(path.join(tmp, name + "-"));
 	const options = { cwd: dir, access: "full" as const };
-	const session = await startAgent("fake", options);
+	const session = await Effect.runPromise(startAgent("fake", options));
 	const now = new Date().toISOString();
 	const record: SessionRecord = {
 		agent: "fake",
@@ -64,9 +65,11 @@ async function waitingPane(name: string) {
 	}));
 	const models = paneModels({ conversation: c, sessionFile, record, options });
 	setup = await createTestRenderer({ width: 100, height: 40 });
-	ui = await ChatUI.open(
-		{ header: { left: chatTitle(session.agent, session.model, dir) }, conversation: c, models, cwd: dir },
-		setup.renderer,
+	ui = await Effect.runPromise(
+		ChatUI.open(
+			{ header: { left: chatTitle(session.agent, session.model, dir) }, conversation: c, models, cwd: dir },
+			setup.renderer,
+		),
 	);
 	const t = setup;
 	const type = async (line: string): Promise<void> => {
@@ -86,7 +89,7 @@ test("/continue during a usage wait carries on in the same session", async () =>
 	const p = await waitingPane("same");
 	const idle = p.conversation.nextIdle();
 	await p.type("/continue");
-	const outcome = await idle;
+	const outcome = await Effect.runPromise(idle);
 	assert.equal(outcome.status, "completed", outcome.error);
 	assert.equal(p.conversation.session, p.original);
 	assert.equal(p.conversation.usageWait, undefined);
@@ -97,15 +100,25 @@ test("/continue during a usage wait carries on in the same session", async () =>
 	assert.doesNotMatch(promptText(prompts.at(-1)!), /Pirex handoff/);
 });
 
-test("/continue after /model to another provider during a usage wait hands the work off there", async () => {
-	const p = await waitingPane("handoff");
-	const catalog = await p.models.open("other", new AbortController().signal);
-	assert.equal(await catalog.select(catalog.models[0]!), "queued", "the work is still in progress");
-	assert.equal(p.models.hasQueuedProvider?.(), true);
-	assert.equal(p.conversation.session, p.original, "nothing switches before /continue");
+test("/cancel disables auto-resume before a second /cancel ends the task", async () => {
+	const p = await waitingPane("pause");
 	const idle = p.conversation.nextIdle();
-	await p.type("/continue");
-	const outcome = await idle;
+	await p.type("/cancel");
+	assert.equal(p.conversation.usageWait?.manual, true);
+	assert.equal(p.conversation.busy, true);
+	assert.equal(JSON.parse(fs.readFileSync(path.join(p.dir, "usage-wait.json"), "utf8")).manual, true);
+	await p.type("/cancel");
+	assert.equal((await Effect.runPromise(idle)).status, "failed");
+	assert.equal(p.conversation.busy, false);
+	assert.equal(fs.existsSync(path.join(p.dir, "usage-wait.json")), false);
+});
+
+test("/model during a usage wait immediately hands the work off", async () => {
+	const p = await waitingPane("handoff");
+	const catalog = await Effect.runPromise(p.models.open("other", new AbortController().signal));
+	const idle = p.conversation.nextIdle();
+	assert.equal(await Effect.runPromise(catalog.select(catalog.models[0]!)), "applied");
+	const outcome = await Effect.runPromise(idle);
 	assert.equal(outcome.status, "completed", outcome.error);
 	assert.match(p.conversation.session.agent, /^other/);
 	assert.notEqual(p.conversation.session, p.original);

@@ -30,7 +30,7 @@ test.skipIf(process.platform === "win32")(
 					[
 						process.execPath,
 						"-e",
-						`import { ${opener} } from "./src/tui/links.tsx"; await ${opener}(process.env.HREF);`,
+						`import { Effect } from "effect"; import { ${opener} } from "./src/tui/links.tsx"; await Effect.runPromise(${opener}(process.env.HREF));`,
 					],
 					{
 						cwd: path.resolve(import.meta.dir, "../.."),

@@ -1,4 +1,4 @@
-// What Pirex needs from a coding agent, whatever runs it: Codex's app-server, the Claude Agent SDK, or any agent that
+// What Pirex needs from a coding agent: Codex's app-server, the Claude Agent SDK, OpenCode's API, or any agent that
 // speaks the Agent Client Protocol. Each runtime keeps its own conversation history and its own credentials (the CLI
 // logins you already have), so Pirex holds no model keys and runs no model loop of its own.
 //
@@ -10,6 +10,7 @@
 // Input may carry attachments (attachments.ts): each runtime sends them in its own typed form (Codex `localImage`
 // items, Claude image and document blocks, ACP image and resource blocks) and says where Pirex keeps each one in the
 // text. Images the agent sends back arrive as `media` events; the conversation stores them.
+import { attempt, Effect } from "../effect.ts";
 import type { AsyncQuestion, Attachment } from "../domain.ts";
 import { classifyFailure } from "./failures.ts";
 import type { Limit } from "./limits.ts";
@@ -26,10 +27,10 @@ export type Access = (typeof ACCESS_MODES)[number];
 
 export type CodeModeSpec = {
 	readonly description: string;
-	readonly execute: (code: string) => Promise<{ text: string; isError: boolean }>;
+	readonly execute: (code: string) => Effect.Effect<{ text: string; isError: boolean }, unknown>;
 };
 
-/** ACP uses the stdio command. Native adapters bind codeMode directly when supplied. */
+/** OpenCode and ACP use the stdio command. Codex and Claude bind codeMode directly when supplied. */
 export type McpServerSpec = {
 	readonly codeMode?: CodeModeSpec;
 	readonly name: string;
@@ -139,8 +140,8 @@ export type SendOptions = {
 /** One live conversation with an agent. */
 export interface AgentSession {
 	readonly limits?: readonly Limit[];
-	listModels?(): Promise<ModelChoice[]>;
-	setModel?(id: string, effort?: string): Promise<void>;
+	listModels?(): Effect.Effect<ModelChoice[], unknown>;
+	setModel?(id: string, effort?: string): Effect.Effect<void, unknown>;
 	/** The agent reference as Pirex writes it (`codex`, `claude:claude-opus-5-5`, `gemini`, ...). */
 	readonly agent: string;
 	/** The runtime's own ID for this conversation: what `resume` needs to reopen it. */
@@ -149,16 +150,16 @@ export interface AgentSession {
 	readonly model: string | undefined;
 	readonly busy: boolean;
 	/**
-	 * `native`: input sent while busy joins the running turn (Codex `turn/steer`, Claude mid-turn input).
+	 * `native`: input sent while busy joins the running turn (Codex `turn/steer`, Claude mid-turn input, OpenCode `steer`).
 	 * `queued`: it runs as the next turn of the same busy period (ACP has no steering).
 	 */
 	readonly steering: "native" | "queued";
 	/** Start work, or steer the work in progress, with any attachments (stored copies; see attachments.ts). */
 	send(text: string, attachments?: readonly Attachment[], options?: SendOptions): void;
 	/** Stop the work in progress; queued input is dropped. Resolves once the runtime has been told. */
-	interrupt(): Promise<void>;
+	interrupt(): Effect.Effect<void, unknown>;
 	/** End the session and its process. */
-	close(): Promise<void>;
+	close(): Effect.Effect<void, unknown>;
 	on(listener: AgentListener): () => void;
 }
 
@@ -178,6 +179,16 @@ export type StartOptions = {
 	/** Diagnostics that are not part of the conversation (stderr of the runtime, protocol oddities). */
 	readonly log?: ((line: string) => void) | undefined;
 };
+
+/** Race an operation against caller cancellation, releasing the listener when the operation wins. */
+export function aborted(signal: AbortSignal): Effect.Effect<never, unknown> {
+	return Effect.callback(resume => {
+		const abort = () => resume(Effect.fail(signal.reason));
+		if (signal.aborted) return abort();
+		signal.addEventListener("abort", abort, { once: true });
+		return Effect.sync(() => signal.removeEventListener("abort", abort));
+	});
+}
 
 /**
  * Listener bookkeeping and the busy/idle state machine shared by the runtimes. A runtime calls `begin()` when work
@@ -199,8 +210,8 @@ export abstract class SessionBase implements AgentSession {
 	}
 
 	abstract send(text: string, attachments?: readonly Attachment[], options?: SendOptions): void;
-	abstract interrupt(): Promise<void>;
-	abstract close(): Promise<void>;
+	abstract interrupt(): Effect.Effect<void, unknown>;
+	abstract close(): Effect.Effect<void, unknown>;
 
 	on(listener: AgentListener): () => void {
 		this.#listeners.add(listener);
@@ -210,35 +221,24 @@ export abstract class SessionBase implements AgentSession {
 	protected emit(event: AgentEvent): void {
 		// Dispatch to the current listeners even if a callback changes subscriptions.
 		const listeners = [...this.#listeners];
-		for (const listener of listeners) {
-			try {
-				listener(event);
-			} catch {}
-		}
+		for (const listener of listeners) attempt(() => listener(event));
 	}
 
 	/** Close a newly created session on failure or cancellation. The signal only applies during startup. */
-	protected async initialize(signal: AbortSignal | undefined, init: () => Promise<void>): Promise<this> {
-		const abort = () => {
-			void this.close();
-		};
-		signal?.addEventListener("abort", abort, { once: true });
-		try {
-			signal?.throwIfAborted();
-			await init();
+	protected initialize(
+		signal: AbortSignal | undefined,
+		init: () => Effect.Effect<void, unknown>,
+	): Effect.Effect<this, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			if (signal?.aborted) return yield* Effect.fail(signal.reason);
+			yield* signal ? Effect.raceFirst(init(), aborted(signal)) : init();
 			return this;
-		} catch (error) {
-			await this.close();
-			throw error;
-		} finally {
-			signal?.removeEventListener("abort", abort);
-		}
+		}).pipe(Effect.onError(() => Effect.ignore(this.close())));
 	}
 
-	protected requestApproval(request: Omit<ApprovalRequest, "respond">): Promise<boolean> {
-		// A promise settles only once, even if several listeners answer.
-		return new Promise<boolean>(respond => {
-			this.emit({ type: "approval", request: { ...request, respond } });
+	protected requestApproval(request: Omit<ApprovalRequest, "respond">): Effect.Effect<boolean> {
+		return Effect.callback(resume => {
+			this.emit({ type: "approval", request: { ...request, respond: allow => resume(Effect.succeed(allow)) } });
 		});
 	}
 

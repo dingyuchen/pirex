@@ -18,6 +18,7 @@ import {
 	imageInfo,
 	NativeImage,
 } from "@opentui/core";
+import { attempt, Effect, fromPromise, fromSync, Result } from "./effect.ts";
 import { displaySafe, IMAGE_MIMES, isImageMime, LIMITS, readAttachment } from "./attachments.ts";
 import type { Attachment } from "./domain.ts";
 import { errorMessage } from "./fsutil.ts";
@@ -196,7 +197,7 @@ export class Thumbnails extends ImageCache<NativeImage | Error> {
 
 	#make(attachment: Attachment): NativeImage | Error {
 		if (attachment.kind !== "image" || !isImageMime(attachment.mime)) return new Error("not an image Pirex can show");
-		try {
+		const preview = attempt(() => {
 			const bytes = ephemeralAttachments.has(attachment) ? ephemeralBytes.get(attachment) : readAttachment(attachment);
 			if (!bytes) return new Error("image is no longer in memory");
 			if (bytes.byteLength === 0 || bytes.byteLength > LIMITS.maxBytes) return new Error("image exceeds size limit");
@@ -210,9 +211,8 @@ export class Thumbnails extends ImageCache<NativeImage | Error> {
 				return new Error(`${info.width}×${info.height} is too large to preview`);
 			const max = thumbnailMax();
 			return fitImage(NativeImage.decode(bytes), max, max, Math.round);
-		} catch (error) {
-			return new Error(displaySafe(errorMessage(error), 120));
-		}
+		});
+		return Result.getOrElse(preview, error => new Error(displaySafe(errorMessage(error), 120)));
 	}
 }
 
@@ -223,37 +223,42 @@ export type ClipboardImage = { readonly bytes: Uint8Array; readonly mime: string
  * The image on the system clipboard, through OpenTUI's native clipboard (macOS pasteboard, Wayland, X11, Windows).
  * Resolves to a reason when there is none (an empty or text-only clipboard, or no clipboard on this system).
  */
-export async function readClipboardImage(): Promise<ClipboardImage | string> {
-	const fake = testHooks().clipboardImage;
-	if (fake) {
-		try {
-			return { bytes: await Bun.file(fake).bytes(), mime: "image/png" };
-		} catch (error) {
-			return `test clipboard: ${errorMessage(error)}`;
+export function readClipboardImage(): Effect.Effect<ClipboardImage | string, unknown> {
+	return Effect.gen(function* () {
+		const fake = testHooks().clipboardImage;
+		if (fake) {
+			const bytes = yield* Effect.result(fromPromise(() => Bun.file(fake).bytes()));
+			return Result.isFailure(bytes)
+				? `test clipboard: ${errorMessage(bytes.failure)}`
+				: { bytes: bytes.success, mime: "image/png" };
 		}
-	}
-	const clipboard = createHostClipboard({
-		timeoutMs: 3000,
-		maxReadBytes: LIMITS.maxBytes,
-		maxImagePixels: LIMITS.maxImagePixels,
+		return yield* Effect.acquireUseRelease(
+			fromSync(() =>
+				createHostClipboard({
+					timeoutMs: 3000,
+					maxReadBytes: LIMITS.maxBytes,
+					maxImagePixels: LIMITS.maxImagePixels,
+				}),
+			),
+			clipboard =>
+				Effect.gen(function* () {
+					const result = yield* fromPromise(() => clipboard.read({ preferredTypes: [...IMAGE_MIMES] }));
+					switch (result.status) {
+						case "read":
+							return { bytes: result.representation.bytes, mime: result.representation.mimeType };
+						case "empty":
+							return "the clipboard holds no image";
+						case "unsupported":
+							return "this system's clipboard cannot be read here (use /attach PATH)";
+						case "limit-exceeded":
+							return `the clipboard image is over ${LIMITS.maxBytes / (1024 * 1024)} MB`;
+						case "failed":
+							return `could not read the clipboard: ${errorMessage(result.error)}`;
+						default:
+							return `could not read the clipboard (${result.status})`;
+					}
+				}),
+			clipboard => Effect.ignore(fromPromise(() => clipboard.dispose())),
+		);
 	});
-	try {
-		const result = await clipboard.read({ preferredTypes: [...IMAGE_MIMES] });
-		switch (result.status) {
-			case "read":
-				return { bytes: result.representation.bytes, mime: result.representation.mimeType };
-			case "empty":
-				return "the clipboard holds no image";
-			case "unsupported":
-				return "this system's clipboard cannot be read here (use /attach PATH)";
-			case "limit-exceeded":
-				return `the clipboard image is over ${LIMITS.maxBytes / (1024 * 1024)} MB`;
-			case "failed":
-				return `could not read the clipboard: ${errorMessage(result.error)}`;
-			default:
-				return `could not read the clipboard (${result.status})`;
-		}
-	} finally {
-		await clipboard.dispose().catch(() => {});
-	}
 }

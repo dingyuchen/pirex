@@ -1,10 +1,11 @@
+import { Effect, fromSync } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "bun:test";
 import { hunkExtensionSource } from "../../src/hunk/extension.ts";
-import { hunkDiffArgv, hunkDiffLauncher } from "../../src/hunk/launch.ts";
+import { hunkDiffArgv, hunkDiffLauncher, hunkPosition } from "../../src/hunk/launch.ts";
 import * as rex from "../../src/rex.ts";
 
 function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
@@ -21,6 +22,15 @@ async function waitFor(predicate: () => boolean, label: string, timeoutMs = 2000
 	throw new Error(`Timed out waiting for ${label}`);
 }
 
+test("Hunk floats when neither split leaves two readable panes", () => {
+	assert.equal(hunkPosition(161, 16), "right");
+	assert.equal(hunkPosition(160, 33), "below");
+	assert.equal(hunkPosition(80, 33), "below");
+	assert.equal(hunkPosition(160, 32), "float");
+	assert.equal(hunkPosition(79, 50), "float");
+	assert.equal(hunkPosition(200, 15), "float");
+});
+
 test("rex.runInSession requests focus through the launch flag alone", async () => {
 	await withTempDir(async dir => {
 		const argsFile = path.join(dir, "args.jsonl");
@@ -36,14 +46,17 @@ echo '{"window_id":"w-1","block_ids":["b-1"]}'
 		const saved = process.env["PIREX_REX_BIN"];
 		process.env["PIREX_REX_BIN"] = fakeRex;
 		try {
-			const unfocused = await rex.runInSession("sess-1", ["echo", "hi"], { cwd: dir });
+			const unfocused = await Effect.runPromise(rex.runInSession("sess-1", ["echo", "hi"], { cwd: dir }));
 			assert.deepEqual(unfocused, { windowId: "w-1", blockId: "b-1" });
-			const focused = await rex.runInSession("sess-1", ["hunk", "diff", "--watch"], {
-				cwd: dir,
-				label: "pirex diff",
-				focus: true,
-				env: { PIREX_REVIEW_DIR: "/tmp/review-dir" },
-			});
+			const focused = await Effect.runPromise(
+				rex.runInSession("sess-1", ["hunk", "diff", "--watch"], {
+					cwd: dir,
+					label: "pirex diff",
+					focus: true,
+					pane: { position: "below", anchor: "b-source" },
+					env: { PIREX_REVIEW_DIR: "/tmp/review-dir" },
+				}),
+			);
 			assert.deepEqual(focused, { windowId: "w-1", blockId: "b-1" });
 		} finally {
 			if (saved === undefined) delete process.env["PIREX_REX_BIN"];
@@ -53,6 +66,7 @@ echo '{"window_id":"w-1","block_ids":["b-1"]}'
 		assert.equal(lines.length, 2);
 		assert.match(lines[0]!, /^run -s sess-1 --focus=false --json -c /);
 		assert.match(lines[1]!, /^run -s sess-1 --focus=true --json -c /);
+		assert.match(lines[1]!, / --split=below -b b-source /);
 		assert.match(lines[1]!, /--env PIREX_REVIEW_DIR=\/tmp\/review-dir -- hunk diff --watch$/);
 	});
 });
@@ -75,7 +89,7 @@ test("hunkDiffArgv builds working-tree and staged hunk diff watch commands", () 
 	]);
 });
 
-test("hunkDiffLauncher writes extension.mjs, launches focused Rex tab, routes reviews, and cleans up on close", async () => {
+test("hunkDiffLauncher writes extension.mjs, launches focused Rex split, routes reviews, and cleans up on close", async () => {
 	await withTempDir(async dir => {
 		const inbox = path.join(dir, "inbox");
 		const calls: {
@@ -88,22 +102,25 @@ test("hunkDiffLauncher writes extension.mjs, launches focused Rex tab, routes re
 			{
 				hunkBin: () => "hunk",
 				findExecutable: () => "/opt/homebrew/bin/hunk",
-				runInSession: async (sessionId, argv, opts) => {
-					calls.push({ sessionId, argv, opts });
-					return { windowId: "w-9", blockId: "b-9" };
-				},
+				runInSession: (sessionId, argv, opts) =>
+					Effect.sync(() => {
+						calls.push({ sessionId, argv, opts });
+						return { windowId: "w-9", blockId: "b-9" };
+					}),
 			},
 		);
 
 		const reviews: string[] = [];
 		const errors: Error[] = [];
 		const abort = new AbortController();
-		const result = await launcher({
-			staged: true,
-			signal: abort.signal,
-			onReview: prompt => reviews.push(prompt),
-			onError: error => errors.push(error),
-		});
+		const result = await Effect.runPromise(
+			launcher({
+				staged: true,
+				signal: abort.signal,
+				onReview: prompt => reviews.push(prompt),
+				onError: error => errors.push(error),
+			}),
+		);
 
 		assert.equal(result.ok, true);
 		assert.equal(calls.length, 1);
@@ -111,6 +128,7 @@ test("hunkDiffLauncher writes extension.mjs, launches focused Rex tab, routes re
 		assert.equal(call.sessionId, "rex-sess-42");
 		assert.equal(call.opts?.cwd, dir);
 		assert.equal(call.opts?.focus, true);
+		assert.ok(call.opts?.pane);
 		assert.equal(call.opts?.label, "pirex diff --staged");
 
 		const reviewDir = call.opts?.env?.["PIREX_REVIEW_DIR"];
@@ -153,19 +171,22 @@ test("hunkDiffLauncher falls back cleanly when hunk is missing without creating 
 			{
 				hunkBin: () => "hunk",
 				findExecutable: () => undefined,
-				runInSession: async () => {
-					ran = true;
-					return { windowId: "w-1" };
-				},
+				runInSession: () =>
+					Effect.sync(() => {
+						ran = true;
+						return { windowId: "w-1" };
+					}),
 			},
 		);
 
-		const result = await launcher({
-			staged: false,
-			signal: new AbortController().signal,
-			onReview: () => {},
-			onError: () => {},
-		});
+		const result = await Effect.runPromise(
+			launcher({
+				staged: false,
+				signal: new AbortController().signal,
+				onReview: () => {},
+				onError: () => {},
+			}),
+		);
 		assert.equal(result.ok, false);
 		assert.match(result.reason, /hunk not found/);
 		assert.equal(ran, false);
@@ -183,19 +204,22 @@ test("hunkDiffLauncher cleans up the per-launch review directory when Rex launch
 			{ rexSessionId: "rex-sess-1", cwd: dir, inbox },
 			{
 				findExecutable: () => "/opt/homebrew/bin/hunk",
-				runInSession: async (_sessionId, _argv, opts) => {
-					createdDir = opts?.env?.["PIREX_REVIEW_DIR"];
-					assert.ok(createdDir && fs.existsSync(createdDir));
-					throw new Error("rex run failed: server unreachable");
-				},
+				runInSession: (_sessionId, _argv, opts) =>
+					fromSync(() => {
+						createdDir = opts?.env?.["PIREX_REVIEW_DIR"];
+						assert.ok(createdDir && fs.existsSync(createdDir));
+						throw new Error("rex run failed: server unreachable");
+					}),
 			},
 		);
-		const failed = await failing({
-			staged: false,
-			signal: new AbortController().signal,
-			onReview: () => {},
-			onError: () => {},
-		});
+		const failed = await Effect.runPromise(
+			failing({
+				staged: false,
+				signal: new AbortController().signal,
+				onReview: () => {},
+				onError: () => {},
+			}),
+		);
 		assert.equal(failed.ok, false);
 		assert.match(failed.reason, /server unreachable/);
 		assert.ok(createdDir);
@@ -209,21 +233,24 @@ test("hunkDiffLauncher cleans up the per-launch review directory when Rex launch
 			{ rexSessionId: "rex-sess-1", cwd: dir, inbox },
 			{
 				findExecutable: () => "/opt/homebrew/bin/hunk",
-				runInSession: async (_sessionId, _argv, opts) => {
-					abortedDir = opts?.env?.["PIREX_REVIEW_DIR"];
-					await new Promise<void>(resolve => {
-						finishRex = resolve;
-					});
-					return { windowId: "w-2", blockId: "b-2" };
-				},
+				runInSession: (_sessionId, _argv, opts) =>
+					Effect.gen(function* () {
+						abortedDir = opts?.env?.["PIREX_REVIEW_DIR"];
+						yield* Effect.callback<void>(resume => {
+							finishRex = () => resume(Effect.void);
+						});
+						return { windowId: "w-2", blockId: "b-2" };
+					}),
 			},
 		);
-		const pending = inFlight({
-			staged: false,
-			signal: abort.signal,
-			onReview: () => {},
-			onError: () => {},
-		});
+		const pending = Effect.runPromise(
+			inFlight({
+				staged: false,
+				signal: abort.signal,
+				onReview: () => {},
+				onError: () => {},
+			}),
+		);
 		await waitFor(() => abortedDir !== undefined, "runInSession started");
 		abort.abort();
 		assert.equal(fs.existsSync(abortedDir!), false, "review dir cleaned up immediately on abort");

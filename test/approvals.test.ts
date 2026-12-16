@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 // Approval requests escalating from a child's pane to the parent: the conversation settles each question exactly once,
 // the worker's tracker keeps `approval.json` and the event log in step, the supervisor reports each request once, and
 // `pirex inspect` shows what is pending (or left behind by a worker that is gone).
@@ -35,10 +36,14 @@ class AskingSession extends SessionBase {
 	done(): void {
 		this.finish("completed");
 	}
-	async interrupt(): Promise<void> {
-		this.interrupted = true;
+	interrupt() {
+		return Effect.sync(() => {
+			this.interrupted = true;
+		});
 	}
-	async close(): Promise<void> {}
+	close() {
+		return Effect.void;
+	}
 }
 
 let tmp = "";
@@ -121,11 +126,11 @@ test("the conversation settles each approval once: answered here, or withdrawn w
 
 	conversation.send("again");
 	session.ask("run rm -rf build");
-	await conversation.interrupt();
+	await Effect.runPromise(conversation.interrupt());
 	assert.equal(session.interrupted, true);
 	assert.deepEqual(settled.at(-1), "run rm -rf build: cancelled", "interrupting withdraws the question first");
 	session.ask("one more");
-	await conversation.close();
+	await Effect.runPromise(conversation.close());
 	assert.deepEqual(settled.at(-1), "one more: cancelled", "closing withdraws it too");
 });
 
@@ -197,7 +202,7 @@ test("only a live worker's requests count; inspect shows them, and marks a stale
 
 	assert.equal(readApprovalState(runDir, childId)?.live, false);
 	assert.deepEqual(pendingApprovals(runDir, childId), [], "no worker holds the child: the file is stale");
-	let text = formatInspection(await inspectRun(runDir, { rexStatus: false }));
+	let text = formatInspection(await Effect.runPromise(inspectRun(runDir, { rexStatus: false })));
 	assert.match(text, /approval {3}was asking since .*: run make deploy \[command\] \(stale: no worker is running\)/);
 
 	const lock = acquireStoreLock(childPaths(runDir, childId).lock, { role: "worker", info: { childId, launch: 1 } });
@@ -208,7 +213,7 @@ test("only a live worker's requests count; inspect shows them, and marks a stale
 			pendingApprovals(runDir, childId).map(r => r.summary),
 			["run make deploy"],
 		);
-		const view = await inspectRun(runDir, { rexStatus: false });
+		const view = await Effect.runPromise(inspectRun(runDir, { rexStatus: false }));
 		assert.equal(view.children[0]?.approval?.live, true);
 		text = formatInspection(view);
 		assert.match(
@@ -222,7 +227,7 @@ test("only a live worker's requests count; inspect shows them, and marks a stale
 		lock.release();
 	}
 	fs.rmSync(file);
-	assert.equal((await inspectRun(runDir, { rexStatus: false })).children[0]?.approval, null);
+	assert.equal((await Effect.runPromise(inspectRun(runDir, { rexStatus: false }))).children[0]?.approval, null);
 });
 
 test("the supervisor reports each request of a live worker once", async () => {
@@ -231,14 +236,16 @@ test("the supervisor reports each request of a live worker once", async () => {
 	const lock = acquireStoreLock(childPaths(runDir, childId).lock, { role: "worker", info: { childId, launch: 1 } });
 	const lines: string[] = [];
 	const abort = new AbortController();
-	const supervised = superviseChild({
-		run,
-		runDir,
-		childId,
-		signal: abort.signal,
-		log: line => lines.push(line),
-		options: { pollMs: 10 },
-	}).catch((error: Error) => error);
+	const supervised = Effect.runPromise(
+		superviseChild({
+			run,
+			runDir,
+			childId,
+			signal: abort.signal,
+			log: line => lines.push(line),
+			options: { pollMs: 10 },
+		}),
+	).catch((error: Error) => error);
 	try {
 		const request = (id: string, summary: string) => ({
 			id,
@@ -252,14 +259,14 @@ test("the supervisor reports each request of a live worker once", async () => {
 			pid: process.pid,
 			requests: [request("a-1", "run npm test")],
 		});
-		await sleep(80);
+		await Effect.runPromise(sleep(80));
 		writeJsonAtomic(childPaths(runDir, childId).approval, {
 			childId,
 			launch: 1,
 			pid: process.pid,
 			requests: [request("a-1", "run npm test"), request("a-2", "write c.txt")],
 		});
-		await sleep(80);
+		await Effect.runPromise(sleep(80));
 	} finally {
 		abort.abort();
 		lock.release();

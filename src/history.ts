@@ -3,6 +3,7 @@
 // only lists, describes and filters.
 import fs from "node:fs";
 import path from "node:path";
+import { attempt, type Effect } from "./effect.ts";
 import { Records } from "./domain.ts";
 import { realish, readRecordLenient } from "./fsutil.ts";
 import { listRuns } from "./inspect.ts";
@@ -38,13 +39,13 @@ export type OpenedThread = {
 	/** The pane commits to the switch: the thread it leaves takes no more work. Synchronous; called once. */
 	commit(): void;
 	/** The switch was abandoned (or refused): release the thread again. */
-	cancel(): Promise<void>;
+	cancel(): Effect.Effect<void, unknown>;
 };
 
 /** How a pane lists saved threads and opens one in place of its own (`/resume`). */
 export type ThreadHistory = {
 	threads: () => readonly HistoryThread[];
-	open: (thread: HistoryThread, signal?: AbortSignal) => Promise<OpenedThread>;
+	open: (thread: HistoryThread, signal?: AbortSignal) => Effect.Effect<OpenedThread, unknown>;
 };
 
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
@@ -104,14 +105,14 @@ export function workspaceThreads(
 			if (thread.current) return thread;
 			let locked = false;
 			let reclaimable = false;
-			try {
+			attempt(() => {
 				if (probe) locked = probe(thread.runDir);
 				else {
 					const result = probeStoreLock(runPaths(thread.runDir).lock);
 					locked = result.held;
 					reclaimable = result.held && isLocalInteractiveOwner(result.owner);
 				}
-			} catch {}
+			});
 			return { ...thread, locked, ...(reclaimable ? { reclaimable: true } : {}) };
 		});
 }

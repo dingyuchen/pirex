@@ -8,6 +8,7 @@
 // When a previous interactive pane did not exit properly and left an orphaned local Pirex process still holding
 // `parent.lock` after its Rex block disappeared, `reclaimOrphanedPaneLock` verifies via Rex that the block is gone
 // or exited before terminating the orphaned holder so `/resume` / `attach` / `resume` can take over safely.
+import { attempt, Effect, fromSync, Result } from "./effect.ts";
 import fs from "node:fs";
 import os from "node:os";
 import { Records, type RunManifest, type StoreOwner } from "./domain.ts";
@@ -23,27 +24,27 @@ export type RexSessionDeps = {
 };
 
 /** Resolve the Rex session holding this process's pane (`$REX_BLOCK`), or undefined when unset or unreachable. */
-export async function resolveCallerRexSession(
+export function resolveCallerRexSession(
 	deps: Pick<RexSessionDeps, "resolveSession"> = {},
-): Promise<string | undefined> {
-	const blockId = process.env["REX_BLOCK"]?.trim();
-	if (!blockId) return undefined;
-	const resolveSession = deps.resolveSession ?? rex.resolveSession;
-	try {
-		return await resolveSession(blockId);
-	} catch {
-		return undefined;
-	}
+): Effect.Effect<string | undefined, unknown> {
+	return Effect.gen(function* () {
+		const blockId = process.env["REX_BLOCK"]?.trim();
+		if (!blockId) return undefined;
+		const resolveSession = deps.resolveSession ?? rex.resolveSession;
+		return Result.getOrUndefined(yield* Effect.result(resolveSession(blockId)));
+	});
 }
 
 // Concurrent child launches should create at most one replacement session in this process.
-const replacements = new Map<string, Promise<RunManifest["rex"]>>();
+const replacements = new Map<string, Effect.Effect<RunManifest["rex"], unknown>>();
 
-async function replacement(run: RunManifest, deps: RexSessionDeps): Promise<RunManifest["rex"]> {
-	const caller = await resolveCallerRexSession(deps);
-	if (caller) return { sessionId: caller, created: false };
-	const create = deps.createSession ?? rex.createSession;
-	return { sessionId: await create(`pirex ${run.runId}`, { cwd: run.workspace }), created: true };
+function replacement(run: RunManifest, deps: RexSessionDeps): Effect.Effect<RunManifest["rex"], unknown> {
+	return Effect.gen(function* () {
+		const caller = yield* resolveCallerRexSession(deps);
+		if (caller) return { sessionId: caller, created: false };
+		const create = deps.createSession ?? rex.createSession;
+		return { sessionId: yield* create(`pirex ${run.runId}`, { cwd: run.workspace }), created: true };
+	});
 }
 
 /**
@@ -51,39 +52,42 @@ async function replacement(run: RunManifest, deps: RexSessionDeps): Promise<RunM
  * in `run.json`, else resolve `$REX_BLOCK`, else create a fresh Rex session for the run. Updates `run.rex` in place
  * and persists `run.json`.
  */
-export async function rebindDeadRexSession(
+export function rebindDeadRexSession(
 	runDir: string,
 	run: RunManifest,
 	failedSessionId: string,
 	{ log, rex: deps = {} }: { log?: (line: string) => void; rex?: RexSessionDeps } = {},
-): Promise<string> {
-	const manifestPath = runPaths(runDir).manifest;
-	const disk = requireRecord(Records.run, manifestPath);
-	if (disk.rex.sessionId !== failedSessionId) {
-		run.rex = disk.rex;
-		return disk.rex.sessionId;
-	}
-	let pending = replacements.get(manifestPath);
-	if (!pending) {
-		pending = replacement(run, deps);
-		replacements.set(manifestPath, pending);
-	}
-	let nextRex: RunManifest["rex"];
-	try {
-		nextRex = await pending;
-	} finally {
-		if (replacements.get(manifestPath) === pending) replacements.delete(manifestPath);
-	}
-	// Another pane may have rebound the run or changed its model while Rex answered.
-	const base = requireRecord(Records.run, manifestPath);
-	if (base.rex.sessionId !== failedSessionId) {
-		run.rex = base.rex;
-		return base.rex.sessionId;
-	}
-	writeJsonAtomic(manifestPath, { ...base, rex: nextRex });
-	run.rex = nextRex;
-	log?.(`Rex session ${failedSessionId} is gone; rebound run ${run.runId} to ${nextRex.sessionId}`);
-	return nextRex.sessionId;
+): Effect.Effect<string, unknown> {
+	return Effect.gen(function* () {
+		const manifestPath = runPaths(runDir).manifest;
+		const disk = yield* fromSync(() => requireRecord(Records.run, manifestPath));
+		if (disk.rex.sessionId !== failedSessionId) {
+			run.rex = disk.rex;
+			return disk.rex.sessionId;
+		}
+		let pending = replacements.get(manifestPath);
+		if (!pending) {
+			pending = yield* Effect.cached(replacement(run, deps));
+			replacements.set(manifestPath, pending);
+		}
+		const nextRex = yield* pending.pipe(
+			Effect.ensuring(
+				Effect.sync(() => {
+					if (replacements.get(manifestPath) === pending) replacements.delete(manifestPath);
+				}),
+			),
+		);
+		// Another pane may have rebound the run or changed its model while Rex answered.
+		const base = yield* fromSync(() => requireRecord(Records.run, manifestPath));
+		if (base.rex.sessionId !== failedSessionId) {
+			run.rex = base.rex;
+			return base.rex.sessionId;
+		}
+		yield* fromSync(() => writeJsonAtomic(manifestPath, { ...base, rex: nextRex }));
+		run.rex = nextRex;
+		log?.(`Rex session ${failedSessionId} is gone; rebound run ${run.runId} to ${nextRex.sessionId}`);
+		return nextRex.sessionId;
+	});
 }
 
 /** Only local interactive holders can be checked when opening a saved thread. */
@@ -108,65 +112,70 @@ export function isLocalInteractiveOwner(
  * Check whether the Rex block of `owner` is confirmed gone or exited across all live Rex sessions.
  * Returns false whenever the pane is still running or Rex cannot be reached to confirm.
  */
-async function isOwnerPaneGone(blockId: string, deps: RexSessionDeps): Promise<boolean> {
-	const resolveSession = deps.resolveSession ?? rex.resolveSession;
-	const blockProcess = deps.blockProcess ?? rex.blockProcess;
-	let sessionId: string;
-	try {
-		sessionId = await resolveSession(blockId);
-	} catch (error) {
-		return rex.isTargetNotFound(error);
-	}
-	const proc = await blockProcess(sessionId, blockId);
-	if (proc.state !== "gone") return proc.state === "exited";
-	// A moved tab can disappear from that session between the two Rex calls.
-	try {
-		await resolveSession(blockId);
-		return false;
-	} catch (error) {
-		return rex.isTargetNotFound(error);
-	}
+function isOwnerPaneGone(blockId: string, deps: RexSessionDeps): Effect.Effect<boolean, unknown> {
+	return Effect.gen(function* () {
+		const resolveSession = deps.resolveSession ?? rex.resolveSession;
+		const blockProcess = deps.blockProcess ?? rex.blockProcess;
+		const session = yield* Effect.result(resolveSession(blockId));
+		if (Result.isFailure(session)) return rex.isTargetNotFound(session.failure);
+		const sessionId = session.success;
+		const proc = yield* blockProcess(sessionId, blockId);
+		if (proc.state !== "gone") return proc.state === "exited";
+		// A moved tab can disappear from that session between the two Rex calls.
+		const moved = yield* Effect.result(resolveSession(blockId));
+		return Result.isFailure(moved) && rex.isTargetNotFound(moved.failure);
+	});
 }
 
 // owner.json can survive SIGKILL, and can briefly describe a previous holder during acquisition.
 // Require independent evidence that this PID has the locked file open before either signal.
 function holdsFile(pid: number, lockBase: string): boolean {
-	try {
-		const file = fs.realpathSync(lockBase + ".lock");
-		if (process.platform === "linux") {
-			const dir = `/proc/${pid}/fd`;
-			return fs.readdirSync(dir).some(fd => {
-				try {
-					return (
-						fs.readlinkSync(dir + "/" + fd) === file &&
-						/^lock:\s+\d+: POSIX\s+ADVISORY\s+WRITE\s+/m.test(fs.readFileSync(`/proc/${pid}/fdinfo/${fd}`, "utf8"))
+	return Result.getOrElse(
+		attempt(() => {
+			const file = fs.realpathSync(lockBase + ".lock");
+			if (process.platform === "linux") {
+				const dir = `/proc/${pid}/fd`;
+				return fs.readdirSync(dir).some(fd => {
+					return Result.getOrElse(
+						attempt(() => {
+							return (
+								fs.readlinkSync(dir + "/" + fd) === file &&
+								/^lock:\s+\d+: POSIX\s+ADVISORY\s+WRITE\s+/m.test(fs.readFileSync(`/proc/${pid}/fdinfo/${fd}`, "utf8"))
+							);
+						}),
+						() => false,
 					);
-				} catch {
-					return false;
-				}
-			});
-		}
-		if (process.platform === "darwin") {
-			const result = Bun.spawnSync(["/usr/sbin/lsof", "-nP", "-a", "-p", String(pid), "-Fp", file], { timeout: 1500 });
-			return result.exitCode === 0 && result.stdout.toString().startsWith(`p${pid}\nf`);
-		}
-	} catch {}
-	return false;
+				});
+			}
+			if (process.platform === "darwin") {
+				const result = Bun.spawnSync(["/usr/sbin/lsof", "-nP", "-a", "-p", String(pid), "-Fp", file], {
+					timeout: 1500,
+				});
+				return result.exitCode === 0 && result.stdout.toString().startsWith(`p${pid}\nf`);
+			}
+			return false;
+		}),
+		() => false,
+	);
 }
 
 // No block ID is not evidence of a dead pane. On Linux a hung-up pseudo-terminal
 // leaves a deleted slave on fd 0. On macOS lsof can report a revoked terminal.
 function terminalGone(pid: number): boolean {
-	try {
-		if (process.platform === "linux") return /^\/dev\/pts\/\d+ \(deleted\)$/.test(fs.readlinkSync(`/proc/${pid}/fd/0`));
-		if (process.platform === "darwin") {
-			const result = Bun.spawnSync(["/usr/sbin/lsof", "-nP", "-a", "-p", String(pid), "-d", "0", "-Ftn"], {
-				timeout: 1500,
-			});
-			return result.exitCode === 0 && /^n\(revoked\)$/m.test(result.stdout.toString());
-		}
-	} catch {}
-	return false;
+	return Result.getOrElse(
+		attempt(() => {
+			if (process.platform === "linux")
+				return /^\/dev\/pts\/\d+ \(deleted\)$/.test(fs.readlinkSync(`/proc/${pid}/fd/0`));
+			if (process.platform === "darwin") {
+				const result = Bun.spawnSync(["/usr/sbin/lsof", "-nP", "-a", "-p", String(pid), "-d", "0", "-Ftn"], {
+					timeout: 1500,
+				});
+				return result.exitCode === 0 && /^n\(revoked\)$/m.test(result.stdout.toString());
+			}
+			return false;
+		}),
+		() => false,
+	);
 }
 
 function sameOwner(lockBase: string, owner: StoreOwner): "released" | "same" | "changed" {
@@ -184,24 +193,26 @@ function sameOwner(lockBase: string, owner: StoreOwner): "released" | "same" | "
 	return "changed";
 }
 
-async function waitForRelease(
+function waitForRelease(
 	lockBase: string,
 	owner: StoreOwner,
 	timeoutMs: number,
-): Promise<"released" | "same" | "changed"> {
-	const deadline = Date.now() + timeoutMs;
-	for (;;) {
-		const state = sameOwner(lockBase, owner);
-		if (state !== "same" || Date.now() >= deadline) return state;
-		await sleep(50);
-	}
+): Effect.Effect<"released" | "same" | "changed", unknown> {
+	return Effect.gen(function* () {
+		const deadline = Date.now() + timeoutMs;
+		for (;;) {
+			const state = sameOwner(lockBase, owner);
+			if (state !== "same" || Date.now() >= deadline) return state;
+			yield* sleep(50);
+		}
+	});
 }
 
 /**
  * If `owner` is an orphaned local interactive process whose terminal is confirmed gone/exited, terminate it so the
  * kernel releases `lockBase`. Never touches live panes, non-interactive runs, remote hosts, or unconfirmed holders.
  */
-export async function reclaimOrphanedPaneLock(
+export function reclaimOrphanedPaneLock(
 	lockBase: string,
 	owner: StoreOwner | undefined,
 	{
@@ -219,27 +230,27 @@ export async function reclaimOrphanedPaneLock(
 		termWaitMs?: number;
 		killWaitMs?: number;
 	} = {},
-): Promise<boolean> {
-	if (!isLocalInteractiveOwner(owner, role)) return false;
-	const gone = owner.blockId ? await isOwnerPaneGone(owner.blockId, deps) : terminalGone(owner.pid);
-	if (!gone) return sameOwner(lockBase, owner) === "released";
-	signal?.throwIfAborted();
-	let state = sameOwner(lockBase, owner);
-	for (const action of ["SIGTERM", "SIGKILL"] as const) {
-		if (state === "released") return true;
-		if (state === "changed" || !holdsFile(owner.pid, lockBase) || sameOwner(lockBase, owner) !== "same") return false;
-		const graceful = action === "SIGTERM";
-		log?.(
-			graceful
-				? `${role} lock held by orphaned pid ${owner.pid} (${owner.blockId ?? "terminal"} is gone); stopping it`
-				: `orphaned pid ${owner.pid} did not exit after SIGTERM; sending SIGKILL`,
-		);
-		try {
-			process.kill(owner.pid, action);
-		} catch (error) {
-			return errorCode(error) === "ESRCH" && sameOwner(lockBase, owner) === "released";
+): Effect.Effect<boolean, unknown> {
+	return Effect.gen(function* () {
+		if (!isLocalInteractiveOwner(owner, role)) return false;
+		const gone = owner.blockId ? yield* isOwnerPaneGone(owner.blockId, deps) : terminalGone(owner.pid);
+		if (!gone) return sameOwner(lockBase, owner) === "released";
+		if (signal?.aborted) return yield* Effect.fail(signal.reason);
+		let state = sameOwner(lockBase, owner);
+		for (const action of ["SIGTERM", "SIGKILL"] as const) {
+			if (state === "released") return true;
+			if (state === "changed" || !holdsFile(owner.pid, lockBase) || sameOwner(lockBase, owner) !== "same") return false;
+			const graceful = action === "SIGTERM";
+			log?.(
+				graceful
+					? `${role} lock held by orphaned pid ${owner.pid} (${owner.blockId ?? "terminal"} is gone); stopping it`
+					: `orphaned pid ${owner.pid} did not exit after SIGTERM; sending SIGKILL`,
+			);
+			const sent = attempt(() => process.kill(owner.pid, action));
+			if (Result.isFailure(sent))
+				return errorCode(sent.failure) === "ESRCH" && sameOwner(lockBase, owner) === "released";
+			state = yield* waitForRelease(lockBase, owner, graceful ? termWaitMs : killWaitMs);
 		}
-		state = await waitForRelease(lockBase, owner, graceful ? termWaitMs : killWaitMs);
-	}
-	return state === "released";
+		return state === "released";
+	});
 }

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "bun:test";
+import { Effect } from "effect";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { claudeCodeServer } from "../src/agents/claude.ts";
@@ -10,7 +11,7 @@ import { CodexSession } from "../src/agents/codex.ts";
 
 const codeMode = {
 	description: "Execute code",
-	execute: async (code: string) => ({ text: code, isError: code === "fail" }),
+	execute: (code: string) => Effect.succeed({ text: code, isError: code === "fail" }),
 };
 
 test("Claude SDK serves only pirex_execute and validates code in process", async () => {
@@ -69,17 +70,19 @@ for await (const line of console) {
 	try {
 		for (const resume of [undefined, "thread"]) {
 			const server = { command: "unused", args: [], env: {} };
-			const session = await CodexSession.start("codex", {
-				cwd,
-				access: "supervised",
-				resume,
-				mcpServers: [
-					{ ...server, name: "pirex", codeMode },
-					{ ...server, name: "other" },
-				],
-			});
+			const session = await Effect.runPromise(
+				CodexSession.start("codex", {
+					cwd,
+					access: "supervised",
+					resume,
+					mcpServers: [
+						{ ...server, name: "pirex", codeMode },
+						{ ...server, name: "other" },
+					],
+				}),
+			);
 			try {
-				const [model] = await session.listModels();
+				const [model] = await Effect.runPromise(session.listModels());
 				const { init, start, result } = JSON.parse(model!.id);
 				assert.equal(init.capabilities.experimentalApi, true);
 				assert.deepEqual(Object.keys(start.config.mcp_servers), ["other"]);
@@ -94,7 +97,7 @@ for await (const line of console) {
 					contentItems: [{ type: "inputText", text: resume ? "fail" : "ok" }],
 				});
 			} finally {
-				await session.close();
+				await Effect.runPromise(session.close());
 			}
 		}
 	} finally {

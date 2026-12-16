@@ -1,5 +1,6 @@
 // Enter with the suggestion list open on a command's optional argument, in OpenTUI's headless test renderer: with
 // nothing typed or chosen for the argument, the line runs as typed.
+import { Effect } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -21,8 +22,12 @@ class FakeSession extends SessionBase {
 		this.sent.push(text);
 		this.begin();
 	}
-	async interrupt(): Promise<void> {}
-	async close(): Promise<void> {}
+	interrupt() {
+		return Effect.void;
+	}
+	close() {
+		return Effect.void;
+	}
 }
 
 let tmp = "";
@@ -44,9 +49,8 @@ test("Enter after Tab-completing a command with an optional argument runs the li
 	const t = setup;
 	const session = new FakeSession();
 	const conversation = new Conversation(session, path.join(tmp, "transcript.jsonl"));
-	ui = await ChatUI.open(
-		{ header: { left: chatTitle(session.agent, session.model, tmp) }, conversation, cwd: tmp },
-		t.renderer,
+	ui = await Effect.runPromise(
+		ChatUI.open({ header: { left: chatTitle(session.agent, session.model, tmp) }, conversation, cwd: tmp }, t.renderer),
 	);
 	const text = () => t.captureCharFrame();
 	const composer = () =>

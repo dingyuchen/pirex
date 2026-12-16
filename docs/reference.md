@@ -10,9 +10,10 @@
   - Codex CLI (tested with `codex-cli 0.177.4`). Sign in with `codex login`.
   - Claude Code (tested with 2.1.341). Sign in with `claude`, then `/login`. The `pirex` binary needs `claude` on `PATH`, or its path in `PIREX_CLAUDE_BIN`. From source, without a `claude` on `PATH`, the SDK uses the Claude Code it bundles.
   - Antigravity CLI (`agy` on `PATH`). Pirex starts `agy acp` automatically.
+  - OpenCode v2 (tested with 2.5.1). Put `opencode` on `PATH` or set `PIREX_OPENCODE_BIN`. Pirex starts a private, authenticated loopback server per pane.
   - Any ACP agent you register (see [Agents](#agents)).
 
-Pirex automatically detects `codex`, `claude` and `agy`. One is enough. Run `pirex doctor` to check all of this at once (see [Doctor](#doctor)).
+Pirex automatically detects `codex`, `claude`, `agy` and `opencode`. One is enough. Run `pirex doctor` to check all of this at once (see [Doctor](#doctor)).
 
 ## Setup
 
@@ -47,7 +48,7 @@ CI (`.github/workflows/ci.yml`) checks linting, formatting and types, runs the u
 
 | Option | Meaning |
 | --- | --- |
-| `--agent AGENT` | Parent agent: `codex`, `claude`, or a registered ACP agent, optionally `:MODEL`. Default: `$PIREX_AGENT`, then the last parent `/model` selection, then the first installed CLI in order — `codex`, `claude`, `agy` — then bundled Claude Code when running from source |
+| `--agent AGENT` | Parent agent: `codex`, `claude`, `opencode`, or an ACP agent, optionally `:MODEL`. Default: `$PIREX_AGENT`, then the last parent `/model` selection, then the first installed CLI in order — `codex`, `claude`, `agy`, `opencode` — then bundled Claude Code when running from source |
 | `--child-agent AGENT` | Default agent for children (default: the parent's). Any delegating pane may pick another agent per task |
 | `--access full\|supervised` | `full` (default): agents act without asking. `supervised`: anything an agent's own policy would ask about is put to you in its pane, and you answer `y` or `n` |
 | `--workspace DIR` | Workspace shared by all agents (default: the current directory) |
@@ -66,6 +67,7 @@ What `--access` maps to:
 | --- | --- | --- |
 | Codex | `approvalPolicy: never`, `sandbox: danger-full-access` | `approvalPolicy: on-request`, `sandbox: workspace-write` |
 | Claude | `permissionMode: bypassPermissions` | `permissionMode: default`; Pirex answers `canUseTool` |
+| OpenCode | Approves permission requests once | Forwards OpenCode permission requests to the pane |
 | ACP | Every `session/request_permission` is allowed | Each request is put to you |
 
 Pirex operations inside Code Mode need no separate approval. The usual workspace and child access rules still apply.
@@ -207,7 +209,7 @@ The parent pane folds each child result to one row under the child's header (its
 
 ### Interactive diff review with Hunk
 
-`/diff` and its alias `/hunk` both accept `--staged` and open Hunk (`hunk diff --watch [--staged] --extension <path>`, using `PIREX_HUNK_BIN` or `hunk` on `PATH`) in a focused tab of the run's Rex session when Hunk and Rex are available; otherwise they fall back to local `git diff`.
+`/diff` and its alias `/hunk` both accept `--staged` and open Hunk (`hunk diff --watch [--staged] --extension <path>`, using `PIREX_HUNK_BIN` or `hunk` on `PATH`) in the same Rex window. Pirex tries a right split, then a split below, allowing 80 columns and 16 rows per pane plus one cell for the divider. If neither fits, Hunk floats over 95% of the window's width and height. When Hunk or Rex is unavailable, the commands fall back to local `git diff`.
 
 - Each launch creates a private per-launch directory under the invoking conversation's `inbox/` (passed as `PIREX_REVIEW_DIR`) containing the embedded Hunk extension (`extension.mjs`).
 - Press **c** to comment and **Ctrl+S** to save. Leave the review open while the agent replies. If the terminal sends plain Enter for Ctrl+Enter, choose **Submit saved review comments to Pirex** from Hunk’s Extensions menu.
@@ -324,7 +326,9 @@ Use `/new` or `/clear` when the pane is idle and has no outstanding child tasks.
   - A restart before sending preserves the pending handoff, and a restart after recording the acknowledgement preserves the injected state. If Pirex dies during delivery before it records the acknowledgement, it retains the handoff for the next prompt. The harness may already have received it.
   - The transcript records the exact text as a `handoff` entry. It appears as one line that expands on click.
 
-How each runtime is driven:
+For OpenCode, use `--agent opencode` for the configured default or `--agent opencode:provider/model` with an ID from `opencode models`. For delegation, pass `provider: "opencode"` and `model: "provider/model"` separately. The picker maps OpenCode variants to effort levels. OpenCode owns session history and credentials. Pirex uses the v2 client to resume by session ID, install pane instructions, send file URIs and steer or interrupt work. Each server gets its own stdio `pirex_execute` tool through inline MCP configuration. The name `opencode` is reserved; register a custom ACP command under a different name.
+
+How the other runtimes are driven:
 
 | | Codex | Claude | ACP |
 | --- | --- | --- | --- |
@@ -349,8 +353,8 @@ When an agent's work fails, Pirex classifies why from what the runtime reports, 
 Without a structured code or status, the error message decides. A usage limit's reset comes from the error when it carries one (ACP error data `resetsAt`, Claude's `usage limit reached|<epoch>` text, a rejecting Claude rate-limit event), else from the account limits the runtime last reported (`/usage`), taking the latest reset of the windows at 100%.
 
 - **Transient failures** are retried on the same session: Pirex tells the agent its last turn stopped on a temporary error and asks it to continue. Up to 3 retries per busy period, after 2, 4 and 8 s. Then the failure ends the work.
-- **Usage limits with a known reset** don't end the work. The conversation, parent or child, waits: its status line shows `◷ waiting for usage reset · resumes 14:05`, and the work stays in progress. At the reset, plus up to 20 s of jitter so agents on one account don't all resume at once, Pirex tells the agent it was paused by a usage limit and asks it to continue, on the same session. `/continue` carries on at once; `/cancel` stops waiting and ends the work with the `usage_limit` failure; a message sent meanwhile (one you type, or a child's result reaching a waiting parent) goes at once, and if the limit still holds, the wait starts again. A child that waits has no result yet, so the parent sees it as working: its header shows `◷ 1 waiting · resumes 14:05`, and the `children` tool says when it resumes.
-- **Handing off instead of waiting.** `/model` during a wait queues the switch, since the work is still in progress. `/continue` then ends the wait on the queued provider: the switch applies, and the conversation goes to it with the handoff and a note that the previous agent was paused by a usage limit. A switch within the same provider, and a retry after a temporary error, carry on where they stopped. A message you type meanwhile also applies the queued switch.
+- **Usage limits with a known reset** don't end the work. The status line shows `◷ waiting for usage reset · resumes 14:05`. At the reset, plus up to 20 s of jitter, Pirex asks the agent to continue on the same session. `/continue` or a new message resumes immediately. `/cancel` disables auto-resume, even across restarts. The task stays pending until you resume it or use `/cancel` again to stop it and close its child pane.
+- **Handing off instead of waiting.** Switching models with `/model` during a usage wait immediately continues the unfinished task. A different provider gets the conversation handoff with the continuation.
 - **The wait survives restarts.** It is kept in `usage-wait.json` beside the conversation's transcript. `pirex resume`, `pirex attach` and a relaunched worker pick it up and resume at the recorded time.
 - **A usage limit without a known reset**, or any limit under `--no-auto-resume`, fails the work as other failures do.
 - **The parent is told the kind.** A failed child's message reads `Ended failed (usage_limit: ...)` with advice: for `usage_limit` and `auth`, delegate again with another `provider`.
@@ -369,7 +373,8 @@ pirex doctor [--json] [--timeout SECONDS] [--workspace DIR] [--state-dir DIR]
 | --- | --- |
 | `runtime`, `opentui` | Bun 1.4.5 or later, embedded in the release binary, and OpenTUI's native library loads |
 | `rex`, `rex server` | `$PIREX_REX_BIN` or `rex` on `PATH`; `rex server status --json` answers. The Rex version is compared with the tested range |
-| `default agent` | What a run uses without `--agent`: `$PIREX_AGENT`, then the last parent `/model` selection, then the first installed CLI in order — `codex`, `claude`, `agy` — then bundled Claude Code when running from source |
+| `default agent` | What a run uses without `--agent`: `$PIREX_AGENT`, then the last parent `/model` selection, then the first installed CLI in order — `codex`, `claude`, `agy`, `opencode` — then bundled Claude Code when running from source |
+| `opencode` | OpenCode CLI availability and version |
 | `codex`, `codex login` | `codex --version` against the tested range; `codex login status` |
 | `claude`, `claude login` | `claude --version` against the tested range and `claude auth status --json`. Doctor checks `PIREX_CLAUDE_BIN` or `claude` on `PATH`, with an SDK-bundled fallback when running Pirex from source. |
 | `acp NAME` | Each registered ACP agent (plus auto-detected Antigravity when selected by default) is started and must answer `initialize` within the timeout (default 10 s), then is stopped. No session is opened |

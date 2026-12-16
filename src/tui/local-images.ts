@@ -16,6 +16,7 @@ import {
 	type ImageMime,
 } from "../attachments.ts";
 import type { Attachment } from "../domain.ts";
+import { attempt, Result } from "../effect.ts";
 import { errorCode, leavesDir } from "../fsutil.ts";
 import { bindEphemeralImage } from "../images.ts";
 
@@ -52,12 +53,7 @@ function parseLocalFileUrl(raw: string): string | undefined {
 	if (url.username || url.password || url.port) return undefined;
 	const host = url.hostname.toLowerCase();
 	if (host !== "" && host !== "localhost") return undefined;
-	let filePath: string;
-	try {
-		filePath = Bun.fileURLToPath(url);
-	} catch {
-		return undefined;
-	}
+	const filePath = Result.getOrUndefined(attempt(() => Bun.fileURLToPath(url)));
 	if (!filePath || CONTROL.test(filePath)) return undefined;
 	return filePath;
 }
@@ -83,7 +79,8 @@ function candidatePaths(href: string, cwdReal: string): Candidate[] | undefined 
 
 	const candidates: Candidate[] = [toCandidate(raw)];
 	if (raw.includes("%")) {
-		try {
+		// Malformed percent-encoding leaves only the literal path.
+		attempt(() => {
 			const decoded = decodeURIComponent(raw);
 			if (decoded !== raw && !CONTROL.test(decoded) && !decoded.startsWith("//")) {
 				const decodedWinDrive = process.platform === "win32" && WIN_DRIVE.test(decoded);
@@ -91,9 +88,7 @@ function candidatePaths(href: string, cwdReal: string): Candidate[] | undefined 
 					candidates.push(toCandidate(decoded));
 				}
 			}
-		} catch {
-			// Malformed percent-encoding: only try the literal path.
-		}
+		});
 	}
 	return candidates;
 }
@@ -142,43 +137,39 @@ function loadCandidate(candidate: Candidate, cwdAbs: string, cwdReal: string): L
 		if (!leavesDir(relFromReal) && hasPrivatePirexSegment(relFromReal)) return { kind: "rejected" };
 	}
 
-	let targetReal: string;
-	try {
-		targetReal = fs.realpathSync(candidate.path);
-	} catch (error) {
-		return { kind: errorCode(error) === "ENOENT" ? "not-found" : "rejected" };
-	}
+	const resolved = attempt(() => fs.realpathSync(candidate.path));
+	if (Result.isFailure(resolved)) return { kind: errorCode(resolved.failure) === "ENOENT" ? "not-found" : "rejected" };
+	const targetReal = resolved.success;
 
 	if (!isAllowedTarget(targetReal, cwdReal)) return { kind: "rejected" };
 
 	// Open the canonical (symlink-free) path with O_NOFOLLOW (defeats final-component symlink swap) and O_NONBLOCK
 	// (prevents blocking on FIFOs/pipes before fstat confirms it is a regular file).
 	const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
-	let fd: number;
-	try {
-		fd = fs.openSync(targetReal, flags);
-	} catch (error) {
-		return { kind: errorCode(error) === "ENOENT" ? "not-found" : "rejected" };
-	}
+	const opened = attempt(() => fs.openSync(targetReal, flags));
+	if (Result.isFailure(opened)) return { kind: errorCode(opened.failure) === "ENOENT" ? "not-found" : "rejected" };
+	const fd = opened.success;
 
 	let bytes: Buffer | undefined;
 	try {
-		const stat = fs.fstatSync(fd, { bigint: true });
-		if (!stat.isFile()) return { kind: "rejected" };
-		if (stat.size <= 0n || stat.size > BigInt(LIMITS.maxBytes)) return { kind: "rejected" };
+		bytes = Result.getOrUndefined(
+			attempt(() => {
+				const stat = fs.fstatSync(fd, { bigint: true });
+				if (!stat.isFile()) return undefined;
+				if (stat.size <= 0n || stat.size > BigInt(LIMITS.maxBytes)) return undefined;
 
-		// Narrow intermediate-directory rename races: re-verify cwd and targetReal still resolve identically and match
-		// the opened descriptor's device/inode.
-		if (fs.realpathSync(cwdAbs) !== cwdReal) return { kind: "rejected" };
-		const verifiedReal = fs.realpathSync(targetReal);
-		if (verifiedReal !== targetReal || !isAllowedTarget(verifiedReal, cwdReal)) return { kind: "rejected" };
-		const lstat = fs.lstatSync(targetReal, { bigint: true });
-		if (!lstat.isFile() || lstat.dev !== stat.dev || lstat.ino !== stat.ino) return { kind: "rejected" };
+				// Narrow intermediate-directory rename races: re-verify cwd and targetReal still resolve identically and match
+				// the opened descriptor's device/inode.
+				if (fs.realpathSync(cwdAbs) !== cwdReal) return undefined;
+				const verifiedReal = fs.realpathSync(targetReal);
+				if (verifiedReal !== targetReal || !isAllowedTarget(verifiedReal, cwdReal)) return undefined;
+				const lstat = fs.lstatSync(targetReal, { bigint: true });
+				if (!lstat.isFile() || lstat.dev !== stat.dev || lstat.ino !== stat.ino) return undefined;
 
-		bytes = readFdBounded(fd, Number(stat.size), LIMITS.maxBytes);
-		if (!bytes || bytes.length === 0) return { kind: "rejected" };
-	} catch {
-		return { kind: "rejected" };
+				return readFdBounded(fd, Number(stat.size), LIMITS.maxBytes);
+			}),
+		);
+		if (!bytes?.length) return { kind: "rejected" };
 	} finally {
 		fs.closeSync(fd);
 	}
@@ -190,12 +181,8 @@ function loadCandidate(candidate: Candidate, cwdAbs: string, cwdReal: string): L
 	const headerSize = imageSize(bytes, mime);
 	if (!headerSize || headerSize.width * headerSize.height > LIMITS.maxImagePixels) return { kind: "rejected" };
 
-	let info: ReturnType<typeof imageInfo>;
-	try {
-		info = imageInfo(bytes);
-	} catch {
-		return { kind: "rejected" };
-	}
+	const info = Result.getOrUndefined(attempt(() => imageInfo(bytes)));
+	if (!info) return { kind: "rejected" };
 	if (
 		FORMAT_TO_MIME[info.format] !== mime ||
 		info.width <= 0 ||
@@ -235,13 +222,13 @@ function loadCandidate(candidate: Candidate, cwdAbs: string, cwdReal: string): L
 export function loadLocalImage(href: string, cwd: string): Attachment | undefined {
 	if (!cwd || CONTROL.test(cwd)) return undefined;
 	const cwdAbs = path.resolve(cwd);
-	let cwdReal: string;
-	try {
-		cwdReal = fs.realpathSync(cwdAbs);
-		if (!fs.statSync(cwdReal).isDirectory()) return undefined;
-	} catch {
-		return undefined;
-	}
+	const cwdReal = Result.getOrUndefined(
+		attempt(() => {
+			const real = fs.realpathSync(cwdAbs);
+			return fs.statSync(real).isDirectory() ? real : undefined;
+		}),
+	);
+	if (!cwdReal) return undefined;
 
 	const candidates = candidatePaths(href, cwdReal);
 	if (!candidates) return undefined;

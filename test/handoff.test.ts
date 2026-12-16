@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 // Handing a conversation to another provider: selection order, the budget and byte caps, tool output truncation,
 // naming what was omitted, the transition policy, and (against the fake ACP agent registered under two names) a pane
 // switching providers through /model's model source: the full history once, a delta on switch-back, a switch queued
@@ -271,7 +272,7 @@ test("transition policy: reuse, switch the model in-session, resume with a delta
 /** A pane on the fake ACP agent, as parent.ts and worker.ts open one. */
 async function pane(dir: string, agent = "fake", hasOutstandingChildren?: () => boolean) {
 	const options = { cwd: dir, access: "full" as const };
-	const session = await startAgent(agent, options);
+	const session = await Effect.runPromise(startAgent(agent, options));
 	const record: SessionRecord = {
 		agent,
 		sessionId: session.sessionId,
@@ -291,13 +292,13 @@ async function pane(dir: string, agent = "fake", hasOutstandingChildren?: () => 
 		...(hasOutstandingChildren ? { hasOutstandingChildren } : {}),
 	});
 	const turn = async (text: string) => {
-		const idle = conversation.nextIdle();
+		const idle = Effect.runPromise(conversation.nextIdle());
 		conversation.send(text);
 		return idle;
 	};
 	const switchTo = async (provider: string, fresh = false) => {
-		const catalog = await models.open(provider, new AbortController().signal, { fresh });
-		return { catalog, result: await catalog.select(catalog.models[0]!) };
+		const catalog = await Effect.runPromise(models.open(provider, new AbortController().signal, { fresh }));
+		return { catalog, result: await Effect.runPromise(catalog.select(catalog.models[0]!)) };
 	};
 	return {
 		conversation,
@@ -377,7 +378,7 @@ test("a pane switching providers: the history once, a delta on switch-back, and 
 		await p.turn("EPSILON clean slate");
 		assert.equal(promptText(readPromptLog(dir).at(-1)!), "EPSILON clean slate");
 	} finally {
-		await p.conversation.close();
+		await Effect.runPromise(p.conversation.close());
 	}
 });
 
@@ -385,7 +386,7 @@ test("a switch chosen while the pane works is queued and applies when the work e
 	const dir = fs.mkdtempSync(path.join(tmp, "queued-"));
 	const p = await pane(dir);
 	try {
-		const idle = p.conversation.nextIdle();
+		const idle = Effect.runPromise(p.conversation.nextIdle());
 		p.conversation.send("SLOW work [slow:1500]");
 		const { result } = await p.switchTo("other");
 		assert.equal(result, "queued");
@@ -403,7 +404,7 @@ test("a switch chosen while the pane works is queued and applies when the work e
 		assert.ok(notices.some(text => text?.startsWith("Switch to other") && text.includes("queued")));
 		assert.ok(notices.some(text => text?.startsWith("Model changed to other")));
 	} finally {
-		await p.conversation.close();
+		await Effect.runPromise(p.conversation.close());
 	}
 });
 
@@ -411,13 +412,13 @@ test("a prompt sent as a queued model switch on the same provider applies waits 
 	const dir = fs.mkdtempSync(path.join(tmp, "queued-model-"));
 	const p = await pane(dir);
 	try {
-		const idle = p.conversation.nextIdle();
+		const idle = Effect.runPromise(p.conversation.nextIdle());
 		p.conversation.send("SLOW work [slow:600]");
-		const catalog = await p.models.open("fake", new AbortController().signal);
-		assert.equal(await catalog.select(catalog.models.find(m => m.id === "fake-smart")!), "queued");
+		const catalog = await Effect.runPromise(p.models.open("fake", new AbortController().signal));
+		assert.equal(await Effect.runPromise(catalog.select(catalog.models.find(m => m.id === "fake-smart")!)), "queued");
 		await idle;
 		// At once, as a child's result is delivered when the work ends.
-		const next = p.conversation.nextIdle();
+		const next = Effect.runPromise(p.conversation.nextIdle());
 		p.conversation.send("NEXT go on");
 		assert.equal(p.conversation.busy, true, "a prompt waiting for the switch keeps the pane busy");
 		const outcome = await next;
@@ -432,24 +433,23 @@ test("a prompt sent as a queued model switch on the same provider applies waits 
 		assert.ok(changed >= 0 && changed < sent, "the switch is recorded before the prompt that waited for it");
 		assert.equal(entries.filter(e => e.kind === "notice" && e.level === "error").length, 0);
 	} finally {
-		await p.conversation.close();
+		await Effect.runPromise(p.conversation.close());
 	}
 });
 
-test("a queued switch waits for usage recovery on the original provider", async () => {
+test("a switch during usage recovery continues the original turn on the new provider", async () => {
 	const p = await pane(fs.mkdtempSync(path.join(tmp, "queued-recovery-")));
 	const original = p.conversation.session;
 	try {
 		const done = p.turn("work [fail:usage_limit:3600]");
 		for (let i = 0; i < 200 && !p.conversation.usageWait; i++) await new Promise(resolve => setTimeout(resolve, 10));
 		assert.ok(p.conversation.usageWait);
-		assert.equal((await p.switchTo("other")).result, "queued");
-		assert.equal(p.conversation.resumeNow(), true);
-		assert.equal(p.conversation.session, original);
+		assert.equal((await p.switchTo("other")).result, "applied");
+		assert.notEqual(p.conversation.session, original);
 		assert.equal((await done).status, "completed");
 		assert.equal(p.conversation.session.agent.split(":")[0], "other");
 	} finally {
-		await p.conversation.close();
+		await Effect.runPromise(p.conversation.close());
 	}
 });
 
@@ -471,7 +471,7 @@ test("a rejected prompt leaves the handoff pending until a prompt is accepted", 
 		);
 		assert.equal(readTranscript(p.conversation.transcript).filter(e => e.kind === "handoff").length, 1);
 	} finally {
-		await p.conversation.close();
+		await Effect.runPromise(p.conversation.close());
 	}
 });
 
@@ -483,14 +483,14 @@ test("a child result starts the queued provider's next turn with the handoff", a
 		assert.equal((await p.switchTo("other")).result, "queued");
 		assert.equal(p.conversation.session.agent, "fake");
 
-		const idle = p.conversation.nextIdle();
+		const idle = Effect.runPromise(p.conversation.nextIdle());
 		p.conversation.send("CHILD RESULT", "pirex");
 		assert.equal((await idle).status, "completed");
 		assert.match(p.conversation.session.agent, /^other/);
 		assert.match(promptText(readPromptLog(dir).at(-1)!), /ORIGINAL context[\s\S]*User message:\nCHILD RESULT$/);
 		assert.equal(p.saved()?.handoff?.state, "injected");
 	} finally {
-		await p.conversation.close();
+		await Effect.runPromise(p.conversation.close());
 	}
 });
 
@@ -501,10 +501,12 @@ test("/new keeps the selected model and effort, archives history and bounds full
 	try {
 		await p.turn("ARCHIVED");
 		const original = p.record.sessionId;
-		const catalog = await p.models.open("thinking", new AbortController().signal);
-		await catalog.select(
-			catalog.models.find(m => m.id === "fake-smart")!,
-			"high",
+		const catalog = await Effect.runPromise(p.models.open("thinking", new AbortController().signal));
+		await Effect.runPromise(
+			catalog.select(
+				catalog.models.find(m => m.id === "fake-smart")!,
+				"high",
+			),
 		);
 		assert.equal(p.saved()?.handoff?.state, "pending");
 		const stale = p.record.previous!;
@@ -514,7 +516,7 @@ test("/new keeps the selected model and effort, archives history and bounds full
 		p.conversation.on(event => {
 			if (event.type === "session") events++;
 		});
-		await p.models.newSession!();
+		await Effect.runPromise(p.models.newSession!());
 		assert.equal(events, 1);
 		assert.equal(p.conversation.lastOutcome, undefined);
 		assert.deepEqual(readTranscript(p.conversation.transcript), before);
@@ -526,7 +528,7 @@ test("/new keeps the selected model and effort, archives history and bounds full
 		assert.notEqual(p.record.sessionId, active.sessionId);
 		assert.equal(p.record.agent, "thinking:fake-smart");
 		assert.equal(p.record.effort, "high");
-		const current = (await p.conversation.session.listModels!()).find(m => m.current);
+		const current = (await Effect.runPromise(p.conversation.session.listModels!())).find(m => m.current);
 		assert.equal(current?.id, "fake-smart");
 		assert.equal(current?.effort, "high");
 		const fresh = p.record.sessionId;
@@ -550,7 +552,7 @@ test("/new keeps the selected model and effort, archives history and bounds full
 		assert.match(delta, /CHARLIE/);
 		assert.doesNotMatch(delta, /ARCHIVED|BRAVO/);
 	} finally {
-		await p.conversation.close();
+		await Effect.runPromise(p.conversation.close());
 	}
 });
 
@@ -559,26 +561,26 @@ test("/new refuses work, outstanding children and concurrent switches, and check
 	const p = await pane(fs.mkdtempSync(path.join(tmp, "guards-")), "fake", () => children);
 	try {
 		const active = p.conversation.session;
-		await assert.rejects(p.models.newSession!(), /children/);
+		await assert.rejects(Effect.runPromise(p.models.newSession!()), /children/);
 		children = false;
 		const turn = p.turn("working [slow:100]");
-		await assert.rejects(p.models.newSession!(), /idle/);
+		await assert.rejects(Effect.runPromise(p.models.newSession!()), /idle/);
 		await turn;
-		const catalog = await p.models.open("fake", new AbortController().signal);
-		const reset = p.models.newSession!();
+		const catalog = await Effect.runPromise(p.models.open("fake", new AbortController().signal));
+		const reset = Effect.runPromise(p.models.newSession!());
 		children = true;
-		await assert.rejects(p.models.newSession!(), /in progress/);
-		await assert.rejects(catalog.select(catalog.models[1]!), /in progress/);
+		await assert.rejects(Effect.runPromise(p.models.newSession!()), /in progress/);
+		await assert.rejects(Effect.runPromise(catalog.select(catalog.models[1]!)), /in progress/);
 		await assert.rejects(reset, /children/);
 		assert.equal(p.conversation.session, active);
 		children = false;
-		const switching = catalog.select(catalog.models[1]!);
-		await assert.rejects(p.models.newSession!(), /in progress/);
+		const switching = Effect.runPromise(catalog.select(catalog.models[1]!));
+		await assert.rejects(Effect.runPromise(p.models.newSession!()), /in progress/);
 		await switching;
-		await p.models.newSession!();
-		await assert.rejects(catalog.select(catalog.models[0]!), /refresh/);
+		await Effect.runPromise(p.models.newSession!());
+		await assert.rejects(Effect.runPromise(catalog.select(catalog.models[0]!)), /refresh/);
 	} finally {
-		await p.conversation.close();
+		await Effect.runPromise(p.conversation.close());
 	}
 });
 
@@ -589,16 +591,16 @@ test("/new leaves the original session usable when persistence fails", async () 
 		const before = p.saved();
 		fs.renameSync(p.sessionFile, p.sessionFile + ".saved");
 		fs.mkdirSync(p.sessionFile);
-		await assert.rejects(p.models.newSession!(), /EISDIR|ENOTDIR|directory/i);
+		await assert.rejects(Effect.runPromise(p.models.newSession!()), /EISDIR|ENOTDIR|directory/i);
 		assert.equal(p.conversation.session, active);
 		assert.deepEqual(p.record, before);
 		fs.rmdirSync(p.sessionFile);
 		fs.renameSync(p.sessionFile + ".saved", p.sessionFile);
 		assert.equal((await p.turn("still here")).text, "done: still here");
-		await p.models.newSession!();
+		await Effect.runPromise(p.models.newSession!());
 		assert.notEqual(p.conversation.session, active);
 	} finally {
-		await p.conversation.close();
+		await Effect.runPromise(p.conversation.close());
 	}
 });
 
@@ -609,17 +611,17 @@ test("/new preserves the existing session on startup failure and refuses a queue
 	try {
 		const before = p.saved();
 		unregisterAgent("temporary");
-		await assert.rejects(p.models.newSession!(), /unknown agent/);
+		await assert.rejects(Effect.runPromise(p.models.newSession!()), /unknown agent/);
 		assert.deepEqual(p.saved(), before);
 		assert.equal((await p.turn("still working")).text, "done: still working");
 		children = true;
 		assert.equal((await p.switchTo("fake")).result, "queued");
 		children = false;
-		await assert.rejects(p.models.newSession!(), /queued/);
+		await assert.rejects(Effect.runPromise(p.models.newSession!()), /queued/);
 		await p.turn("continue");
 		assert.equal(p.record.agent, "fake:fake-fast");
 	} finally {
-		await p.conversation.close();
+		await Effect.runPromise(p.conversation.close());
 	}
 });
 
@@ -640,26 +642,26 @@ test("a reopened thread whose handed-off session cannot be reloaded hands the wh
 		keepWorkerPanes: true,
 	};
 	writeJsonAtomic(runPaths(runDir).manifest, run);
-	const send = async (parent: Awaited<ReturnType<typeof openParent>>, text: string) => {
-		const idle = parent.conversation.nextIdle();
+	const send = async (parent: Effect.Success<ReturnType<typeof openParent>>, text: string) => {
+		const idle = Effect.runPromise(parent.conversation.nextIdle());
 		parent.conversation.send(text);
 		return idle;
 	};
-	let parent = await openParent(runDir, { log: () => {} });
+	let parent = await Effect.runPromise(openParent(runDir, { log: () => {} }));
 	try {
 		parent.start();
 		await send(parent, "ALPHA before the switch");
-		const catalog = await parent.models.open("noload", new AbortController().signal);
-		await catalog.select(catalog.models[0]!);
+		const catalog = await Effect.runPromise(parent.models.open("noload", new AbortController().signal));
+		await Effect.runPromise(catalog.select(catalog.models[0]!));
 		await send(parent, "BETA after the switch");
 		assert.match(promptText(readPromptLog(workspace).at(-1)!), /ALPHA before the switch[\s\S]*User message:\nBETA/);
 		assert.equal(readRecord(Records.session, runPaths(runDir).session)?.handoff?.state, "injected");
 	} finally {
-		await parent.close();
+		await Effect.runPromise(parent.close());
 	}
 
 	// /resume reopens the thread: the agent cannot reload its session, so the new one gets the history again.
-	parent = await openParent(runDir, { log: () => {} });
+	parent = await Effect.runPromise(openParent(runDir, { log: () => {} }));
 	try {
 		parent.start();
 		assert.equal(parent.resumed, false);
@@ -672,7 +674,7 @@ test("a reopened thread whose handed-off session cannot be reloaded hands the wh
 		await send(parent, "DELTA once only");
 		assert.equal(promptText(readPromptLog(workspace).at(-1)!), "DELTA once only");
 	} finally {
-		await parent.close();
+		await Effect.runPromise(parent.close());
 		unregisterAgent("noload");
 	}
 });

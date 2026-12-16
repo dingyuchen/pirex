@@ -1,4 +1,5 @@
 import { executePirex } from "./fixtures/execute.ts";
+import { Effect } from "effect";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -173,7 +174,7 @@ test("delivery, children and inspect report the checkout and its current state",
 	assert.match(text, /1 commit ahead, 1 uncommitted change/);
 	assert.ok(text.includes(worktree.baseCommit));
 	assert.ok(describeChild(listChildren(runDir)[0]!).includes(worktree.branch));
-	const inspection = formatInspection(await inspectRun(runDir, { rexStatus: false }));
+	const inspection = formatInspection(await Effect.runPromise(inspectRun(runDir, { rexStatus: false })));
 	for (const value of [worktree.path, worktree.branch]) {
 		assert.ok(inspection.includes(value));
 		assert.ok(text.includes(value));
@@ -256,14 +257,15 @@ test("lineage reopens a child in its checkout and falls back when it has been re
 	const directories: (string | undefined)[] = [];
 	const reopen = () =>
 		activateLineageNode(runDir, PARENT, node, {
-			runInSession: async (_session, _argv, options) => {
-				directories.push(options?.cwd);
-				return { windowId: "test" };
-			},
+			runInSession: (_session, _argv, options) =>
+				Effect.sync(() => {
+					directories.push(options?.cwd);
+					return { windowId: "test" };
+				}),
 		});
-	assert.equal((await reopen()).action, "reopened");
+	assert.equal((await Effect.runPromise(reopen())).action, "reopened");
 	removeWorktree(child.worktree!);
-	assert.equal((await reopen()).action, "reopened");
+	assert.equal((await Effect.runPromise(reopen())).action, "reopened");
 	assert.deepEqual(directories, [child.workspace, run.workspace]);
 });
 

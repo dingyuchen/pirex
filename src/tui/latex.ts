@@ -7,6 +7,7 @@
 // `onMathEngineReady` / `MathCache.onReady` to upgrade from styled raw fallback to inline graphics.
 import mathraWasmPath from "@mathlabs/mathra/mathra.wasm" with { type: "file" };
 import { type NativeImage, RGBA } from "@opentui/core";
+import { attempt, Effect, fromPromise, Result } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import { cellPixels, type TerminalGeometry } from "../images.ts";
 import {
@@ -75,15 +76,16 @@ type SvgMetrics = {
 /** Default bounded LRU capacity of `MathCache`. */
 export const MATH_CACHE_MAX = 64;
 const MAX_MATH_TEX_LENGTH = 8192;
-const loader = lazyEngine(async () => {
-	const [mathra, mathraBytes, Resvg] = await Promise.all([
-		import("@mathlabs/mathra"),
-		Bun.file(mathraWasmPath).bytes(),
-		initResvg(),
-	]);
-	await mathra.init(mathraBytes);
-	return { mathra, Resvg };
-});
+const loader = lazyEngine(() =>
+	Effect.gen(function* () {
+		const [mathra, mathraBytes, Resvg] = yield* Effect.all(
+			[fromPromise(() => import("@mathlabs/mathra")), fromPromise(() => Bun.file(mathraWasmPath).bytes()), initResvg()],
+			{ concurrency: "unbounded" },
+		);
+		yield* fromPromise(() => mathra.init(mathraBytes));
+		return { mathra, Resvg };
+	}),
+);
 export const { ready: isMathEngineReady, onReady: onMathEngineReady, ensure: initMathEngine } = loader;
 
 /**
@@ -213,7 +215,7 @@ function rasterizeWithSizing(tex: string, mode: MathMode, sizing: ResolvedSizing
 		return { status: "error", error: new Error("LaTeX expression exceeds length limit") };
 	}
 
-	try {
+	const rendered = attempt(() => {
 		const svg = recolorMathSvg(
 			engine.mathra.texToSvg(trimmed, { display: mode === "display", strict: true }),
 			sizing.colorHex,
@@ -230,10 +232,12 @@ function rasterizeWithSizing(tex: string, mode: MathMode, sizing: ResolvedSizing
 			font: { loadSystemFonts: false },
 		});
 		const baselinePx = Math.max(0, Math.min(bitmap.height, Math.round(bitmap.height * baselineRatio)));
-		return { status: "ok", math: { ...bitmap, baselinePx, ...dimensions } };
-	} catch (error) {
-		return { status: "error", error: error instanceof Error ? error : new Error(errorMessage(error)) };
-	}
+		return { status: "ok" as const, math: { ...bitmap, baselinePx, ...dimensions } };
+	});
+	return Result.getOrElse(rendered, error => ({
+		status: "error" as const,
+		error: error instanceof Error ? error : new Error(errorMessage(error)),
+	}));
 }
 
 /**

@@ -8,27 +8,37 @@ import {
 	type Selection,
 	TextAttributes,
 } from "@opentui/core";
+import { Effect, fromPromise, fromSync } from "../effect.ts";
 
 /** A Rex session can gain attached clients after startup. Forward to them even after a native copy. */
-export async function copyText(
+export function copyText(
 	renderer: RendererClipboardBoundary,
 	text: string,
-	host = createHostClipboard({ timeoutMs: 3000 }),
+	host?: ReturnType<typeof createHostClipboard>,
 	termProgram = process.env["TERM_PROGRAM"],
-): Promise<"clipboard" | "terminal"> {
+): Effect.Effect<"clipboard" | "terminal", unknown> {
 	const rex = termProgram?.toLowerCase() === "rex";
-	const clipboard = createClipboard({ host, terminal: createRendererClipboardAdapter(renderer) });
-	try {
-		const result = await clipboard.writeText(
-			text,
-			rex ? { destination: "all-available", allowRemoteHost: true } : { destination: "best-available" },
-		);
-		if (result.host.status === "written") return "clipboard";
-		if (result.terminal.status === "attempted") return "terminal";
-		throw new Error("Clipboard unavailable");
-	} finally {
-		await clipboard.dispose().catch(() => {});
-	}
+	return Effect.acquireUseRelease(
+		fromSync(() =>
+			createClipboard({
+				host: host ?? createHostClipboard({ timeoutMs: 3000 }),
+				terminal: createRendererClipboardAdapter(renderer),
+			}),
+		),
+		clipboard =>
+			Effect.gen(function* () {
+				const result = yield* fromPromise(() =>
+					clipboard.writeText(
+						text,
+						rex ? { destination: "all-available", allowRemoteHost: true } : { destination: "best-available" },
+					),
+				);
+				if (result.host.status === "written") return "clipboard" as const;
+				if (result.terminal.status === "attempted") return "terminal" as const;
+				return yield* Effect.fail(new Error("Clipboard unavailable"));
+			}),
+		clipboard => Effect.ignore(fromPromise(() => clipboard.dispose())),
+	);
 }
 
 export function configureSelection(renderer: CliRenderer): void {

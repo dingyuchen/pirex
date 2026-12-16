@@ -3,10 +3,11 @@
 // `info/exclude` (shared by every worktree), unless git already ignores it there.
 import fs from "node:fs";
 import path from "node:path";
+import { attempt, Result } from "./effect.ts";
 import { leavesDir } from "./fsutil.ts";
 
 const git = (cwd: string, args: readonly string[]): { status: number | null; stdout: string } => {
-	try {
+	const command = attempt(() => {
 		const result = Bun.spawnSync(["git", "-C", cwd, ...args], {
 			stdin: "ignore",
 			stdout: "pipe",
@@ -14,9 +15,8 @@ const git = (cwd: string, args: readonly string[]): { status: number | null; std
 			timeout: 5000,
 		});
 		return { status: result.exitCode, stdout: result.stdout.toString("utf8") };
-	} catch {
-		return { status: null, stdout: "" };
-	}
+	});
+	return Result.getOrElse(command, () => ({ status: null, stdout: "" }));
 };
 
 /**
@@ -25,7 +25,7 @@ const git = (cwd: string, args: readonly string[]): { status: number | null; std
  * directory outside it, already ignored, or already listed. Never throws.
  */
 export function excludeStateDir(workspace: string, stateDir: string): string | undefined {
-	try {
+	const excluded = attempt(() => {
 		const found = git(workspace, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"]);
 		if (found.status !== 0) return undefined;
 		const [top, common] = found.stdout.split("\n");
@@ -46,7 +46,6 @@ export function excludeStateDir(workspace: string, stateDir: string): string | u
 		const separator = current === "" || current.endsWith("\n") ? "" : "\n";
 		fs.appendFileSync(exclude, `${separator}# Pirex run state\n${line}\n`);
 		return line;
-	} catch {
-		return undefined;
-	}
+	});
+	return Result.getOrUndefined(excluded);
 }

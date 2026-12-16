@@ -86,6 +86,7 @@ test("`pirex agents` lists the built-in agents and registered ACP agents", async
 	assert.equal(listed.code, 0);
 	assert.match(listed.stdout, /codex +codex app-server/);
 	assert.match(listed.stdout, /claude +Claude Agent SDK/);
+	assert.match(listed.stdout, /opencode +OpenCode API/);
 	assert.match(listed.stdout, /gem +ACP +gemini --experimental-acp/);
 	assert.deepEqual(await Bun.file(agentsFile).json(), {
 		agents: { gem: { command: "gemini", args: ["--experimental-acp"], env: { A: "b" } } },
@@ -205,6 +206,7 @@ function doctorSetup(name: string): { dir: string; env: NodeJS.ProcessEnv } {
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
 		PIREX_REX_BIN: fakeCli(dir, "rex", { server: `echo '{"rex_version": "1.0.1", "endpoint": "unix:///fake.sock"}'` }),
+		PIREX_OPENCODE_BIN: fakeCli(dir, "opencode", { "--version": "echo 'opencode v2.5.1'" }),
 		PIREX_CODEX_BIN: fakeCli(dir, "codex", {
 			"--version": "echo 'codex-cli 0.177.1'",
 			login: "echo 'Logged in using ChatGPT'",
@@ -264,6 +266,7 @@ test("`pirex doctor` passes when everything is in place, and starts each registe
 	);
 	assert.match(named(checks, "rex server").detail, /Rex 1\.0\.1 at unix:\/\/\/fake\.sock/);
 	assert.match(named(checks, "codex").detail, /^0\.177\.1$/);
+	assert.equal(named(checks, "opencode").detail, "2.5.1");
 	assert.match(named(checks, "claude login").detail, /signed in \(claude\.ai\)/);
 	assert.match(named(checks, "acp fake").detail, /initialize answered/);
 	assert.match(named(checks, "git").detail, /not in a git repository/);

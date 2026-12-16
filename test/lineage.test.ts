@@ -1,3 +1,4 @@
+import { Effect, fromSync } from "../src/effect.ts";
 // `/lineage` filetree picker, focus/reopen resolution, and explicit-exit descendant teardown.
 // All Rex interactions are mocked via injectable dependencies; real Rex sessions are never touched.
 import assert from "node:assert/strict";
@@ -46,13 +47,17 @@ class FakeSession extends SessionBase {
 	end(): void {
 		this.finish("completed");
 	}
-	ask(title: string): Promise<boolean> {
+	ask(title: string): Effect.Effect<boolean> {
 		return this.requestApproval({ title });
 	}
-	async interrupt(): Promise<void> {
-		if (this.busy) this.finish("interrupted");
+	interrupt(): Effect.Effect<void> {
+		return Effect.sync(() => {
+			if (this.busy) this.finish("interrupted");
+		});
 	}
-	async close(): Promise<void> {}
+	close(): Effect.Effect<void> {
+		return Effect.void;
+	}
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-lineage-"));
@@ -136,48 +141,55 @@ function makeFakeRex(
 	};
 	let spawnedSeq = 0;
 	const deps: LineageRex = {
-		listBlocks: async sessionId =>
-			[...state.blocks.entries()]
-				.filter(([, info]) => info.sessionId === sessionId)
-				.map(([block_id, info]) => ({ block_id, ...(info.label ? { label: info.label } : {}) })),
-		blockProcess: async (sessionId, blockId) => {
-			const info = state.blocks.get(blockId);
-			if (!info || info.sessionId !== sessionId) return { state: "gone" };
-			if (info.state === "exited") return { state: "exited", exitCode: 0, detail: {} };
-			return { state: "running", detail: {} };
-		},
-		resolveSession: async target => {
-			const info = state.blocks.get(target);
-			if (!info) throw new Error(`block not found: ${target}`);
-			return info.sessionId;
-		},
-		focus: async (sessionId, target) => {
-			state.focused.push({ sessionId, target });
-			return "";
-		},
-		runInSession: async (sessionId, argv, options) => {
-			const blockId = `block:reopened-${++spawnedSeq}`;
-			state.blocks.set(blockId, {
-				sessionId,
-				state: "running",
-				...(options?.label ? { label: options.label } : {}),
-			});
-			state.spawned.push({
-				sessionId,
-				argv,
-				...(options?.label ? { label: options.label } : {}),
-				...(options?.focus !== undefined ? { focus: options.focus } : {}),
-				...(options?.env ? { env: { ...options.env } } : {}),
-			});
-			return { windowId: `window:reopened-${spawnedSeq}`, blockId };
-		},
-		closeBlock: async (sessionId, blockId) => {
-			const info = state.blocks.get(blockId);
-			if (!info || info.sessionId !== sessionId) return false;
-			state.blocks.delete(blockId);
-			state.closed.push({ sessionId, blockId });
-			return true;
-		},
+		listBlocks: sessionId =>
+			Effect.sync(() =>
+				[...state.blocks.entries()]
+					.filter(([, info]) => info.sessionId === sessionId)
+					.map(([block_id, info]) => ({ block_id, ...(info.label ? { label: info.label } : {}) })),
+			),
+		blockProcess: (sessionId, blockId) =>
+			Effect.sync(() => {
+				const info = state.blocks.get(blockId);
+				if (!info || info.sessionId !== sessionId) return { state: "gone" };
+				if (info.state === "exited") return { state: "exited", exitCode: 0, detail: {} };
+				return { state: "running", detail: {} };
+			}),
+		resolveSession: target =>
+			fromSync(() => {
+				const info = state.blocks.get(target);
+				if (!info) throw new Error(`block not found: ${target}`);
+				return info.sessionId;
+			}),
+		focus: (sessionId, target) =>
+			Effect.sync(() => {
+				state.focused.push({ sessionId, target });
+				return "";
+			}),
+		runInSession: (sessionId, argv, options) =>
+			Effect.sync(() => {
+				const blockId = `block:reopened-${++spawnedSeq}`;
+				state.blocks.set(blockId, {
+					sessionId,
+					state: "running",
+					...(options?.label ? { label: options.label } : {}),
+				});
+				state.spawned.push({
+					sessionId,
+					argv,
+					...(options?.label ? { label: options.label } : {}),
+					...(options?.focus !== undefined ? { focus: options.focus } : {}),
+					...(options?.env ? { env: { ...options.env } } : {}),
+				});
+				return { windowId: `window:reopened-${spawnedSeq}`, blockId };
+			}),
+		closeBlock: (sessionId, blockId) =>
+			Effect.sync(() => {
+				const info = state.blocks.get(blockId);
+				if (!info || info.sessionId !== sessionId) return false;
+				state.blocks.delete(blockId);
+				state.closed.push({ sessionId, blockId });
+				return true;
+			}),
 	};
 	return { state, deps };
 }
@@ -187,15 +199,17 @@ async function openUi({ lineage, history }: { lineage?: LineageSource; history?:
 	const dir = fs.mkdtempSync(path.join(tmp, "ui-"));
 	const session = new FakeSession();
 	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { jitterMs: 0 });
-	ui = await ChatUI.open(
-		{
-			header: { left: chatTitle(session.agent, session.model, dir) },
-			conversation,
-			cwd: dir,
-			...(lineage ? { lineage } : {}),
-			...(history ? { history } : {}),
-		},
-		setup.renderer,
+	ui = await Effect.runPromise(
+		ChatUI.open(
+			{
+				header: { left: chatTitle(session.agent, session.model, dir) },
+				conversation,
+				cwd: dir,
+				...(lineage ? { lineage } : {}),
+				...(history ? { history } : {}),
+			},
+			setup.renderer,
+		),
 	);
 	const t = setup;
 	const text = () => t.captureCharFrame();
@@ -342,7 +356,7 @@ test("lineage focuses live Rex panes, reopens closed instances via attach, ignor
 	});
 
 	const source = runLineage(runDir, PARENT, deps);
-	const nodes = await source.refresh();
+	const nodes = await Effect.runPromise(source.refresh());
 	const byAddr = new Map(nodes.map(n => [n.address, n]));
 
 	assert.equal(byAddr.get(PARENT)?.pane, "current");
@@ -352,10 +366,10 @@ test("lineage focuses live Rex panes, reopens closed instances via attach, ignor
 	assert.equal(byAddr.get(bootingChild.childId)?.pane, "open", "booting launch is focusable, not reopened");
 
 	// Selecting current instance is a no-op.
-	assert.deepEqual(await source.activate(byAddr.get(PARENT)!), { action: "current" });
+	assert.deepEqual(await Effect.runPromise(source.activate(byAddr.get(PARENT)!)), { action: "current" });
 
 	// Selecting open child focuses its exact Rex block without spawning anything.
-	const focused = await source.activate(byAddr.get(openChild.childId)!);
+	const focused = await Effect.runPromise(source.activate(byAddr.get(openChild.childId)!));
 	assert.deepEqual(focused, {
 		action: "focused",
 		address: openChild.childId,
@@ -366,7 +380,7 @@ test("lineage focuses live Rex panes, reopens closed instances via attach, ignor
 	assert.equal(state.spawned.length, 0);
 
 	// Selecting booting child focuses its placed launch block instead of duplicating it.
-	const focusedBooting = await source.activate(byAddr.get(bootingChild.childId)!);
+	const focusedBooting = await Effect.runPromise(source.activate(byAddr.get(bootingChild.childId)!));
 	assert.deepEqual(focusedBooting, {
 		action: "focused",
 		address: bootingChild.childId,
@@ -376,7 +390,7 @@ test("lineage focuses live Rex panes, reopens closed instances via attach, ignor
 	assert.equal(state.spawned.length, 0);
 
 	// Selecting stale-shell child MUST NOT focus block:stale-shell; it must reopen via `pirex attach`.
-	const reopened = await source.activate(byAddr.get(staleShellChild.childId)!);
+	const reopened = await Effect.runPromise(source.activate(byAddr.get(staleShellChild.childId)!));
 	assert.equal(reopened.action, "reopened");
 	assert.equal(state.spawned.length, 1);
 	assert.equal(state.spawned[0]?.sessionId, "session:run-1");
@@ -388,7 +402,7 @@ test("lineage focuses live Rex panes, reopens closed instances via attach, ignor
 	assert.ok(!state.focused.some(f => f.target === "block:stale-shell"), "never focuses stale shell");
 
 	// Selecting headless child (lock held without a Rex pane) refuses cleanly without spawning a duplicate.
-	const unavailable = await source.activate(byAddr.get(headlessChild.childId)!);
+	const unavailable = await Effect.runPromise(source.activate(byAddr.get(headlessChild.childId)!));
 	assert.equal(unavailable.action, "unavailable");
 	assert.equal(state.spawned.length, 1, "no duplicate spawned");
 });
@@ -409,7 +423,7 @@ test("from a child pane, /lineage can focus a live parent in another Rex session
 	});
 
 	const source = runLineage(runDir, child.childId, deps);
-	const nodes = await source.refresh();
+	const nodes = await Effect.runPromise(source.refresh());
 	const parent = nodes.find(n => n.address === PARENT)!;
 	const self = nodes.find(n => n.address === child.childId)!;
 	assert.equal(self.current, true);
@@ -417,7 +431,7 @@ test("from a child pane, /lineage can focus a live parent in another Rex session
 	assert.equal(parent.pane, "open");
 	assert.equal(parent.rexSessionId, "session:parent-origin");
 
-	const focused = await source.activate(parent);
+	const focused = await Effect.runPromise(source.activate(parent));
 	assert.deepEqual(focused, {
 		action: "focused",
 		address: PARENT,
@@ -428,7 +442,7 @@ test("from a child pane, /lineage can focus a live parent in another Rex session
 
 	// Now release parent lock: activating parent reopens it via `pirex attach <runDir>`.
 	parentLock.release();
-	const reopened = await activateLineageNode(runDir, child.childId, parent, deps);
+	const reopened = await Effect.runPromise(activateLineageNode(runDir, child.childId, parent, deps));
 	assert.equal(reopened.action, "reopened");
 	assert.equal(state.spawned.length, 1);
 	assert.deepEqual(state.spawned[0]?.argv.slice(-2), ["attach", runDir]);
@@ -484,14 +498,15 @@ test("/lineage opens filetree with current instance selected (in both parent and
 		runId: "r-test-1",
 		current: "c-aaaaaaaaaa",
 		snapshot: () => nodes,
-		refresh: async () => nodes,
-		activate: async node => {
-			activated.push(node.address);
-			if (node.pane === "open") {
-				return { action: "focused", address: node.address, blockId: node.blockId!, sessionId: node.rexSessionId! };
-			}
-			return { action: "reopened", address: node.address, blockId: "block:new", sessionId: "session:s" };
-		},
+		refresh: () => Effect.sync(() => nodes),
+		activate: node =>
+			Effect.sync(() => {
+				activated.push(node.address);
+				if (node.pane === "open") {
+					return { action: "focused", address: node.address, blockId: node.blockId!, sessionId: node.rexSessionId! };
+				}
+				return { action: "reopened", address: node.address, blockId: "block:new", sessionId: "session:s" };
+			}),
 	};
 
 	const { t, session, type, shows, text, frame } = await openUi({ lineage });
@@ -539,7 +554,7 @@ test("/lineage opens filetree with current instance selected (in both parent and
 	// Approval arriving while /lineage is open closes the picker so y/n answers it.
 	await type("/lineage");
 	await shows("run r-test-1");
-	const decision = session.ask("run tests");
+	const decision = Effect.runPromise(session.ask("run tests"));
 	await shows("approve? y / n");
 	await frame(() => !text().includes("run r-test-1"), "picker closed on approval");
 	await type("y");
@@ -550,7 +565,7 @@ test("ChatUI.exitReason distinguishes explicit /exit, /resume switch, and extern
 	// 1. Explicit /exit
 	{
 		const { ui: pane, type } = await openUi();
-		const running = pane.run();
+		const running = Effect.runPromise(pane.run());
 		await type("/exit");
 		assert.equal(await running, undefined);
 		assert.equal(pane.exitReason, "exit");
@@ -560,7 +575,7 @@ test("ChatUI.exitReason distinguishes explicit /exit, /resume switch, and extern
 	// 2. External close (e.g. SIGTERM / terminal gone)
 	{
 		const { ui: pane } = await openUi();
-		const running = pane.run();
+		const running = Effect.runPromise(pane.run());
 		pane.close();
 		assert.equal(await running, undefined);
 		assert.equal(pane.exitReason, "closed");
@@ -580,10 +595,10 @@ test("ChatUI.exitReason distinguishes explicit /exit, /resume switch, and extern
 			current: false,
 			locked: false,
 		};
-		const opened: OpenedThread = { runDir: target.runDir, commit: () => {}, cancel: async () => {} };
-		const history: ThreadHistory = { threads: () => [target], open: async () => opened };
+		const opened: OpenedThread = { runDir: target.runDir, commit: () => {}, cancel: () => Effect.sync(() => {}) };
+		const history: ThreadHistory = { threads: () => [target], open: () => Effect.sync(() => opened) };
 		const { t, ui: pane, type, shows } = await openUi({ history });
-		const running = pane.run();
+		const running = Effect.runPromise(pane.run());
 		await type("/resume");
 		await shows("› Other thread");
 		t.mockInput.pressEnter();
@@ -688,11 +703,13 @@ test("stopDescendants stops active and idle children, closes owned worker panes,
 	});
 
 	// Exiting a child preserves siblings and the parent!
-	const childExit = await stopDescendants(runDir, {
-		parentId: activeChild.childId,
-		selfBlockId: "block:active",
-		rex: deps,
-	});
+	const childExit = await Effect.runPromise(
+		stopDescendants(runDir, {
+			parentId: activeChild.childId,
+			selfBlockId: "block:active",
+			rex: deps,
+		}),
+	);
 	assert.deepEqual(childExit, { stopped: [], closedPanes: [] });
 	assert.equal(state.closed.length, 0);
 
@@ -705,14 +722,16 @@ test("stopDescendants stops active and idle children, closes owned worker panes,
 
 	let result;
 	try {
-		result = await stopDescendants(runDir, {
-			parentId: PARENT,
-			selfBlockId: "block:parent",
-			graceMs: 1000,
-			killMs: 200,
-			pollMs: 15,
-			rex: deps,
-		});
+		result = await Effect.runPromise(
+			stopDescendants(runDir, {
+				parentId: PARENT,
+				selfBlockId: "block:parent",
+				graceMs: 1000,
+				killMs: 200,
+				pollMs: 15,
+				rex: deps,
+			}),
+		);
 	} finally {
 		clearInterval(watcher);
 	}
@@ -741,12 +760,14 @@ test("stopDescendants stops active and idle children, closes owned worker panes,
 	assert.equal(fs.existsSync(childPaths(runDir, unstartedChild.childId).stop), false, "stop.json cleaned up");
 
 	// Booting launch was fenced: a late worker started with `--launch 1` exits EXIT_SUPERSEDED (5) even though result.json exists!
-	const lateWorkerExit = await runWorker({
-		runDir,
-		childId: unstartedChild.childId,
-		launch: 1,
-		interactive: true,
-	});
+	const lateWorkerExit = await Effect.runPromise(
+		runWorker({
+			runDir,
+			childId: unstartedChild.childId,
+			launch: 1,
+			interactive: true,
+		}),
+	);
 	assert.equal(lateWorkerExit, EXIT_SUPERSEDED);
 });
 
@@ -770,17 +791,19 @@ test("stopDescendants escalates to SIGTERM and SIGKILL when a worker does not re
 	const signals: { pid: number; signal: NodeJS.Signals }[] = [];
 	const { deps } = makeFakeRex({ "block:stuck": { sessionId: "session:stuck" } });
 
-	const res = await stopDescendants(runDir, {
-		parentId: PARENT,
-		graceMs: 40,
-		killMs: 40,
-		pollMs: 10,
-		rex: deps,
-		signalPid: (pid, signal) => {
-			signals.push({ pid, signal });
-			if (signal === "SIGKILL") stuckLock.release();
-		},
-	});
+	const res = await Effect.runPromise(
+		stopDescendants(runDir, {
+			parentId: PARENT,
+			graceMs: 40,
+			killMs: 40,
+			pollMs: 10,
+			rex: deps,
+			signalPid: (pid, signal) => {
+				signals.push({ pid, signal });
+				if (signal === "SIGKILL") stuckLock.release();
+			},
+		}),
+	);
 
 	assert.deepEqual(
 		signals.map(s => s.signal),
@@ -800,14 +823,14 @@ test("ChildSupervisor.stop() + drain() settles promptly without relaunching duri
 	});
 	locks.push(childLock);
 
-	const conversation = { deliver: async () => {} } as unknown as Conversation;
+	const conversation = { deliver: () => Effect.sync(() => {}) } as unknown as Conversation;
 	const supervisor = new ChildSupervisor(runDir, run, conversation, () => {}, { pollMs: 5000 });
 	supervisor.start();
 	await new Promise(resolve => setTimeout(resolve, 25));
 
 	const started = Date.now();
 	supervisor.stop();
-	await supervisor.drain();
+	await Effect.runPromise(supervisor.drain());
 	const elapsed = Date.now() - started;
 
 	assert.ok(elapsed < 1000, `drain waited ${elapsed}ms instead of waking immediately on abort`);
@@ -847,10 +870,10 @@ test("nested lineage folds a branch and explicit exit stops only that subtree", 
 		blockId: "block:leaf",
 	});
 	writeJsonAtomic(childPaths(runDir, leaf.childId).manifest, leaf);
-	const branch = await stopDescendants(runDir, { parentId: owner.childId, rex: deps });
+	const branch = await Effect.runPromise(stopDescendants(runDir, { parentId: owner.childId, rex: deps }));
 	assert.deepEqual(branch, { stopped: [middle.childId, leaf.childId], closedPanes: ["block:leaf"] });
 	for (const child of [owner, sibling]) assert.ok(!fs.existsSync(childPaths(runDir, child.childId).cancel));
 	const other = createChild(runDir, run, { task: "other", parentId: sibling.childId });
-	const all = await stopDescendants(runDir, { parentId: PARENT, rex: deps });
+	const all = await Effect.runPromise(stopDescendants(runDir, { parentId: PARENT, rex: deps }));
 	assert.deepEqual(all.stopped.sort(), [owner.childId, sibling.childId, other.childId].sort());
 });

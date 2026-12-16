@@ -9,6 +9,7 @@
 // file an embedded `resource` (text, or a base64 blob) when it accepts embedded context, and otherwise a
 // `resource_link` to Pirex's stored copy, which every ACP agent must accept. Image blocks the agent sends back, in its
 // messages or in tool call content, come back as media.
+import { attempt, Result, Effect, fromSync } from "../effect.ts";
 import type { ContentBlock } from "@agentclientprotocol/sdk";
 import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.ts";
 import {
@@ -218,74 +219,84 @@ export class AcpSession extends SessionBase {
 		return this.#model;
 	}
 
-	static async start(agent: string, command: AcpCommand, options: StartOptions): Promise<AcpSession> {
-		const session = new AcpSession(agent, command, options);
-		return session.initialize(options.signal, () => session.#init());
+	static start(agent: string, command: AcpCommand, options: StartOptions): Effect.Effect<AcpSession, unknown> {
+		return Effect.gen(function* () {
+			const session = yield* fromSync(() => new AcpSession(agent, command, options));
+			return yield* session.initialize(options.signal, () => session.#init());
+		});
 	}
 
-	async #init(): Promise<void> {
-		const o = this.#options;
-		const init = obj(
-			await this.#rpc.request("initialize", {
-				protocolVersion: PROTOCOL_VERSION,
-				clientCapabilities: {
-					fs: { readTextFile: false, writeTextFile: false },
-					terminal: false,
-					elicitation: { form: {} },
-				},
-				clientInfo: { name: "pirex", title: "Pirex", version: VERSION },
-			}),
-		);
-		const capabilities = obj(init["agentCapabilities"]);
-		const prompt = obj(capabilities["promptCapabilities"]);
-		this.#capabilities = { image: prompt["image"] === true, embeddedContext: prompt["embeddedContext"] === true };
-		const mcpServers = (o.mcpServers ?? []).map(server => ({
-			name: server.name,
-			command: server.command,
-			args: [...server.args],
-			env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
-		}));
-		let response: Obj | undefined;
-		if (o.resume && capabilities["loadSession"] === true) {
-			// The agent replays the conversation as session updates while it loads; that history isn't new work.
-			this.#loading = true;
-			try {
-				response = obj(await this.#rpc.request("session/load", { sessionId: o.resume, cwd: o.cwd, mcpServers }));
+	#init(): Effect.Effect<void, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			const o = this.#options;
+			const init = obj(
+				yield* this.#rpc.request("initialize", {
+					protocolVersion: PROTOCOL_VERSION,
+					clientCapabilities: {
+						fs: { readTextFile: false, writeTextFile: false },
+						terminal: false,
+						elicitation: { form: {} },
+					},
+					clientInfo: { name: "pirex", title: "Pirex", version: VERSION },
+				}),
+			);
+			const capabilities = obj(init["agentCapabilities"]);
+			const prompt = obj(capabilities["promptCapabilities"]);
+			this.#capabilities = { image: prompt["image"] === true, embeddedContext: prompt["embeddedContext"] === true };
+			const mcpServers = (o.mcpServers ?? []).map(server => ({
+				name: server.name,
+				command: server.command,
+				args: [...server.args],
+				env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
+			}));
+			let response: Obj | undefined;
+			if (o.resume && capabilities["loadSession"] === true) {
+				// The agent replays the conversation as session updates while it loads; that history isn't new work.
+				this.#loading = true;
+				response = obj(
+					yield* this.#rpc.request("session/load", { sessionId: o.resume, cwd: o.cwd, mcpServers }).pipe(
+						Effect.ensuring(
+							Effect.sync(() => {
+								this.#loading = false;
+							}),
+						),
+					),
+				);
 				this.#sessionId = o.resume;
-			} finally {
-				this.#loading = false;
+			} else {
+				if (o.resume) {
+					this.emit({
+						type: "notice",
+						level: "warn",
+						text: `${this.agent} cannot reopen sessions over ACP; starting a new one`,
+					});
+					this.#instructionsPending = Boolean(o.instructions);
+				}
+				response = obj(yield* this.#rpc.request("session/new", { cwd: o.cwd, mcpServers }));
+				this.#sessionId = str(response["sessionId"]) ?? "";
 			}
-		} else {
-			if (o.resume) {
-				this.emit({
-					type: "notice",
-					level: "warn",
-					text: `${this.agent} cannot reopen sessions over ACP; starting a new one`,
-				});
-				this.#instructionsPending = Boolean(o.instructions);
+			if (!this.#sessionId) return yield* Effect.fail(new Error(`${this.agent} returned no session ID`));
+			// Antigravity's thought_level lists only the current model's options.
+			// Its legacy catalog includes the full set of model-effort pairs.
+			const variants = obj(response["models"])["availableModels"];
+			if (obj(response["_meta"])["antigravity"] && Array.isArray(variants)) {
+				this.#variants = new Set(variants.flatMap(m => str(obj(m)["modelId"]) || []));
 			}
-			response = obj(await this.#rpc.request("session/new", { cwd: o.cwd, mcpServers }));
-			this.#sessionId = str(response["sessionId"]) ?? "";
-		}
-		if (!this.#sessionId) throw new Error(`${this.agent} returned no session ID`);
-		// Antigravity's thought_level lists only the current model's options.
-		// Its legacy catalog includes the full set of model-effort pairs.
-		const variants = obj(response["models"])["availableModels"];
-		if (obj(response["_meta"])["antigravity"] && Array.isArray(variants)) {
-			this.#variants = new Set(variants.flatMap(m => str(obj(m)["modelId"]) || []));
-		}
-		this.#setCatalog(response);
-		this.#log(
-			`acp session ${this.#sessionId}: model=${this.#model ?? "(none)"}` +
-				`${this.#thought ? ` effort=${this.#thought.current} (${this.#thought.levels.join(",")})` : ""}` +
-				` catalog=${this.#catalog.models.length}`,
-		);
-		const resolved = this.#resolveStartupModel(o.model, o.effort);
-		if (resolved.model && resolved.model !== this.#model) await this.#selectModel(resolved.model);
-		if (resolved.model && resolved.model !== o.model) this.agent = `${this.agent.split(":")[0]}:${resolved.model}`;
-		if (resolved.effort) await this.#setEffort(resolved.effort);
-		if (resolved.model && this.#model !== resolved.model)
-			throw new Error(`${this.agent} did not keep model "${resolved.model}" (active: "${this.#model ?? "(none)"}")`);
+			this.#setCatalog(response);
+			this.#log(
+				`acp session ${this.#sessionId}: model=${this.#model ?? "(none)"}` +
+					`${this.#thought ? ` effort=${this.#thought.current} (${this.#thought.levels.join(",")})` : ""}` +
+					` catalog=${this.#catalog.models.length}`,
+			);
+			const resolved = yield* fromSync(() => this.#resolveStartupModel(o.model, o.effort));
+			if (resolved.model && resolved.model !== this.#model) yield* this.#selectModel(resolved.model);
+			if (resolved.model && resolved.model !== o.model) this.agent = `${this.agent.split(":")[0]}:${resolved.model}`;
+			if (resolved.effort) yield* this.#setEffort(resolved.effort);
+			if (resolved.model && this.#model !== resolved.model)
+				return yield* Effect.fail(
+					new Error(`${this.agent} did not keep model "${resolved.model}" (active: "${this.#model ?? "(none)"}")`),
+				);
+		});
 	}
 
 	#log(line: string): void {
@@ -328,31 +339,38 @@ export class AcpSession extends SessionBase {
 		if (this.#catalog.current) this.#model = this.#catalog.current;
 	}
 
-	async #setEffort(value: string): Promise<void> {
-		const before = this.#thought;
-		if (before?.current === value) return;
-		if (!before?.levels.includes(value)) {
-			const known = before?.levels.length ? ` (known: ${before.levels.join(", ")})` : "";
-			throw new Error(`Unsupported effort "${value}"${known}`);
-		}
-		const response = await this.#configure(before.id, value);
-		// A response without the option does not say it went away: keep its levels, unconfirmed.
-		if (!this.#confirm(response, "effort", value)) this.#thought = { ...before, current: value };
-		this.#log(`acp effort set: ${value}`);
+	#setEffort(value: string): Effect.Effect<void, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			const before = this.#thought;
+			if (before?.current === value) return;
+			if (!before?.levels.includes(value)) {
+				const known = before?.levels.length ? ` (known: ${before.levels.join(", ")})` : "";
+				return yield* Effect.fail(new Error(`Unsupported effort "${value}"${known}`));
+			}
+			const response = yield* this.#configure(before.id, value);
+			// A response without the option does not say it went away: keep its levels, unconfirmed.
+			if (!(yield* fromSync(() => this.#confirm(response, "effort", value))))
+				this.#thought = { ...before, current: value };
+			this.#log(`acp effort set: ${value}`);
+		});
 	}
 
-	async #selectModel(id: string): Promise<void> {
-		const { configId } = this.#catalog;
-		if (configId) this.#confirm(await this.#configure(configId, id), "model", id);
-		else {
-			// The older, unstable model selection; agents that lack it refuse the request.
-			await this.#rpc.request("session/set_model", { sessionId: this.#sessionId, modelId: id });
-		}
-		this.#model = id;
-		this.#log(`acp model set: ${id}`);
+	#selectModel(id: string): Effect.Effect<void, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			const { configId } = this.#catalog;
+			if (configId) {
+				const response = yield* this.#configure(configId, id);
+				yield* fromSync(() => this.#confirm(response, "model", id));
+			} else {
+				// The older, unstable model selection; agents that lack it refuse the request.
+				yield* this.#rpc.request("session/set_model", { sessionId: this.#sessionId, modelId: id });
+			}
+			this.#model = id;
+			this.#log(`acp model set: ${id}`);
+		});
 	}
 
-	#configure(configId: string, value: string): Promise<unknown> {
+	#configure(configId: string, value: string): Effect.Effect<unknown, unknown> {
 		return this.#rpc.request("session/set_config_option", {
 			sessionId: this.#sessionId,
 			configId,
@@ -374,50 +392,63 @@ export class AcpSession extends SessionBase {
 	}
 
 	/** The models this agent offers (empty when it publishes no catalog), marking the current one. */
-	async listModels(): Promise<ModelChoice[]> {
-		const models = this.#catalog.models;
-		const thought = this.#thought;
-		const rows = !models.length && thought ? [{ id: "", label: this.#model || "Provider default" }] : models;
-		return rows.map(({ id, label }) => {
-			const current = !id || id === this.#model;
-			const row: ModelChoice = { id, label, ...(current ? { current: true } : {}) };
-			const levels =
-				this.#variants && !current
-					? EFFORT_LEVELS.filter(level => this.#variants?.has(id + "-" + level))
-					: thought?.levels;
-			if (!levels?.length) return row;
-			const effort = thought && levels.includes(thought.current) ? thought.current : levels[0]!;
-			return { ...row, efforts: levels, effort, explicitEffort: true };
+	listModels(): Effect.Effect<ModelChoice[], unknown> {
+		return Effect.sync(() => {
+			const models = this.#catalog.models;
+			const thought = this.#thought;
+			const rows = !models.length && thought ? [{ id: "", label: this.#model || "Provider default" }] : models;
+			return rows.map(({ id, label }) => {
+				const current = !id || id === this.#model;
+				const row: ModelChoice = { id, label, ...(current ? { current: true } : {}) };
+				const levels =
+					this.#variants && !current
+						? EFFORT_LEVELS.filter(level => this.#variants?.has(id + "-" + level))
+						: thought?.levels;
+				if (!levels?.length) return row;
+				const effort = thought && levels.includes(thought.current) ? thought.current : levels[0]!;
+				return { ...row, efforts: levels, effort, explicitEffort: true };
+			});
 		});
 	}
 
 	/** Switch the session to model `id`; refused while the agent works. On success the agent ref becomes `provider:id`. */
-	async setModel(id: string, effort?: string): Promise<void> {
-		if (this.closed) throw new Error(`the ${this.agent} session is closed`);
-		if (this.busy || this.#prompting) throw new Error(`${this.agent} is working; change the model when it is idle`);
-		const { models } = this.#catalog;
-		if (models.length && !models.some(m => m.id === id))
-			throw new Error(`${this.agent} has no model "${id}" (known: ${models.map(m => m.id).join(", ")})`);
-		const before = { model: this.#model, effort: this.#thought?.current };
-		try {
-			if (id) await this.#selectModel(id);
-			if (effort) await this.#setEffort(effort);
-			// Setting the effort refreshes the whole catalog: it must not have moved the model.
-			if (id && this.#model !== id)
-				throw new Error(`${this.agent} did not keep model "${id}" (active: "${this.#model ?? "(none)"}")`);
-		} catch (error) {
-			// The failure is what matters; a failed rollback is logged, never thrown over it.
-			await this.#restore(before).catch(rollback => this.#log(`acp rollback failed: ${String(rollback)}`));
-			throw error;
-		}
-		if (id) this.agent = `${this.agent.split(":")[0]}:${id}`;
+	setModel(id: string, effort?: string): Effect.Effect<void, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			if (this.closed) return yield* Effect.fail(new Error(`the ${this.agent} session is closed`));
+			if (this.busy || this.#prompting)
+				return yield* Effect.fail(new Error(`${this.agent} is working; change the model when it is idle`));
+			const { models } = this.#catalog;
+			if (models.length && !models.some(m => m.id === id))
+				return yield* Effect.fail(
+					new Error(`${this.agent} has no model "${id}" (known: ${models.map(m => m.id).join(", ")})`),
+				);
+			const before = { model: this.#model, effort: this.#thought?.current };
+			yield* Effect.gen({ self: this }, function* () {
+				if (id) yield* this.#selectModel(id);
+				if (effort) yield* this.#setEffort(effort);
+				// Setting the effort refreshes the whole catalog: it must not have moved the model.
+				if (id && this.#model !== id)
+					return yield* Effect.fail(
+						new Error(`${this.agent} did not keep model "${id}" (active: "${this.#model ?? "(none)"}")`),
+					);
+			}).pipe(
+				Effect.onError(() =>
+					this.#restore(before).pipe(
+						Effect.catch(rollback => Effect.sync(() => this.#log(`acp rollback failed: ${String(rollback)}`))),
+					),
+				),
+			);
+			if (id) this.agent = `${this.agent.split(":")[0]}:${id}`;
+		});
 	}
 
 	/** Put the model and effort back as they were before a failed `setModel`. */
-	async #restore(before: { model: string | undefined; effort: string | undefined }): Promise<void> {
-		if (before.model && this.#model !== before.model) await this.#selectModel(before.model);
-		if (before.effort && this.#thought?.current !== before.effort && this.#thought?.levels.includes(before.effort))
-			await this.#setEffort(before.effort);
+	#restore(before: { model: string | undefined; effort: string | undefined }): Effect.Effect<void, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			if (before.model && this.#model !== before.model) yield* this.#selectModel(before.model);
+			if (before.effort && this.#thought?.current !== before.effort && this.#thought?.levels.includes(before.effort))
+				yield* this.#setEffort(before.effort);
+		});
 	}
 
 	/** What this agent accepts in prompts (from `initialize`). */
@@ -444,51 +475,56 @@ export class AcpSession extends SessionBase {
 		this.#interrupted = false;
 		this.#redirecting = false;
 		this.begin();
-		void this.#prompt(prompt);
+		Effect.runFork(this.#prompt(prompt));
 	}
 
-	async #prompt(blocks: ContentBlock[]): Promise<void> {
-		this.#prompting = true;
-		// Each prompt settles on its own outcome: a queued prompt that succeeds after a failed one ends the work well.
-		let errorText: string | undefined;
-		let failure: Failure | undefined;
-		this.#promptAccepted = false;
-		let prompt = blocks;
-		const [first, ...rest] = blocks;
-		if (this.#instructionsPending && this.#options.instructions && first?.type === "text") {
-			prompt = [
-				{ ...first, text: `<instructions>\n${this.#options.instructions}\n</instructions>\n\n${first.text}` },
-				...rest,
-			];
-			this.#instructionsPending = false;
-		}
-		try {
-			const response = obj(await this.#rpc.request("session/prompt", { sessionId: this.#sessionId, prompt }));
-			this.#acceptPrompt();
-			const stop = str(response["stopReason"]);
-			if (stop && stop !== "end_turn") this.#log(`acp session/prompt stopReason=${stop}`);
-			if (stop === "cancelled" && !this.#redirecting) this.#interrupted = true;
-			else if (stop === "refusal") errorText = "the agent refused";
-			else if (stop === "max_tokens" || stop === "max_turn_requests") errorText = `stopped: ${stop}`;
-			if (errorText) failure = { kind: "other", message: errorText };
-		} catch (error) {
-			errorText = error instanceof Error ? error.message : String(error);
-			failure = acpFailure(error);
-			this.#log(
-				`acp session/prompt failed (${failure.kind}${error instanceof JsonRpcError ? ` code=${error.code}` : ""}): ${errorText}`,
-			);
-			if (!this.closed && !this.#redirecting) this.emit({ type: "notice", level: "error", text: errorText });
-		}
-		this.#cancelElicitations();
-		this.#flushFallbackQuestions();
-		this.#flushText();
-		this.#prompting = false;
-		if (this.closed) return;
-		this.#redirecting = false;
-		const queued = this.#queue;
-		this.#queue = [];
-		if (queued.length && !this.#interrupted) void this.#prompt(queued.flat());
-		else this.finishTurn(this.#interrupted, errorText, failure);
+	#prompt(blocks: ContentBlock[]): Effect.Effect<void, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			this.#prompting = true;
+			// Each prompt settles on its own outcome: a queued prompt that succeeds after a failed one ends the work well.
+			let errorText: string | undefined;
+			let failure: Failure | undefined;
+			this.#promptAccepted = false;
+			let prompt = blocks;
+			const [first, ...rest] = blocks;
+			if (this.#instructionsPending && this.#options.instructions && first?.type === "text") {
+				prompt = [
+					{ ...first, text: `<instructions>\n${this.#options.instructions}\n</instructions>\n\n${first.text}` },
+					...rest,
+				];
+				this.#instructionsPending = false;
+			}
+			const outcome = yield* Effect.result(this.#rpc.request("session/prompt", { sessionId: this.#sessionId, prompt }));
+			if (Result.isSuccess(outcome)) {
+				const response = obj(outcome.success);
+				this.#acceptPrompt();
+				const stop = str(response["stopReason"]);
+				if (stop && stop !== "end_turn") this.#log(`acp session/prompt stopReason=${stop}`);
+				if (stop === "cancelled" && !this.#redirecting) this.#interrupted = true;
+				else if (stop === "refusal") errorText = "the agent refused";
+				else if (stop === "max_tokens" || stop === "max_turn_requests") errorText = `stopped: ${stop}`;
+				if (errorText) failure = { kind: "other", message: errorText };
+			} else {
+				const error = outcome.failure;
+				errorText = error instanceof Error ? error.message : String(error);
+				failure = acpFailure(error);
+				if (!this.#promptAccepted && prompt !== blocks) this.#instructionsPending = true;
+				this.#log(
+					`acp session/prompt failed (${failure.kind}${error instanceof JsonRpcError ? ` code=${error.code}` : ""}): ${errorText}`,
+				);
+				if (!this.closed && !this.#redirecting) this.emit({ type: "notice", level: "error", text: errorText });
+			}
+			this.#cancelElicitations();
+			this.#flushFallbackQuestions();
+			this.#flushText();
+			this.#prompting = false;
+			if (this.closed) return;
+			this.#redirecting = false;
+			const queued = this.#queue;
+			this.#queue = [];
+			if (queued.length && !this.#interrupted) yield* this.#prompt(queued.flat());
+			else this.finishTurn(this.#interrupted, errorText, failure);
+		});
 	}
 
 	#cancelElicitations(): void {
@@ -652,72 +688,83 @@ export class AcpSession extends SessionBase {
 		}
 	}
 
-	async #request(method: string, params: Obj): Promise<unknown> {
-		if (method === "elicitation/create") return this.#handleElicitation(params);
-		if (method !== "session/request_permission") throw new Error(`Pirex does not offer ${method}`);
-		const options = list(params["options"]).map(obj);
-		const pick = (kinds: string[]): string | undefined =>
-			kinds
-				.map(kind => options.find(option => option["kind"] === kind))
-				.map(option => str(option?.["optionId"]))
-				.find(Boolean);
-		const allowId = pick(["allow_once", "allow_always"]);
-		const rejectId = pick(["reject_once", "reject_always"]);
-		const toolCall = obj(params["toolCall"]);
-		const allow =
-			this.#options.access === "full" ||
-			(await this.requestApproval({
-				title: str(toolCall["title"]) ?? "a tool call",
-				tool: str(toolCall["kind"]),
-			}));
-		const optionId = allow ? allowId : rejectId;
-		return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
-	}
-
-	async #handleElicitation(params: Obj): Promise<Obj> {
-		const sessionId = str(params["sessionId"]);
-		if (sessionId && sessionId !== this.#sessionId) return { action: "decline" };
-		const mode = str(params["mode"]);
-		if (mode && mode !== "form") throw new JsonRpcError(`Pirex does not support elicitation mode ${mode}`, -32602);
-		const parsed = parseElicitationForm(params);
-		if (!parsed) return { action: "decline" };
-		this.#acceptPrompt();
-		this.#flushText();
-		const toolCallId = str(params["toolCallId"]);
-		if (toolCallId) {
-			const tracked = this.#questionTools.get(toolCallId);
-			if (tracked) tracked.emitted = true;
-		}
-		const titles = parsed.questions.map(q => q.title).join("\n");
-		const note = str(params["message"])?.trim();
-		const text =
-			note && !/^The agent has (?:\d+|a) questions?\.?$/i.test(note) && note !== titles ? `${note}\n${titles}` : titles;
-		this.message(text, parsed.questions);
-		if (this.closed) return { action: "cancel" };
-		return new Promise<Obj>(resolve => {
-			this.#pendingElicitations.push({ parsed, resolve });
+	#request(method: string, params: Obj): Effect.Effect<unknown, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			if (method === "elicitation/create") return yield* this.#handleElicitation(params);
+			if (method !== "session/request_permission")
+				return yield* Effect.fail(new Error(`Pirex does not offer ${method}`));
+			const options = list(params["options"]).map(obj);
+			const pick = (kinds: string[]): string | undefined =>
+				kinds
+					.map(kind => options.find(option => option["kind"] === kind))
+					.map(option => str(option?.["optionId"]))
+					.find(Boolean);
+			const allowId = pick(["allow_once", "allow_always"]);
+			const rejectId = pick(["reject_once", "reject_always"]);
+			const toolCall = obj(params["toolCall"]);
+			const allow =
+				this.#options.access === "full" ||
+				(yield* this.requestApproval({
+					title: str(toolCall["title"]) ?? "a tool call",
+					tool: str(toolCall["kind"]),
+				}));
+			const optionId = allow ? allowId : rejectId;
+			return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
 		});
 	}
 
-	async interrupt(): Promise<void> {
-		if (!this.#prompting) return;
-		this.#interrupted = true;
-		this.#redirecting = false;
-		this.#queue = [];
-		this.#cancelPrompt();
+	#handleElicitation(params: Obj): Effect.Effect<Obj, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			const sessionId = str(params["sessionId"]);
+			if (sessionId && sessionId !== this.#sessionId) return { action: "decline" };
+			const mode = str(params["mode"]);
+			if (mode && mode !== "form")
+				return yield* Effect.fail(new JsonRpcError(`Pirex does not support elicitation mode ${mode}`, -32602));
+			const parsed = parseElicitationForm(params);
+			if (!parsed) return { action: "decline" };
+			this.#acceptPrompt();
+			this.#flushText();
+			const toolCallId = str(params["toolCallId"]);
+			if (toolCallId) {
+				const tracked = this.#questionTools.get(toolCallId);
+				if (tracked) tracked.emitted = true;
+			}
+			const titles = parsed.questions.map(q => q.title).join("\n");
+			const note = str(params["message"])?.trim();
+			const text =
+				note && !/^The agent has (?:\d+|a) questions?\.?$/i.test(note) && note !== titles
+					? `${note}\n${titles}`
+					: titles;
+			this.message(text, parsed.questions);
+			if (this.closed) return { action: "cancel" };
+			return yield* Effect.callback<Obj>(resume => {
+				const resolve = (value: Obj) => resume(Effect.succeed(value));
+				this.#pendingElicitations.push({ parsed, resolve });
+			});
+		});
+	}
+
+	interrupt(): Effect.Effect<void, unknown> {
+		return Effect.sync(() => {
+			if (!this.#prompting) return;
+			this.#interrupted = true;
+			this.#redirecting = false;
+			this.#queue = [];
+			this.#cancelPrompt();
+		});
 	}
 
 	#cancelPrompt(): void {
 		this.#cancelElicitations();
-		try {
-			this.#rpc.notify("session/cancel", { sessionId: this.#sessionId });
-		} catch {}
+		attempt(() => this.#rpc.notify("session/cancel", { sessionId: this.#sessionId }));
 	}
 
-	async close(): Promise<void> {
-		this.closed = true;
-		this.#cancelElicitations();
-		this.#questionTools.clear();
-		await this.#rpc.close();
+	close(): Effect.Effect<void, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			this.closed = true;
+			this.#cancelElicitations();
+			this.#questionTools.clear();
+			yield* this.#rpc.close();
+		});
 	}
 }

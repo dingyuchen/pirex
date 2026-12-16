@@ -1,3 +1,4 @@
+import { Effect } from "../src/effect.ts";
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -23,32 +24,32 @@ test("gitReview separates staged and unstaged diffs and reports /changes", async
 		git("add", ".");
 		git("commit", "-q", "-m", "init");
 
-		assert.deepEqual(await gitReview(dir, "diff"), ["No unstaged changes to tracked files"]);
-		assert.deepEqual(await gitReview(dir, "diff", true), ["No staged changes"]);
+		assert.deepEqual(await Effect.runPromise(gitReview(dir, "diff")), ["No unstaged changes to tracked files"]);
+		assert.deepEqual(await Effect.runPromise(gitReview(dir, "diff", true)), ["No staged changes"]);
 
 		writeFileSync(join(dir, "a.txt"), "one\nstaged\tline\n");
 		git("add", "a.txt");
 		writeFileSync(join(dir, "b.txt"), "bee\nunstaged\n");
 		writeFileSync(join(dir, "new.txt"), "untracked\n");
 
-		const staged = (await gitReview(dir, "diff", true)).join("\n");
+		const staged = (await Effect.runPromise(gitReview(dir, "diff", true))).join("\n");
 		assert.match(staged, /a\.txt/);
 		assert.match(staged, /\+staged {4}line/, "tabs expand to spaces");
 		assert.doesNotMatch(staged, /b\.txt|unstaged/);
 
-		const unstaged = (await gitReview(dir, "diff")).join("\n");
+		const unstaged = (await Effect.runPromise(gitReview(dir, "diff"))).join("\n");
 		assert.match(unstaged, /b\.txt/);
 		assert.match(unstaged, /\+unstaged/);
 		assert.doesNotMatch(unstaged, /staged {4}line|new\.txt/);
 
-		const changes = await gitReview(dir, "changes");
+		const changes = await Effect.runPromise(gitReview(dir, "changes"));
 		assert.match(changes[0]!, /^## main/);
 		assert.ok(changes.includes("M  a.txt"));
 		assert.ok(changes.includes(" M b.txt"));
 		assert.ok(changes.includes("?? new.txt"));
 
 		writeFileSync(join(dir, "b.txt"), Array.from({ length: 300 }, (_, i) => `l${i}`).join("\n"));
-		const long = await gitReview(dir, "diff");
+		const long = await Effect.runPromise(gitReview(dir, "diff"));
 		assert.equal(long.length, 201);
 		assert.match(long.at(-1)!, /^… \d+ more lines/);
 	} finally {

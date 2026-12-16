@@ -1,4 +1,5 @@
 // Unit and headless OpenTUI tests for the composer's `@` mention picker (project files and delegate models).
+import { Effect } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -36,8 +37,12 @@ class FakeSession extends SessionBase {
 	end(): void {
 		this.finish("completed");
 	}
-	async interrupt(): Promise<void> {}
-	async close(): Promise<void> {}
+	interrupt() {
+		return Effect.void;
+	}
+	close() {
+		return Effect.void;
+	}
 }
 
 let tmp = "";
@@ -76,14 +81,16 @@ async function openChat(dir: string, options: { models?: ModelSource; width?: nu
 	const t = setup;
 	const session = new FakeSession();
 	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"));
-	ui = await ChatUI.open(
-		{
-			header: { left: chatTitle(session.agent, session.model, dir) },
-			conversation,
-			cwd: dir,
-			...(options.models ? { models: options.models } : {}),
-		},
-		t.renderer,
+	ui = await Effect.runPromise(
+		ChatUI.open(
+			{
+				header: { left: chatTitle(session.agent, session.model, dir) },
+				conversation,
+				cwd: dir,
+				...(options.models ? { models: options.models } : {}),
+			},
+			t.renderer,
+		),
 	);
 	const text = () => t.captureCharFrame();
 	const frame = async (until: () => boolean, what: string): Promise<string> => {
@@ -256,23 +263,24 @@ test("MentionModelCache loads via listModels or open (aborting temporary preview
 			{ id: "codex", label: "Codex", current: true },
 			{ id: "claude", label: "Claude Code" },
 		],
-		open: async (provider, signal) => {
-			openCalls++;
-			openSignals.push(signal);
-			return {
-				provider,
-				context: provider === "codex" ? "active" : "new",
-				handoff: undefined,
-				models:
-					provider === "codex"
-						? [{ id: "gpt-5.4", label: "GPT-5.4" }]
-						: [
-								{ id: "default", label: "Default" },
-								{ id: "claude-opus-5-5", label: "Claude Opus 5.5" },
-							],
-				select: async () => "applied" as const,
-			};
-		},
+		open: (provider, signal) =>
+			Effect.sync(() => {
+				openCalls++;
+				openSignals.push(signal);
+				return {
+					provider,
+					context: provider === "codex" ? ("active" as const) : ("new" as const),
+					handoff: undefined,
+					models:
+						provider === "codex"
+							? [{ id: "gpt-5.4", label: "GPT-5.4" }]
+							: [
+									{ id: "default", label: "Default" },
+									{ id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+								],
+					select: () => Effect.succeed("applied" as const),
+				};
+			}),
 	};
 	const cache = new MentionModelCache(openOnlySource);
 	assert.deepEqual(
@@ -311,12 +319,12 @@ test("MentionModelCache loads via listModels or open (aborting temporary preview
 	let inFlightSignal: AbortSignal | undefined;
 	const slowSource: ModelSource = {
 		providers: () => [{ id: "agy", label: "Antigravity (agy)" }],
-		open: async () => {
-			throw new Error("should use listModels");
-		},
+		open: () => Effect.fail(new Error("should use listModels")),
 		listModels: (_provider, signal) => {
 			inFlightSignal = signal;
-			return new Promise<ModelChoice[]>((_resolve, reject) => {
+			return Effect.callback<ModelChoice[], unknown>(resume => {
+				const reject = (error: Error) => resume(Effect.fail(error));
+
 				signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
 			});
 		},
@@ -350,13 +358,13 @@ test("ChatUI @ picker: Tab and Enter insert without sending, Esc dismisses, and 
 			{ id: "codex", label: "Codex", current: true },
 			{ id: "claude", label: "Claude Code" },
 		],
-		open: async () => {
-			throw new Error("unused");
-		},
-		listModels: async provider =>
-			provider === "codex"
-				? [{ id: "gpt-5.4", label: "GPT-5.4" }]
-				: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5" }],
+		open: () => Effect.fail(new Error("unused")),
+		listModels: provider =>
+			Effect.succeed(
+				provider === "codex"
+					? [{ id: "gpt-5.4", label: "GPT-5.4" }]
+					: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5" }],
+			),
 	};
 
 	const { t, session, frame, text } = await openChat(dir, { models });
@@ -457,10 +465,8 @@ test("ChatUI @ picker: mid-line, multiline, CJK prefix, and cursor-left close pr
 
 	const models: ModelSource = {
 		providers: () => [{ id: "codex", label: "Codex", current: true }],
-		open: async () => {
-			throw new Error("unused");
-		},
-		listModels: async () => [],
+		open: () => Effect.fail(new Error("unused")),
+		listModels: () => Effect.succeed([]),
 	};
 
 	const { t, session, frame, text, shiftEnter } = await openChat(dir, { models });
@@ -520,19 +526,21 @@ test("ChatUI @ picker: live async model arrival preserves highlight, caches acro
 			{ id: "claude", label: "Claude Code" },
 			{ id: "agy", label: "Antigravity (agy)" },
 		],
-		open: async () => {
-			throw new Error("unused");
-		},
+		open: () => Effect.fail(new Error("unused")),
 		listModels: (provider, signal) => {
-			if (provider === "codex") return Promise.resolve([{ id: "gpt-5.4", label: "GPT-5.4" }]);
+			if (provider === "codex") return Effect.succeed([{ id: "gpt-5.4", label: "GPT-5.4" }]);
 			if (provider === "claude") {
 				claudeCalls++;
-				return new Promise<ModelChoice[]>(resolve => {
+				return Effect.callback<ModelChoice[]>(resume => {
+					const resolve = (value: ModelChoice[]) => resume(Effect.succeed(value));
+
 					resolveClaude = resolve;
 				});
 			}
 			agySignal = signal;
-			return new Promise<ModelChoice[]>((_resolve, reject) => {
+			return Effect.callback<ModelChoice[], unknown>(resume => {
+				const reject = (error: Error) => resume(Effect.fail(error));
+
 				signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
 			});
 		},
@@ -713,36 +721,36 @@ test("MentionModelCache preserves effort metadata including active current, defa
 			{ id: "codex", label: "Codex", current: true },
 			{ id: "agy", label: "Antigravity (agy)" },
 		],
-		open: async () => {
-			throw new Error("unused");
-		},
-		listModels: async provider =>
-			provider === "codex"
-				? [
-						{
-							id: "gpt-6.3-astra",
-							label: "GPT-6.3-Astra",
-							current: true,
-							efforts: ["low", "medium", "high", "high"],
-							defaultEffort: "medium",
-							effort: "high",
-						},
-						{
-							id: "gpt-5.4-mini",
-							label: "GPT-5.4 Mini",
-							efforts: ["low", "high"],
-							defaultEffort: "low",
-						},
-					]
-				: [
-						{
-							id: "gemini-4-neon",
-							label: "Gemini 4 Neon",
-							efforts: ["low", "medium", "high"],
-							effort: "medium",
-							explicitEffort: true,
-						},
-					],
+		open: () => Effect.fail(new Error("unused")),
+		listModels: provider =>
+			Effect.succeed(
+				provider === "codex"
+					? [
+							{
+								id: "gpt-6.3-astra",
+								label: "GPT-6.3-Astra",
+								current: true,
+								efforts: ["low", "medium", "high", "high"],
+								defaultEffort: "medium",
+								effort: "high",
+							},
+							{
+								id: "gpt-5.4-mini",
+								label: "GPT-5.4 Mini",
+								efforts: ["low", "high"],
+								defaultEffort: "low",
+							},
+						]
+					: [
+							{
+								id: "gemini-4-neon",
+								label: "Gemini 4 Neon",
+								efforts: ["low", "medium", "high"],
+								effort: "medium",
+								explicitEffort: true,
+							},
+						],
+			),
 	};
 
 	const cache = new MentionModelCache(source);
@@ -781,22 +789,22 @@ test("ChatUI @ picker fuzzy-matches model + effort directly alongside project fi
 			{ id: "codex", label: "Codex", current: true },
 			{ id: "claude", label: "Claude Code" },
 		],
-		open: async () => {
-			throw new Error("unused");
-		},
-		listModels: async provider =>
-			provider === "codex"
-				? [
-						{
-							id: "gpt-6.3-astra",
-							label: "GPT-6.3-Astra",
-							current: true,
-							efforts: ["low", "medium", "high", "xhigh"],
-							defaultEffort: "medium",
-							effort: "high",
-						},
-					]
-				: [{ id: "no-effort", label: "No Effort Model" }],
+		open: () => Effect.fail(new Error("unused")),
+		listModels: provider =>
+			Effect.succeed(
+				provider === "codex"
+					? [
+							{
+								id: "gpt-6.3-astra",
+								label: "GPT-6.3-Astra",
+								current: true,
+								efforts: ["low", "medium", "high", "xhigh"],
+								defaultEffort: "medium",
+								effort: "high",
+							},
+						]
+					: [{ id: "no-effort", label: "No Effort Model" }],
+			),
 	};
 
 	const { t, session, frame, text, shiftEnter } = await openChat(dir, { models });
@@ -939,11 +947,11 @@ test("ChatUI @ picker shows loading state while provider catalog loads and popul
 			{ id: "claude", label: "Claude Code", current: true },
 			{ id: "agy", label: "Antigravity (agy)" },
 		],
-		open: async () => {
-			throw new Error("unused");
-		},
+		open: () => Effect.fail(new Error("unused")),
 		listModels: provider =>
-			new Promise<ModelChoice[]>(resolve => {
+			Effect.callback<ModelChoice[]>(resume => {
+				const resolve = (value: ModelChoice[]) => resume(Effect.succeed(value));
+
 				if (provider === "claude") resolveClaude = resolve;
 				else resolveAgy = resolve;
 			}),

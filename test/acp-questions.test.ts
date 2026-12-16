@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -212,7 +213,7 @@ test("isAskQuestionTool, acpToolQuestions, and isQuestionTextDump recognize ACP 
 
 test("AcpSession handles ask_question via ACP elicitation/create without hanging tool rows", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "acp-elicit-"));
-	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	const session = await Effect.runPromise(AcpSession.start("fake", fakeAcp, { cwd, access: "full" }));
 	const events: AgentEvent[] = [];
 	session.on(e => events.push(e));
 	try {
@@ -246,13 +247,13 @@ test("AcpSession handles ask_question via ACP elicitation/create without hanging
 			"ask_question completion should also stay suppressed",
 		);
 	} finally {
-		await session.close();
+		await Effect.runPromise(session.close());
 	}
 });
 
 test("AcpSession routes custom Other answers, mixed multi-select, and em-dash options over elicitation/create", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "acp-elicit-other-"));
-	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	const session = await Effect.runPromise(AcpSession.start("fake", fakeAcp, { cwd, access: "full" }));
 	const events: AgentEvent[] = [];
 	session.on(e => events.push(e));
 	try {
@@ -279,13 +280,13 @@ test("AcpSession routes custom Other answers, mixed multi-select, and em-dash op
 			"A1: (Recommended) Full repo (src/, scripts/, test/) — keep node:assert/strict in tests",
 		);
 	} finally {
-		await session.close();
+		await Effect.runPromise(session.close());
 	}
 });
 
 test("AcpSession interrupt cancels a pending elicitation cleanly", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "acp-elicit-cancel-"));
-	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	const session = await Effect.runPromise(AcpSession.start("fake", fakeAcp, { cwd, access: "full" }));
 	const events: AgentEvent[] = [];
 	session.on(e => events.push(e));
 	try {
@@ -294,19 +295,19 @@ test("AcpSession interrupt cancels a pending elicitation cleanly", async () => {
 			() => events.some(e => e.type === "message" && Boolean(e.questions?.length)),
 			"elicitation arrived",
 		);
-		await session.interrupt();
+		await Effect.runPromise(session.interrupt());
 		await waitUntil(() => events.some(e => e.type === "idle"), "interrupted turn settled");
 		const idle = events.find(e => e.type === "idle");
 		assert.ok(idle && idle.type === "idle");
 		assert.equal(idle.outcome.status, "interrupted");
 	} finally {
-		await session.close();
+		await Effect.runPromise(session.close());
 	}
 });
 
 test("AcpSession converts fallback ask_question tool calls without elicitation into AsyncQuestion[] and suppresses dumps", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "acp-fallback-"));
-	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	const session = await Effect.runPromise(AcpSession.start("fake", fakeAcp, { cwd, access: "full" }));
 	const events: AgentEvent[] = [];
 	session.on(e => events.push(e));
 	try {
@@ -339,23 +340,25 @@ test("AcpSession converts fallback ask_question tool calls without elicitation i
 		assert.ok(idle && idle.type === "idle");
 		assert.equal(idle.outcome.text, "fallback answered: Pick a fruit? — Banana\nPick colors? — Red");
 	} finally {
-		await session.close();
+		await Effect.runPromise(session.close());
 	}
 });
 
 test("ACP ask_question renders interactively in ChatUI QuestionList and delivers structured answers", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "acp-tui-"));
-	const session = await AcpSession.start("fake", fakeAcp, { cwd, access: "full" });
+	const session = await Effect.runPromise(AcpSession.start("fake", fakeAcp, { cwd, access: "full" }));
 	const transcriptPath = path.join(cwd, "transcript.jsonl");
 	const conversation = new Conversation(session, transcriptPath);
 	const t = await createTestRenderer({ width: 90, height: 22 });
-	const ui = await ChatUI.open(
-		{
-			header: { left: chatTitle(session.agent, session.model, cwd) },
-			conversation,
-			cwd,
-		},
-		t.renderer,
+	const ui = await Effect.runPromise(
+		ChatUI.open(
+			{
+				header: { left: chatTitle(session.agent, session.model, cwd) },
+				conversation,
+				cwd,
+			},
+			t.renderer,
+		),
 	);
 	const renderText = async () => {
 		await t.renderOnce();
@@ -405,6 +408,6 @@ test("ACP ask_question renders interactively in ChatUI QuestionList and delivers
 	} finally {
 		ui.close();
 		await t.dispose();
-		await session.close();
+		await Effect.runPromise(session.close());
 	}
 });

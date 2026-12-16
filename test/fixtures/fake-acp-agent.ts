@@ -579,10 +579,13 @@ const app = agent({ name: "fake-acp-agent" })
 
 		const fail = /\[fail:(usage_limit|auth|overloaded)(?::(\d+))?\]/.exec(text);
 		if (fail?.[1] === "auth") throw RequestError.authRequired();
-		if (fail?.[1] === "usage_limit") {
+		const refused = text.includes("[refuse-once]") && session.prompts === 1;
+		if (fail?.[1] === "usage_limit" || refused) {
+			// A mid-turn limit follows an acknowledgement; a refused prompt never got that far.
+			if (!refused) await say("Starting work");
 			throw new RequestError(-32603, "Usage limit reached for this account", {
 				status: 429,
-				resetsAt: Math.floor(Date.now() / 1000) + Number(fail[2] ?? 60),
+				resetsAt: Math.floor(Date.now() / 1000) + Number(fail?.[2] ?? 60),
 			});
 		}
 		if (fail) throw new RequestError(-32603, "The model is overloaded", { status: 529 });

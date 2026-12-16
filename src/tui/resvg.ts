@@ -6,6 +6,7 @@ import fs from "node:fs";
 import { NativeImage } from "@opentui/core";
 import type { ResvgRenderOptions } from "@resvg/resvg-wasm";
 import resvgWasmPath from "@resvg/resvg-wasm/index_bg.wasm" with { type: "file" };
+import { attempt, Effect, fromPromise } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import { fitImage, ImageCache } from "../images.ts";
 
@@ -99,33 +100,33 @@ const MONO_CANDIDATES: readonly { readonly family: string; readonly files: reado
 let cachedFonts: LoadedFonts | undefined;
 
 /** Share a single load (including failure) across callers and notify synchronous views once. */
-export function lazyEngine<T>(load: () => Promise<T>) {
+export function lazyEngine<T>(load: () => Effect.Effect<T, unknown>) {
 	let value: T | undefined;
 	let failure: Error | undefined;
-	let promise: Promise<T> | undefined;
+	let cached: Effect.Effect<T, Error> | undefined;
 	const listeners = new Set<() => void>();
-	async function start() {
-		try {
-			value = await load();
-			const subscribers = [...listeners];
-			listeners.clear();
-			for (const listener of subscribers) {
-				try {
-					listener();
-				} catch {
-					// Listener failures must not break engine initialization or other subscribers.
-				}
-			}
-			return value;
-		} catch (error) {
+	const start = Effect.suspend(load).pipe(
+		Effect.mapError(error => {
 			failure = error instanceof Error ? error : new Error(errorMessage(error));
 			listeners.clear();
-			throw failure;
-		}
-	}
-	const init = () => (promise ??= start());
-	let initialization: Promise<void> | undefined;
-	const ensure = () => (initialization ??= init().then(() => {}));
+			return failure;
+		}),
+		Effect.map(loaded => {
+			value = loaded;
+			const subscribers = [...listeners];
+			listeners.clear();
+			// Listener failures must not break engine initialization or other subscribers.
+			for (const listener of subscribers) attempt(listener);
+			return loaded;
+		}),
+		Effect.uninterruptible,
+	);
+	const init = () =>
+		Effect.gen(function* () {
+			cached ??= yield* Effect.cached(start);
+			return yield* cached;
+		});
+	const ensure = () => Effect.asVoid(init());
 	return {
 		init,
 		ensure,
@@ -138,17 +139,22 @@ export function lazyEngine<T>(load: () => Promise<T>) {
 		},
 		pending(error = failure) {
 			if (error) return { status: "error", error } as const;
-			void init().catch(() => {});
+			if (!cached) Effect.runFork(Effect.ignore(init()));
 			return { status: "pending" } as const;
 		},
 	};
 }
 
-const resvg = lazyEngine(async () => {
-	const [module, wasmBytes] = await Promise.all([import("@resvg/resvg-wasm"), Bun.file(resvgWasmPath).bytes()]);
-	await module.initWasm(wasmBytes);
-	return module.Resvg;
-});
+const resvg = lazyEngine(() =>
+	Effect.gen(function* () {
+		const [module, wasmBytes] = yield* Effect.all(
+			[fromPromise(() => import("@resvg/resvg-wasm")), fromPromise(() => Bun.file(resvgWasmPath).bytes())],
+			{ concurrency: "unbounded" },
+		);
+		yield* fromPromise(() => module.initWasm(wasmBytes));
+		return module.Resvg;
+	}),
+);
 export const { ready: isResvgReady, current: getResvg, error: getResvgInitError, init: initResvg } = resvg;
 
 /** Bounded LRU of rendered previews. Disposing also unsubscribes outstanding ready listeners. */
@@ -167,11 +173,8 @@ export class PreviewCache<T extends object> extends ImageCache<T> {
 		return this.loader.ready();
 	}
 
-	ensureReady(): Promise<boolean> {
-		return this.loader.init().then(
-			() => true,
-			() => false,
-		);
+	ensureReady(): Effect.Effect<boolean> {
+		return Effect.isSuccess(this.loader.init());
 	}
 
 	onReady(listener: () => void): () => void {
@@ -200,13 +203,12 @@ function loadFirstFamily(
 	for (const candidate of candidates) {
 		const buffers: Uint8Array[] = [];
 		for (const file of candidate.files) {
-			try {
-				if (!fs.existsSync(file)) continue;
+			// Ignore unreadable or missing system font files.
+			attempt(() => {
+				if (!fs.existsSync(file)) return;
 				const data = fs.readFileSync(file);
 				if (data.byteLength > 0) buffers.push(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-			} catch {
-				// Ignore unreadable or missing system font files.
-			}
+			});
 		}
 		if (buffers.length > 0) return { family: candidate.family, buffers };
 	}

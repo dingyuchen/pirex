@@ -1,3 +1,4 @@
+import { Effect, fromSync, fromPromise } from "../src/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -51,8 +52,12 @@ class FakeSession extends SessionBase {
 	send(_text: string): void {
 		this.begin();
 	}
-	override async interrupt(): Promise<void> {}
-	override async close(): Promise<void> {}
+	override interrupt(): Effect.Effect<void> {
+		return Effect.void;
+	}
+	override close(): Effect.Effect<void> {
+		return Effect.void;
+	}
 }
 
 test("title helpers format parent and child titles and strip unsafe control characters", () => {
@@ -81,13 +86,16 @@ test("writeTerminalTitle and withTerminalTitle respect isTTY, clear on throw, an
 	writeTerminalTitle("ignored", { write: seq => void written.push(seq), isTTY: false });
 	assert.equal(written.length, 0);
 
-	const result = await withTerminalTitle(
-		"Login tests",
-		async () => {
-			assert.deepEqual(written, ["\x1b]0;Login tests\x07"]);
-			return 42;
-		},
-		{ write: seq => void written.push(seq), isTTY: true },
+	const result = await Effect.runPromise(
+		withTerminalTitle(
+			"Login tests",
+			() =>
+				fromSync(() => {
+					assert.deepEqual(written, ["\x1b]0;Login tests\x07"]);
+					return 42;
+				}),
+			{ write: seq => void written.push(seq), isTTY: true },
+		),
 	);
 	assert.equal(result, 42);
 	assert.deepEqual(written, ["\x1b]0;Login tests\x07", "\x1b]0;\x07"]);
@@ -95,24 +103,29 @@ test("writeTerminalTitle and withTerminalTitle respect isTTY, clear on throw, an
 	const onError: string[] = [];
 	await assert.rejects(
 		() =>
-			withTerminalTitle(
-				"Build check",
-				async () => {
-					throw new Error("boom");
-				},
-				{ write: seq => void onError.push(seq), isTTY: true },
+			Effect.runPromise(
+				withTerminalTitle(
+					"Build check",
+					() =>
+						fromSync(() => {
+							throw new Error("boom");
+						}),
+					{ write: seq => void onError.push(seq), isTTY: true },
+				),
 			),
 		/boom/,
 	);
 	assert.deepEqual(onError, ["\x1b]0;Build check\x07", "\x1b]0;\x07"]);
 
 	// Write errors never break the wrapped operation.
-	const ok = await withTerminalTitle("Broken tty", async () => "still ok", {
-		write: () => {
-			throw new Error("EIO");
-		},
-		isTTY: true,
-	});
+	const ok = await Effect.runPromise(
+		withTerminalTitle("Broken tty", () => fromSync(() => "still ok"), {
+			write: () => {
+				throw new Error("EIO");
+			},
+			isTTY: true,
+		}),
+	);
 	assert.equal(ok, "still ok");
 });
 
@@ -126,14 +139,16 @@ test("ChatUI sets and clears the terminal title via OpenTUI renderer", async () 
 			titles.push(title);
 		});
 		const conversation = new Conversation(new FakeSession(), path.join(tmp, "t1.jsonl"));
-		const ui = await ChatUI.open(
-			{
-				title: "  Login\n tests  ",
-				header: { left: chatTitle(conversation.session.agent, conversation.session.model, tmp) },
-				conversation,
-				cwd: tmp,
-			},
-			t.renderer,
+		const ui = await Effect.runPromise(
+			ChatUI.open(
+				{
+					title: "  Login\n tests  ",
+					header: { left: chatTitle(conversation.session.agent, conversation.session.model, tmp) },
+					conversation,
+					cwd: tmp,
+				},
+				t.renderer,
+			),
 		);
 		assert.deepEqual(titles, ["Login tests"]);
 		ui.close();
@@ -157,14 +172,16 @@ test("ChatUI sets and clears the terminal title via OpenTUI renderer", async () 
 			useMouse: false,
 		});
 		const conversation = new Conversation(new FakeSession(), path.join(tmp, "t2.jsonl"));
-		const ui = await ChatUI.open(
-			{
-				title: "Login tests",
-				header: { left: chatTitle(conversation.session.agent, conversation.session.model, tmp) },
-				conversation,
-				cwd: tmp,
-			},
-			renderer,
+		const ui = await Effect.runPromise(
+			ChatUI.open(
+				{
+					title: "Login tests",
+					header: { left: chatTitle(conversation.session.agent, conversation.session.model, tmp) },
+					conversation,
+					cwd: tmp,
+				},
+				renderer,
+			),
 		);
 		await new Promise(resolve => setTimeout(resolve, 80));
 		assert.ok(out.includes("\x1b]0;Login tests\x07"), `expected OSC 0 set in ${JSON.stringify(out)}`);
@@ -196,17 +213,19 @@ test("runWorker passes child terminal title to ChatUI for named and unnamed chil
 
 	const seenTitles: (string | undefined)[] = [];
 	const realOpen = ChatUI.open.bind(ChatUI);
-	const spy = spyOn(ChatUI, "open").mockImplementation(async (options, provided) => {
-		seenTitles.push(options.title);
-		const testRenderer = await createTestRenderer({ width: 80, height: 24 });
-		const ui = await realOpen(options, provided ?? testRenderer.renderer);
-		setTimeout(() => ui.close(), 30);
-		return ui;
-	});
+	const spy = spyOn(ChatUI, "open").mockImplementation((options, provided) =>
+		Effect.gen(function* () {
+			seenTitles.push(options.title);
+			const testRenderer = yield* fromPromise(() => createTestRenderer({ width: 80, height: 24 }));
+			const ui = yield* realOpen(options, provided ?? testRenderer.renderer);
+			setTimeout(() => ui.close(), 30);
+			return ui;
+		}),
+	);
 	onTestFinished(() => spy.mockRestore());
 
-	assert.equal(await runWorker({ runDir, childId: named.childId, interactive: true }), 0);
-	assert.equal(await runWorker({ runDir, childId: unnamed.childId, interactive: true }), 0);
+	assert.equal(await Effect.runPromise(runWorker({ runDir, childId: named.childId, interactive: true })), 0);
+	assert.equal(await Effect.runPromise(runWorker({ runDir, childId: unnamed.childId, interactive: true })), 0);
 	assert.deepEqual(seenTitles, ["Login tests", `pirex ${unnamed.childId}`]);
 });
 
@@ -228,19 +247,21 @@ test("interactiveParent passes parent terminal title to ChatUI", async () => {
 
 	const seenTitles: (string | undefined)[] = [];
 	const realOpen = ChatUI.open.bind(ChatUI);
-	const spy = spyOn(ChatUI, "open").mockImplementation(async (options, provided) => {
-		seenTitles.push(options.title);
-		const testRenderer = await createTestRenderer({ width: 80, height: 24 });
-		const ui = await realOpen(options, provided ?? testRenderer.renderer);
-		setTimeout(() => ui.close(), 30);
-		return ui;
-	});
+	const spy = spyOn(ChatUI, "open").mockImplementation((options, provided) =>
+		Effect.gen(function* () {
+			seenTitles.push(options.title);
+			const testRenderer = yield* fromPromise(() => createTestRenderer({ width: 80, height: 24 }));
+			const ui = yield* realOpen(options, provided ?? testRenderer.renderer);
+			setTimeout(() => ui.close(), 30);
+			return ui;
+		}),
+	);
 	onTestFinished(() => spy.mockRestore());
 
-	assert.equal(await interactiveParent(runDir), 0);
+	assert.equal(await Effect.runPromise(interactiveParent(runDir)), 0);
 	assert.match(parentInstructions(run, true), /tools.pirex.set_title/);
 	assert.doesNotMatch(parentInstructions(run), /tools.pirex.set_title/);
 	writeJsonAtomic(runPaths(runDir).title, "  Saved\n title\x07  ");
-	assert.equal(await interactiveParent(runDir), 0);
+	assert.equal(await Effect.runPromise(interactiveParent(runDir)), 0);
 	assert.deepEqual(seenTitles, [parentTerminalTitle(tmp), "Saved title?"]);
 });

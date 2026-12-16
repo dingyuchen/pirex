@@ -1,5 +1,6 @@
 // Program Resume Protocol (OSC 7577). Only the interactive pane registers a command.
 // Keep the pane token out of child processes and never embed user prompts or shell code.
+import { attempt } from "./effect.ts";
 import { writeSync } from "node:fs";
 import path from "node:path";
 import { PIREX_COMMAND } from "./pane.ts";
@@ -34,13 +35,12 @@ export function reportResume(target?: ResumeTarget): void {
 	const sequence = resumeSequence(token, process.pid, Math.floor(Date.now() / 1000), target);
 	if (!sequence) return;
 	const bytes = Buffer.from(sequence, "utf8");
-	try {
+	// A disappearing terminal must not prevent cleanup.
+	attempt(() => {
 		for (let offset = 0; offset < bytes.length;) {
 			const written = writeSync(1, bytes, offset, bytes.length - offset);
 			if (written <= 0) break;
 			offset += written;
 		}
-	} catch {
-		// A disappearing terminal must not prevent cleanup.
-	}
+	});
 }

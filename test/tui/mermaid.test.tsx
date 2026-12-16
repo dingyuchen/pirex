@@ -1,3 +1,4 @@
+import { Effect } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { afterEach, beforeAll, describe, spyOn, test } from "bun:test";
@@ -28,7 +29,7 @@ const setups: TestSetup[] = [];
 const caches: MermaidCache[] = [];
 
 beforeAll(async () => {
-	await initMermaidEngine();
+	await Effect.runPromise(initMermaidEngine());
 });
 
 afterEach(() => {

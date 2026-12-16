@@ -9,6 +9,7 @@ import { useTerminalDimensions } from "@opentui/solid";
 import { type Accessor, batch, createMemo, createSignal, Index, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
 import { displaySafe } from "../attachments.ts";
+import { attempt, Result } from "../effect.ts";
 import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.tsx";
 import { COLORS } from "./style.ts";
 
@@ -342,28 +343,27 @@ function pathSuggestions(word: string, cwd: string): Suggestion[] {
 	const base = word.slice(slash + 1);
 	const expanded = dirPart === "~/" || dirPart.startsWith("~/") ? path.join(os.homedir(), dirPart.slice(2)) : dirPart;
 	const dirPath = path.resolve(cwd, expanded || ".");
-	let entries: fs.Dirent[];
-	try {
+	const listing = attempt(() => {
 		const dir = fs.opendirSync(dirPath);
-		entries = [];
+		const entries: fs.Dirent[] = [];
 		try {
 			for (let entry = dir.readSync(); entry && entries.length < MAX_ENTRIES; entry = dir.readSync())
 				entries.push(entry);
 		} finally {
 			dir.closeSync();
 		}
-	} catch {
-		return [];
-	}
+		return entries;
+	});
+	if (Result.isFailure(listing)) return [];
+	const entries = listing.success;
 	const visible = entries.filter(e => base.startsWith(".") || !e.name.startsWith("."));
 	const isDir = (e: fs.Dirent): boolean => {
 		if (e.isDirectory()) return true;
 		if (!e.isSymbolicLink()) return false;
-		try {
-			return fs.statSync(path.join(dirPath, e.name)).isDirectory();
-		} catch {
-			return false;
-		}
+		return Result.getOrElse(
+			attempt(() => fs.statSync(path.join(dirPath, e.name)).isDirectory()),
+			() => false,
+		);
 	};
 	const ranked = rank(
 		base,

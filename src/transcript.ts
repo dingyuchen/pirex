@@ -1,3 +1,4 @@
+import { attempt, Result } from "./effect.ts";
 import type { TurnOutcome } from "./agents/types.ts";
 import { LIMITS } from "./attachments.ts";
 import { Records, type Attachment, type TranscriptEntry } from "./domain.ts";
@@ -5,21 +6,20 @@ import { readText } from "./fsutil.ts";
 
 /** Every entry of a transcript file (none when it does not exist); malformed lines are skipped. */
 export function readTranscript(file: string, { strict = false } = {}): TranscriptEntry[] {
-	let text: string;
-	try {
-		text = readText(file) ?? "";
-	} catch (error) {
-		if (strict) throw error;
+	const text = attempt(() => readText(file) ?? "");
+	if (Result.isFailure(text)) {
+		if (strict) throw text.failure;
 		return [];
 	}
-	return text.split("\n").flatMap(line => {
+	return text.success.split("\n").flatMap(line => {
 		if (!line.trim()) return [];
-		try {
-			const value: unknown = JSON.parse(line);
-			return Records.transcript.check(value) ? [value] : [];
-		} catch {
-			return [];
-		}
+		return Result.getOrElse(
+			attempt(() => {
+				const value: unknown = JSON.parse(line);
+				return Records.transcript.check(value) ? [value] : [];
+			}),
+			() => [],
+		);
 	});
 }
 

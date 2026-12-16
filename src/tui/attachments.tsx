@@ -25,6 +25,7 @@ import {
 } from "solid-js";
 import { displaySafe, formatBytes } from "../attachments.ts";
 import type { Attachment } from "../domain.ts";
+import { attempt, Effect, Result } from "../effect.ts";
 import { cellAspect, cellPixels, fitCells, imageProtocol, type TerminalGeometry, type Thumbnails } from "../images.ts";
 import { fileHref } from "./links.tsx";
 import { loadLocalImage } from "./local-images.ts";
@@ -137,15 +138,18 @@ class ExactImageRenderable extends ImageRenderable {
 		const bottom = Math.max(0, boxHeight - height);
 		let resized: NativeImage | undefined;
 		try {
-			if (image.width !== width || image.height !== height) resized = image.resize({ width, height, kernel: "area" });
-			return (resized ?? image).extend({
-				...(right ? { left: extraWidth } : { right: extraWidth }),
-				bottom,
-				background: [0, 0, 0, 0],
-			});
-		} catch {
-			// Oversized canvases can exceed native image limits. Draw the original preview in that case.
-			return undefined;
+			// Oversized canvases can exceed native image limits. Fall back to the original preview.
+			return Result.getOrUndefined(
+				attempt(() => {
+					if (image.width !== width || image.height !== height)
+						resized = image.resize({ width, height, kernel: "area" });
+					return (resized ?? image).extend({
+						...(right ? { left: extraWidth } : { right: extraWidth }),
+						bottom,
+						background: [0, 0, 0, 0],
+					});
+				}),
+			);
 		} finally {
 			resized?.dispose();
 		}
@@ -168,7 +172,7 @@ const frameObservers = new WeakMap<
 	CliRenderer,
 	{
 		readonly observers: Set<() => void>;
-		readonly frame: () => Promise<void>;
+		readonly frame: Parameters<CliRenderer["setFrameCallback"]>[0];
 	}
 >();
 
@@ -187,11 +191,12 @@ export function observeRenderState(stateKey: () => string) {
 	let watch = frameObservers.get(renderer);
 	if (!watch) {
 		const observers = new Set<() => void>();
-		const frame = async () => {
+		const update = Effect.sync(() => {
 			batch(() => {
 				for (const observer of observers) observer();
 			});
-		};
+		});
+		const frame = () => Effect.runPromise(update);
 		watch = { observers, frame };
 		frameObservers.set(renderer, watch);
 		renderer.setFrameCallback(frame);

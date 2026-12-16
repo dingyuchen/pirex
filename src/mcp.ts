@@ -1,6 +1,7 @@
-// `pirex mcp --run-dir DIR`: the MCP server (stdio) that gives ACP agents their Pirex Code Mode tool.
+// `pirex mcp --run-dir DIR`: the MCP server (stdio) that gives OpenCode and ACP agents their Pirex Code Mode tool.
 // Native runtimes (Codex, Claude) consume `paneMcpServer(runDir, childId).codeMode` directly; stdio exposes the same
 // single `pirex_execute` tool backed by the confined Code Mode runtime (`code-mode.ts`).
+import { Effect, fromPromise } from "./effect.ts";
 import type { McpServerSpec } from "./agents/types.ts";
 import { CODE_MODE_TOOL_NAME, createPirexCodeMode } from "./code-mode.ts";
 import { PIREX_COMMAND } from "./pane.ts";
@@ -25,14 +26,20 @@ export const paneMcpServer = (runDir: string, childId?: string, freshParent = fa
 
 const text = (value: string, isError = false) => ({ content: [{ type: "text" as const, text: value }], isError });
 
-export async function serveMcp(runDir: string, childId?: string, freshParent = false): Promise<number> {
-	const { Server } = await import("@modelcontextprotocol/sdk/server/index.js");
-	const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
-	const { CallToolRequestSchema, ListToolsRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
+export const serveMcp = Effect.fnUntraced(function* (
+	runDir: string,
+	childId?: string,
+	freshParent = false,
+): Effect.fn.Return<number, unknown> {
+	const { Server } = yield* fromPromise(() => import("@modelcontextprotocol/sdk/server/index.js"));
+	const { StdioServerTransport } = yield* fromPromise(() => import("@modelcontextprotocol/sdk/server/stdio.js"));
+	const { CallToolRequestSchema, ListToolsRequestSchema } = yield* fromPromise(
+		() => import("@modelcontextprotocol/sdk/types.js"),
+	);
 	const codeMode = createPirexCodeMode(runDir, childId, undefined, freshParent);
 	const server = new Server({ name: MCP_SERVER_NAME, version: VERSION }, { capabilities: { tools: {} } });
 
-	server.setRequestHandler(ListToolsRequestSchema, async () => ({
+	server.setRequestHandler(ListToolsRequestSchema, () => ({
 		tools: [
 			{
 				name: CODE_MODE_TOOL_NAME,
@@ -57,15 +64,27 @@ export async function serveMcp(runDir: string, childId?: string, freshParent = f
 		if (request.params.name !== CODE_MODE_TOOL_NAME) return text(`unknown tool ${request.params.name}`, true);
 		const code = args["code"];
 		if (typeof code !== "string") return text("pirex_execute requires a string `code` argument.", true);
-		const result = await codeMode.execute(code);
+		const result = await Effect.runPromise(codeMode.execute(code));
 		return text(result.text, result.isError);
 	});
 
 	const transport = new StdioServerTransport();
-	await server.connect(transport);
-	await new Promise<void>(resolve => {
-		transport.onclose = () => resolve();
-		process.stdin.once("end", () => resolve());
-	});
+	yield* Effect.acquireUseRelease(
+		fromPromise(() => server.connect(transport)),
+		() =>
+			Effect.callback<void>(resume => {
+				const done = () => {
+					process.stdin.off("end", done);
+					resume(Effect.void);
+				};
+				server.onclose = done;
+				process.stdin.once("end", done);
+				if (process.stdin.readableEnded) done();
+				return Effect.sync(() => {
+					process.stdin.off("end", done);
+				});
+			}),
+		() => Effect.orDie(fromPromise(() => server.close())),
+	);
 	return 0;
-}
+});

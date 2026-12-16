@@ -1,3 +1,4 @@
+import { Effect } from "../src/effect.ts";
 import { executePirex } from "./fixtures/execute.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -20,8 +21,12 @@ class Session extends SessionBase {
 	readonly model = undefined;
 	readonly steering = "native" as const;
 	send(): void {}
-	async interrupt(): Promise<void> {}
-	async close(): Promise<void> {}
+	interrupt(): Effect.Effect<void> {
+		return Effect.void;
+	}
+	close(): Effect.Effect<void> {
+		return Effect.void;
+	}
 	call(name: string, ok = true): void {
 		this.emit({ type: "tool", name, detail: "args", id: "same-id" });
 		this.emit({ type: "tool-output", id: "same-id", text: ok ? "ack" : "bad image" });

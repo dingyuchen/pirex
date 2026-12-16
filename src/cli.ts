@@ -1,3 +1,5 @@
+import { Cause } from "effect";
+import { Effect, fromPromise } from "./effect.ts";
 import { childPaths, defaultStateDir, runPaths } from "./layout.ts";
 import { displaySafe } from "./attachments.ts";
 import fs from "node:fs";
@@ -13,7 +15,7 @@ import { childTerminalTitle, parentTerminalTitle, savedTerminalTitle, withTermin
 const USAGE = `pirex — a coding agent that delegates to other coding agents, each in its own interactive Rex pane
 
 Agents run on the tools you're already signed in to: Codex (through \`codex app-server\`), Claude (through the Claude
-Agent SDK and your Claude Code login), or any Agent Client Protocol agent you register. Pirex needs no API keys.
+Agent SDK and your Claude Code login), OpenCode (through \`opencode serve\`), or an Agent Client Protocol agent.
 
 Usage:
   pirex [run options] [task...]        on a terminal: talk to a new run's parent agent here (interactive)
@@ -39,9 +41,9 @@ and its pane close automatically while keeping its saved conversation reopenable
 If you follow up in the pane or reopen it later, use /exit to close the conversation.
 
 run options:
-  --agent AGENT            parent agent: codex, claude, or a registered ACP agent, optionally :MODEL
-                           (codex:gpt-5.5, claude:claude-opus-5-5). Default: $PIREX_AGENT, else the model last chosen
-                           with /model, else the first installed CLI in order: codex, claude, agy
+  --agent AGENT            parent agent: codex, claude, opencode, or an ACP agent, optionally :MODEL
+                           (codex:gpt-5.5, opencode:provider/model). Default: $PIREX_AGENT, else the model last chosen
+                           with /model, else the first installed CLI in order: codex, claude, agy, opencode
   --child-agent AGENT      default agent for children (default: the parent's)
   --access full|supervised full (default): agents act without asking. supervised: what an agent's own policy would
                            ask about is put to you in its pane (y/n)
@@ -121,7 +123,10 @@ function countOption(value: string | undefined, min: number): number | undefined
 }
 
 /** `pirex run` (batch), or plain `pirex` (interactive: the parent conversation in this terminal). */
-async function runCommand(args: string[], { interactive }: { interactive: boolean }): Promise<number> {
+const runCommand = Effect.fnUntraced(function* (
+	args: string[],
+	{ interactive }: { interactive: boolean },
+): Effect.fn.Return<number, unknown> {
 	const { values, positionals } = parseArgs({ args, allowPositionals: true, options: runOptions });
 	if (values.help) return (usage(), 0);
 	const taskFile = values["task-file"];
@@ -136,8 +141,8 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 	if (Number.isNaN(maxWorkerLaunches)) {
 		return usage(`--max-worker-launches takes a whole number of at least 1, not "${values["max-worker-launches"]}"`);
 	}
-	const { createRun, driveParent, interactiveParent } = await import("./parent.ts");
-	const runDir = await createRun({
+	const { createRun, driveParent, interactiveParent } = yield* fromPromise(() => import("./parent.ts"));
+	const runDir = yield* createRun({
 		task: interactive ? null : task,
 		agent: values.agent,
 		childAgent: values["child-agent"],
@@ -154,7 +159,7 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 	});
 	if (interactive) {
 		const title = initialParentTitle(runDir);
-		return withTerminalTitle(title, () =>
+		return yield* withTerminalTitle(title, () =>
 			interactiveParent(runDir, {
 				freshParent: true,
 				respectTarget: Boolean(values["rex-session"]),
@@ -164,8 +169,8 @@ async function runCommand(args: string[], { interactive }: { interactive: boolea
 		);
 	}
 	console.error(`pirex: run ${runDir}`);
-	return printResult(await driveParent(runDir), values.json);
-}
+	return printResult(yield* driveParent(runDir), values.json);
+});
 
 function agentsCommand(args: string[]): number {
 	const [sub, ...rest] = args;
@@ -226,54 +231,58 @@ function parseSavedRun(command: SavedRunCommand, args: string[]) {
 	}
 }
 
-async function savedRunCommand({ command, values, positionals }: ReturnType<typeof parseSavedRun>): Promise<number> {
+const savedRunCommand = Effect.fnUntraced(function* ({
+	command,
+	values,
+	positionals,
+}: ReturnType<typeof parseSavedRun>): Effect.fn.Return<number, unknown> {
 	if (values.help) return (usage(), 0);
 	const [target] = positionals;
 	if (target === undefined || positionals.length !== 1) return usage(`${command} takes one <run>`);
 	if (command === "attach" && !isTerminal()) return usage("attach is interactive and needs a terminal");
 
-	const { driveParent, interactiveParent, resolveRunDir } = await import("./parent.ts");
+	const { driveParent, interactiveParent, resolveRunDir } = yield* fromPromise(() => import("./parent.ts"));
 	const runDir = resolveRunDir(target, { stateDir: values["state-dir"], workspace: values.workspace });
 	if (command === "resume") {
 		console.error(`pirex: resuming ${runDir}`);
-		return printResult(await driveParent(runDir, { continueRun: values.continue }), values.json);
+		return printResult(yield* driveParent(runDir, { continueRun: values.continue }), values.json);
 	}
 	if (command === "inspect") {
-		const { formatInspection, inspectRun } = await import("./inspect.ts");
-		const view = await inspectRun(runDir, { rexStatus: !values["no-rex"] });
+		const { formatInspection, inspectRun } = yield* fromPromise(() => import("./inspect.ts"));
+		const view = yield* inspectRun(runDir, { rexStatus: !values["no-rex"] });
 		console.log(values.json ? JSON.stringify(view, null, 2) : formatInspection(view));
 		return 0;
 	}
 	if (command === "attach") {
 		if (!values.child) {
 			const title = initialParentTitle(runDir);
-			return withTerminalTitle(title, () => interactiveParent(runDir));
+			return yield* withTerminalTitle(title, () => interactiveParent(runDir));
 		}
-		const { runWorker } = await import("./worker.ts");
+		const { runWorker } = yield* fromPromise(() => import("./worker.ts"));
 		const title = initialChildTitle(runDir, values.child);
-		return withTerminalTitle(title, () => runWorker({ runDir, childId: values.child!, interactive: true }));
+		return yield* withTerminalTitle(title, () => runWorker({ runDir, childId: values.child!, interactive: true }));
 	}
-	const { cancelChildren } = await import("./children.ts");
+	const { cancelChildren } = yield* fromPromise(() => import("./children.ts"));
 	const requested = cancelChildren(runDir, values.child);
 	console.log(requested.length ? `cancellation requested for ${requested.join(", ")}` : "no unfinished children");
 	return 0;
-}
+});
 
-async function main(argv: string[]): Promise<number> {
+const main = Effect.fnUntraced(function* (argv: string[]): Effect.fn.Return<number, unknown> {
 	const [command, ...rest] = argv;
 	if (command === "help" || command === "--help" || command === "-h") return (usage(), 0);
 	switch (command) {
 		case "run":
-			return runCommand(rest, { interactive: false });
+			return yield* runCommand(rest, { interactive: false });
 		case "resume":
 		case "inspect":
 		case "attach":
 		case "cancel":
-			return savedRunCommand(parseSavedRun(command, rest));
+			return yield* savedRunCommand(parseSavedRun(command, rest));
 		case "list": {
 			const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: common });
 			if (values.help) return (usage(), 0);
-			const { listRuns } = await import("./inspect.ts");
+			const { listRuns } = yield* fromPromise(() => import("./inspect.ts"));
 			const runs = listRuns(
 				values["state-dir"] ?? defaultStateDir(values.workspace ?? process.cwd()),
 				positionals.join(" "),
@@ -295,7 +304,7 @@ async function main(argv: string[]): Promise<number> {
 			});
 			if (values.help) return (usage(), 0);
 			if (positionals.length) return usage("prune takes no <run>; it looks at every run under the state directory");
-			const { DEFAULT_PRUNE_AGE, formatPrune, parseAge, pruneRuns } = await import("./prune.ts");
+			const { DEFAULT_PRUNE_AGE, formatPrune, parseAge, pruneRuns } = yield* fromPromise(() => import("./prune.ts"));
 			const olderThan = values["older-than"] ?? DEFAULT_PRUNE_AGE;
 			if (parseAge(olderThan) === undefined)
 				return usage(`--older-than takes an age such as 30d, 12h or 90m, not "${olderThan}"`);
@@ -317,9 +326,9 @@ async function main(argv: string[]): Promise<number> {
 			const seconds = values.timeout === undefined ? undefined : Number(values.timeout);
 			if (seconds !== undefined && !(Number.isFinite(seconds) && seconds > 0))
 				return usage("--timeout takes a number of seconds");
-			const { doctor, formatReport } = await import("./doctor.ts");
+			const { doctor, formatReport } = yield* fromPromise(() => import("./doctor.ts"));
 			const workspace = values.workspace ?? process.cwd();
-			const report = await doctor({
+			const report = yield* doctor({
 				workspace,
 				stateDir: values["state-dir"] ?? defaultStateDir(workspace),
 				...(seconds === undefined ? {} : { timeoutMs: seconds * 1000 }),
@@ -338,10 +347,10 @@ async function main(argv: string[]): Promise<number> {
 			const launch = values.launch === undefined ? undefined : Number(values.launch);
 			if (launch !== undefined && !(Number.isInteger(launch) && launch > 0))
 				return usage("--launch takes a launch number");
-			const { runWorker } = await import("./worker.ts");
-			if (!isTerminal()) return runWorker({ runDir, childId, launch });
+			const { runWorker } = yield* fromPromise(() => import("./worker.ts"));
+			if (!isTerminal()) return yield* runWorker({ runDir, childId, launch });
 			const title = initialChildTitle(runDir, childId);
-			return withTerminalTitle(title, () => runWorker({ runDir, childId, launch }));
+			return yield* withTerminalTitle(title, () => runWorker({ runDir, childId, launch }));
 		}
 		case "mcp": {
 			const { values } = parseArgs({
@@ -349,27 +358,27 @@ async function main(argv: string[]): Promise<number> {
 				options: { "run-dir": { type: "string" }, child: { type: "string" }, "fresh-parent": { type: "boolean" } },
 			});
 			if (!values["run-dir"]) return usage("mcp needs --run-dir");
-			const { serveMcp } = await import("./mcp.ts");
-			return serveMcp(values["run-dir"], values.child, values["fresh-parent"]);
+			const { serveMcp } = yield* fromPromise(() => import("./mcp.ts"));
+			return yield* serveMcp(values["run-dir"], values.child, values["fresh-parent"]);
 		}
 		default:
 			// Plain `pirex`, with run options or a task but no command.
 			if (command === undefined && !isTerminal()) return usage();
-			return runCommand(argv, { interactive: true });
+			return yield* runCommand(argv, { interactive: true });
 	}
+});
+
+export function cli(argv: string[]): Effect.Effect<number> {
+	return main(argv).pipe(Effect.catchCause(cause => Effect.sync(() => reportError(Cause.squash(cause)))));
 }
 
-export async function cli(argv: string[]): Promise<number> {
-	try {
-		return await main(argv);
-	} catch (error) {
-		if (error instanceof StoreLockedError || error instanceof AgentRefError) {
-			console.error(`pirex: ${error.message}`);
-			return error instanceof StoreLockedError ? 3 : 2;
-		}
-		if (errorCode(error)?.startsWith("ERR_PARSE_ARGS")) return usage(errorMessage(error));
-		const debug = process.env["PIREX_DEBUG"] === "1";
-		console.error(`pirex: ${debug && error instanceof Error ? (error.stack ?? error.message) : errorMessage(error)}`);
-		return 1;
+function reportError(error: unknown): number {
+	if (error instanceof StoreLockedError || error instanceof AgentRefError) {
+		console.error(`pirex: ${error.message}`);
+		return error instanceof StoreLockedError ? 3 : 2;
 	}
+	if (errorCode(error)?.startsWith("ERR_PARSE_ARGS")) return usage(errorMessage(error));
+	const debug = process.env["PIREX_DEBUG"] === "1";
+	console.error(`pirex: ${debug && error instanceof Error ? (error.stack ?? error.message) : errorMessage(error)}`);
+	return 1;
 }

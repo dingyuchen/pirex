@@ -14,6 +14,7 @@
 // it steers) goes back to the sender as a `reply`, and `<id>.answered` records that the turn ended. A `reply` or a
 // `result` never gets a reply, so two agents cannot answer each other forever, and `send_message` refuses more than
 // MESSAGE_LIMIT messages per run.
+import { attempt, Effect, Result } from "./effect.ts";
 import fs from "node:fs";
 import { attachmentsDir, checkToolPath, importFile, LIMITS } from "./attachments.ts";
 import type { TurnOutcome } from "./agents/types.ts";
@@ -100,13 +101,13 @@ export type InboxItem = { readonly message: AgentMessage; readonly delivered: bo
 
 /** Every readable message in `inbox`, oldest first (`sentAt`, then ID). */
 export function readInbox(inbox: string): InboxItem[] {
-	let names: string[];
-	try {
-		names = fs.readdirSync(inbox);
-	} catch (error) {
+	const read = attempt(() => fs.readdirSync(inbox));
+	if (Result.isFailure(read)) {
+		const error = read.failure;
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 		throw error;
 	}
+	const names = read.success;
 	const items: InboxItem[] = [];
 	for (const name of names) {
 		if (!name.endsWith(".json")) continue;
@@ -319,7 +320,7 @@ export class InboxPump {
 		for (const item of readInbox(this.#inbox)) {
 			if (item.message.kind === "message" && item.delivered && !item.answered) this.#answered(item.message);
 		}
-		this.#timer = setInterval(() => void this.pass(), this.#options.pollMs ?? 300);
+		this.#timer = setInterval(() => Effect.runFork(this.pass()), this.#options.pollMs ?? 300);
 	}
 
 	stop(): void {
@@ -337,55 +338,68 @@ export class InboxPump {
 	}
 
 	/** Deliver what is waiting, oldest first. A failed delivery stops the pass (order is kept) and is tried again later. */
-	async pass(): Promise<void> {
-		if (this.#running || this.#stopped || !this.#timer || Date.now() < this.#retryAt) return;
-		this.#running = true;
-		try {
-			for (const { message, delivered } of readInbox(this.#inbox)) {
-				if (this.#stopped) return;
-				if (delivered) continue;
-				if (this.#unrecorded.has(message.id)) {
-					this.#record(message);
-					continue;
-				}
-				let turn: Promise<TurnOutcome> | undefined;
-				try {
-					await this.#options.conversation.deliver(
-						messageText(message),
-						message.attachments ?? [],
-						{
-							from: message.from,
-							...(message.agent ? { agent: message.agent } : {}),
-							name: message.kind,
-						},
-						message.kind === "message"
-							? outcome => {
-									turn = outcome;
-								}
-							: undefined,
-					);
-				} catch (error) {
-					if (this.#stopped) return;
-					this.#options.log?.(
-						`${message.kind} ${message.id} from ${message.from}: not delivered: ${errorMessage(error)}; retrying`,
-					);
-					this.#retryAt = Date.now() + (this.#options.retryMs ?? 1000);
+	pass(): Effect.Effect<void> {
+		return Effect.gen({ self: this }, function* () {
+			if (this.#running || this.#stopped || !this.#timer || Date.now() < this.#retryAt) return;
+			this.#running = true;
+			return yield* Effect.gen({ self: this }, function* () {
+				const pending = attempt(() => readInbox(this.#inbox).filter(item => !item.delivered));
+				if (Result.isFailure(pending)) {
+					this.#options.log?.(`inbox: ${errorMessage(pending.failure)}`);
 					return;
 				}
-				this.#unrecorded.add(message.id);
-				this.#record(message);
-				if (turn) void turn.then(outcome => this.#reply(message, outcome));
-			}
-		} catch (error) {
-			this.#options.log?.(`inbox: ${errorMessage(error)}`);
-		} finally {
-			this.#running = false;
-		}
+				if (!pending.success.length) return;
+
+				for (const { message } of pending.success) {
+					if (this.#stopped) return;
+					if (this.#unrecorded.has(message.id)) {
+						this.#record(message);
+						continue;
+					}
+					let turn: Effect.Effect<TurnOutcome> | undefined;
+					const delivery = yield* Effect.result(
+						this.#options.conversation.deliver(
+							messageText(message),
+							message.attachments ?? [],
+							{
+								from: message.from,
+								...(message.agent ? { agent: message.agent } : {}),
+								name: message.kind,
+							},
+							message.kind === "message"
+								? outcome => {
+										turn = outcome;
+									}
+								: undefined,
+						),
+					);
+					if (Result.isFailure(delivery)) {
+						const error = delivery.failure;
+						if (this.#stopped) return;
+						this.#options.log?.(
+							`${message.kind} ${message.id} from ${message.from}: not delivered: ${errorMessage(error)}; retrying`,
+						);
+						this.#retryAt = Date.now() + (this.#options.retryMs ?? 1000);
+						return;
+					}
+					this.#unrecorded.add(message.id);
+					this.#record(message);
+					if (turn) yield* Effect.forkDetach(Effect.map(turn, outcome => this.#reply(message, outcome)));
+				}
+			}).pipe(
+				Effect.catchDefect(error => Effect.sync(() => this.#options.log?.(`inbox: ${errorMessage(error)}`))),
+				Effect.ensuring(
+					Effect.sync(() => {
+						this.#running = false;
+					}),
+				),
+			);
+		});
 	}
 
 	/** Record a message sent to the agent: the caller's hook first, then the marker, then the event. */
 	#record(message: AgentMessage): void {
-		try {
+		const recorded = attempt(() => {
 			this.#options.delivered?.(message);
 			const at = new Date().toISOString();
 			writeJsonAtomic(inboxFiles(this.#inbox, message.id).delivered, { at });
@@ -398,21 +412,25 @@ export class InboxPump {
 				to: message.to,
 				kind: message.kind,
 			});
-		} catch (error) {
+		});
+		if (Result.isFailure(recorded)) {
+			const error = recorded.failure;
 			this.#options.log?.(`${message.kind} ${message.id}: delivered, but not recorded: ${errorMessage(error)}`);
 		}
 	}
 
 	#answered(message: AgentMessage): void {
-		try {
+		const answered = attempt(() => {
 			writeJsonAtomic(inboxFiles(this.#inbox, message.id).answered, { at: new Date().toISOString() });
-		} catch (error) {
+		});
+		if (Result.isFailure(answered)) {
+			const error = answered.failure;
 			this.#options.log?.(`message ${message.id}: ${errorMessage(error)}`);
 		}
 	}
 
 	#reply(message: AgentMessage, outcome: TurnOutcome): void {
-		try {
+		const sent = attempt(() => {
 			postMessage(this.#options.runDir, {
 				from: this.#options.address,
 				to: message.from,
@@ -421,7 +439,9 @@ export class InboxPump {
 				agent: this.#options.conversation.session.agent,
 				inReplyTo: message.id,
 			});
-		} catch (error) {
+		});
+		if (Result.isFailure(sent)) {
+			const error = sent.failure;
 			this.#options.log?.(`reply to ${message.from}: not sent: ${errorMessage(error)}`);
 		}
 		this.#answered(message);

@@ -1,3 +1,4 @@
+import { attempt, Effect, fromPromise } from "../effect.ts";
 import type { MathCache } from "./latex.ts";
 import { InlineSpans, MarkdownMath, MathText, type MarkdownMathView, type MathTextRenderable } from "./math.tsx";
 import { MarkdownMermaid, type MarkdownMermaidView, type MermaidCache } from "./mermaid.tsx";
@@ -195,7 +196,7 @@ export type MarkdownResources = {
 	readonly dimStyle: SyntaxStyle;
 	readonly quoteStyle: SyntaxStyle;
 	readonly treeSitterClient: TreeSitterClient;
-	dispose(): Promise<void>;
+	dispose(): Effect.Effect<void>;
 };
 
 const resourcesByContext = new WeakMap<RenderContext, MarkdownResources>();
@@ -218,35 +219,32 @@ export function getMarkdownResources(ctx: RenderContext): MarkdownResources {
 	const treeSitterClient = new TreeSitterClient({ dataPath: treeSitterDataPath() }, { autoStartWorker: false });
 
 	let disposed = false;
-	let disposePromise: Promise<void> | undefined;
+	let disposal: Effect.Effect<void> | undefined;
 	const originalHighlightOnce = treeSitterClient.highlightOnce.bind(treeSitterClient);
-	treeSitterClient.highlightOnce = async (content, filetype) => {
-		if (disposed) return { highlights: [] };
-		try {
-			const result = await originalHighlightOnce(content, filetype);
-			if (disposed) return { highlights: [] };
-			return result;
-		} catch (error) {
-			if (disposed) return { highlights: [] };
-			throw error;
-		}
-	};
+	treeSitterClient.highlightOnce = (content, filetype) =>
+		Effect.runPromise(
+			Effect.gen(function* () {
+				if (disposed) return { highlights: [] };
+				const result = yield* Effect.result(fromPromise(() => originalHighlightOnce(content, filetype)));
+				if (disposed) return { highlights: [] };
+				return yield* Effect.fromResult(result);
+			}),
+		);
 
-	const dispose = (): Promise<void> => {
-		if (disposePromise) return disposePromise;
-		disposed = true;
-		resourcesByContext.delete(ctx);
-		for (const s of [style, dimStyle, quoteStyle]) {
-			try {
-				s.destroy();
-			} catch {}
-		}
-		disposePromise = treeSitterClient.destroy().catch(() => {});
-		return disposePromise;
-	};
+	const dispose = () =>
+		Effect.gen(function* () {
+			if (disposal) return yield* disposal;
+			disposed = true;
+			resourcesByContext.delete(ctx);
+			for (const s of [style, dimStyle, quoteStyle]) {
+				attempt(() => s.destroy());
+			}
+			disposal = yield* Effect.cached(Effect.ignore(fromPromise(() => treeSitterClient.destroy())));
+			yield* disposal;
+		});
 
 	ctx.once("destroy", () => {
-		void dispose();
+		Effect.runFork(dispose());
 	});
 
 	const resources: MarkdownResources = {
@@ -261,9 +259,8 @@ export function getMarkdownResources(ctx: RenderContext): MarkdownResources {
 }
 
 /** Explicitly dispose shared Markdown resources for `ctx` and wait for any Tree-sitter worker to terminate. */
-export async function destroyMarkdownResources(ctx: RenderContext): Promise<void> {
-	const existing = resourcesByContext.get(ctx);
-	if (existing) await existing.dispose();
+export function destroyMarkdownResources(ctx: RenderContext): Effect.Effect<void> {
+	return Effect.suspend(() => resourcesByContext.get(ctx)?.dispose() ?? Effect.void);
 }
 
 // --- Lightweight CommonMark inline scanner for link boundaries, unresolved images, and inline local images ---

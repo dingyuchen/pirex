@@ -16,6 +16,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { attempt, Result } from "./effect.ts";
 import { isWithin, randomHex } from "./fsutil.ts";
 import type { Attachment, RunManifest } from "./domain.ts";
 
@@ -99,12 +100,7 @@ const TEXT_TYPES: Record<string, string> = {
 
 function isUtf8Text(bytes: Uint8Array): boolean {
 	if (bytes.includes(0)) return false;
-	try {
-		new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-		return true;
-	} catch {
-		return false;
-	}
+	return Result.isSuccess(attempt(() => new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
 }
 
 /** The MIME type of `bytes`, from their content (`name` only refines the kind of text). */
@@ -202,10 +198,9 @@ export function checkToolPath(spec: string, runDir: string, run: RunManifest, wo
 
 /** Read a regular file of at most LIMITS.maxBytes, checked on the open descriptor (no swap between check and read). */
 function readBounded(file: string): Buffer {
-	let fd: number;
-	try {
-		fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
-	} catch (error) {
+	const opened = attempt(() => fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0)));
+	if (Result.isFailure(opened)) {
+		const error = opened.failure;
 		const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
 		throw new AttachmentError(
 			code === "ENOENT"
@@ -213,6 +208,7 @@ function readBounded(file: string): Buffer {
 				: `cannot open ${displaySafe(file)} (${code || "error"})`,
 		);
 	}
+	const fd = opened.success;
 	try {
 		const stat = fs.fstatSync(fd);
 		if (!stat.isFile()) throw new AttachmentError(`${displaySafe(file)} is not a regular file`);
@@ -304,11 +300,7 @@ export function readAttachment(attachment: Attachment): Buffer {
 export function inlineText(attachment: Attachment): string | undefined {
 	if (attachment.kind !== "file" || !isTextMime(attachment.mime) || attachment.bytes > LIMITS.maxInlineText)
 		return undefined;
-	try {
-		return readAttachment(attachment).toString("utf8");
-	} catch {
-		return undefined;
-	}
+	return Result.getOrUndefined(attempt(() => readAttachment(attachment).toString("utf8")));
 }
 
 /** A one-line description of an attachment for people: `shot.png · 1280×800 · 412 KB`. */
@@ -372,12 +364,9 @@ export function pastedPaths(text: string, cwd: string): string[] | undefined {
 	const files: string[] = [];
 	for (const token of tokens) {
 		if (!/^(file:\/\/|~\/|\/|\.{1,2}\/)/.test(token)) return undefined;
-		let file: string;
-		try {
-			file = resolveAttachmentPath(token, cwd);
-		} catch {
-			return undefined;
-		}
+		const resolved = attempt(() => resolveAttachmentPath(token, cwd));
+		if (Result.isFailure(resolved)) return undefined;
+		const file = resolved.success;
 		if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return undefined;
 		files.push(file);
 	}

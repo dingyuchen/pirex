@@ -1,6 +1,7 @@
 // /continue and /resume in the pane, in OpenTUI's headless test renderer: /continue carries on a usage wait (or hands
 // off to a provider queued with /model); /resume lists saved threads, filters, refuses what cannot be opened, opens the
 // chosen one beside the current thread and leaves for it, and backs out safely on failure, Esc or new work.
+import { Effect, fromPromise } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -24,6 +25,7 @@ class FakeSession extends SessionBase {
 	send(text: string, _attachments: readonly Attachment[] = []): void {
 		this.sent.push(text);
 		this.begin();
+		this.emit({ type: "prompt-accepted" });
 	}
 	end(): void {
 		this.finish("completed");
@@ -37,13 +39,17 @@ class FakeSession extends SessionBase {
 		});
 	}
 	/** The agent asks for approval: resolves with the answer. */
-	ask(title: string): Promise<boolean> {
+	ask(title: string) {
 		return this.requestApproval({ title });
 	}
-	async interrupt(): Promise<void> {
-		if (this.busy) this.finish("interrupted");
+	interrupt() {
+		return Effect.sync(() => {
+			if (this.busy) this.finish("interrupted");
+		});
 	}
-	async close(): Promise<void> {}
+	close() {
+		return Effect.void;
+	}
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-tui-history-"));
@@ -75,15 +81,17 @@ async function open({ history, models }: { history?: ThreadHistory; models?: Mod
 	const dir = fs.mkdtempSync(path.join(tmp, "pane-"));
 	const session = new FakeSession();
 	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { jitterMs: 0 });
-	ui = await ChatUI.open(
-		{
-			header: { left: chatTitle(session.agent, session.model, dir) },
-			conversation,
-			cwd: dir,
-			...(history ? { history } : {}),
-			...(models ? { models } : {}),
-		},
-		setup.renderer,
+	ui = await Effect.runPromise(
+		ChatUI.open(
+			{
+				header: { left: chatTitle(session.agent, session.model, dir) },
+				conversation,
+				cwd: dir,
+				...(history ? { history } : {}),
+				...(models ? { models } : {}),
+			},
+			setup.renderer,
+		),
 	);
 	const t = setup;
 	const text = () => t.captureCharFrame();
@@ -110,18 +118,20 @@ function fakeHistory(threads: HistoryThread[], { released }: { released?: Promis
 	let settle: { resolve: (value: OpenedThread) => void; reject: (error: Error) => void } | undefined;
 	const history: ThreadHistory = {
 		threads: () => threads,
-		open: chosen => {
-			calls.opened.push(chosen.runId);
-			return new Promise<OpenedThread>((resolve, reject) => (settle = { resolve, reject }));
-		},
+		open: chosen =>
+			Effect.callback<OpenedThread, unknown>(resume => {
+				calls.opened.push(chosen.runId);
+				settle = { resolve: value => resume(Effect.succeed(value)), reject: error => resume(Effect.fail(error)) };
+			}),
 	};
 	const opened = (runId: string): OpenedThread => ({
 		runDir: path.join(tmp, runId),
 		commit: () => void calls.committed++,
-		cancel: async () => {
-			calls.cancelled++;
-			await released;
-		},
+		cancel: () =>
+			Effect.gen(function* () {
+				calls.cancelled++;
+				if (released) yield* fromPromise(() => released);
+			}),
 	});
 	return {
 		history,
@@ -153,9 +163,7 @@ test("/continue during a usage wait hands off to the provider queued with /model
 	let queued = false;
 	const models: ModelSource = {
 		providers: () => [],
-		open: async () => {
-			throw new Error("unexpected picker");
-		},
+		open: () => Effect.fail(new Error("unexpected picker")),
 		hasQueuedProvider: () => queued,
 	};
 	const { session, conversation, type } = await open({ models });
@@ -202,7 +210,7 @@ test("/resume lists threads recent first, filters, refuses what it cannot open, 
 test("/resume opens the chosen thread, blocks the composer meanwhile, then leaves for it", async () => {
 	const { history, calls, resolve } = fakeHistory([thread("r-one", "First thread"), thread("r-two", "Second thread")]);
 	const { t, ui, session, type, shows } = await open({ history });
-	const left = ui.run();
+	const left = Effect.runPromise(ui.run());
 	await type("/resume second");
 	await shows("› Second thread");
 	t.mockInput.pressEnter();
@@ -261,7 +269,7 @@ test("/resume reports a thread that fails to open and stays; Esc while opening r
 test("leaving while a thread given up with Esc still opens waits for it, and releases it", async () => {
 	const { history, calls, resolve } = fakeHistory([thread("r-one", "First thread")]);
 	const { t, ui, type, shows, frame, text } = await open({ history });
-	const left = ui.run();
+	const left = Effect.runPromise(ui.run());
 	let done = false;
 	void left.then(() => (done = true));
 	await type("/resume");
@@ -285,7 +293,7 @@ test("a thread given up with Esc is still switching until it is released: no new
 		released: new Promise<void>(r => (release = r)),
 	});
 	const { t, ui, type, shows, frame, text } = await open({ history });
-	const left = ui.run();
+	const left = Effect.runPromise(ui.run());
 	let done = false;
 	void left.then(() => (done = true));
 	await type("/resume");
@@ -313,7 +321,7 @@ test("an approval asked while /resume is open closes the list, and y answers it"
 	const { t, session, type, shows, frame, text } = await open({ history });
 	await type("/resume");
 	await shows("Resume a thread");
-	const answer = session.ask("write a.txt");
+	const answer = Effect.runPromise(session.ask("write a.txt"));
 	await shows("approve? y / n");
 	await frame(() => !text().includes("Resume a thread"), "the list closed");
 	await t.mockInput.typeText("y");
@@ -333,10 +341,10 @@ test("/resume checks a locked local pane on Enter and click, and Esc aborts star
 	const history: ThreadHistory = {
 		threads: () => [row],
 		open: (_, signal) =>
-			new Promise((_, reject) => {
+			Effect.callback<OpenedThread, unknown>(resume => {
 				assert.ok(signal);
 				signals.push(signal);
-				signal.addEventListener("abort", () => reject(new Error("startup cancelled")));
+				signal.addEventListener("abort", () => resume(Effect.fail(new Error("startup cancelled"))));
 			}),
 	};
 	const { t, type, shows, text } = await open({ history });

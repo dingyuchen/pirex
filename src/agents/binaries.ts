@@ -3,6 +3,7 @@ import { COMPILED } from "../pane.ts";
 
 /** The binary Pirex runs as Codex: `$PIREX_CODEX_BIN`, else `codex` on PATH. */
 export const codexBin = (): string => process.env["PIREX_CODEX_BIN"] || "codex";
+export const opencodeBin = (): string => process.env["PIREX_OPENCODE_BIN"] || "opencode";
 
 /**
  * `$PIREX_CLAUDE_BIN`, else `claude` on PATH, else undefined: the SDK's bundled Claude Code, which only Pirex run from

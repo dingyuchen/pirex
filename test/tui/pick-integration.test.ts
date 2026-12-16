@@ -1,3 +1,4 @@
+import { Effect } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,8 +19,12 @@ class Session extends SessionBase {
 	send(text: string): void {
 		this.sent.push(text);
 	}
-	async interrupt(): Promise<void> {}
-	async close(): Promise<void> {}
+	interrupt() {
+		return Effect.void;
+	}
+	close() {
+		return Effect.void;
+	}
 }
 
 let cleanup: () => Promise<void>;
@@ -30,9 +35,8 @@ async function open() {
 	const t = await createTestRenderer({ width: 100, height: 32, exitOnCtrlC: false });
 	const session = new Session();
 	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"));
-	const ui = await ChatUI.open(
-		{ header: { left: chatTitle("fake", undefined, dir) }, conversation, cwd: dir },
-		t.renderer,
+	const ui = await Effect.runPromise(
+		ChatUI.open({ header: { left: chatTitle("fake", undefined, dir) }, conversation, cwd: dir }, t.renderer),
 	);
 	cleanup = async () => {
 		ui.close();

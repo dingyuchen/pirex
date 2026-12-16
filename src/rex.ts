@@ -2,6 +2,7 @@
 // (`--focus=false`), so Pirex never acts on whatever session or pane the user happens to be looking at unless a
 // command explicitly asks to focus the new tab. Rex's JSON output is checked against the fields Pirex reads before it
 // is used.
+import { Effect, fromSync, Result } from "./effect.ts";
 import { arr, compile, int, nullable, opt, type Schema, type Static, str } from "@earendil-works/pi-schema";
 import { type JsonObject, JsonObjectSchema, parseRecord, openObject, recordKind } from "./domain.ts";
 import { commandOutput, errorCode, errorMessage } from "./fsutil.ts";
@@ -33,50 +34,60 @@ export function isTargetNotFound(error: unknown): boolean {
 	return /^(?:Error: )?(?:session|block) target "[^"\n]+" not found\b/im.test(error.stderr ?? "");
 }
 
-async function rex(args: readonly string[]): Promise<string> {
-	let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
-	try {
-		proc = Bun.spawn([REX_BIN(), ...args], {
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
-			timeout: 20_000,
-			maxBuffer: 16 * 1024 * 1024,
+function rex(args: readonly string[]): Effect.Effect<string, unknown> {
+	return Effect.gen(function* () {
+		const proc = yield* Effect.try({
+			try: () =>
+				Bun.spawn([REX_BIN(), ...args], {
+					stdin: "ignore",
+					stdout: "pipe",
+					stderr: "pipe",
+					timeout: 20_000,
+					maxBuffer: 16 * 1024 * 1024,
+				}),
+			catch: error =>
+				new RexError(`rex ${args[0] ?? ""} failed: ${errorMessage(error).trim()}`, {
+					args,
+					stderr: "",
+					code: errorCode(error) ?? null,
+				}),
 		});
-	} catch (error) {
-		throw new RexError(`rex ${args[0] ?? ""} failed: ${errorMessage(error).trim()}`, {
-			args,
-			stderr: "",
-			code: errorCode(error) ?? null,
-		});
-	}
-	const { stdout, stderr, ok } = await commandOutput(proc);
-	if (!ok) {
-		const detail =
-			stderr.trim() || (proc.signalCode ? `terminated by ${proc.signalCode}` : `exit code ${proc.exitCode}`);
-		throw new RexError(`rex ${args[0] ?? ""} failed: ${detail}`, {
-			args,
-			stderr,
-			code: proc.exitCode,
-		});
-	}
-	return stdout;
+		const { stdout, stderr, ok } = yield* commandOutput(proc);
+		if (!ok) {
+			const detail =
+				stderr.trim() || (proc.signalCode ? `terminated by ${proc.signalCode}` : `exit code ${proc.exitCode}`);
+			return yield* Effect.fail(
+				new RexError(`rex ${args[0] ?? ""} failed: ${detail}`, {
+					args,
+					stderr,
+					code: proc.exitCode,
+				}),
+			);
+		}
+		return stdout;
+	});
 }
 
-const json = async <T>(schema: Schema<T>, args: readonly string[]): Promise<T> => {
-	const value: unknown = JSON.parse(await rex(args));
-	return parseRecord(recordKind(`\`rex ${args[0] ?? ""}\` output`, schema), value, `rex ${args.join(" ")}`);
-};
+const json = <T>(schema: Schema<T>, args: readonly string[]): Effect.Effect<T, unknown> =>
+	rex(args).pipe(
+		Effect.flatMap(text =>
+			fromSync(() =>
+				parseRecord(recordKind(`\`rex ${args[0] ?? ""}\` output`, schema), JSON.parse(text), `rex ${args.join(" ")}`),
+			),
+		),
+	);
 
 /** Who and where the calling process is in Rex (`rex whoami --json`). */
-export const whoami = (): Promise<JsonObject> => json(JsonObjectSchema, ["whoami", "--json"]);
+export const whoami = (): Effect.Effect<JsonObject, unknown> => json(JsonObjectSchema, ["whoami", "--json"]);
 
 /** Create a session (does not ask any app to display it) and return its full ID. */
-export async function createSession(label: string, { cwd }: { cwd?: string } = {}): Promise<string> {
-	const args = ["new", label, "--window", "pirex", "--json"];
-	if (cwd) args.push("-c", cwd);
-	const created = await json(openObject({ session_id: str() }), args);
-	return created.session_id;
+export function createSession(label: string, { cwd }: { cwd?: string } = {}): Effect.Effect<string, unknown> {
+	return Effect.gen(function* () {
+		const args = ["new", label, "--window", "pirex", "--json"];
+		if (cwd) args.push("-c", cwd);
+		const created = yield* json(openObject({ session_id: str() }), args);
+		return created.session_id;
+	});
 }
 
 const InspectedSession = openObject({
@@ -86,43 +97,81 @@ const InspectedSession = openObject({
 });
 
 /** Resolve a user-supplied session target (full ID, label, or a block ID inside it) to a full session ID. */
-export async function resolveSession(target: string): Promise<string> {
-	const inspected = await json(InspectedSession, ["session", "inspect", target, "--json"]);
-	const id = inspected.session_id ?? inspected.session?.session_id ?? inspected.id;
-	if (typeof id !== "string") throw new RexError(`Cannot resolve Rex session "${target}"`);
-	return id;
+export function resolveSession(target: string): Effect.Effect<string, unknown> {
+	return Effect.gen(function* () {
+		const inspected = yield* json(InspectedSession, ["session", "inspect", target, "--json"]);
+		const id = inspected.session_id ?? inspected.session?.session_id ?? inspected.id;
+		if (typeof id !== "string") return yield* Effect.fail(new RexError(`Cannot resolve Rex session "${target}"`));
+		return id;
+	});
 }
 
 /** Where `rex run` placed a command. */
 export type Placement = { readonly windowId: string; readonly blockId?: string };
 
 /**
- * Run `argv` in a new tab of `sessionId`, without taking focus by default (`focus: true` focuses the new tab). The
+ * Run `argv` in a new tab, split or floating layer of `sessionId`, without taking focus by default. The
  * pane is a real terminal: it runs through the user's login-shell environment (PATH, provider keys), starts in `cwd`,
  * and takes keyboard input. `keepOpen` passes Rex's `--keep-open`, which leaves a dead, input-less pane behind;
  * worker panes run `pirex worker` directly and close on exit. Rex saves `env` values with the terminal, so never
  * pass secrets.
  */
-export async function runInSession(
+export function runInSession(
 	sessionId: string,
 	argv: readonly string[],
 	{
 		cwd,
 		label,
 		focus = false,
+		pane,
 		keepOpen = false,
 		env = {},
-	}: { cwd?: string; label?: string; focus?: boolean; keepOpen?: boolean; env?: Readonly<Record<string, string>> } = {},
-): Promise<Placement> {
-	const args = ["run", "-s", sessionId, `--focus=${focus}`, "--json"];
-	if (cwd) args.push("-c", cwd);
-	if (label) args.push("--label", label);
-	if (keepOpen) args.push("--keep-open");
-	for (const [name, value] of Object.entries(env)) args.push("--env", `${name}=${value}`);
-	args.push("--", ...argv);
-	const created = await json(openObject({ window_id: str(), block_ids: opt(arr(str())) }), args);
-	const blockId = created.block_ids?.[0];
-	return blockId === undefined ? { windowId: created.window_id } : { windowId: created.window_id, blockId };
+	}: {
+		cwd?: string;
+		label?: string;
+		focus?: boolean;
+		pane?: { position: "right" | "below" | "float"; anchor: string | undefined };
+		keepOpen?: boolean;
+		env?: Readonly<Record<string, string>>;
+	} = {},
+): Effect.Effect<Placement, unknown> {
+	return Effect.gen(function* () {
+		if (pane?.position === "float") {
+			const windowId = pane.anchor
+				? (yield* listBlocks(sessionId)).find(block => block.block_id === pane.anchor)?.window_id
+				: (yield* json(openObject({ active_window_id: str() }), ["window", "ls", "-s", sessionId, "--json"]))
+						.active_window_id;
+			if (!windowId) return yield* Effect.fail(new RexError("Cannot locate the Rex window for the floating pane"));
+			const block = {
+				flavor: "com.superlogical.terminal.shell",
+				label,
+				options: { command: argv, cwd, env, exit: { on_completion: !keepOpen } },
+			};
+			const request = { window_id: windowId, bounds: [0.025, 0.025, 0.95, 0.95], focus, layout: { block } };
+			const created = yield* json(openObject({ block_ids: arr(str()) }), [
+				"api",
+				"call",
+				"-s",
+				sessionId,
+				"session.new_layer",
+				JSON.stringify(request),
+			]);
+			return { windowId, blockId: created.block_ids[0]! };
+		}
+		const args = ["run", "-s", sessionId, `--focus=${focus}`, "--json"];
+		if (cwd) args.push("-c", cwd);
+		if (pane) {
+			args.push(`--split=${pane.position}`);
+			if (pane.anchor) args.push("-b", pane.anchor);
+		}
+		if (label) args.push("--label", label);
+		if (keepOpen) args.push("--keep-open");
+		for (const [name, value] of Object.entries(env)) args.push("--env", `${name}=${value}`);
+		args.push("--", ...argv);
+		const created = yield* json(openObject({ window_id: str(), block_ids: opt(arr(str())) }), args);
+		const blockId = created.block_ids?.[0];
+		return blockId === undefined ? { windowId: created.window_id } : { windowId: created.window_id, blockId };
+	});
 }
 
 const ProcessSchema = openObject({ last_exit: opt(nullable(openObject({ exit_code: opt(nullable(int())) }))) });
@@ -143,64 +192,73 @@ export type BlockProcess =
  * Process state of a block: `running`, `exited` with its exit code, or `gone` when the block no longer exists.
  * `unknown` when Rex itself cannot be reached (or answers with something else).
  */
-export async function blockProcess(sessionId: string, blockId: string): Promise<BlockProcess> {
-	let out: unknown;
-	try {
-		out = JSON.parse(await rex(["block", "call", "-s", sessionId, "-b", blockId, "process"]));
-	} catch (error) {
-		if (isTargetNotFound(error)) return { state: "gone" };
-		return { state: "unknown", error: errorMessage(error) };
-	}
-	if (!processInfo.check(out) || !processDetail.check(out)) {
-		return { state: "unknown", error: `unexpected \`rex block call process\` output: ${JSON.stringify(out)}` };
-	}
-	const lastExit = out.last_exit;
-	if (lastExit) return { state: "exited", exitCode: lastExit.exit_code ?? null, detail: lastExit };
-	return { state: "running", detail: out };
+export function blockProcess(sessionId: string, blockId: string): Effect.Effect<BlockProcess, unknown> {
+	return Effect.gen(function* () {
+		const parsed = yield* Effect.result(
+			rex(["block", "call", "-s", sessionId, "-b", blockId, "process"]).pipe(
+				Effect.flatMap(text => fromSync((): unknown => JSON.parse(text))),
+			),
+		);
+		if (Result.isFailure(parsed)) {
+			const error = parsed.failure;
+			if (isTargetNotFound(error)) return { state: "gone" };
+			return { state: "unknown", error: errorMessage(error) };
+		}
+		const out = parsed.success;
+		if (!processInfo.check(out) || !processDetail.check(out)) {
+			return { state: "unknown", error: `unexpected \`rex block call process\` output: ${JSON.stringify(out)}` };
+		}
+		const lastExit = out.last_exit;
+		if (lastExit) return { state: "exited", exitCode: lastExit.exit_code ?? null, detail: lastExit };
+		return { state: "running", detail: out };
+	});
 }
 
 const BlockSchema = openObject({ block_id: str(), window_id: opt(str()), label: opt(str()) });
 /** One block of a session, as `rex block ls` lists it. */
 export type Block = Static<typeof BlockSchema>;
 
-export const listBlocks = async (sessionId: string): Promise<Block[]> =>
-	(await json(openObject({ blocks: opt(arr(BlockSchema)) }), ["block", "ls", "-s", sessionId, "--json"])).blocks ?? [];
+export const listBlocks = (sessionId: string): Effect.Effect<Block[], unknown> =>
+	json(openObject({ blocks: opt(arr(BlockSchema)) }), ["block", "ls", "-s", sessionId, "--json"]).pipe(
+		Effect.map(result => result.blocks ?? []),
+	);
 
 /** A block's screen and scrollback: plain text, or (`vt`) with its terminal control sequences (colors included). */
 export const capture = (
 	sessionId: string,
 	blockId: string,
 	{ format = "text" }: { format?: "text" | "vt" } = {},
-): Promise<string> =>
+): Effect.Effect<string, unknown> =>
 	rex(["capture", "-s", sessionId, "-b", blockId, "--trim", ...(format === "text" ? [] : ["--format", format])]);
 
 /** Type `text` into a block exactly as given (no Enter). */
-export const send = (sessionId: string, blockId: string, text: string): Promise<string> =>
+export const send = (sessionId: string, blockId: string, text: string): Effect.Effect<string, unknown> =>
 	rex(["send", "-s", sessionId, "-b", blockId, text]);
 
 /** Press keys in a block, in Rex's key syntax (`enter`, `ctrl+c`, ...). */
-export const sendKey = (sessionId: string, blockId: string, ...keys: string[]): Promise<string> =>
+export const sendKey = (sessionId: string, blockId: string, ...keys: string[]): Effect.Effect<string, unknown> =>
 	rex(["send-key", "-s", sessionId, "-b", blockId, ...keys]);
 
 /** Focus `target` (a block or window ID) in `sessionId`. */
-export const focus = (sessionId: string, target: string): Promise<string> => rex(["focus", "-s", sessionId, target]);
+export const focus = (sessionId: string, target: string): Effect.Effect<string, unknown> =>
+	rex(["focus", "-s", sessionId, target]);
 
 /** Close `blockId` in `sessionId`. Returns false when the block is already gone. */
-export async function closeBlock(sessionId: string, blockId: string): Promise<boolean> {
-	try {
-		await rex(["block", "close", "-s", sessionId, blockId]);
-		return true;
-	} catch (error) {
+export function closeBlock(sessionId: string, blockId: string): Effect.Effect<boolean, unknown> {
+	return Effect.gen(function* () {
+		const closed = yield* Effect.result(rex(["block", "close", "-s", sessionId, blockId]));
+		if (Result.isSuccess(closed)) return true;
+		const error = closed.failure;
 		const text = error instanceof RexError ? (error.stderr ?? error.message) : String(error);
 		if (/not found/i.test(text)) return false;
-		throw error;
-	}
+		return yield* Effect.fail(error);
+	});
 }
 
-export const killSession = (sessionId: string): Promise<string> => rex(["kill", sessionId]);
+export const killSession = (sessionId: string): Effect.Effect<string, unknown> => rex(["kill", sessionId]);
 
 /** `blockProcess` of a launch's block; `unknown` while the launch has no block recorded. */
-export const launchProcess = (sessionId: string, blockId: string | undefined): Promise<BlockProcess> =>
+export const launchProcess = (sessionId: string, blockId: string | undefined): Effect.Effect<BlockProcess, unknown> =>
 	blockId === undefined
-		? Promise.resolve({ state: "unknown", error: "the launch has no Rex block recorded" })
+		? Effect.succeed({ state: "unknown", error: "the launch has no Rex block recorded" })
 		: blockProcess(sessionId, blockId);

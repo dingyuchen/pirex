@@ -7,6 +7,8 @@
 // Attachments go as Messages API content blocks: an image as an `image` block (base64; PNG, JPEG, GIF or WebP up to
 // 5 MB, the API's limit), a PDF or small text file as a `document` block, anything else by the path in the attachment
 // note. Image blocks in Claude's replies and in tool results (the Read tool on an image) come back as media.
+import { Stream } from "effect";
+import { Result, Effect, fromSync, fromPromise } from "../effect.ts";
 import { classifyFailure } from "./failures.ts";
 import { accountLimits } from "./limits.ts";
 import {
@@ -27,6 +29,7 @@ import { errorMessage } from "../fsutil.ts";
 import { claudeBin, claudeUnavailable } from "./binaries.ts";
 export { claudeBin, claudeUnavailable };
 import {
+	aborted,
 	type CodeModeSpec,
 	type Failure,
 	oneLine,
@@ -41,7 +44,7 @@ export function claudeCodeServer(name: string, mode: CodeModeSpec) {
 		name,
 		tools: [
 			tool("pirex_execute", mode.description, { code: z.string() }, async ({ code }) => {
-				const { text, isError } = await mode.execute(code);
+				const { text, isError } = await Effect.runPromise(mode.execute(code));
 				return { content: [{ type: "text", text }], isError };
 			}),
 		],
@@ -145,6 +148,7 @@ export class ClaudeSession extends SessionBase {
 	/** Inputs sent, and inputs Claude Code has taken up (it replays each one as it consumes it). */
 	#sent = 0;
 	#consumed = 0;
+	#consumedAtStart = 0;
 
 	private constructor(agent: string, options: StartOptions) {
 		super();
@@ -189,7 +193,10 @@ export class ClaudeSession extends SessionBase {
 								server => server.codeMode && name === `mcp__${server.name}__pirex_execute`,
 							);
 							const allow =
-								native || (await this.requestApproval({ title: `${name} ${describeInput(input)}`, tool: name }));
+								native ||
+								(await Effect.runPromise(
+									this.requestApproval({ title: `${name} ${describeInput(input)}`, tool: name }),
+								));
 							return allow
 								? { behavior: "allow", updatedInput: input }
 								: { behavior: "deny", message: "The person declined this in Pirex." };
@@ -197,49 +204,58 @@ export class ClaudeSession extends SessionBase {
 					}),
 		};
 		this.#query = query({ prompt: this.#queue.prompt, options: sdkOptions });
-		void this.#consume();
+		Effect.runFork(this.#consume());
 	}
 
 	get model(): string | undefined {
 		return this.#model;
 	}
 
-	async listModels(): Promise<ModelChoice[]> {
-		const models = await this.#query.supportedModels();
-		const active = this.agent.split(":").slice(1).join(":") || this.model || "default";
-		const exact = models.some(m => m.value === active);
-		const choices = models.map(m => ({
-			id: m.value,
-			label: m.displayName,
-			...(m.supportedEffortLevels?.length ? { efforts: m.supportedEffortLevels } : {}),
-			...(m.resolvedModel ? { resolved: m.resolvedModel } : {}),
-			current: exact ? m.value === active : m.value !== "default" && m.resolvedModel === active,
-		}));
-		if (!choices.some(m => m.current)) choices.unshift({ id: active, label: active, current: true });
-		return choices;
+	listModels(): Effect.Effect<ModelChoice[], unknown> {
+		return Effect.gen({ self: this }, function* () {
+			const models = yield* fromPromise(() => this.#query.supportedModels());
+			const active = this.agent.split(":").slice(1).join(":") || this.model || "default";
+			const exact = models.some(m => m.value === active);
+			const choices = models.map(m => ({
+				id: m.value,
+				label: m.displayName,
+				...(m.supportedEffortLevels?.length ? { efforts: m.supportedEffortLevels } : {}),
+				...(m.resolvedModel ? { resolved: m.resolvedModel } : {}),
+				current: exact ? m.value === active : m.value !== "default" && m.resolvedModel === active,
+			}));
+			if (!choices.some(m => m.current)) choices.unshift({ id: active, label: active, current: true });
+			return choices;
+		});
 	}
 
-	async setModel(id: string, effort?: string): Promise<void> {
-		if (this.busy || this.closed) throw new Error("Claude Code is not idle");
-		await this.#query.setModel(id === "default" ? undefined : id);
-		if (effort !== this.#effort) {
-			try {
-				await this.#query.applyFlagSettings({ effortLevel: (effort as EffortLevel | undefined) ?? null });
-			} catch (error) {
-				// The effort's failure is what matters; a failed rollback must not hide it.
-				await this.#query.setModel(this.agent.split(":").slice(1).join(":") || undefined).catch(() => {});
-				throw error;
+	setModel(id: string, effort?: string): Effect.Effect<void, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			if (this.busy || this.closed) return yield* Effect.fail(new Error("Claude Code is not idle"));
+			yield* fromPromise(() => this.#query.setModel(id === "default" ? undefined : id));
+			if (effort !== this.#effort) {
+				yield* fromPromise(() =>
+					this.#query.applyFlagSettings({ effortLevel: (effort as EffortLevel | undefined) ?? null }),
+				).pipe(
+					// The effort's failure is what matters; a failed rollback must not hide it.
+					Effect.onError(() =>
+						Effect.ignore(
+							fromPromise(() => this.#query.setModel(this.agent.split(":").slice(1).join(":") || undefined)),
+						),
+					),
+				);
 			}
-		}
-		this.#effort = effort;
-		this.#model = id;
-		this.agent = id === "default" ? "claude" : "claude:" + id;
+			this.#effort = effort;
+			this.#model = id;
+			this.agent = id === "default" ? "claude" : "claude:" + id;
+		});
 	}
 
-	static start(agent: string, options: StartOptions): Promise<ClaudeSession> {
-		const unavailable = claudeUnavailable();
-		if (unavailable) return Promise.reject(new Error(unavailable));
-		return Promise.resolve(new ClaudeSession(agent, options));
+	static start(agent: string, options: StartOptions): Effect.Effect<ClaudeSession, unknown> {
+		return fromSync(() => {
+			const unavailable = claudeUnavailable();
+			if (unavailable) throw new Error(unavailable);
+			return new ClaudeSession(agent, options);
+		});
 	}
 
 	send(text: string, attachments: readonly Attachment[] = [], options?: SendOptions): void {
@@ -247,6 +263,7 @@ export class ClaudeSession extends SessionBase {
 		const content = claudeContent(text, attachments);
 		const steer = this.busy;
 		if (!steer) {
+			this.#consumedAtStart = this.#consumed;
 			this.#interrupted = false;
 			this.#redirecting = false;
 			this.#errorCode = undefined;
@@ -264,26 +281,32 @@ export class ClaudeSession extends SessionBase {
 			// immediate steering interrupts the active turn so this message starts right away.
 			...(steer && !immediate ? { priority: "next" as const } : {}),
 		});
-		if (immediate) void this.#query.interrupt().catch(() => {});
+		if (immediate) Effect.runFork(Effect.ignore(fromPromise(() => this.#query.interrupt())));
 	}
 
-	async #consume(): Promise<void> {
-		try {
-			for await (const message of this.#query) this.#handle(message);
-			if (!this.closed) {
-				this.emit({ type: "notice", level: "error", text: "Claude Code ended the session" });
-				this.finish("failed", "Claude Code ended the session");
-			}
-		} catch (error) {
-			if (this.closed) return;
-			const text = errorMessage(error);
-			this.emit({ type: "notice", level: "error", text: `Claude Code stopped: ${text}` });
-			this.finish(
-				"failed",
-				text,
-				classifyFailure({ message: text, code: this.#errorCode, resetsAt: this.#rejectedUntil, limits: this.limits }),
+	#consume(): Effect.Effect<void, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			const outcome = yield* Effect.result(
+				Stream.fromAsyncIterable(this.#query, e => e).pipe(
+					Stream.runForEach(message => fromSync(() => this.#handle(message))),
+				),
 			);
-		}
+			if (Result.isSuccess(outcome)) {
+				if (!this.closed) {
+					this.emit({ type: "notice", level: "error", text: "Claude Code ended the session" });
+					this.finish("failed", "Claude Code ended the session");
+				}
+			} else {
+				if (this.closed) return;
+				const text = errorMessage(outcome.failure);
+				this.emit({ type: "notice", level: "error", text: `Claude Code stopped: ${text}` });
+				this.finish(
+					"failed",
+					text,
+					classifyFailure({ message: text, code: this.#errorCode, resetsAt: this.#rejectedUntil, limits: this.limits }),
+				);
+			}
+		});
 	}
 
 	#handle(message: SDKMessage): void {
@@ -381,6 +404,14 @@ export class ClaudeSession extends SessionBase {
 				this.#rejectedUntil = undefined;
 				if (error && !this.#interrupted && !this.#redirecting)
 					this.emit({ type: "notice", level: "error", text: error });
+				// A limit can reject the opening input before Claude echoes it. Retire that input so
+				// recovery can start and the missing echo doesn't block all subsequent results.
+				if (
+					failure?.kind === "usage_limit" &&
+					this.#consumed === this.#consumedAtStart &&
+					this.#sent === this.#consumed + 1
+				)
+					this.#consumed++;
 				// The work is over once every input sent has been taken up; otherwise a late one starts the next turn.
 				if (this.#consumed >= this.#sent || this.#interrupted) this.finishTurn(this.#interrupted, error, failure);
 				break;
@@ -398,46 +429,55 @@ export class ClaudeSession extends SessionBase {
 		else this.emit({ type: "notice", level: "warn", text: "an image from Claude was too large to keep" });
 	}
 
-	async interrupt(): Promise<void> {
-		if (!this.busy) return;
-		this.#interrupted = true;
-		this.#redirecting = false;
-		this.#consumed = this.#sent;
-		await this.#query.interrupt().catch(() => {});
+	interrupt(): Effect.Effect<void, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			if (!this.busy) return;
+			this.#interrupted = true;
+			this.#redirecting = false;
+			this.#consumed = this.#sent;
+			yield* Effect.ignore(fromPromise(() => this.#query.interrupt()));
+		});
 	}
 
-	async close(): Promise<void> {
-		if (this.closed) return;
-		this.closed = true;
-		this.#queue.input.close();
-		this.#query.close();
+	close(): Effect.Effect<void, unknown> {
+		return Effect.gen({ self: this }, function* () {
+			if (this.closed) return;
+			this.closed = true;
+			this.#queue.input.close();
+			yield* fromSync(() => this.#query.close());
+		});
 	}
 }
 
 /** Read the SDK's plan windows without sending a message or scanning local transcripts. */
-export async function claudeUsage(cwd: string, signal: AbortSignal) {
-	const { prompt, input } = inputQueue();
-	const executable = claudeBin();
-	const client = query({
-		prompt,
-		options: {
-			cwd,
-			persistSession: false,
-			settingSources: [],
-			strictMcpConfig: true,
-			...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
-		},
-	});
-	const stop = () => {
-		input.close();
-		client.close();
-	};
-	signal.addEventListener("abort", stop, { once: true });
-	try {
-		const result = await client.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
+export function claudeUsage(cwd: string, signal: AbortSignal) {
+	return Effect.gen(function* () {
+		if (signal.aborted) return yield* Effect.fail(signal.reason);
+		const { prompt, input } = inputQueue();
+		const executable = claudeBin();
+		const client = yield* fromSync(() =>
+			query({
+				prompt,
+				options: {
+					cwd,
+					persistSession: false,
+					settingSources: [],
+					strictMcpConfig: true,
+					...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
+				},
+			}),
+		);
+		const result = yield* fromPromise(() =>
+			client.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+		).pipe(
+			Effect.raceFirst(aborted(signal)),
+			Effect.ensuring(
+				Effect.sync(() => {
+					input.close();
+					client.close();
+				}),
+			),
+		);
 		return result.rate_limits;
-	} finally {
-		signal.removeEventListener("abort", stop);
-		if (!signal.aborted) stop();
-	}
+	});
 }

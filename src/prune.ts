@@ -7,6 +7,7 @@
 // this process holds every one of the run's locks, so no Pirex process can open the run meanwhile. The run directory
 // is first moved out of `runs/`, so `list` and `attach` never see a half-deleted run; a move left behind by an
 // interrupted prune is swept by the next one.
+import { attempt, Result } from "./effect.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { removeWorktree } from "./worktree.ts";
@@ -51,11 +52,10 @@ export type PruneReport = {
 const pruningDir = (stateDir: string): string => path.join(stateDir, ".pruning");
 
 function entriesIn(dir: string): fs.Dirent[] {
-	try {
-		return fs.readdirSync(dir, { withFileTypes: true });
-	} catch {
-		return [];
-	}
+	return Result.getOrElse(
+		attempt(() => fs.readdirSync(dir, { withFileTypes: true })),
+		() => [],
+	);
 }
 
 /** Every regular file directly in dir (none when it does not exist). */
@@ -136,12 +136,12 @@ function pruneRun(
 	const name = path.basename(runDir);
 	const runId = manifest?.runId ?? name;
 	const workspace = manifest?.workspace;
-	let latest: number;
-	try {
-		latest = lastActivity(runDir);
-	} catch (error) {
+	const activity = attempt(() => lastActivity(runDir));
+	if (Result.isFailure(activity)) {
+		const error = activity.failure;
 		return { runId, runDir, lastActivity: null, reason: "unreadable", detail: errorMessage(error) };
 	}
+	const latest = activity.success;
 	const run = { runId, runDir, lastActivity: new Date(latest).toISOString() };
 	const keep = (reason: KeptRun["reason"], detail: string): KeptRun => ({ ...run, reason, detail });
 	if (latest > cutoff) return keep("recent", `active within ${olderThan}`);
@@ -157,25 +157,29 @@ function pruneRun(
 
 	beforeLocks?.(runDir);
 	using locks = new DisposableStack();
-	try {
+	const acquired = attempt(() => {
 		for (const { base, name } of lockBases(runDir)) {
-			try {
+			const held = attempt(() => {
 				const lock = acquireStoreLock(base, { role: "prune", info: { runId } });
 				locks.defer(() => {
 					// The directory may have been removed. release still closes the database.
-					try {
-						lock.release();
-					} catch {}
+					attempt(() => lock.release());
 				});
-			} catch (error) {
+			});
+			if (Result.isFailure(held)) {
+				const error = held.failure;
 				if (error instanceof StoreLockedError) return keep("locked", describeOwner(name, error.owner));
 				throw error;
 			}
 		}
-	} catch (error) {
+		return undefined;
+	});
+	if (Result.isFailure(acquired)) {
+		const error = acquired.failure;
 		return keep("failed", `could not take its locks: ${errorMessage(error)}`);
 	}
-	try {
+	if (acquired.success) return acquired.success;
+	const removed = attempt(() => {
 		// Recheck under the locks in case the run changed since the probe: used again, or left unfinished.
 		const now = lastActivity(runDir);
 		if (now > cutoff)
@@ -196,9 +200,8 @@ function pruneRun(
 		fs.renameSync(runDir, moved);
 		fs.rmSync(moved, { recursive: true, force: true });
 		return { ...run, bytes };
-	} catch (error) {
-		return keep("failed", errorMessage(error));
-	}
+	});
+	return Result.getOrElse(removed, error => keep("failed", errorMessage(error)));
 }
 
 /**

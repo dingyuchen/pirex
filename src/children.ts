@@ -2,6 +2,7 @@
 // (mcp.ts) creates a child; the parent's supervisor (parent.ts) notices it, launches its worker, and delivers its
 // result. Nothing here needs the parent process, so the tool can run in the MCP server the agent starts.
 import fs from "node:fs";
+import { attempt, Result } from "./effect.ts";
 import { checkToolPath, displaySafe, importFile, LIMITS } from "./attachments.ts";
 import { canonicalProvider, formatAgentRef, parseAgentRef, resolveAgentRef } from "./agents/registry.ts";
 import { attachmentsDir } from "./conversation.ts";
@@ -115,14 +116,14 @@ export function createChild(
 	for (;;) {
 		const childId = newChildId();
 		const paths = childPaths(runDir, childId);
-		try {
-			fs.mkdirSync(paths.dir);
-		} catch (error) {
+		const created = attempt(() => fs.mkdirSync(paths.dir));
+		if (Result.isFailure(created)) {
+			const error = created.failure;
 			if (errorCode(error) === "EEXIST") continue;
 			throw error;
 		}
 		let checkout: ReturnType<typeof createWorktree> | undefined;
-		try {
+		const published = attempt(() => {
 			if (worktree) checkout = createWorktree(parentWorkspace, paths.worktree, `pirex/${childId}`);
 			const stored = attachments.map(spec =>
 				importFile(spec, attachmentsDir(paths.transcript), { cwd: parentWorkspace }),
@@ -152,11 +153,14 @@ export function createChild(
 				return child;
 			}
 			if (checkout) removeWorktree(checkout.worktree, { deleteBranchIfMerged: true });
-		} catch (error) {
+			return undefined;
+		});
+		if (Result.isFailure(published)) {
 			if (checkout) removeWorktree(checkout.worktree, { deleteBranchIfMerged: true });
 			fs.rmSync(paths.dir, { recursive: true, force: true });
-			throw error;
+			throw published.failure;
 		}
+		if (published.success) return published.success;
 	}
 }
 
@@ -299,6 +303,7 @@ export function describeChild(
 		return `${head} — ${result.status}${kind}${delivered ? "" : " (result not yet delivered)"}`;
 	}
 	if (cancelRequested) return `${head} — cancelling`;
+	if (usageWait?.manual) return `${head} — paused by a usage limit: auto-resume off`;
 	if (usageWait) return `${head} — working, paused by a usage limit: resumes by itself at ${usageWait.resumeAt}`;
 	return `${head} — working`;
 }

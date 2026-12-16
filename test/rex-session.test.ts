@@ -1,3 +1,4 @@
+import { Effect, fromSync } from "../src/effect.ts";
 // Stale Rex session rebinding on /resume, attach, delegation, /lineage, /diff,
 // orphaned parent lock recovery when a previous pane did not exit properly, and parent /new creating a fresh run.
 import assert from "node:assert/strict";
@@ -115,15 +116,15 @@ exit 1`,
 
 	await withEnv({ PIREX_REX_BIN: rexBin, REX_BLOCK: "block:live-pane" }, async () => {
 		// Abandoned /resume (close without start): run.json on disk stays untouched.
-		const abandoned = await openParent(runDir, { log: () => {}, interactive: true });
+		const abandoned = await Effect.runPromise(openParent(runDir, { log: () => {}, interactive: true }));
 		assert.equal(abandoned.run.rex.sessionId, "session:live-now");
 		assert.equal(readRecord(Records.run, runPaths(runDir).manifest)?.rex.sessionId, "session:dead-old");
-		await abandoned.close();
+		await Effect.runPromise(abandoned.close());
 		assert.equal(readRecord(Records.run, runPaths(runDir).manifest)?.rex.sessionId, "session:dead-old");
 
 		// Committed /resume (start called): run.json and parent.owner.json record the live session.
 		const logs: string[] = [];
-		const opened = await openParent(runDir, { log: line => logs.push(line), interactive: true });
+		const opened = await Effect.runPromise(openParent(runDir, { log: line => logs.push(line), interactive: true }));
 		try {
 			const owner = readRecord(Records.owner, `${runPaths(runDir).lock}.owner.json`);
 			assert.equal(owner?.rexSessionId, "session:live-now");
@@ -132,7 +133,7 @@ exit 1`,
 			assert.deepEqual(saved?.rex, { sessionId: "session:live-now", created: false });
 			assert.ok(logs.some(line => line.includes("rebound Rex session from session:dead-old to session:live-now")));
 		} finally {
-			await opened.close();
+			await Effect.runPromise(opened.close());
 		}
 	});
 });
@@ -174,13 +175,15 @@ exit 1`,
 
 	await withEnv({ PIREX_REX_BIN: rexBin, REX_BLOCK: undefined }, async () => {
 		const logs: string[] = [];
-		const delivery = await superviseChild({
-			run,
-			runDir,
-			childId,
-			log: line => logs.push(line),
-			options: { pollMs: 20, startupTimeoutMs: 2000 },
-		});
+		const delivery = await Effect.runPromise(
+			superviseChild({
+				run,
+				runDir,
+				childId,
+				log: line => logs.push(line),
+				options: { pollMs: 20, startupTimeoutMs: 2000 },
+			}),
+		);
 		assert.equal(delivery.status, "done");
 		assert.deepEqual(run.rex, { sessionId: "session:fresh-created", created: true });
 		assert.deepEqual(readRecord(Records.run, runPaths(runDir).manifest)?.rex, {
@@ -221,26 +224,30 @@ test("activateLineageNode rebinds a dead Rex session when reopening a closed pan
 	};
 	const seenSessions: string[] = [];
 	const action = await withEnv({ REX_BLOCK: undefined }, () =>
-		activateLineageNode(runDir, "parent", node, {
-			listBlocks: async () => [],
-			blockProcess: async () => ({ state: "gone" }),
-			resolveSession: async () => {
-				throw new RexError("not found", { code: 1, stderr: "not found" });
-			},
-			createSession: async () => "session:rebound-lineage",
-			focus: async () => "",
-			closeBlock: async () => false,
-			runInSession: async sessionId => {
-				seenSessions.push(sessionId);
-				if (sessionId === "session:dead-old") {
-					throw new RexError('rex run failed: Error: session target "session:dead-old" not found', {
-						code: 1,
-						stderr: 'Error: session target "session:dead-old" not found',
-					});
-				}
-				return { windowId: "window:2", blockId: "block:2" };
-			},
-		}),
+		Effect.runPromise(
+			activateLineageNode(runDir, "parent", node, {
+				listBlocks: () => Effect.sync(() => []),
+				blockProcess: () => Effect.sync(() => ({ state: "gone" })),
+				resolveSession: () =>
+					fromSync(() => {
+						throw new RexError("not found", { code: 1, stderr: "not found" });
+					}),
+				createSession: () => Effect.sync(() => "session:rebound-lineage"),
+				focus: () => Effect.sync(() => ""),
+				closeBlock: () => Effect.sync(() => false),
+				runInSession: sessionId =>
+					fromSync(() => {
+						seenSessions.push(sessionId);
+						if (sessionId === "session:dead-old") {
+							throw new RexError('rex run failed: Error: session target "session:dead-old" not found', {
+								code: 1,
+								stderr: 'Error: session target "session:dead-old" not found',
+							});
+						}
+						return { windowId: "window:2", blockId: "block:2" };
+					}),
+			}),
+		),
 	);
 	assert.deepEqual(seenSessions, ["session:dead-old", "session:rebound-lineage"]);
 	assert.deepEqual(action, {
@@ -262,10 +269,11 @@ test("hunkDiffLauncher retries on a rebound session when the saved Rex session i
 			rebindRexSession: failed =>
 				rebindDeadRexSession(runDir, run, failed, {
 					rex: {
-						resolveSession: async () => {
-							throw new RexError("not found", { code: 1, stderr: "not found" });
-						},
-						createSession: async () => "session:hunk-rebound",
+						resolveSession: () =>
+							fromSync(() => {
+								throw new RexError("not found", { code: 1, stderr: "not found" });
+							}),
+						createSession: () => Effect.sync(() => "session:hunk-rebound"),
 					},
 				}),
 			cwd: workspace,
@@ -274,25 +282,28 @@ test("hunkDiffLauncher retries on a rebound session when the saved Rex session i
 		{
 			hunkBin: () => "hunk",
 			findExecutable: () => "/usr/local/bin/hunk",
-			runInSession: async sessionId => {
-				seenSessions.push(sessionId);
-				if (sessionId === "session:dead-old") {
-					throw new RexError('rex run failed: Error: session target "session:dead-old" not found', {
-						code: 1,
-						stderr: 'Error: session target "session:dead-old" not found',
-					});
-				}
-				return { windowId: "window:h", blockId: "block:h" };
-			},
+			runInSession: sessionId =>
+				fromSync(() => {
+					seenSessions.push(sessionId);
+					if (sessionId === "session:dead-old") {
+						throw new RexError('rex run failed: Error: session target "session:dead-old" not found', {
+							code: 1,
+							stderr: 'Error: session target "session:dead-old" not found',
+						});
+					}
+					return { windowId: "window:h", blockId: "block:h" };
+				}),
 		},
 	);
 	const result = await withEnv({ REX_BLOCK: undefined }, () =>
-		launcher({
-			staged: false,
-			signal: new AbortController().signal,
-			onReview: () => {},
-			onError: () => {},
-		}),
+		Effect.runPromise(
+			launcher({
+				staged: false,
+				signal: new AbortController().signal,
+				onReview: () => {},
+				onError: () => {},
+			}),
+		),
 	);
 	assert.equal(result.ok, true);
 	if (result.ok) result.close();
@@ -348,7 +359,10 @@ fi
 exit 1`,
 			);
 			await withEnv({ PIREX_REX_BIN: liveRex, REX_BLOCK: undefined }, async () => {
-				await assert.rejects(openParent(runDir, { log: () => {}, interactive: true }), StoreLockedError);
+				await assert.rejects(
+					Effect.runPromise(openParent(runDir, { log: () => {}, interactive: true })),
+					StoreLockedError,
+				);
 			});
 			assert.equal(holder.exitCode, null, "live Rex pane holder must not be killed");
 
@@ -366,13 +380,13 @@ fi
 exit 1`,
 			);
 			await withEnv({ PIREX_REX_BIN: goneRex, REX_BLOCK: "block:live-new" }, async () => {
-				const opened = await openParent(runDir, { log: () => {}, interactive: true });
+				const opened = await Effect.runPromise(openParent(runDir, { log: () => {}, interactive: true }));
 				try {
 					opened.start();
 					assert.equal(opened.run.rex.sessionId, "session:live-new");
 					assert.equal(readRecord(Records.run, runPaths(runDir).manifest)?.rex.sessionId, "session:live-new");
 				} finally {
-					await opened.close();
+					await Effect.runPromise(opened.close());
 				}
 			});
 			await holder.exited;
@@ -512,14 +526,19 @@ test("concurrent replacement launches share a Rex session and preserve newer man
 	let created = 0;
 	await withEnv({ REX_BLOCK: undefined }, async () => {
 		const deps = {
-			createSession: async () => {
-				created++;
-				writeJsonAtomic(paths.manifest, { ...run, task: "newer task" });
-				return "session:replacement";
-			},
+			createSession: () =>
+				Effect.gen(function* () {
+					created++;
+					yield* Effect.yieldNow;
+					writeJsonAtomic(paths.manifest, { ...run, task: "newer task" });
+					return "session:replacement";
+				}),
 		};
-		await Promise.all(
-			[run, other].map(manifest => rebindDeadRexSession(runDir, manifest, manifest.rex.sessionId, { rex: deps })),
+		await Effect.runPromise(
+			Effect.all(
+				[run, other].map(manifest => rebindDeadRexSession(runDir, manifest, manifest.rex.sessionId, { rex: deps })),
+				{ concurrency: "unbounded" },
+			),
 		);
 	});
 	assert.equal(created, 1);
@@ -539,18 +558,22 @@ test("the initial interactive open honors an explicit --rex-session", async () =
 	const { runDir, workspace } = makeRun("session:explicit");
 	const bin = writeFakeRex(workspace, `echo '{"session_id":"session:caller"}'`);
 	await withEnv({ REX_BLOCK: "block:caller", PIREX_REX_BIN: bin }, async () => {
-		const opened = await openParent(runDir, { interactive: true, respectTarget: true, log: () => {} });
+		const opened = await Effect.runPromise(
+			openParent(runDir, { interactive: true, respectTarget: true, log: () => {} }),
+		);
 		try {
 			opened.start();
 			assert.equal(readRecord(Records.run, runPaths(runDir).manifest)?.rex.sessionId, "session:explicit");
 		} finally {
-			await opened.close();
+			await Effect.runPromise(opened.close());
 		}
 	});
 });
 
 test("bounded shutdown finishes even if a provider never closes", async () => {
-	await finishPane([Promise.reject(new Error("failed close")), new Promise(() => {})], 20);
+	await Effect.runPromise(
+		finishPane([Effect.fail(new Error("failed close")), Effect.uninterruptible(Effect.never)], 20),
+	);
 });
 
 test.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
@@ -578,21 +601,22 @@ test.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
 			await child.stdout.getReader().read();
 			const owner = readRecord(Records.owner, ownerFile)!;
 			const rex = {
-				resolveSession: async () => {
-					throw new RexError("gone", { code: 1, stderr: 'Error: session target "block:missing" not found' });
-				},
+				resolveSession: () =>
+					fromSync(() => {
+						throw new RexError("gone", { code: 1, stderr: 'Error: session target "block:missing" not found' });
+					}),
 			};
 			const stale = { ...owner, pid: other.pid };
 			writeJsonAtomic(ownerFile, stale);
-			assert.equal(await reclaimOrphanedPaneLock(base, stale, { role: "worker", rex }), false);
+			assert.equal(await Effect.runPromise(reclaimOrphanedPaneLock(base, stale, { role: "worker", rex })), false);
 			assert.equal(other.exitCode, null);
 			const noPane = { ...owner };
 			delete noPane.blockId;
 			writeJsonAtomic(ownerFile, noPane);
-			assert.equal(await reclaimOrphanedPaneLock(base, noPane, { role: "worker", rex }), false);
+			assert.equal(await Effect.runPromise(reclaimOrphanedPaneLock(base, noPane, { role: "worker", rex })), false);
 			assert.equal(child.exitCode, null);
 			writeJsonAtomic(ownerFile, owner);
-			assert.equal(await reclaimOrphanedPaneLock(base, owner, { role: "worker", rex }), true);
+			assert.equal(await Effect.runPromise(reclaimOrphanedPaneLock(base, owner, { role: "worker", rex })), true);
 			assert.equal(probeStoreLock(base).held, false);
 		} finally {
 			for (const proc of [child, other]) {

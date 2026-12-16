@@ -1,3 +1,4 @@
+import { Effect } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { type ScrollBoxRenderable, TextAttributes } from "@opentui/core";
@@ -148,7 +149,7 @@ test("folding a nested link moves the gutter to the containing work group", asyn
 });
 
 test("selected Mermaid preview keeps the gutter across the viewport and its folded source", async () => {
-	await initMermaidEngine();
+	await Effect.runPromise(initMermaidEngine());
 	const { t, view, edge, dispose } = await setup();
 	try {
 		Object.defineProperty(t.renderer, "resolution", { configurable: true, value: { width: 360, height: 280 } });
@@ -188,7 +189,7 @@ test("streaming tool output and grouping keep the original call and selected row
 		view.toolChunk("one", "partial");
 		view.entry({ kind: "tool", at, id: "two", name: "second", text: "other" });
 		view.toolChunk("one", " output\n");
-		view.entry({ kind: "tool-done", at, id: "one", ok: true, text: "result" });
+		view.entry({ kind: "tool-done", at, id: "one", ok: true as const, text: "result" });
 		await t.renderOnce();
 
 		assert.equal(view.selected, call);

@@ -2,6 +2,7 @@
 // Claude Code's assistant `error` code and `api_error_status`, an ACP agent's JSON-RPC error code and data, and, when
 // nothing structured is there, the message itself. The kind tells the parent what to do next: wait for the usage
 // reset (Pirex does that itself; see conversation.ts), sign in again, try again, or use another agent.
+import { attempt, Result } from "../effect.ts";
 import { exhaustedReset, type Limit } from "./limits.ts";
 import type { Failure, FailureKind } from "./types.ts";
 
@@ -126,20 +127,21 @@ function parseTimeZone(raw: string | undefined): TimeZone | undefined {
 		const sign = fixed[1] === "-" ? -1 : 1;
 		return sign * (hours * 60 + mins);
 	}
-	try {
-		return new Intl.DateTimeFormat("en-US", {
-			timeZone: text,
-			year: "numeric",
-			month: "2-digit",
-			day: "2-digit",
-			hour: "2-digit",
-			minute: "2-digit",
-			second: "2-digit",
-			hourCycle: "h23",
-		});
-	} catch {
-		return undefined;
-	}
+	return Result.getOrUndefined(
+		attempt(
+			() =>
+				new Intl.DateTimeFormat("en-US", {
+					timeZone: text,
+					year: "numeric",
+					month: "2-digit",
+					day: "2-digit",
+					hour: "2-digit",
+					minute: "2-digit",
+					second: "2-digit",
+					hourCycle: "h23",
+				}),
+		),
+	);
 }
 
 function ianaParts(ms: number, zone: Intl.DateTimeFormat) {

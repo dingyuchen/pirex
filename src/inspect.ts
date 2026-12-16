@@ -1,4 +1,5 @@
 // `pirex inspect`: a read-only view of a run, its parent, and each child, from the files alone (and Rex, for panes).
+import { Effect, fromSync } from "./effect.ts";
 import path from "node:path";
 import fs from "node:fs";
 import { readApprovalState } from "./approvals.ts";
@@ -13,7 +14,7 @@ import * as rex from "./rex.ts";
 
 type LockView = { held: boolean; owner: StoreOwner | null };
 
-export type RunView = Awaited<ReturnType<typeof inspectRun>>;
+export type RunView = Effect.Success<ReturnType<typeof inspectRun>>;
 export type ChildView = RunView["children"][number];
 
 const lockView = (base: string): LockView => {
@@ -31,67 +32,73 @@ function approvalView(runDir: string, childId: string) {
 	return found ? { ...found.state, live: found.live } : null;
 }
 
-export async function inspectRun(runDir: string, { rexStatus = true }: { rexStatus?: boolean } = {}) {
-	const paths = runPaths(runDir);
-	const run = requireRecord(Records.run, paths.manifest);
-	const parentTranscript = summary(readTranscript(paths.transcript));
-	const children = [];
-	const states = listChildren(runDir);
-	for (const state of states) {
-		const cp = childPaths(runDir, state.child.childId);
-		const launches = [];
-		for (const launch of state.child.launches) {
-			let pane: string | null = null;
-			if (rexStatus && launch.blockId) {
-				const proc = await rex.blockProcess(launch.sessionId, launch.blockId);
-				pane = proc.state === "exited" ? `exited (${proc.exitCode})` : proc.state;
-			}
-			launches.push({
-				n: launch.n,
-				at: launch.at,
-				label: launch.label,
-				placement: launch.placement as string,
-				blockId: launch.blockId ?? null,
-				ended: launch.ended ?? null,
-				exit: readRecordLenient(Records.launchExit, cp.launchExit(launch.n)) ?? null,
-				pane,
-			});
-		}
-		children.push({
-			childId: state.child.childId,
-			parentId: state.child.parentId ?? PARENT,
-			agent: state.child.agent,
-			...(state.child.worktree ? { worktree: state.child.worktree } : {}),
-			/** The effort requested at delegation; the session's own effort is what it runs on now. */
-			...(state.child.effort ? { effort: state.child.effort } : {}),
-			task: state.child.task,
-			createdAt: state.child.createdAt,
-			session: readRecordLenient(Records.session, cp.session) ?? null,
-			lock: lockView(cp.lock),
-			launches,
-			result: state.result ?? null,
-			delivered: state.delivered,
-			cancelRequested: state.cancelRequested,
-			/** Approval requests the child's agent waits on (live false means the worker is gone). */
-			approval: approvalView(runDir, state.child.childId),
-			transcript: summary(readTranscript(cp.transcript)),
-		});
-	}
-	return {
-		runDir,
-		run,
-		parent: {
-			session: readRecordLenient(Records.session, paths.session) ?? null,
-			lock: lockView(paths.lock),
-			working: parentTranscript.working,
-			lastMessage: parentTranscript.lastMessage,
-			result: readRecordLenient(Records.parentResult, paths.result) ?? null,
-		},
-		children,
-		/** Started and working counts. Keep the original JSON key for existing clients. */
-		childLimits: childUsage(states),
-		events: readEvents(paths.events),
-	};
+export function inspectRun(runDir: string, { rexStatus = true }: { rexStatus?: boolean } = {}) {
+	return Effect.gen(function* () {
+		const paths = runPaths(runDir);
+		const { run, parentTranscript, states } = yield* fromSync(() => ({
+			run: requireRecord(Records.run, paths.manifest),
+			parentTranscript: summary(readTranscript(paths.transcript)),
+			states: listChildren(runDir),
+		}));
+		const children = yield* Effect.forEach(states, state =>
+			Effect.gen(function* () {
+				const cp = childPaths(runDir, state.child.childId);
+				const launches = yield* Effect.forEach(state.child.launches, launch =>
+					Effect.gen(function* () {
+						let pane: string | null = null;
+						if (rexStatus && launch.blockId) {
+							const proc = yield* rex.blockProcess(launch.sessionId, launch.blockId);
+							pane = proc.state === "exited" ? `exited (${proc.exitCode})` : proc.state;
+						}
+						return {
+							n: launch.n,
+							at: launch.at,
+							label: launch.label,
+							placement: launch.placement as string,
+							blockId: launch.blockId ?? null,
+							ended: launch.ended ?? null,
+							exit: readRecordLenient(Records.launchExit, cp.launchExit(launch.n)) ?? null,
+							pane,
+						};
+					}),
+				);
+				return yield* fromSync(() => ({
+					childId: state.child.childId,
+					parentId: state.child.parentId ?? PARENT,
+					agent: state.child.agent,
+					...(state.child.worktree ? { worktree: state.child.worktree } : {}),
+					/** The effort requested at delegation; the session's own effort is what it runs on now. */
+					...(state.child.effort ? { effort: state.child.effort } : {}),
+					task: state.child.task,
+					createdAt: state.child.createdAt,
+					session: readRecordLenient(Records.session, cp.session) ?? null,
+					lock: lockView(cp.lock),
+					launches,
+					result: state.result ?? null,
+					delivered: state.delivered,
+					cancelRequested: state.cancelRequested,
+					/** Approval requests the child's agent waits on (live false means the worker is gone). */
+					approval: approvalView(runDir, state.child.childId),
+					transcript: summary(readTranscript(cp.transcript)),
+				}));
+			}),
+		);
+		return yield* fromSync(() => ({
+			runDir,
+			run,
+			parent: {
+				session: readRecordLenient(Records.session, paths.session) ?? null,
+				lock: lockView(paths.lock),
+				working: parentTranscript.working,
+				lastMessage: parentTranscript.lastMessage,
+				result: readRecordLenient(Records.parentResult, paths.result) ?? null,
+			},
+			children,
+			/** Started and working counts. Keep the original JSON key for existing clients. */
+			childLimits: childUsage(states),
+			events: readEvents(paths.events),
+		}));
+	});
 }
 
 const one = (text: string | null | undefined, max = 160): string => {
