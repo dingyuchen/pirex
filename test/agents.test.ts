@@ -7,12 +7,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, onTestFinished, test } from "bun:test";
 import { attempt, Result } from "../src/effect.ts";
 import { paneMcpServer } from "../src/mcp.ts";
 import { AcpSession } from "../src/agents/acp.ts";
 import { ClaudeSession, claudeBin } from "../src/agents/claude.ts";
 import { CodexSession, codexErrorInfo } from "../src/agents/codex.ts";
+import { codexEndpoint } from "../src/agents/codex-server.ts";
 import { acpFailure } from "../src/agents/acp.ts";
 import { classifyFailure } from "../src/agents/failures.ts";
 import { JsonRpcError, JsonRpcProcess } from "../src/agents/jsonrpc.ts";
@@ -39,6 +40,7 @@ import { paneModels } from "../src/models.ts";
 import { lastUserBlocks, startFakeMessagesServer } from "./fixtures/fake-messages-server.ts";
 import { readPromptLog } from "./fixtures/prompt-log.ts";
 import { startFakeResponsesServer } from "./fixtures/fake-responses-server.ts";
+import { cleanupTestCodex, scriptedServer } from "./fixtures/scripted-codex.ts";
 import { encodePng, redOverBlue } from "./fixtures/png.ts";
 import { recoveryClock } from "./fixtures/recovery-clock.ts";
 
@@ -49,6 +51,7 @@ beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-agents-"));
 });
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+beforeEach(() => setEnv({ PIREX_CODEX_SOCKET: undefined }));
 
 const sha = (data: Uint8Array): string => new Bun.CryptoHasher("sha256").update(data).digest("hex");
 
@@ -220,15 +223,15 @@ test.skipIf(!Bun.which(process.env["PIREX_OPENCODE_BIN"] || "opencode"))(
 				},
 			}),
 		});
-		const mcp = paneMcpServer(cwd);
-		const options = {
-			cwd,
 		const { Service } = await import("@opencode/client/service");
 		const { OpenCode } = await import("@opencode/client");
 		const { openCodeState } = await import("../src/agents/opencode-server.ts");
 		const state = openCodeState();
 		const file = path.join(state, "opencode", "service.json");
 		onTestFinished(() => Service.stop({ file }));
+		const mcp = paneMcpServer(cwd);
+		const options = {
+			cwd,
 			access: "full" as const,
 			instructions: "Pirex test instructions",
 			mcpServers: [mcp],
@@ -236,9 +239,6 @@ test.skipIf(!Bun.which(process.env["PIREX_OPENCODE_BIN"] || "opencode"))(
 		const session = await Effect.runPromise(startAgent("opencode:localtest/echo", options));
 		const pid = JSON.parse(fs.readFileSync(file, "utf8")).pid;
 		try {
-			const { idle, events } = collect(session);
-			const done = idle();
-			session.send("First local message");
 			await assert.rejects(
 				Effect.runPromise(
 					startAgent("opencode", {
@@ -270,6 +270,9 @@ test.skipIf(!Bun.which(process.env["PIREX_OPENCODE_BIN"] || "opencode"))(
 			}
 			assert.ok(!fs.existsSync(path.join(state, "routes", sibling.sessionId)));
 			assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).pid, pid);
+			const { idle, events } = collect(session);
+			const done = idle();
+			session.send("First local message");
 			assert.deepEqual(await done, { status: "completed", text: "Local reply" });
 			assert.ok(
 				requests.some(body => body.includes("Pirex test instructions") && body.includes("First local message")),
@@ -279,10 +282,10 @@ test.skipIf(!Bun.which(process.env["PIREX_OPENCODE_BIN"] || "opencode"))(
 		} finally {
 			await Effect.runPromise(session.close());
 		}
+		assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).pid, pid);
 		const resumed = await Effect.runPromise(startAgent("opencode", { ...options, resume: session.sessionId }));
 		try {
 			assert.equal(resumed.model, "localtest/echo");
-		assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).pid, pid);
 			const { idle, events } = collect(resumed);
 			const done = idle();
 			resumed.send("Second local message");
@@ -301,10 +304,10 @@ test.skipIf(!Bun.which(process.env["PIREX_OPENCODE_BIN"] || "opencode"))(
 			release.resolve();
 			await Effect.runPromise(resumed.close());
 		}
+		assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).pid, pid);
 	},
 	30000,
 );
-		assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).pid, pid);
 
 test("a confirmed parent choice restores the model and effort on a new session", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "model-default-"));
@@ -589,22 +592,16 @@ test("Codex phases and async questions reach live and persisted messages without
 
 /** A Codex session on a scripted app-server (`script`: the body of its message loop, given `id`, `method`, `params`, `send`). */
 async function scriptedCodex(cwd: string, script: string): Promise<CodexSession> {
-	// CodexSession invokes <binary> app-server in cwd. Let Bun resolve the script directly.
-	const bin = path.join(cwd, "app-server.ts");
-	fs.writeFileSync(
-		bin,
-		`const send = (message) => console.log(JSON.stringify(message));
-for await (const line of console) {
-	if (!line) continue;
-	const { id, method, params } = JSON.parse(line);
-	if (id === undefined) continue;
-	if (method === "initialize" || method === "thread/start") { send({ id, result: { thread: { id: "thread" } } }); continue; }
-	void (async () => { ${script} })();
-}
+	const bin = scriptedServer(
+		cwd,
+		`
+	if (id === undefined) return;
+	if (method === "initialize" || method === "thread/start") return send({ id, result: { thread: { id: "thread" } } });
+	${script}
 `,
 	);
 	const saved = process.env["PIREX_CODEX_BIN"];
-	process.env["PIREX_CODEX_BIN"] = process.execPath;
+	process.env["PIREX_CODEX_BIN"] = bin;
 	try {
 		return await Effect.runPromise(CodexSession.start("codex", { cwd, access: "full" }));
 	} finally {
@@ -728,10 +725,161 @@ function scriptRecorder(scripts: string[]) {
 	};
 }
 
+test.skipIf(!hasCodex)("Codex panes share one server but isolate turns, tools and shutdown", async () => {
+	const upstream = await startFakeResponsesServer();
+	cleanupTestCodex("codex", path.join(tmp, "shared-home"));
+	setEnv(upstream.codexHome(path.join(tmp, "shared-home")));
+	const open = (scripts: string[]) =>
+		Effect.runPromise(
+			CodexSession.start("codex", {
+				cwd: tmp,
+				access: "full",
+				mcpServers: [scriptRecorder(scripts)],
+			}),
+		);
+	const sessions: CodexSession[] = [];
+	const endpoint = await Effect.runPromise(codexEndpoint(tmp));
+	const registration = path.join(path.dirname(endpoint.socketPath), "server.json");
+	const pid = JSON.parse(fs.readFileSync(registration, "utf8")).pid;
+	try {
+		const a: string[] = [],
+			b: string[] = [];
+		const first = await open(a);
+		sessions.push(first);
+		const second = await open(b);
+		sessions.push(second);
+
+		assert.equal(JSON.parse(fs.readFileSync(registration, "utf8")).pid, pid);
+		assert.notEqual(first.sessionId, second.sessionId);
+		const left = collect(first),
+			right = collect(second);
+		const both = Promise.all([left.idle(), right.idle()]);
+		first.send("left [pirex-execute]");
+		second.send("right");
+		const [one, two] = await both;
+		assert.match(one.text, /handled: left/);
+		assert.match(two.text, /handled: right/);
+		assert.deepEqual(a, ["return 42"]);
+		assert.deepEqual(b, []);
+		// A copied Pirex run could have a distinct run lock but the same native ID.
+		const duplicate = Bun.spawn(
+			[
+				process.execPath,
+				"--no-env-file",
+				"-e",
+				`
+			import { startPaneAgent } from ${JSON.stringify(new URL("../src/parent.ts", import.meta.url).href)};
+			import { Effect } from ${JSON.stringify(new URL("../src/effect.ts", import.meta.url).href)};
+			const opened = await Effect.runPromise(startPaneAgent("codex", {cwd:process.cwd(),access:"full"},
+				{sessionId:${JSON.stringify(first.sessionId)}}, console.error));
+			await Effect.runPromise(opened.session.close());
+		`,
+			],
+			{ cwd: tmp, env: process.env, stderr: "pipe" },
+		);
+		const detail = await new Response(duplicate.stderr).text();
+		assert.notEqual(await duplicate.exited, 0);
+		assert.match(detail, /already attached to another Pirex pane/);
+		assert.doesNotMatch(detail, /starting a new one/);
+		first.send("cancel me [slow:2000]");
+		const done = right.idle();
+		second.send("survivor [pirex-execute]");
+		await Effect.runPromise(first.close());
+		assert.match((await done).text, /handled: survivor/);
+		assert.deepEqual(b, ["return 42"]);
+	} finally {
+		for (const session of sessions) await Effect.runPromise(session.close());
+		await upstream.close();
+	}
+	assert.equal((await Effect.runPromise(codexEndpoint(tmp))).socketPath, endpoint.socketPath);
+	assert.equal(JSON.parse(fs.readFileSync(registration, "utf8")).pid, pid);
+});
+
+test("independent panes race to start one Codex and leave it available after both exit", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "codex-start-"));
+	const bin = scriptedServer(cwd, "");
+	const source = Bun.pathToFileURL(path.resolve(import.meta.dir, "../src/agents/codex-server.ts")).href;
+	const open = (name: string) =>
+		Bun.spawn(
+			[
+				process.execPath,
+				"--no-env-file",
+				"-e",
+				`
+		import { codexEndpoint } from ${JSON.stringify(source)};
+		import { Effect } from ${JSON.stringify(new URL("../src/effect.ts", import.meta.url).href)};
+		const endpoint = await Effect.runPromise(codexEndpoint(process.cwd()));
+		await Bun.write(${JSON.stringify(name)}, endpoint.socketPath);
+		await Bun.stdin.text();
+	`,
+			],
+			{ cwd, env: { ...process.env, PIREX_CODEX_BIN: bin }, stdin: "pipe", stderr: "inherit" },
+		);
+	const first = open("first"),
+		last = open("last");
+	try {
+		const read = (name: string) => fs.readFileSync(path.join(cwd, name), "utf8").trim();
+		await waitUntil(() => ["first", "last"].every(name => fs.existsSync(path.join(cwd, name))), 5000);
+		const socket = read("first");
+		assert.equal(socket, read("last"));
+		assert.match(read("starts"), /^\d+$/);
+		first.kill("SIGKILL");
+		await first.exited;
+		assert.ok(fs.existsSync(socket));
+		await last.stdin.end();
+		assert.equal(await last.exited, 0);
+		assert.ok(fs.existsSync(socket));
+		setEnv({ PIREX_CODEX_BIN: bin });
+		const endpoint = await Effect.runPromise(codexEndpoint(cwd));
+		assert.equal(endpoint.socketPath, socket);
+		assert.match(read("starts"), /^\d+$/);
+	} finally {
+		first.kill();
+		last.kill();
+	}
+}, 12000);
+
+test("Codex recovers the same thread on the next send after a shared server crash", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "codex-crash-"));
+	const bin = scriptedServer(
+		cwd,
+		`
+		if (method === "initialize") return send({ id, result: {} });
+		if (method === "thread/start") return send({ id, result: { thread: { id: "original" } } });
+		if (method === "thread/resume") {
+			globalThis.resumed = params.threadId;
+			return send({ id, result: { thread: { id: params.threadId } } });
+		}
+		if (method === "turn/start") {
+			if (!globalThis.resumed) return process.exit(1);
+			const turn = { id: "t1", status: "completed" };
+			send({ id, result: { turn } });
+			send({ method: "item/completed", params: { item: { type: "agentMessage", text: globalThis.resumed } } });
+			send({ method: "turn/completed", params: { turn } });
+		}
+	`,
+	);
+	setEnv({ PIREX_CODEX_BIN: bin });
+	const session = await Effect.runPromise(CodexSession.start("codex", { cwd, access: "full" }));
+	try {
+		const { idle } = collect(session);
+		const failed = idle();
+		session.send("first");
+		assert.equal((await failed).status, "failed");
+		const next = idle();
+		session.send("continue");
+		assert.equal((await next).text, "original");
+		assert.equal(fs.readFileSync(path.join(cwd, "starts"), "utf8").trim().split("\n").length, 2);
+	} finally {
+		await Effect.runPromise(session.close());
+	}
+});
+
 test.skipIf(!hasCodex)(
 	"Codex app-server (the installed CLI, offline upstream): turns, and reopening the thread",
 	async () => {
 		const upstream = await startFakeResponsesServer();
+		cleanupTestCodex("codex", path.join(tmp, "codex-home"));
 		setEnv(upstream.codexHome(path.join(tmp, "codex-home")));
 		const cwd = fs.mkdtempSync(path.join(tmp, "codex-"));
 		try {
@@ -960,6 +1108,7 @@ test.skipIf(!hasCodex)(
 	async () => {
 		const turn = holdReply("think about it");
 		const upstream = await startFakeResponsesServer(turn.beforeReply);
+		cleanupTestCodex("codex", path.join(tmp, "codex-media-home"));
 		setEnv(upstream.codexHome(path.join(tmp, "codex-media-home")));
 		const cwd = fs.mkdtempSync(path.join(tmp, "codex-media-"));
 		const { png, image, notes } = attachments(cwd);
@@ -1689,6 +1838,7 @@ test.skipIf(!hasCodex)(
 	"Codex (the installed CLI, offline upstream): 429 with a reset, 401 and 503 fail with their kind",
 	async () => {
 		const upstream = await startFakeResponsesServer();
+		cleanupTestCodex("codex", path.join(tmp, "codex-fail-home"));
 		setEnv(upstream.codexHome(path.join(tmp, "codex-fail-home")));
 		const cwd = fs.mkdtempSync(path.join(tmp, "codex-fail-"));
 		const session = await Effect.runPromise(CodexSession.start("codex", { cwd, access: "full" }));
@@ -1716,6 +1866,7 @@ test.skipIf(!hasCodex)(
 	"Handoff: a pane moves from the fake ACP agent to Codex (offline upstream); the history reaches Codex exactly once, across a restart before the next prompt",
 	async () => {
 		const upstream = await startFakeResponsesServer();
+		cleanupTestCodex("codex", path.join(tmp, "codex-handoff-home"));
 		setEnv({
 			...upstream.codexHome(path.join(tmp, "codex-handoff-home")),
 			PIREX_AGENTS_FILE: path.join(tmp, "handoff-agents.json"),
@@ -2046,6 +2197,7 @@ test.skipIf(!hasCodex)(
 	"Codex (the installed CLI, offline upstream): a usage limit with a near reset resumes the same thread by itself",
 	async () => {
 		const upstream = await startFakeResponsesServer();
+		cleanupTestCodex("codex", path.join(tmp, "codex-wait-home"));
 		setEnv(upstream.codexHome(path.join(tmp, "codex-wait-home")));
 		const cwd = fs.mkdtempSync(path.join(tmp, "codex-wait-"));
 		const session = await Effect.runPromise(CodexSession.start("codex", { cwd, access: "full" }));

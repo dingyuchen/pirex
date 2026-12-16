@@ -1,11 +1,11 @@
-// Codex through its app-server (`codex app-server`): JSON-RPC over stdio, the same interface Codex's own rich clients
-// use. Codex keeps the thread (under ~/.codex), signs in with your `codex login`, and reads your config.toml; Pirex
+// Each pane owns a connection and thread on a shared Codex app-server.
+// Codex keeps the thread (under ~/.codex), signs in with your `codex login`, and reads your config.toml; Pirex
 // only starts threads and turns, steers them (`turn/steer`), interrupts them, and answers approval requests.
 //
 // Attachments: an image goes as a `localImage` input item (Codex reads Pirex's stored copy and sends it to the model),
 // a small text file as a text item holding its content, anything else by the path in the attachment note. Images the
 // agent looks at (`imageView` items) or generates (`imageGeneration`) come back as media.
-import { Fiber } from "effect";
+import { Cause, Fiber, Semaphore } from "effect";
 import { Result, Effect, fromSync } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import { type Obj, list, obj, str } from "./json.ts";
@@ -14,6 +14,8 @@ import { codexLimits, exhaustedReset } from "./limits.ts";
 import { decodeBase64, inlineText, textWithNotes } from "../attachments.ts";
 import { asyncQuestions, type Attachment } from "../domain.ts";
 import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.ts";
+import { codexEndpoint, type CodexEndpoint } from "./codex-server.ts";
+import { ThreadOwner } from "../servers/thread.ts";
 import {
 	aborted,
 	type CodeModeSpec,
@@ -60,7 +62,10 @@ function describeItem(item: Obj): { name: string; detail: string; changedPaths?:
 				detail: oneLine(item["arguments"]),
 			};
 		case "dynamicToolCall":
-			return { name: str(item["tool"]) ?? "tool", detail: oneLine(item["arguments"]) };
+			return {
+				name: [str(item["namespace"]), str(item["tool"]) ?? "tool"].filter(Boolean).join("."),
+				detail: oneLine(item["arguments"]),
+			};
 		case "webSearch":
 			return { name: "web search", detail: oneLine(item["query"]) };
 		case "imageView":
@@ -118,7 +123,13 @@ export class CodexSession extends SessionBase {
 	agent: string;
 	readonly steering = "native" as const;
 	#rpc: JsonRpcProcess;
+	#endpoint: CodexEndpoint;
+	#idle?: Timer;
+	#reconnect = Semaphore.makeUnsafe(1);
+	#unloaded = false;
+	#accepted = false;
 	#threadId = "";
+	#owner = new ThreadOwner("codex");
 	#effort: string | undefined;
 	#defaultEfforts = new Map<string, string>();
 	#model: string | undefined;
@@ -141,26 +152,32 @@ export class CodexSession extends SessionBase {
 	#options: StartOptions;
 	#native: CodeModeSpec | undefined;
 
-	private constructor(agent: string, options: StartOptions) {
+	private constructor(agent: string, options: StartOptions, endpoint: CodexEndpoint) {
 		super();
 		this.agent = agent;
 		this.#options = options;
 		this.#effort = options.effort;
-		this.#rpc = new JsonRpcProcess(codexBin(), ["app-server"], {
-			cwd: options.cwd,
+		this.#endpoint = endpoint;
+		this.#rpc = this.#connect(endpoint);
+	}
+
+	#connect(endpoint: CodexEndpoint): JsonRpcProcess {
+		const rpc = new JsonRpcProcess(endpoint, [], {
+			cwd: this.#options.cwd,
 			handlers: {
 				notification: (method, params) => this.#notification(method, obj(params)),
 				request: (method, params) => this.#request(method, obj(params)),
 				exit: reason => {
-					if (this.closed) return;
+					if (this.closed || this.#rpc !== rpc || this.#unloaded) return;
 					this.#refreshing?.interruptUnsafe();
 					this.emit({ type: "notice", level: "error", text: `Codex app-server stopped: ${reason}` });
 					this.#turnId = undefined;
 					this.finish("failed", reason);
 				},
-				log: line => options.log?.(`codex: ${line}`),
+				log: line => this.#options.log?.(`codex: ${line}`),
 			},
 		});
+		return rpc;
 	}
 
 	get sessionId(): string {
@@ -173,13 +190,17 @@ export class CodexSession extends SessionBase {
 
 	static start(agent: string, options: StartOptions): Effect.Effect<CodexSession, unknown> {
 		return Effect.gen(function* () {
-			const session = yield* fromSync(() => new CodexSession(agent, options));
+			const endpoint = yield* options.signal
+				? Effect.raceFirst(codexEndpoint(options.cwd), aborted(options.signal))
+				: codexEndpoint(options.cwd);
+			const session = yield* fromSync(() => new CodexSession(agent, options, endpoint));
 			return yield* session.initialize(options.signal, () => session.#init());
 		});
 	}
 
 	listModels(): Effect.Effect<ModelChoice[], unknown> {
 		return Effect.gen({ self: this }, function* () {
+			yield* this.#ensureConnected();
 			const choices = new Map<string, ModelChoice>();
 			const cursors = new Set<string>();
 			let cursor: string | undefined;
@@ -210,6 +231,7 @@ export class CodexSession extends SessionBase {
 			if (this.model && !choices.has(this.model)) {
 				choices.set(this.model, { id: this.model, label: this.model, current: true });
 			}
+			this.#scheduleUnload();
 			return [...choices.values()];
 		});
 	}
@@ -262,20 +284,87 @@ export class CodexSession extends SessionBase {
 						},
 					]
 				: undefined;
+			const resume = this.#threadId || o.resume;
+			if (resume) yield* fromSync(() => this.#owner.claim(resume));
+			const start = this.#rpc.request("thread/start", { ...common, dynamicTools });
 			const response = obj(
-				o.resume
-					? yield* this.#rpc.request("thread/resume", { threadId: o.resume, excludeTurns: true, ...common })
-					: yield* this.#rpc.request("thread/start", { ...common, dynamicTools }),
+				yield* resume
+					? this.#rpc.request("thread/resume", { threadId: resume, excludeTurns: true, ...common }).pipe(
+							// A new connection can race the old connection's asynchronous unload.
+							Effect.retry({
+								times: 40,
+								while: error =>
+									error instanceof JsonRpcError && error.message.includes("is closing; retry thread/resume")
+										? Effect.sleep(50).pipe(Effect.as(true))
+										: Effect.succeed(false),
+							}),
+							// Codex doesn't persist a new thread until its first turn. Only
+							// replace a lost empty thread, never an existing conversation.
+							Effect.catch(error =>
+								!o.resume &&
+								!this.#accepted &&
+								error instanceof JsonRpcError &&
+								error.message.includes("no rollout found")
+									? start
+									: Effect.fail(error),
+							),
+						)
+					: start,
 			);
 			const thread = obj(response["thread"]);
-			this.#threadId = str(thread["id"]) ?? o.resume ?? "";
-			this.#model = str(response["model"]) ?? o.model;
+			this.#threadId = str(thread["id"]) ?? resume ?? "";
+			this.#model ??= str(response["model"]) ?? o.model;
 			if (!this.#threadId) return yield* Effect.fail(new Error("Codex app-server returned no thread ID"));
-		});
+			yield* fromSync(() => this.#owner.claim(this.#threadId));
+			this.#scheduleUnload();
+		}).pipe(
+			Effect.timeout("30 seconds"),
+			Effect.tapError(error => this.#onTimeout(error)),
+		);
+	}
+
+	// A single stuck thread is not evidence that the whole process is hung.
+	// Test a fresh connection before invalidating discovery for other panes.
+	#onTimeout(error: unknown) {
+		if (!Cause.isTimeoutError(error)) return Effect.void;
+		const endpoint = this.#endpoint;
+		const probe = Effect.acquireUseRelease(
+			fromSync(() => new JsonRpcProcess(endpoint, [], { cwd: this.#options.cwd, handlers: {} })),
+			rpc => rpc.request("initialize", { clientInfo: CLIENT, capabilities: null }).pipe(Effect.timeout("3 seconds")),
+			rpc => Effect.ignore(rpc.close()),
+		);
+		this.#unloaded = true;
+		return probe.pipe(
+			Effect.matchEffect({ onSuccess: () => Effect.void, onFailure: () => endpoint.invalidate }),
+			Effect.ensuring(Effect.ignore(this.#rpc.close())),
+		);
+	}
+
+	#ensureConnected(): Effect.Effect<void, unknown> {
+		return this.#reconnect.withPermit(
+			Effect.gen({ self: this }, function* () {
+				if (this.closed) return yield* Effect.fail(new Error("the Codex session is closed"));
+				if (!this.#rpc.exited && !this.#unloaded) return;
+				const endpoint = yield* codexEndpoint(this.#options.cwd);
+				if (this.closed) {
+					return yield* Effect.fail(new Error("the Codex session is closed"));
+				}
+				this.#endpoint = endpoint;
+				this.#rpc = yield* fromSync(() => this.#connect(endpoint));
+				this.#unloaded = false;
+				yield* this.#init().pipe(
+					Effect.onError(() => {
+						this.#unloaded = true;
+						return this.#rpc.close().pipe(Effect.ignore);
+					}),
+				);
+			}),
+		);
 	}
 
 	send(text: string, attachments: readonly Attachment[] = [], options?: SendOptions): void {
 		if (this.closed) throw new Error("the Codex session is closed");
+		clearTimeout(this.#idle);
 		const items = codexInput(text, attachments);
 		if (this.#turnId === undefined && this.#starting === undefined && this.#refreshing === undefined) {
 			this.#interrupted = false;
@@ -330,33 +419,39 @@ export class CodexSession extends SessionBase {
 		this.#lastFailure = undefined;
 		this.#lastFailureSignals = undefined;
 		this.#starting = Effect.runFork(
-			this.#rpc
-				.request("turn/start", { threadId: this.#threadId, input: items, model: this.#model, effort: this.#effort })
-				.pipe(
-					Effect.match({
-						onSuccess: response => {
-							turnId = str(obj(obj(response)["turn"])["id"]);
-							if (turnId !== undefined && turnId !== this.#endedTurnId) this.#turnId = turnId;
-						},
-						onFailure: (error: unknown) => {
-							if (this.closed) return;
-							const message = error instanceof Error ? error.message : String(error);
-							this.emit({
-								type: "notice",
-								level: "error",
-								text: `Codex refused the turn: ${message}`,
-							});
-							const info = error instanceof JsonRpcError ? codexErrorInfo(obj(error.data)["codexErrorInfo"]) : {};
-							this.#lastStatus = "failed";
-							this.#lastError = message;
-							this.#lastFailureSignals = { message, ...info };
-							this.#lastFailure = classifyFailure({ ...this.#lastFailureSignals, limits: this.limits });
-							this.#turnId = undefined;
-							this.#queue = [];
-							startFailed = true;
-						},
-					}),
+			this.#ensureConnected().pipe(
+				Effect.andThen(() =>
+					this.#rpc
+						.request("turn/start", { threadId: this.#threadId, input: items, model: this.#model, effort: this.#effort })
+						.pipe(
+							Effect.timeout("30 seconds"),
+							Effect.tapError(error => this.#onTimeout(error)),
+						),
 				),
+				Effect.match({
+					onSuccess: response => {
+						turnId = str(obj(obj(response)["turn"])["id"]);
+						if (turnId !== undefined && turnId !== this.#endedTurnId) this.#turnId = turnId;
+					},
+					onFailure: (error: unknown) => {
+						if (this.closed) return;
+						const message = error instanceof Error ? error.message : String(error);
+						this.emit({
+							type: "notice",
+							level: "error",
+							text: `Codex refused the turn: ${message}`,
+						});
+						const info = error instanceof JsonRpcError ? codexErrorInfo(obj(error.data)["codexErrorInfo"]) : {};
+						this.#lastStatus = "failed";
+						this.#lastError = message;
+						this.#lastFailureSignals = { message, ...info };
+						this.#lastFailure = classifyFailure({ ...this.#lastFailureSignals, limits: this.limits });
+						this.#turnId = undefined;
+						this.#queue = [];
+						startFailed = true;
+					},
+				}),
+			),
 		);
 		this.#starting.addObserver(() => {
 			this.#starting = undefined;
@@ -385,6 +480,20 @@ export class CodexSession extends SessionBase {
 			return;
 		}
 		this.finish(this.#interrupted ? "interrupted" : this.#lastStatus, this.#lastError, this.#lastFailure);
+		this.#scheduleUnload();
+	}
+
+	#scheduleUnload() {
+		clearTimeout(this.#idle);
+		// Keep an unpersisted thread's ID stable until its first accepted turn.
+		if (!this.#accepted && !this.#options.resume) return;
+		if (!this.busy && !this.closed)
+			this.#idle = setTimeout(() => {
+				if (!this.busy && !this.closed) {
+					this.#unloaded = true;
+					Effect.runFork(this.#rpc.close());
+				}
+			}, 5 * 60_000).unref();
 	}
 
 	/**
@@ -419,6 +528,7 @@ export class CodexSession extends SessionBase {
 				break;
 			}
 			case "turn/started": {
+				this.#accepted = true;
 				const id = str(obj(params["turn"])["id"]);
 				if (id) this.#turnId = id;
 				this.begin();
@@ -520,14 +630,14 @@ export class CodexSession extends SessionBase {
 
 	#request(method: string, params: Obj): Effect.Effect<unknown, unknown> {
 		return Effect.gen({ self: this }, function* () {
+			const thread = params["threadId"] ?? params["conversationId"];
+			if (thread !== undefined && thread !== this.#threadId)
+				return yield* Effect.fail(new Error("Unexpected Codex thread"));
 			switch (method) {
 				case "item/tool/call": {
-					if (
-						!this.#native ||
-						params["tool"] !== "pirex_execute" ||
-						params["namespace"] != null ||
-						params["threadId"] !== this.#threadId
-					)
+					if (!this.#native || params["threadId"] !== this.#threadId)
+						return yield* Effect.fail(new Error("Unexpected Codex tool call"));
+					if (params["tool"] !== "pirex_execute" || params["namespace"] != null)
 						return yield* Effect.fail(new Error("Unexpected Codex tool call"));
 					const code = str(obj(params["arguments"])["code"]);
 					const native = this.#native;
@@ -587,9 +697,11 @@ export class CodexSession extends SessionBase {
 
 	close(): Effect.Effect<void, unknown> {
 		return Effect.gen({ self: this }, function* () {
+			if (this.closed) return;
 			this.closed = true;
-			if (this.#refreshing) yield* Fiber.interrupt(this.#refreshing);
-			yield* this.#rpc.close();
+			clearTimeout(this.#idle);
+			yield* this.interrupt().pipe(Effect.timeout("2 seconds"), Effect.ignore);
+			yield* this.#rpc.close().pipe(Effect.ensuring(Effect.sync(() => this.#owner.release())));
 		});
 	}
 }
@@ -621,7 +733,9 @@ export function codexInput(text: string, attachments: readonly Attachment[] = []
 /** A separate account query doesn't open a thread or interrupt an active turn. */
 export function codexUsage(cwd: string, signal: AbortSignal): Effect.Effect<unknown, unknown> {
 	return Effect.acquireUseRelease(
-		fromSync(() => new JsonRpcProcess(codexBin(), ["app-server"], { cwd, handlers: {} })),
+		Effect.raceFirst(codexEndpoint(cwd), aborted(signal)).pipe(
+			Effect.flatMap(endpoint => fromSync(() => new JsonRpcProcess(endpoint, [], { cwd, handlers: {} }))),
+		),
 		rpc =>
 			Effect.gen(function* () {
 				if (signal.aborted) return yield* Effect.fail(signal.reason);

@@ -348,6 +348,22 @@ When an agent's work fails, Pirex classifies why from what the runtime reports, 
 | `usage_limit` | The account hit its usage limit. `resetsAt` says when it resets, when known | HTTP 429; Codex `usageLimitExceeded`; Claude `rate_limit`; ACP error data with status 429 |
 | `auth` | Not signed in, or the credentials were refused | HTTP 401/403; Codex `unauthorized`; Claude `authentication_failed` and similar; ACP "authentication required" (-32000) |
 | `transient` | Overloaded, a 5xx, or the network | HTTP 408, 425, 5xx (529 included); Codex `serverOverloaded`, connection and stream failures |
+### Shared provider servers
+
+Codex and OpenCode panes coordinate directly through local file locks. Closing the last pane leaves the provider server available for reuse. Providers manage idle resource cleanup. OpenCode MCP requests require a live conversation lock matching the route’s unique claim token. Startup removes abandoned routes under the same lock. OpenCode uses its native service discovery and recovery, with separate registrations for different executables, configuration and data locations, inline configuration, and Pirex MCP commands.
+
+Each native Codex thread or OpenCode session has one Pirex writer per machine user. Opening a second copy of a run with the same provider ID reports that it is already attached, even if the first pane has unloaded an idle thread. Close the original pane before reopening that conversation. These locks only coordinate Pirex instances.
+
+### Sharing a Codex server
+
+Pirex starts one shared `codex app-server` on demand for each Codex executable and `CODEX_HOME`. Independent Pirex processes coordinate startup with a file lock. Each pane has its own Unix WebSocket connection, thread, working directory and tool handlers. Panes share the server's sign-in and the environment it inherited at startup.
+
+Closing a pane interrupts its own turn and releases its connection. After five minutes of inactivity, a pane unloads its saved thread and reconnects on demand. New threads stay connected until their first turn because Codex hasn't saved them yet. The OS releases a killed pane's lock automatically.
+
+If the server dies, an interrupted turn fails. The next prompt starts or joins a replacement server and resumes the saved thread. Pirex does not replay the failed turn.
+
+To use an externally managed shared server, set `PIREX_CODEX_SOCKET` to its absolute Unix socket path. Pirex forwards this setting to workers and reopened panes. It never starts or stops that server, and reports an error if the socket is unavailable.
+
 | `other` | Anything else (refusal, context window, bad request, ...) | |
 
 Without a structured code or status, the error message decides. A usage limit's reset comes from the error when it carries one (ACP error data `resetsAt`, Claude's `usage limit reached|<epoch>` text, a rejecting Claude rate-limit event), else from the account limits the runtime last reported (`/usage`), taking the latest reset of the windows at 100%.

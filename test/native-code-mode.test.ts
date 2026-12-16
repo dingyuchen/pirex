@@ -8,6 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { claudeCodeServer } from "../src/agents/claude.ts";
 import { CodexSession } from "../src/agents/codex.ts";
+import { scriptedServer } from "./fixtures/scripted-codex.ts";
 
 const codeMode = {
 	description: "Execute code",
@@ -40,35 +41,29 @@ test("Claude SDK serves only pirex_execute and validates code in process", async
 
 test("Codex registers one dynamic tool on start and serves it on start and resume", async () => {
 	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "native-codex-"));
-	const bin = path.join(cwd, "codex");
-	fs.writeFileSync(
-		bin,
-		`#!${process.execPath}
-const send = message => console.log(JSON.stringify(message));
-let start, init, pending;
-for await (const line of console) {
-	if (!line) continue;
-	const { id, method, params, result } = JSON.parse(line);
+	const bin = scriptedServer(
+		cwd,
+		`
 	if (method === "initialize") {
 		init = params;
 		send({id, result: {}});
 	} else if (method === "thread/start" || method === "thread/resume") {
 		start = params;
-		send({id, result: {thread: {id: "thread"}}});
+		send({id, result: {thread: {id: "native-code-mode"}}});
 	} else if (method === "model/list") {
 		pending = id;
-		send({id: "call", method: "item/tool/call", params: {threadId: "thread", tool: "pirex_execute", arguments: {code: start.threadId ? "fail" : "ok"}}});
+		send({id: "call", method: "item/tool/call", params: {threadId: "native-code-mode", tool: "pirex_execute", arguments: {code: start.threadId ? "fail" : "ok"}}});
 	} else if (id === "call") {
 		send({id: pending, result: {data: [{id: JSON.stringify({init, start, result})}]}});
 	}
-}
 `,
-		{ mode: 0o755 },
 	);
+	const socket = process.env["PIREX_CODEX_SOCKET"];
+	delete process.env["PIREX_CODEX_SOCKET"];
 	const saved = process.env["PIREX_CODEX_BIN"];
 	process.env["PIREX_CODEX_BIN"] = bin;
 	try {
-		for (const resume of [undefined, "thread"]) {
+		for (const resume of [undefined, "native-code-mode"]) {
 			const server = { command: "unused", args: [], env: {} };
 			const session = await Effect.runPromise(
 				CodexSession.start("codex", {
@@ -101,6 +96,7 @@ for await (const line of console) {
 			}
 		}
 	} finally {
+		if (socket) process.env["PIREX_CODEX_SOCKET"] = socket;
 		if (saved === undefined) delete process.env["PIREX_CODEX_BIN"];
 		else process.env["PIREX_CODEX_BIN"] = saved;
 		fs.rmSync(cwd, { recursive: true, force: true });

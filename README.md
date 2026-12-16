@@ -230,7 +230,7 @@ See the [reference](docs/reference.md) for access policies, agent configuration,
 - **Rex** needs to be running, with the `rex` CLI on your path.
 - **Bun 1.4.5 or later** is required when running Pirex from source. [Bun](https://bun.sh)
 - **At least one signed-in coding agent harness** is required. Install the CLI for each harness you plan to use.
-  - **Codex** uses `codex app-server`. Put `codex` on your path or set `PIREX_CODEX_BIN`.
+  - **Codex** panes [share one app-server automatically](docs/reference.md#sharing-a-codex-server). Put `codex` on your path or set `PIREX_CODEX_BIN`.
   - **Claude Code** uses `claude` on your path or the executable set by `PIREX_CLAUDE_BIN`.
   - **OpenCode** uses `opencode` v2.5.1 on your path or `PIREX_OPENCODE_BIN`. Run `opencode models` to find a model ID, then use `pirex --agent opencode:provider/model` or choose one with `/model opencode`.
   - **Antigravity (AGY)** uses ACP. Install `agy`, put it on your path, and sign in. Pirex automatically discovers it and launches `agy acp` when Antigravity is selected.
