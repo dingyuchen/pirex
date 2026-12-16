@@ -1016,8 +1016,11 @@ async function parentPane(
 			conversation.send(text, "task", attachments);
 		};
 		const { ChatUI, chatTitle } = await loadUI();
+		// A turn may have yielded to children. Only announce its result once the supervisor is quiet.
+		let settled: TurnOutcome | undefined | null = parentOutstanding(runDir) ? null : undefined;
 		ui = await ChatUI.open({
 			title: savedTerminalTitle(runDir) ?? parentTerminalTitle(run.workspace),
+			awaitingWork: () => settled === null || (!!conversation.lastOutcome && settled !== conversation.lastOutcome),
 			resume: { runDir, cwd: run.workspace },
 			models: parent.models,
 			header: {
@@ -1130,7 +1133,9 @@ async function parentPane(
 		void (async () => {
 			while (watching) {
 				if (!(await quiescent(parent)) || !watching) return;
-				if (run.task && parent.lastOutcome()) writeParentResult(runDir, run, parent.lastOutcome());
+				settled = parent.lastOutcome();
+				if (run.task && settled) writeParentResult(runDir, run, settled);
+				ui?.refresh();
 				await conversation.nextIdle();
 			}
 		})();

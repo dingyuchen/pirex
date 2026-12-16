@@ -19,6 +19,7 @@ import {
 	decodePasteBytes,
 	type KeyEvent,
 	type PasteEvent,
+	type ProgramStatus,
 	type RenderContext,
 	type ScrollBoxRenderable,
 } from "@opentui/core";
@@ -209,6 +210,8 @@ export type ChatOptions = {
 	models?: ModelSource;
 	details?: () => PaneDetails;
 	conversation: Conversation;
+	/** An idle agent may be waiting for delegated work. Refresh when that work settles. */
+	awaitingWork?: () => boolean;
 	/** Earlier entries of this conversation, shown before anything new. */
 	replay?: readonly TranscriptEntry[];
 	/** How the delegated task is labelled in the transcript. */
@@ -310,8 +313,7 @@ export class ChatUI {
 	#historyIndex = 0;
 	#draft = "";
 	#approvals: ApprovalRequest[] = [];
-	/** Whether this pane told the terminal it is blocked on an approval. */
-	#blockedReported = false;
+	#reported: ProgramStatus["state"] | ApprovalRequest | undefined;
 	#offConversation: () => void = () => {};
 	#reviewsAbort = new AbortController();
 	#reviewClosers = new Set<() => void>();
@@ -1524,7 +1526,7 @@ ${remove}`;
 		const approval = this.#approvals.shift();
 		if (!approval) return;
 		approval.respond(allow);
-		this.#reportApprovals();
+		this.#syncApproval();
 		this.note(allow ? "allowed" : "declined", allow ? "green" : "yellow");
 		this.refresh();
 	}
@@ -1551,7 +1553,7 @@ ${remove}`;
 				{request.detail && <span style={{ fg: COLORS.dim }}>{`  (${request.detail})`}</span>}
 			</>
 		));
-		this.#reportApprovals();
+		this.#syncApproval();
 		this.refresh();
 	}
 
@@ -1561,15 +1563,11 @@ ${remove}`;
 		if (index < 0) return;
 		this.#approvals.splice(index, 1);
 		if (outcome === "cancelled") this.note(`no longer asking: allow ${request.title}`, "dim");
-		this.#reportApprovals();
+		this.#syncApproval();
 		this.refresh();
 	}
 
-	/**
-	 * Tell the terminal (OSC 7501) that this pane waits on the person while a question is open, so Rex marks its tab and
-	 * session even when nobody is looking at it; clear the report once nothing waits.
-	 */
-	#reportApprovals(): void {
+	#syncApproval(): void {
 		const first = this.#approvals[0];
 		if (this.#stackedApproval && first !== this.#stackedApproval) this.#showApproval(first);
 		if (!first && this.#approvalDraft !== undefined) {
@@ -1580,20 +1578,36 @@ ${remove}`;
 				this.#input.gotoBufferEnd();
 			});
 		}
-		if (!first && !this.#blockedReported) return;
+	}
+
+	/** OSC 7501 replaces the entire record. Only report transitions, so redraws cannot re-announce a result. */
+	#reportStatus(): void {
+		if (!this.#inputReady) return;
+		const { conversation, awaitingWork } = this.#options;
+		const approval = this.#approvals[0];
+		const outcome = conversation.lastOutcome?.status;
+		const status =
+			approval ??
+			(conversation.turnInProgress || awaitingWork?.() || this.#steers.length || this.#reviewQueue.length
+				? "working"
+				: outcome === "completed"
+					? "done"
+					: outcome === "failed"
+						? "error"
+						: "idle");
+		if (this.#reported === status) return;
 		try {
-			if (first) {
-				const message = `allow ${first.title}`.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").slice(0, 300);
-				this.#blockedReported = this.#renderer.setProgramStatus({
-					state: "blocked",
-					kind: "permission",
-					app: "pirex",
-					message,
-				});
-			} else {
-				this.#renderer.setProgramStatus({ state: "clear" });
-				this.#blockedReported = false;
-			}
+			const sent = this.#renderer.setProgramStatus(
+				typeof status === "string"
+					? { state: status, app: "pirex" }
+					: {
+							state: "blocked",
+							kind: "permission",
+							app: "pirex",
+							message: `allow ${status.title}`.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").slice(0, 300),
+						},
+			);
+			if (sent) this.#reported = status;
 		} catch {}
 	}
 
@@ -1601,6 +1615,7 @@ ${remove}`;
 	refresh(): void {
 		if (this.#renderer.isDestroyed) return;
 		this.#syncPopups();
+		this.#reportStatus();
 		const conversation = this.#options.conversation;
 		const busy = conversation.busy;
 		const wait = conversation.usageWait;
@@ -2272,6 +2287,11 @@ ${remove}`;
 		// OpenTUI destroys the renderer itself on hangup. Keep the record for Rex's shutdown
 		// snapshot in that case, and leave a committed /resume replacement intact.
 		if (this.#options.resume && !this.#renderer.isDestroyed && this.#exitReason !== "switch") reportResume();
+		if (this.#reported && !this.#renderer.isDestroyed) {
+			try {
+				this.#renderer.setProgramStatus({ state: "clear" });
+			} catch {}
+		}
 		if (this.#options.title && !this.#renderer.isDestroyed) {
 			try {
 				this.#renderer.setTerminalTitle("");

@@ -199,6 +199,12 @@ describe.serial("Rex acceptance", () => {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	});
 
+	const waitStatus = (block: string, state: "idle" | "working" | "done") =>
+		until(`Rex program status ${state}`, async () => {
+			const status = await rexOut(["block", "call", "-s", session, "-b", block, "program_status"]);
+			const { records }: { records: { app?: string; state: string }[] } = JSON.parse(status);
+			return records.some(record => record.app === "pirex" && record.state === state);
+		});
 	const run = (ws: string, ...args: string[]) =>
 		pirex(["run", "--workspace", ws, "--rex-session", session, "--agent", "fake", ...args]);
 	const waitClosed = async (block: string) =>
@@ -314,6 +320,7 @@ describe.serial("Rex acceptance", () => {
 		const block = await until("the child's pane", () => blockOf(runDir, id));
 		await until("the task to start", () => fs.existsSync(childPaths(runDir, id).started));
 		await until("the pane's UI", async () => /message|Enter queues/.test(await rex.capture(session, block)));
+		await waitStatus(block, "working");
 		await rex.send(session, block, "also write the lexer");
 		await rex.sendKey(session, block, "enter");
 		await until("the queued steer", async () => (await rex.capture(session, block)).includes("queued (1)"));
@@ -860,6 +867,7 @@ describe.serial("Rex acceptance", () => {
 			await rex.sendKey(session, target, "enter");
 		};
 		await until("the parent's UI", async () => /Describe the work/.test(await rex.capture(session, block)));
+		await waitStatus(block, "idle");
 		await enter(block, "delegate: write the config [ask]");
 		const runDir = runDirOf(ws);
 		const id = await until("the child", () => children(runDir)[0]);
@@ -907,6 +915,7 @@ describe.serial("Rex acceptance", () => {
 			assert.match(programStatus, /"state":\s*"blocked"/, programStatus);
 			assert.match(programStatus, /permission/, programStatus);
 		});
+		await waitStatus(block, "working");
 		await enter(childBlock, "y");
 		const after = await until(
 			"the child's result in the parent, and the header cleared",
@@ -917,6 +926,7 @@ describe.serial("Rex acceptance", () => {
 			20_000,
 		).catch(() => "");
 		await waitClosed(childBlock);
+		await waitStatus(block, "done");
 		check(
 			"answering clears it: no approval.json, no header warning, an approval_answered event, and the work goes on",
 			() => {

@@ -400,8 +400,10 @@ async function runWorkerSession(
 	// The task can finish before the UI opens. Buffer its result until we can render the line.
 	let pendingResult: TaskResult | undefined;
 	const showTaskResult = (result: TaskResult) => {
-		if (view && ui) ui.line(() => view.taskResultLine(result));
-		else pendingResult = result;
+		if (view && ui) {
+			ui.line(() => view.taskResultLine(result));
+			ui.refresh();
+		} else pendingResult = result;
 	};
 	const handleStop = async (): Promise<void> => {
 		if (stopping || closing) return;
@@ -532,6 +534,7 @@ async function runWorkerSession(
 		const { ChatUI, chatTitle } = view;
 		ui = await ChatUI.open({
 			title: childTerminalTitle(childId, child.name),
+			awaitingWork: () => pending,
 			resume: { runDir, cwd: workspace, childId },
 			models,
 			header: {

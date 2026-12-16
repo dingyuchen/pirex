@@ -74,8 +74,8 @@ class FakeSession extends SessionBase {
 			resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
 		});
 	}
-	end(): void {
-		this.finish("completed");
+	end(status: "completed" | "interrupted" | "failed" = "completed"): void {
+		this.finish(status);
 	}
 	async interrupt(): Promise<void> {}
 	async close(): Promise<void> {}
@@ -2573,6 +2573,40 @@ test("slash suggestions leave the model picker and approvals alone", async () =>
 	await t.mockInput.typeText("y");
 	t.mockInput.pressEnter();
 	assert.equal(await answer, true);
+});
+
+test("Rex program status follows live work, restores working after approval, and clears on close", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "program-status-"));
+	const { t, session, conversation, ui, type } = await open(dir);
+	const report = spyOn(t.renderer, "setProgramStatus").mockReturnValue(true);
+	conversation.send("go");
+	session.ask("run npm test");
+	ui.refresh();
+	await type("y");
+	session.end();
+	ui.refresh();
+	conversation.send("again");
+	session.end("failed");
+	conversation.send("retry");
+	session.limit();
+	assert.equal(report.mock.calls.at(-1)?.[0].state, "working");
+	conversation.resumeNow();
+	session.end("interrupted");
+	ui.close();
+	assert.deepEqual(
+		report.mock.calls.map(([status]) => status),
+		[
+			{ state: "working", app: "pirex" },
+			{ state: "blocked", kind: "permission", app: "pirex", message: "allow run npm test" },
+			{ state: "working", app: "pirex" },
+			{ state: "done", app: "pirex" },
+			{ state: "working", app: "pirex" },
+			{ state: "error", app: "pirex" },
+			{ state: "working", app: "pirex" },
+			{ state: "idle", app: "pirex" },
+			{ state: "clear" },
+		],
+	);
 });
 
 test("approvals: y answers the oldest question; a question withdrawn when the work ends leaves the composer", async () => {

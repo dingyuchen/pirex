@@ -75,6 +75,12 @@ Pirex places no limit on the number of children a run can start or have working 
 
 The `children` tool and parent `/status` count direct children. `pirex inspect` covers the whole tree and identifies each child’s delegator. They show counts such as `12 started, 5 working`. A child stops counting as working when its worker records a result or the parent learns that the worker is missing. For compatibility, `inspect --json` keeps the counts under `childLimits`.
 
+### Rex pane status
+
+Interactive parent and child panes use the [Rex Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501) with `app=pirex`. A pane starts `idle` and reports `working` during a turn, including automatic retries, usage waits and waits for delegated results. A permission request takes priority with `blocked`. After a successful turn the pane reports `done` until the next turn, so you can see that an answer is ready while the chat stays open. A failed turn reports `error`, and an interrupted turn returns to `idle`. Reopening a saved transcript doesn't announce old answers.
+
+Inspect a pane with `rex block call -s SESSION -b BLOCK program_status`.
+
 ### Approvals in child panes
 
 Child panes open without focus, so a child that asks for approval would otherwise wait unseen. While a child's agent waits for an answer:

@@ -341,6 +341,11 @@ export class Conversation {
 		);
 	}
 
+	/** From the first busy event through recovery and approval withdrawal, until the final outcome is recorded. */
+	get turnInProgress(): boolean {
+		return this.#period || this.#wait !== undefined || this.#deferred.length > 0;
+	}
+
 	#notice(level: string, text: string): void {
 		this.record({ kind: "notice", level, text });
 	}
