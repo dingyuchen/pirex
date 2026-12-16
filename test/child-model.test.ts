@@ -46,6 +46,7 @@ test("only a parent can switch its own live child, during work and after deliver
 		// A draft keeps the original pane open for post-delivery model changes.
 		hasPendingInteraction: true,
 		line() {},
+		refresh() {},
 		close() {
 			exit.resolve();
 		},
