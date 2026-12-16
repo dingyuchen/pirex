@@ -110,20 +110,20 @@ export function createPirexCodeMode(
 		.filter(agent => agent.available)
 		.map(agent => agent.name);
 
-	const pirexNamespace = Namespace.make({
+	const definitions = {
 		description: "Pirex multi-agent orchestration tools",
 		tools: {
 			...(freshParent && childId === undefined
 				? {
-						set_title: Tool.make({
+						set_title: {
 							description: "Set this new parent session's terminal title once. Choose a short task name.",
 							input: { type: "object", ...closedObject({ title: str() }) },
 							output: outputs.set_title,
 							execute: wrapSync(args => runSetTitle(runDir, args)),
-						}),
+						},
 					}
 				: {}),
-			delegate: Tool.make({
+			delegate: {
 				description:
 					"Start a new child pane (name + task) or switch an open direct child's model/effort (child_id + provider/model/effort). Returns immediately with child_id.",
 				input: openObject({
@@ -140,20 +140,20 @@ export function createPirexCodeMode(
 				}),
 				output: outputs.delegate,
 				execute: wrapTool(args => runDelegate(ctx, args)),
-			}),
-			agents: Tool.make({
+			},
+			agents: {
 				description: "List other agents in this run with structured rows and a 120-character task preview.",
 				input: noArgs,
 				output: outputs.agents,
 				execute: wrapSync(() => runAgents(ctx)),
-			}),
-			children: Tool.make({
+			},
+			children: {
 				description: "List direct children with status, task previews, worktrees and usage counts.",
 				input: noArgs,
 				output: outputs.children,
 				execute: wrapSync(() => runChildren(ctx)),
-			}),
-			send_message: Tool.make({
+			},
+			send_message: {
 				description: `Send a message to \`parent\` or a child ID (at most ${MESSAGE_LIMIT} messages per run). Returns immediately.`,
 				input: openObject({
 					to: str({ description: "`parent`, or a child ID such as c-1a2b3c4d5e." }),
@@ -162,16 +162,16 @@ export function createPirexCodeMode(
 				}),
 				output: outputs.send_message,
 				execute: wrapSync(args => runSendMessage(ctx, args)),
-			}),
-			cancel_child: Tool.make({
+			},
+			cancel_child: {
 				description: "Stop a direct child that is still working. Its cancelled result arrives later as a message.",
 				input: openObject({
 					child_id: str({ description: "Direct child ID, e.g. c-1a2b3c4d5e." }),
 				}),
 				output: outputs.cancel_child,
 				execute: wrapSync(args => runCancelChild(ctx, args)),
-			}),
-			display: Tool.make({
+			},
+			display: {
 				description: "Show an image, Markdown, or both inline in this conversation. Supply path, markdown, or both.",
 				input: {
 					type: "object",
@@ -182,8 +182,21 @@ export function createPirexCodeMode(
 				},
 				output: outputs.display,
 				execute: wrapSync(args => runDisplay(ctx, args)),
-			}),
+			},
 		},
+	};
+	const entries: [
+		string,
+		{
+			description: string;
+			input: Tool.JsonSchema;
+			output: Tool.JsonSchema;
+			execute: ReturnType<typeof wrapTool<unknown>>;
+		},
+	][] = Object.entries(definitions.tools);
+	const pirexNamespace = Namespace.make({
+		description: definitions.description,
+		tools: Object.fromEntries(entries.map(([name, tool]) => [name, Tool.make(tool)])),
 	});
 
 	const runtime = CodeMode.make({
@@ -199,6 +212,13 @@ export function createPirexCodeMode(
 
 	return {
 		description,
+		operations: entries.map(([name, tool]) => ({
+			name,
+			description: tool.description,
+			inputSchema: tool.input,
+			outputSchema: tool.output,
+			invoke: args => tool.execute(args).pipe(Effect.mapError(error => error.message)),
+		})),
 		execute: Effect.fnUntraced(
 			function* (code: string) {
 				if (typeof code !== "string" || !code.trim()) {

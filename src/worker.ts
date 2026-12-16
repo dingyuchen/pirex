@@ -30,7 +30,7 @@ import { currentPaneOwnerInfo, isStopRequested, runLineage, stopDescendants } fr
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.ts";
 import { testHooks } from "./testhooks.ts";
 import {
-	DISPLAY_INSTRUCTIONS,
+	paneTools,
 	ChildSupervisor,
 	finishPane,
 	startPaneAgent,
@@ -51,21 +51,24 @@ import { childTerminalTitle } from "./title.ts";
 import type { ChatUI, TaskResult } from "./tui/index.tsx";
 import { loadUI } from "./tui/load.ts";
 
-export const WORKER_INSTRUCTIONS =
-	"You are a coding agent working on a task that Pirex, a coordinating agent, delegated to you. Do the task in the " +
-	"workspace. A person may watch this conversation and send you messages while you work; follow them. Finish with a " +
-	"short report: what you changed, how you checked it, and anything left undone or failed. " +
-	"Use the `pirex_execute` tool for Pirex operations. Its `code` argument is a JavaScript program body. " +
-	"Call functions under `tools.pirex`, e.g. `return await tools.pirex.agents()`. " +
-	"Use `delegate` with a distinct, short task-based pane `name`, a self-contained task and optional provider, model and effort for independent work. " +
-	"Your children's results arrive as [Pirex] messages. End your turn when waiting for them, then review the results. " +
-	"Use `children` and `cancel_child` for your direct children, " +
-	"and `delegate` with child_id and provider, model and/or effort to change a direct child's model or effort. " +
-	"Use `agents` to find your parent's address and peers (`parent` always means the run coordinator). " +
-	"Use `send_message` for questions, blockers or coordination. It returns at once: don't wait " +
-	"or poll for an answer; keep working on what you can. Replies and messages from other agents arrive as [Pirex] " +
-	"messages; when one asks you something, your final message of that turn goes back to the sender as the reply. " +
-	DISPLAY_INSTRUCTIONS;
+function workerInstructions(agent: string) {
+	const tools = paneTools(agent);
+	return (
+		"You are a coding agent working on a task that Pirex, a coordinating agent, delegated to you. Do the task in the " +
+		"workspace. A person may watch this conversation and send you messages while you work; follow them. Finish with a " +
+		"short report: what you changed, how you checked it, and anything left undone or failed. " +
+		tools.instructions +
+		"Use `delegate` with a distinct, short task-based pane `name`, a self-contained task and optional provider, model and effort for independent work. " +
+		"Your children's results arrive as [Pirex] messages. End your turn when waiting for them, then review the results. " +
+		"Use `children` and `cancel_child` for your direct children, " +
+		"and `delegate` with child_id and provider, model and/or effort to change a direct child's model or effort. " +
+		"Use `agents` to find your parent's address and peers (`parent` always means the run coordinator). " +
+		"Use `send_message` for questions, blockers or coordination. It returns at once: don't wait " +
+		"or poll for an answer; keep working on what you can. Replies and messages from other agents arrive as [Pirex] " +
+		"messages; when one asks you something, your final message of that turn goes back to the sender as the reply. " +
+		tools.display
+	);
+}
 
 /** What the agent is told when a relaunched worker continues a task an earlier worker was cut off from. */
 export const continuationPrompt = (task: string, delegated = false): string =>
@@ -304,7 +307,7 @@ function runWorkerSession(
 			effort: initialEffort,
 			cwd: workspace,
 			model: sessionModel(earlier),
-			instructions: WORKER_INSTRUCTIONS + note,
+			instructions: workerInstructions(agentRef) + note,
 			mcpServers: [paneMcpServer(runDir, childId)],
 			access: run.access,
 			log: (line: string) => log(line, { show: false }),

@@ -875,6 +875,51 @@ test("Codex recovers the same thread on the next send after a shared server cras
 	}
 });
 
+test.skipIf(!hasCodex)("Codex native Pirex namespace", async () => {
+	const upstream = await startFakeResponsesServer();
+	const cwd = fs.mkdtempSync(path.join(tmp, "native-"));
+	fs.mkdirSync(path.join(cwd, "children"));
+	fs.writeFileSync(
+		path.join(cwd, "run.json"),
+		JSON.stringify({
+			runId: "native",
+			createdAt: new Date().toISOString(),
+			workspace: cwd,
+			task: "test",
+			agent: "codex",
+			childAgent: null,
+			access: "full",
+			rex: { sessionId: "unused", created: false },
+			maxWorkerLaunches: null,
+			keepWorkerPanes: true,
+		}),
+	);
+	cleanupTestCodex("codex", path.join(cwd, "home"));
+	setEnv(upstream.codexHome(path.join(cwd, "home")));
+	try {
+		let resume: string | undefined;
+		for (const turn of ["start", "resume"]) {
+			const session = await Effect.runPromise(
+				CodexSession.start("codex", { cwd, resume, access: "full", mcpServers: [paneMcpServer(cwd)] }),
+			);
+			try {
+				resume = session.sessionId;
+				const done = collect(session).idle();
+				session.send(`${turn} [native-pirex]`);
+				const result = await done;
+				assert.equal(result.status, "completed", result.error);
+				const output = upstream.requests.at(-1)?.execOutput ?? "";
+				assert.match(output, /No children yet/);
+				assert.match(output, /Display failed/);
+			} finally {
+				await Effect.runPromise(session.close());
+			}
+		}
+	} finally {
+		await upstream.close();
+	}
+});
+
 test.skipIf(!hasCodex)(
 	"Codex app-server (the installed CLI, offline upstream): turns, and reopening the thread",
 	async () => {

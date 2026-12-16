@@ -98,7 +98,16 @@ A question still unanswered when its work ends (the turn is interrupted or cance
 
 ## Code Mode
 
-Each pane exposes one Pirex tool, `pirex_execute`. Its `code` argument contains a JavaScript program body. The harness may prefix the name with the server name. Pirex runs each program in a fresh [Psychoscript](https://github.com/anomalyco/psychoscript) interpreter. It exposes six shared functions under `tools.pirex` and returns the program's result to the model.
+**Codex** enables native Code Mode for the thread and registers Pirex operations as a `pirex` namespace through the experimental App Server dynamic tools API. In Codex’s `exec`, names use a double underscore. Pass `{}` to operations without arguments. For example:
+
+```js
+const result = await tools.pirex__children({})
+text(result.isError ? result.content : result.structuredContent.children)
+```
+
+Codex runs the JavaScript and manages its execution limits. Pirex handles each operation in the calling pane. Resumed threads keep the tools registered when they were created, including `pirex_execute` on older threads.
+
+**Other adapters** expose one Pirex tool, `pirex_execute`. Its `code` argument contains a JavaScript program body. The harness may prefix the name with the server name. Pirex runs each program in a fresh [Psychoscript](https://github.com/anomalyco/psychoscript) interpreter. It exposes six shared functions under `tools.pirex` and returns the program's result to the model.
 
 In a new interactive session, the parent agent can also call `await tools.pirex.set_title({ title: "Login tests" })` once the first task is clear. Pirex replaces the default workspace title with a single line of up to 80 characters and saves it in the run's `title.json`. Only one successful call is allowed. Children, headless runs and reopened sessions cannot call this function. Reopening restores the saved title, and `/new` starts with a fresh workspace title and one rename available.
 
@@ -119,7 +128,7 @@ Each delegation returns immediately. Child results arrive later as messages in t
 
 A program can make up to 32 tool calls. Source and interpreter output each have a 32 KiB limit. The interpreter checks a 30-second timeout during execution. This is a cooperative limit, with no separate process or memory isolation. The script sees 120-character task previews in `agents().agents` and `children().children`. Use `return (await tools.pirex.children()).children.filter(c => c.working).map(c => c.child_id)` to return only active child IDs.
 
-Codex registers the tool when it creates a thread using the experimental App Server dynamic tools API. Start a fresh thread for Code Mode if you resume a Codex thread created before this change. Claude Code uses an in-process SDK server. ACP agents receive a stdio MCP server with the same single tool. Pirex scripts have no direct shell, filesystem or network API.
+Claude Code uses an in-process SDK server. OpenCode and ACP agents receive a stdio MCP server with the same single tool. Psychoscript programs have no direct shell, filesystem or network API.
 
 ## Agent messages
 
@@ -339,15 +348,6 @@ How the other runtimes are driven:
 | Runtime steering (agent messages and explicit replies) | `turn/steer` (Ctrl+Enter: `turn/interrupt` + new turn) | input with `priority: "next"` (Ctrl+Enter: `interrupt()` + new input) | queued as the next prompt (Ctrl+Enter: `session/cancel` + next prompt) |
 | Stop | `turn/interrupt` | `interrupt()` | `session/cancel` |
 
-## Failures and usage limits
-
-When an agent's work fails, Pirex classifies why from what the runtime reports, and records it as `failure: { kind, message, resetsAt? }` on the turn's outcome, the child's `result.json` and the run's `result.json`:
-
-| Kind | Meaning | Recognized from |
-| --- | --- | --- |
-| `usage_limit` | The account hit its usage limit. `resetsAt` says when it resets, when known | HTTP 429; Codex `usageLimitExceeded`; Claude `rate_limit`; ACP error data with status 429 |
-| `auth` | Not signed in, or the credentials were refused | HTTP 401/403; Codex `unauthorized`; Claude `authentication_failed` and similar; ACP "authentication required" (-32000) |
-| `transient` | Overloaded, a 5xx, or the network | HTTP 408, 425, 5xx (529 included); Codex `serverOverloaded`, connection and stream failures |
 ### Shared provider servers
 
 Codex and OpenCode panes coordinate directly through local file locks. Closing the last pane leaves the provider server available for reuse. Providers manage idle resource cleanup. OpenCode MCP requests require a live conversation lock matching the route’s unique claim token. Startup removes abandoned routes under the same lock. OpenCode uses its native service discovery and recovery, with separate registrations for different executables, configuration and data locations, inline configuration, and Pirex MCP commands.
@@ -364,6 +364,15 @@ If the server dies, an interrupted turn fails. The next prompt starts or joins a
 
 To use an externally managed shared server, set `PIREX_CODEX_SOCKET` to its absolute Unix socket path. Pirex forwards this setting to workers and reopened panes. It never starts or stops that server, and reports an error if the socket is unavailable.
 
+## Failures and usage limits
+
+When an agent's work fails, Pirex classifies why from what the runtime reports, and records it as `failure: { kind, message, resetsAt? }` on the turn's outcome, the child's `result.json` and the run's `result.json`:
+
+| Kind | Meaning | Recognized from |
+| --- | --- | --- |
+| `usage_limit` | The account hit its usage limit. `resetsAt` says when it resets, when known | HTTP 429; Codex `usageLimitExceeded`; Claude `rate_limit`; ACP error data with status 429 |
+| `auth` | Not signed in, or the credentials were refused | HTTP 401/403; Codex `unauthorized`; Claude `authentication_failed` and similar; ACP "authentication required" (-32000) |
+| `transient` | Overloaded, a 5xx, or the network | HTTP 408, 425, 5xx (529 included); Codex `serverOverloaded`, connection and stream failures |
 | `other` | Anything else (refusal, context window, bad request, ...) | |
 
 Without a structured code or status, the error message decides. A usage limit's reset comes from the error when it carries one (ACP error data `resetsAt`, Claude's `usage limit reached|<epoch>` text, a rejecting Claude rate-limit event), else from the account limits the runtime last reported (`/usage`), taking the latest reset of the windows at 100%.

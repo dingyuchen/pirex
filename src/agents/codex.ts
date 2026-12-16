@@ -264,26 +264,44 @@ export class CodexSession extends SessionBase {
 			const common = {
 				cwd: o.cwd,
 				...policy,
-				config: mcpConfig(servers.filter(server => !server.codeMode)),
+				config: {
+					...mcpConfig(servers.filter(server => !server.codeMode)),
+					...(native?.operations ? { "features.code_mode": true } : {}),
+				},
 				...(o.model ? { model: o.model } : {}),
 				...(o.instructions ? { developerInstructions: o.instructions } : {}),
 			};
 			// Codex persists dynamic tools with the thread. Resume only needs the call handler.
-			const dynamicTools = native
+			const dynamicTools = native?.operations
 				? [
 						{
-							type: "function",
-							name: "pirex_execute",
-							description: native.description,
-							inputSchema: {
-								type: "object",
-								properties: { code: { type: "string" } },
-								required: ["code"],
-								additionalProperties: false,
-							},
+							type: "namespace",
+							name: "pirex",
+							description: "Pirex multi-agent orchestration tools",
+							tools: native.operations.map(({ name, description, inputSchema, outputSchema }) => ({
+								type: "function",
+								name,
+								description,
+								inputSchema,
+								outputSchema,
+							})),
 						},
 					]
-				: undefined;
+				: native
+					? [
+							{
+								type: "function",
+								name: "pirex_execute",
+								description: native.description,
+								inputSchema: {
+									type: "object",
+									properties: { code: { type: "string" } },
+									required: ["code"],
+									additionalProperties: false,
+								},
+							},
+						]
+					: undefined;
 			const resume = this.#threadId || o.resume;
 			if (resume) yield* fromSync(() => this.#owner.claim(resume));
 			const start = this.#rpc.request("thread/start", { ...common, dynamicTools });
@@ -637,6 +655,17 @@ export class CodexSession extends SessionBase {
 				case "item/tool/call": {
 					if (!this.#native || params["threadId"] !== this.#threadId)
 						return yield* Effect.fail(new Error("Unexpected Codex tool call"));
+					if (params["namespace"] === "pirex") {
+						const operation = this.#native.operations?.find(op => op.name === params["tool"]);
+						if (!operation) return yield* Effect.fail(new Error("Unknown Pirex operation"));
+						return yield* operation.invoke(params["arguments"]).pipe(
+							Effect.match({
+								onSuccess: structuredContent => ({ structuredContent, success: true }),
+								onFailure: errorMessage => ({ errorMessage, success: false }),
+							}),
+						);
+					}
+					// Older threads persist the single Psychoscript tool.
 					if (params["tool"] !== "pirex_execute" || params["namespace"] != null)
 						return yield* Effect.fail(new Error("Unexpected Codex tool call"));
 					const code = str(obj(params["arguments"])["code"]);

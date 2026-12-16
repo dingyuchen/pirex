@@ -13,7 +13,7 @@ import { attempt, Result } from "../../src/effect.ts";
 export type FakePart = { type: string; text?: string; imageUrl?: string };
 
 /** One request the server answered. */
-export type FakeRequest = { url: string; model: unknown; effort: unknown; userParts: FakePart[] };
+export type FakeRequest = { url: string; model: unknown; effort: unknown; userParts: FakePart[]; execOutput?: string };
 
 export type FakeResponsesServer = {
 	port: number;
@@ -153,7 +153,24 @@ export async function startFakeResponsesServer(
 			send({ type: "response.created", response: { id } });
 			const codeRequest =
 				last.includes("[pirex-execute]") && field(list(field(body, "input")).at(-1), "type") !== "function_call_output";
-			if (codeRequest && requests.length <= 8) {
+			const previous = list(field(body, "input")).at(-1);
+			if (field(previous, "type") === "custom_tool_call_output") {
+				requests.at(-1)!.execOutput = list(field(previous, "output"))
+					.map(part => field(part, "text"))
+					.join("");
+			}
+			if (last.includes("[native-pirex]") && field(previous, "role") === "user") {
+				send({
+					type: "response.output_item.done",
+					item: {
+						type: "custom_tool_call",
+						name: "exec",
+						call_id: `call_${id}`,
+						id: `ctc_${id}`,
+						input: "text((await tools.pirex__children({})).structuredContent);text(await tools.pirex__display({}))",
+					},
+				});
+			} else if (codeRequest && requests.length <= 8) {
 				send({
 					type: "response.output_item.done",
 					item: {
@@ -219,6 +236,8 @@ export async function startFakeResponsesServer(
 			);
 			return { CODEX_HOME: home, PIREX_FAKE_UPSTREAM_KEY: "offline-dummy" };
 		},
-		close: () => server.stop(true),
+		close: async () => {
+			await server.stop(true);
+		},
 	};
 }

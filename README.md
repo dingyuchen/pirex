@@ -82,7 +82,7 @@ pirex agents add gemini -- gemini --experimental-acp
 pirex --agent gemini
 ```
 
-Each pane gets [Code Mode](docs/reference.md#code-mode) through one tool, `pirex_execute`. An agent can call `tools.pirex.delegate` several times in one program and pass `worktree: true` to isolate each child on a dedicated branch. Each child opens in an unfocused Rex tab running `pirex worker` directly, so you can keep typing in the parent. Jump into a child pane to correct an assumption or send another screenshot. Once the parent receives a result, the child's original pane closes when idle. Unsent drafts, open pickers and pending messages delay closure. Reopen a saved conversation with `/lineage` or `pirex attach`. Reopened panes and panes where you start a follow-up stay open for further conversation.
+Each pane gets [Code Mode](docs/reference.md#code-mode) through Codex’s native `exec` tool or `pirex_execute` on other adapters. An agent can delegate several tasks in one program and pass `worktree: true` to isolate each child on a dedicated branch. Each child opens in an unfocused Rex tab running `pirex worker` directly, so you can keep typing in the parent. Jump into a child pane to correct an assumption or send another screenshot. Once the parent receives a result, the child's original pane closes when idle. Unsent drafts, open pickers and pending messages delay closure. Reopen a saved conversation with `/lineage` or `pirex attach`. Reopened panes and panes where you start a follow-up stay open for further conversation.
 
 ### Switch models from the conversation
 

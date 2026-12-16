@@ -26,12 +26,20 @@ export const ACCESS_MODES = ["full", "supervised"] as const;
 export type Access = (typeof ACCESS_MODES)[number];
 
 export type CodeModeSpec = {
+	readonly operations?: readonly {
+		readonly name: string;
+		readonly description: string;
+		readonly inputSchema: unknown;
+		readonly outputSchema: unknown;
+		readonly invoke: (args: unknown) => Effect.Effect<unknown, string>;
+	}[];
 	readonly description: string;
 	readonly execute: (code: string) => Effect.Effect<{ text: string; isError: boolean }, unknown>;
 };
 
 /** OpenCode and ACP use the stdio command. Codex and Claude bind codeMode directly when supplied. */
 export type McpServerSpec = {
+	readonly pane?: { runDir: string; childId?: string | undefined; freshParent: boolean };
 	readonly codeMode?: CodeModeSpec;
 	readonly name: string;
 	readonly command: string;
@@ -39,7 +47,6 @@ export type McpServerSpec = {
 	readonly env: Readonly<Record<string, string>>;
 };
 
-	readonly pane?: { runDir: string; childId?: string | undefined; freshParent: boolean };
 /**
  * Why work failed, as far as a parent (or a person) can act on it:
  * - `usage_limit`: the account hit its usage limit; try again after `resetsAt`, or use another agent.

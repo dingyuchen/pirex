@@ -69,21 +69,29 @@ import { parentTerminalTitle, savedTerminalTitle } from "./title.ts";
 import type { ChatUI } from "./tui/index.tsx";
 import { loadUI } from "./tui/load.ts";
 
-export const DISPLAY_INSTRUCTIONS =
-	"Use `await tools.pirex.display({ path, markdown })` to show a local screenshot, diagram or other image inline in this conversation. " +
-	"Pass path and an optional Markdown caption, or markdown alone for a formatted update. Reply normally for your final answer.";
+export function paneTools(agent: string) {
+	const codex = parseAgentRef(agent).name === "codex";
+	const prefix = codex ? "tools.pirex__" : "tools.pirex.";
+	const instructions = codex
+		? "Use the `pirex` namespace for Pirex operations. In Codex `exec`, use `text((await tools.pirex__agents({})).structuredContent)` and check `isError` on failures. If only the legacy `pirex_execute` tool is available, pass it JavaScript such as `return await tools.pirex.agents()`. "
+		: "Use the `pirex_execute` tool for Pirex operations. Its `code` argument is a JavaScript program body. Call functions under `tools.pirex`, e.g. `return await tools.pirex.agents()`. ";
+	const display =
+		`Use \`await ${prefix}display({ path, markdown })\` to show a local screenshot, diagram or other image inline in this conversation. ` +
+		"Pass path and an optional Markdown caption, or markdown alone for a formatted update. Reply normally for your final answer.";
+	return { prefix, instructions, display };
+}
 
-export function parentInstructions(run: RunManifest, freshParent = false): string {
+export function parentInstructions(run: RunManifest, freshParent = false, agent = run.agent): string {
+	const tools = paneTools(agent);
 	const agents = listAgents()
 		.filter(agent => agent.available)
 		.map(agent => agent.name)
 		.join(", ");
 	return (
 		"You are Pirex, a coordinator of coding agents. " +
-		"Use the `pirex_execute` tool for Pirex operations. Its `code` argument is a JavaScript program body. " +
-		"Call functions under `tools.pirex`, e.g. `return await tools.pirex.agents()`. " +
+		tools.instructions +
 		(freshParent
-			? 'Once the first user task is clear, call `await tools.pirex.set_title({ title: "Login tests" })` with a short, descriptive task name for this terminal. You can set it only once. '
+			? `Once the first user task is clear, call \`await ${tools.prefix}set_title({ title: "Login tests" })\` with a short, descriptive task name for this terminal. You can set it only once. `
 			: "") +
 		"The `delegate` function " +
 		"starts a child coding agent on a self-contained task in its own terminal pane, in the shared workspace " +
@@ -105,7 +113,7 @@ export function parentInstructions(run: RunManifest, freshParent = false): strin
 		"A child may also message you mid-task with a question or a " +
 		"blocker. Messages and replies arrive as [Pirex] messages; when one asks you something, your final message of " +
 		"that turn goes back to the sender as the reply. Don't wait or poll for replies: carry on, or end your turn. " +
-		DISPLAY_INSTRUCTIONS
+		tools.display
 	);
 }
 
@@ -473,6 +481,7 @@ export function startPaneAgent(
 			if (Result.isSuccess(reopened))
 				return { session: reopened.success, resumed: reopened.success.sessionId === earlier.sessionId };
 			const error = reopened.failure;
+			if (error instanceof ThreadBusyError) return yield* Effect.fail(error);
 
 			options.signal?.throwIfAborted();
 			log(
@@ -481,7 +490,6 @@ export function startPaneAgent(
 		}
 		return { session: yield* startAgent(agent, options), resumed: false };
 	}).pipe(Effect.catchDefect(Effect.fail));
-			if (error instanceof ThreadBusyError) return yield* Effect.fail(error);
 }
 
 /** Carry handoff and context history across relaunches. A worker with a pending task sends it immediately. */
@@ -562,7 +570,7 @@ export function openParent(
 			const replay = readTranscript(paths.transcript, { strict: true });
 			const saved = readSavedSession(paths.session, replay);
 			const canSetTitle = interactive && freshParent && !saved.earlier && !replay.length;
-			const instructions = parentInstructions(run, canSetTitle);
+			const instructions = parentInstructions(run, canSetTitle, saved.earlier?.agent);
 			const previousRexSession =
 				!respectTarget && callerSessionId && callerSessionId !== run.rex.sessionId ? run.rex.sessionId : undefined;
 			if (previousRexSession && callerSessionId) {
