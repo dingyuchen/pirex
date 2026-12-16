@@ -355,11 +355,16 @@ const main = Effect.fnUntraced(function* (argv: string[]): Effect.fn.Return<numb
 		case "mcp": {
 			const { values } = parseArgs({
 				args: rest,
-				options: { "run-dir": { type: "string" }, child: { type: "string" }, "fresh-parent": { type: "boolean" } },
+				options: {
+					"run-dir": { type: "string" },
+					child: { type: "string" },
+					"fresh-parent": { type: "boolean" },
+					shared: { type: "boolean" },
+				},
 			});
 			if (!values["run-dir"]) return usage("mcp needs --run-dir");
 			const { serveMcp } = yield* fromPromise(() => import("./mcp.ts"));
-			return yield* serveMcp(values["run-dir"], values.child, values["fresh-parent"]);
+			return yield* serveMcp(values["run-dir"], values.child, values["fresh-parent"], values.shared);
 		}
 		default:
 			// Plain `pirex`, with run options or a task but no command.

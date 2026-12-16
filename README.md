@@ -68,7 +68,7 @@ The same composer, tool output, approval prompts, attachments and keyboard contr
 | --- | --- |
 | Codex | The official `codex app-server` over JSON-RPC |
 | Claude Code | The [Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/overview) with your Claude Code login |
-| OpenCode | The [OpenCode v2 client](https://opencode.ai/docs/build/client) with a private `opencode serve` process per pane |
+| OpenCode | The [OpenCode v2 client](https://opencode.ai/docs/build/client) with a shared Pirex service and a session per pane |
 | [Agent Client Protocol](https://agentclientprotocol.com) | A registered ACP command |
 
 Across all harnesses, **Enter** sends when idle. While the agent works, **Enter** queues your message and attachments above the composer. Each time the agent finishes a turn, Pirex sends the oldest queued message. **Ctrl+Enter** interrupts the active turn and sends all queued messages in order, followed by your current draft, as one prompt. This works even with an empty composer.

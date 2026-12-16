@@ -6,10 +6,14 @@ import type { McpServerSpec } from "./agents/types.ts";
 import { CODE_MODE_TOOL_NAME, createPirexCodeMode } from "./code-mode.ts";
 import { PIREX_COMMAND } from "./pane.ts";
 import { VERSION } from "./version.ts";
+import { ownsRoute } from "./servers/thread.ts";
+import path from "node:path";
+import { readJson } from "./fsutil.ts";
 
 export const MCP_SERVER_NAME = "pirex";
 
 export const paneMcpServer = (runDir: string, childId?: string, freshParent = false): McpServerSpec => ({
+	pane: { runDir, childId, freshParent },
 	name: MCP_SERVER_NAME,
 	command: PIREX_COMMAND[0]!,
 	args: [
@@ -30,6 +34,7 @@ export const serveMcp = Effect.fnUntraced(function* (
 	runDir: string,
 	childId?: string,
 	freshParent = false,
+	shared = false,
 ): Effect.fn.Return<number, unknown> {
 	const { Server } = yield* fromPromise(() => import("@modelcontextprotocol/sdk/server/index.js"));
 	const { StdioServerTransport } = yield* fromPromise(() => import("@modelcontextprotocol/sdk/server/stdio.js"));
@@ -64,7 +69,17 @@ export const serveMcp = Effect.fnUntraced(function* (
 		if (request.params.name !== CODE_MODE_TOOL_NAME) return text(`unknown tool ${request.params.name}`, true);
 		const code = args["code"];
 		if (typeof code !== "string") return text("pirex_execute requires a string `code` argument.", true);
-		const result = await Effect.runPromise(codeMode.execute(code));
+		let target = codeMode;
+		if (shared) {
+			// OpenCode supplies this metadata outside model-controlled tool arguments.
+			// Never fall back to the parent when a session has no live pane.
+			const id = request.params._meta?.["ai.opencode/sessionID"];
+			if (typeof id !== "string" || !/^ses_[\w-]+$/.test(id)) return text("Missing OpenCode session", true);
+			const route = readJson(path.join(runDir, id)) as (McpServerSpec["pane"] & { token: string }) | undefined;
+			if (!route || !ownsRoute(id, route.token)) return text("Pane disconnected", true);
+			target = createPirexCodeMode(route.runDir, route.childId, undefined, route.freshParent);
+		}
+		const result = await Effect.runPromise(target.execute(code));
 		return text(result.text, result.isError);
 	});
 

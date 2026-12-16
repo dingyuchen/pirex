@@ -223,21 +223,53 @@ test.skipIf(!Bun.which(process.env["PIREX_OPENCODE_BIN"] || "opencode"))(
 		const mcp = paneMcpServer(cwd);
 		const options = {
 			cwd,
+		const { Service } = await import("@opencode/client/service");
+		const { OpenCode } = await import("@opencode/client");
+		const { openCodeState } = await import("../src/agents/opencode-server.ts");
+		const state = openCodeState();
+		const file = path.join(state, "opencode", "service.json");
+		onTestFinished(() => Service.stop({ file }));
 			access: "full" as const,
 			instructions: "Pirex test instructions",
 			mcpServers: [mcp],
 		};
-		// Simulate a busy host where the provider is available before MCP finishes starting.
-		const session = await Effect.runPromise(
-			startAgent("opencode:localtest/echo", {
-				...options,
-				mcpServers: [{ ...mcp, command: "sh", args: ["-c", 'sleep 3; exec "$@"', "sh", mcp.command, ...mcp.args] }],
-			}),
-		);
+		const session = await Effect.runPromise(startAgent("opencode:localtest/echo", options));
+		const pid = JSON.parse(fs.readFileSync(file, "utf8")).pid;
 		try {
 			const { idle, events } = collect(session);
 			const done = idle();
 			session.send("First local message");
+			await assert.rejects(
+				Effect.runPromise(
+					startAgent("opencode", {
+						cwd,
+						access: "full",
+						resume: session.sessionId,
+					}),
+				),
+				/already attached to another Pirex pane/,
+			);
+			const endpoint = await Service.discover({ file });
+			assert.ok(endpoint?.auth);
+			const headers = Service.headers({ url: endpoint.url, auth: endpoint.auth });
+			const sibling = await Effect.runPromise(
+				startAgent("opencode", { ...options, mcpServers: [paneMcpServer(cwd, "c-1234567890")] }),
+			);
+			try {
+				assert.notEqual(session.sessionId, sibling.sessionId);
+				const shared = OpenCode.make({ baseUrl: endpoint.url, headers });
+				for (const sessionID of [session.sessionId, sibling.sessionId]) {
+					assert.equal((await shared.session.get({ sessionID })).id, sessionID);
+				}
+				assert.equal(
+					JSON.parse(fs.readFileSync(path.join(state, "routes", sibling.sessionId), "utf8")).childId,
+					"c-1234567890",
+				);
+			} finally {
+				await Effect.runPromise(sibling.close());
+			}
+			assert.ok(!fs.existsSync(path.join(state, "routes", sibling.sessionId)));
+			assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).pid, pid);
 			assert.deepEqual(await done, { status: "completed", text: "Local reply" });
 			assert.ok(
 				requests.some(body => body.includes("Pirex test instructions") && body.includes("First local message")),
@@ -250,6 +282,7 @@ test.skipIf(!Bun.which(process.env["PIREX_OPENCODE_BIN"] || "opencode"))(
 		const resumed = await Effect.runPromise(startAgent("opencode", { ...options, resume: session.sessionId }));
 		try {
 			assert.equal(resumed.model, "localtest/echo");
+		assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).pid, pid);
 			const { idle, events } = collect(resumed);
 			const done = idle();
 			resumed.send("Second local message");
@@ -271,6 +304,7 @@ test.skipIf(!Bun.which(process.env["PIREX_OPENCODE_BIN"] || "opencode"))(
 	},
 	30000,
 );
+		assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).pid, pid);
 
 test("a confirmed parent choice restores the model and effort on a new session", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "model-default-"));

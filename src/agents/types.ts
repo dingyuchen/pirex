@@ -39,6 +39,7 @@ export type McpServerSpec = {
 	readonly env: Readonly<Record<string, string>>;
 };
 
+	readonly pane?: { runDir: string; childId?: string | undefined; freshParent: boolean };
 /**
  * Why work failed, as far as a parent (or a person) can act on it:
  * - `usage_limit`: the account hit its usage limit; try again after `resetsAt`, or use another agent.

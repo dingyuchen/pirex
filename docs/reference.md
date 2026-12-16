@@ -10,7 +10,7 @@
   - Codex CLI (tested with `codex-cli 0.177.4`). Sign in with `codex login`.
   - Claude Code (tested with 2.1.341). Sign in with `claude`, then `/login`. The `pirex` binary needs `claude` on `PATH`, or its path in `PIREX_CLAUDE_BIN`. From source, without a `claude` on `PATH`, the SDK uses the Claude Code it bundles.
   - Antigravity CLI (`agy` on `PATH`). Pirex starts `agy acp` automatically.
-  - OpenCode v2 (tested with 2.5.1). Put `opencode` on `PATH` or set `PIREX_OPENCODE_BIN`. Pirex starts a private, authenticated loopback server per pane.
+  - OpenCode v2 (tested with 2.5.1). Put `opencode` on `PATH` or set `PIREX_OPENCODE_BIN`. Pirex panes share an authenticated loopback service, separate from the native OpenCode TUI service. Each pane has its own session and Pirex tool context.
   - Any ACP agent you register (see [Agents](#agents)).
 
 Pirex automatically detects `codex`, `claude`, `agy` and `opencode`. One is enough. Run `pirex doctor` to check all of this at once (see [Doctor](#doctor)).

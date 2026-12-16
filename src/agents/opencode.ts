@@ -1,32 +1,18 @@
-// Each pane owns a private OpenCode v2 server. Its inline MCP configuration belongs to
-// that pane alone; the CLI still owns credentials, project configuration and session storage.
+// Use a Pirex-specific service registration so the native TUI never inherits our MCP bridge.
+import fs from "node:fs";
+import path from "node:path";
+import { openCodeEndpoint } from "./opencode-server.ts";
 import { Deferred, Fiber, Stream } from "effect";
-import { readLines } from "./jsonrpc.ts";
 import { OpenCode, type OpenCodeClient, type OpenCodeEvent, type ModelRef } from "@opencode/client";
 import { decodeBase64, isImageMime, textWithNotes } from "../attachments.ts";
 import type { Attachment } from "../domain.ts";
 import { attempt, Result, Effect, fromSync, fromPromise } from "../effect.ts";
-import { errorMessage } from "../fsutil.ts";
-import { opencodeBin } from "./binaries.ts";
+import { errorMessage, writeJsonAtomic } from "../fsutil.ts";
+import { ThreadOwner } from "../servers/thread.ts";
 import { classifyFailure } from "./failures.ts";
 import { aborted, oneLine, SessionBase, type ModelChoice, type SendOptions, type StartOptions } from "./types.ts";
 
 const modelId = (model: ModelRef) => `${model.providerID}/${model.id}`;
-
-function serverConfig(options: StartOptions) {
-	const inline = process.env["OPENCODE_CONFIG_CONTENT"];
-	const config = inline ? JSON.parse(inline) : {};
-	const servers = { ...config.mcp?.servers };
-	for (const server of options.mcpServers ?? []) {
-		servers[server.name] = {
-			type: "local",
-			command: [server.command, ...server.args],
-			environment: server.env,
-			codemode: false,
-		};
-	}
-	return JSON.stringify({ ...config, mcp: { ...config.mcp, servers } });
-}
 
 export class OpenCodeSession extends SessionBase {
 	readonly steering = "native";
@@ -36,7 +22,8 @@ export class OpenCodeSession extends SessionBase {
 	#effort: string | undefined;
 	#models: ModelChoice[] = [];
 	#client!: OpenCodeClient;
-	#server?: Bun.Subprocess;
+	#route?: string;
+	#owner = new ThreadOwner("opencode");
 	#stop = new AbortController();
 	#tools = new Map<string, string>();
 	#sending?: Fiber.Fiber<void>;
@@ -63,48 +50,10 @@ export class OpenCodeSession extends SessionBase {
 	#init() {
 		return Effect.gen({ self: this }, function* () {
 			const o = this.options;
-			const password = crypto.randomUUID();
-			const server = yield* fromSync(() =>
-				Bun.spawn([opencodeBin(), "serve", "--hostname", "127.0.0.1", "--port", "0"], {
-					cwd: o.cwd,
-					env: {
-						...process.env,
-						OPENCODE_SERVER_USERNAME: "opencode",
-						OPENCODE_SERVER_PASSWORD: password,
-						OPENCODE_CONFIG_CONTENT: serverConfig(o),
-					},
-					stdin: "ignore",
-					stdout: "pipe",
-					stderr: "pipe",
-				}),
-			);
-			this.#server = server;
-			yield* Effect.forkDetach(
-				fromPromise(() => server.exited).pipe(Effect.map(code => this.#lost(`OpenCode exited (code ${code})`))),
-			);
-			const address = yield* Deferred.make<string, unknown>();
-			const log = (line: string) => o.log?.(`opencode: ${line}`);
-			yield* Effect.forkDetach(
-				readLines(server.stdout, line => {
-					const url = line.match(/server listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
-					if (url) Deferred.doneUnsafe(address, Effect.succeed(url));
-					else log(line);
-				}).pipe(
-					Effect.andThen(Effect.fail(new Error("OpenCode did not start; install OpenCode v2.5.1 or newer"))),
-					Effect.catch(error => Deferred.fail(address, error)),
-				),
-			);
-			yield* Effect.forkDetach(
-				readLines(server.stderr, log).pipe(Effect.catch(error => Effect.sync(() => o.log?.(errorMessage(error))))),
-			);
+			if (o.resume) yield* fromSync(() => this.#owner.claim(o.resume!));
 			const signal = AbortSignal.any([this.#stop.signal, AbortSignal.timeout(30000), ...(o.signal ? [o.signal] : [])]);
-			const baseUrl = yield* Effect.raceFirst(Deferred.await(address), aborted(signal));
-			const client = yield* fromSync(() =>
-				OpenCode.make({
-					baseUrl,
-					headers: { authorization: `Basic ${btoa(`opencode:${password}`)}` },
-				}),
-			);
+			const { url, headers, routes } = yield* Effect.raceFirst(openCodeEndpoint(), aborted(signal));
+			const client = OpenCode.make({ baseUrl: url, headers });
 			this.#client = client;
 			const location = { directory: o.cwd };
 			// Models can appear before pane tools. Subscribe before reading either catalog
@@ -155,6 +104,15 @@ export class OpenCodeSession extends SessionBase {
 			);
 			const session = saved ?? (yield* fromPromise(() => client.session.create({ location, model }, { signal })));
 			this.sessionId = session.id;
+			yield* fromSync(() => this.#owner.claim(session.id));
+			const pane = o.mcpServers?.find(server => server.pane)?.pane;
+			if (pane)
+				yield* fromSync(() => {
+					if (!/^ses_[\w-]+$/.test(session.id)) throw new Error("Invalid OpenCode session ID");
+					const file = path.join(routes, session.id);
+					writeJsonAtomic(file, { ...pane, token: this.#owner.token });
+					this.#route = file;
+				});
 			if (saved && (!saved.model || modelId(saved.model) !== id || savedVariant !== model.variant))
 				yield* fromPromise(() => client.session.switchModel({ sessionID: session.id, model }, { signal }));
 			this.model = id;
@@ -380,17 +338,17 @@ export class OpenCodeSession extends SessionBase {
 			if (this.closed) return;
 			this.closed = true;
 			this.#stop.abort();
-			const server = this.#server;
-			if (!server || server.exitCode !== null) return;
-			const killed = attempt(() => server.kill());
-			if (Result.isFailure(killed)) this.options.log?.(errorMessage(killed.failure));
-			const stopped = yield* Effect.forkDetach(
-				Effect.gen(function* () {
-					yield* Effect.forkChild(Effect.sleep(3000).pipe(Effect.map(() => server.kill("SIGKILL"))));
-					yield* fromPromise(() => server.exited);
-				}),
-			);
-			yield* Fiber.join(stopped);
+			if (this.busy)
+				yield* this.interrupt().pipe(
+					Effect.timeout("2 seconds"),
+					Effect.catch(error => Effect.sync(() => this.options.log?.(errorMessage(error)))),
+				);
+			const file = this.#route;
+			if (file) {
+				const removed = attempt(() => fs.rmSync(file, { force: true }));
+				if (Result.isFailure(removed)) this.options.log?.(errorMessage(removed.failure));
+			}
+			this.#owner.release();
 		});
 	}
 }
