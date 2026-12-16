@@ -72,7 +72,8 @@ test("one table drives help, usage and lookup", () => {
 	assert.equal(findCommand("quit")?.name, "exit");
 	assert.equal(findCommand("lineage")?.name, "lineage");
 	assert.equal(findCommand("nope"), undefined);
-	assert.equal(usage("work"), "usage: /work collapse|expand|auto");
+	assert.equal(findCommand("work"), undefined);
+	assert.equal(usage("fold"), "usage: /fold [all|attachments|tools|work]");
 	assert.equal(findCommand("tools"), undefined);
 	assert.equal(usage("find"), "usage: /find TEXT");
 	assert.equal(usage("lineage"), "usage: /lineage");
@@ -112,10 +113,10 @@ test("arguments complete from fixed words, attachment numbers and paths", () => 
 		};
 		const labels = (line: string) => suggest(line, sources)?.items.map(i => i.label);
 
-		assert.deepEqual(labels("/work "), ["collapse", "expand", "auto"]);
-		assert.deepEqual(labels("/work ex"), ["expand"]);
-		assert.equal(labels("/work expand "), undefined, "one argument only");
-		assert.deepEqual(labels("/fold "), ["all", "1", "2"]);
+		assert.deepEqual(labels("/fold "), ["all", "attachments", "tools", "work"]);
+		assert.deepEqual(labels("/unfold to"), ["tools"]);
+		assert.equal(labels("/fold 1"), undefined);
+		assert.equal(labels("/unfold tools "), undefined, "one argument only");
 		assert.deepEqual(labels("/diff --"), ["--staged"]);
 		assert.deepEqual(labels("/hunk --"), ["--staged"]);
 		assert.deepEqual(labels("/detach "), ["all", "1", "#3"]);
@@ -125,7 +126,7 @@ test("arguments complete from fixed words, attachment numbers and paths", () => 
 		assert.equal(labels("/handoff "), undefined);
 		assert.equal(labels("/find foo"), undefined, "free text has no suggestions");
 		assert.equal(labels("/nope x"), undefined);
-		assert.equal(labels("hello /work"), undefined, "only at the start of the composer");
+		assert.equal(labels("hello /fold"), undefined, "only at the start of the composer");
 		assert.deepEqual(labels("/changes"), ["/changes"]);
 
 		assert.deepEqual(labels("/attach "), ["design drafts/", "notes.md", "shot.png"], "hidden files stay hidden");
@@ -150,8 +151,8 @@ test("arguments complete from fixed words, attachment numbers and paths", () => 
 		assert.equal(cmd.items[0]?.label, "/changes");
 		assert.deepEqual(cmd.items[0]?.positions, [1, 2, 5], "positions in the label, after the slash");
 		assert.equal(complete("/chg", cmd, cmd.items[0]!), "/changes", "no space when it takes no arguments");
-		const work = suggest("/wo", sources)!;
-		assert.equal(complete("/wo", work, work.items[0]!), "/work ");
+		const fold = suggest("/fo", sources)!;
+		assert.equal(complete("/fo", fold, fold.items[0]!), "/fold ");
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

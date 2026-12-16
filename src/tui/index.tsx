@@ -73,7 +73,16 @@ import { MermaidCache } from "./mermaid.tsx";
 import { destroyMarkdownResources } from "./markdown.tsx";
 import { Transcript, TranscriptView } from "./groups.tsx";
 import { type ComposerDraft, type ComposerInput, composerInnerWidth, composerMaxLines } from "./composer.tsx";
-import { complete, findCommand, helpLines, suggest, SuggestionList, usage, type CommandName } from "./commands.tsx";
+import {
+	complete,
+	findCommand,
+	helpLines,
+	isFoldTarget,
+	suggest,
+	SuggestionList,
+	usage,
+	type CommandName,
+} from "./commands.tsx";
 import { findMention, MentionModelCache, suggestMentions } from "./mentions.ts";
 import { COLORS, type ColorName } from "./style.ts";
 export { COLORS, type ColorName };
@@ -578,7 +587,7 @@ export class ChatUI {
 					}}
 				</For>
 				<Show when={this.#pick[0]()} keyed>
-					{(picker: Picker) => picker.render()}
+					{(picker: Picker) => <picker.View focused={this.#popup[0]() === "pick"} zIndex={zIndex("pick")} />}
 				</Show>
 				<KeyHints dimensions={dimensions} zIndex={zIndex("prefix")} />
 				<box
@@ -596,7 +605,7 @@ export class ChatUI {
 					<composer
 						ref={node => (this.#input = node)}
 						visible={this.#role[0]() === "message"}
-						focused={this.#role[0]() === "message" && this.#popup[0]() !== "model"}
+						focused={this.#role[0]() === "message" && this.#popup[0]() !== "model" && this.#popup[0]() !== "pick"}
 						placeholder={this.#placeholder[0]()}
 						textColor={COLORS.text}
 						cursorColor={COLORS.text}
@@ -667,12 +676,7 @@ export class ChatUI {
 		// Mouse reporting hands drags to OpenTUI, which highlights the text but copies nothing.
 		const selection = () => Effect.runFork(this.#copySelection());
 		const paste = (event: PasteEvent) => {
-			if (this.#popup[0]() === "model") return;
-			if (this.#popup[0]() === "pick") {
-				event.preventDefault();
-				this.#pick[0]()?.paste(decodePasteBytes(event.bytes));
-				return;
-			}
+			if (this.#popup[0]() === "model" || this.#popup[0]() === "pick") return;
 			if (this.#stackedApproval || this.#sendingAnswer || this.#overlay || this.#prefix) event.preventDefault();
 			else if (!this.#stackedQuestions.pending) this.#paste(event);
 		};
@@ -1038,10 +1042,7 @@ export class ChatUI {
 			return "consume";
 		}
 		const active = this.#activePicker;
-		if (active === "pick") {
-			this.#pick[0]()!.handle(key);
-			return "consume";
-		}
+		if (active === "pick") return this.#pick[0]()!.handle(key) ?? "consume";
 		const picker = active && this.#pickers[active];
 		if (picker) {
 			this.#cancellingPicker = input.name === "escape" || (input.ctrl && input.name === "c");
@@ -1972,10 +1973,6 @@ ${remove}`;
 					);
 					break;
 				}
-				case "work":
-					if (rest === "expand" || rest === "collapse" || rest === "auto") this.#transcript.work(rest);
-					else this.note(usage("work"), "yellow");
-					break;
 				case "help":
 					for (const help of helpLines()) this.note(help);
 					break;
@@ -1994,9 +1991,9 @@ ${remove}`;
 				}
 				case "fold":
 				case "unfold": {
-					const n = !rest || rest === "all" ? undefined : Number(rest);
-					if (!this.#transcript.fold(n, name === "fold") && n !== undefined)
-						this.note("no attachment #" + rest, "yellow");
+					const target = rest || "all";
+					if (isFoldTarget(target)) this.#transcript.fold(target, name === "fold");
+					else this.note(usage(name), "yellow");
 					break;
 				}
 				case "paste":

@@ -14,7 +14,15 @@ import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.tsx"
 import { COLORS } from "./style.ts";
 
 /** Where a command's argument suggestions come from. */
-export type ArgumentSource = "paths" | "transcript" | "tray";
+export type ArgumentSource = "paths" | "tray";
+
+const FOLD_TARGETS = ["all", "attachments", "tools", "work"] as const;
+export type FoldTarget = (typeof FOLD_TARGETS)[number];
+const FOLD_ARGS = `[${FOLD_TARGETS.join("|")}]`;
+
+export function isFoldTarget(value: string): value is FoldTarget {
+	return FOLD_TARGETS.some(target => target === value);
+}
 
 export type CommandSpec = {
 	readonly name: string;
@@ -49,13 +57,6 @@ export const COMMANDS = [
 		description: "browse this run's parent and subagents, and focus or reopen one",
 	},
 	{
-		name: "work",
-		args: "collapse|expand|auto",
-		required: true,
-		values: ["collapse", "expand", "auto"],
-		description: "fold or open work logs, or restore automatic folding",
-	},
-	{
 		name: "attach",
 		args: "PATH…|#N",
 		required: true,
@@ -73,17 +74,15 @@ export const COMMANDS = [
 	},
 	{
 		name: "fold",
-		args: "[N|all]",
-		values: ["all"],
-		source: "transcript",
-		description: "fold one picture or all pictures and tool calls",
+		args: FOLD_ARGS,
+		values: FOLD_TARGETS,
+		description: "collapse attachment previews, tool calls and work logs (default: all)",
 	},
 	{
 		name: "unfold",
-		args: "[N|all]",
-		values: ["all"],
-		source: "transcript",
-		description: "expand one picture or all pictures and tool calls",
+		args: FOLD_ARGS,
+		values: FOLD_TARGETS,
+		description: "expand attachment previews, tool calls and work logs (default: all)",
 	},
 	{ name: "changes", description: "show the Git branch and changed files" },
 	{
@@ -409,9 +408,6 @@ export function suggest(line: string, sources: SuggestionSources): Suggestions |
 		return items.length ? { kind: "argument", start: at, word, items } : undefined;
 	}
 	const choices: { value: string; description?: string }[] = (command.values ?? []).map(value => ({ value }));
-	if (command.source === "transcript") {
-		for (const a of sources.transcript?.() ?? []) choices.push({ value: String(a.number), description: a.name });
-	}
 	if (command.source === "tray") {
 		(sources.tray?.() ?? []).forEach((a, index) => {
 			choices.push({ value: String(index + 1), description: `${a.name} (tray position)` });

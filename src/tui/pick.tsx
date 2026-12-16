@@ -2,12 +2,19 @@ import type { KeyEvent } from "@opentui/core";
 import { type JSX, useTerminalDimensions } from "@opentui/solid";
 import { createSignal, For, Index, Show, untrack } from "solid-js";
 import stringWidth from "string-width";
-import { displaySafe } from "../attachments.ts";
 import { fuzzyMatch } from "./commands.tsx";
 import type { TranscriptView } from "./groups.tsx";
-import { shortcut } from "./keys.ts";
+import { pickerNavigation } from "./keys.ts";
 import type { PickEntry } from "./pick-types.ts";
-import { clipTitle, firstVisible, movePicker, PickerLine, PickerList } from "./picker-list.tsx";
+import {
+	clipTitle,
+	firstVisible,
+	movePicker,
+	PickerLine,
+	PickerList,
+	PickerSearch,
+	PickerTitle,
+} from "./picker-list.tsx";
 import { COLORS } from "./style.ts";
 
 interface Row {
@@ -130,10 +137,6 @@ export class Picker {
 		this.#update(results(this.#session.entries(), query, undefined));
 	}
 
-	paste(text: string): void {
-		this.#edit(this.#state[0]().query + displaySafe(text.replace(/\s+/g, " "), text.length));
-	}
-
 	#move(index: number) {
 		const state = this.#state[0]();
 		if (this.#closed || !state.rows[index]) return;
@@ -159,36 +162,28 @@ export class Picker {
 		else this.#expand(!click || !state.open);
 	}
 
-	handle(key: KeyEvent): void {
+	handle(key: KeyEvent): "textarea" | void {
 		if (this.#closed) return;
-		const { name, ctrl, meta, sequence } = shortcut(key);
-		const { index, rows, query } = this.#state[0]();
+		const { name, ctrl } = key;
+		const { index, rows } = this.#state[0]();
 		if (name === "escape" || (ctrl && (name === "g" || name === "c"))) return this.cancel();
-		const next = movePicker(name, index, rows.length);
-		if (next !== undefined) return this.#move(next);
 		if (name === "return" || name === "enter" || name === "kpenter") return this.#pick(index);
-		if (name === "left" || name === "right") return this.#expand(name === "right");
-		if (ctrl && name === "u") return this.#edit("");
-		if (ctrl && name === "w") return this.#edit(query.replace(/\S+\s*$/, ""));
-		if (name === "backspace" || (ctrl && name === "h")) return this.#edit(query.replace(/.$/u, ""));
-		if (!ctrl && !meta && sequence && !/\p{Cc}/u.test(sequence)) this.#edit(query + sequence);
+		const direction = pickerNavigation(key);
+		if (direction === "left" || direction === "right") return this.#expand(direction === "right");
+		const next = direction === undefined ? undefined : movePicker(direction, index, rows.length);
+		if (next !== undefined) return this.#move(next);
+		return "textarea";
 	}
 
-	render(): JSX.Element {
+	readonly View = (props: { focused?: boolean; zIndex?: number }): JSX.Element => {
 		const [state] = this.#state;
 		const dimensions = useTerminalDimensions();
 		const budget = () => Math.max(1, Math.min(8, dimensions().height - 10));
 		const first = () => firstVisible(state().rows.length, state().index, budget());
 		return (
-			<PickerList visible={true} zIndex={2}>
-				<PickerLine>
-					<span style={{ fg: COLORS.blue, bold: true }}>{"Pick  "}</span>
-					{state().query}
-					<span style={{ fg: COLORS.cyan }}>{"▏"}</span>
-					<span style={{ fg: COLORS.dim }}>
-						{"  " + (state().rows.length ? state().index + 1 : 0) + "/" + state().rows.length}
-					</span>
-				</PickerLine>
+			<PickerList visible={true} zIndex={props.zIndex}>
+				<PickerTitle title="Pick" index={state().index} length={state().rows.length} />
+				<PickerSearch focused={props.focused} onInput={value => this.#edit(value)} />
 				<Show when={!state().rows.length}>
 					<PickerLine color="dim">No matches</PickerLine>
 				</Show>
@@ -232,5 +227,5 @@ export class Picker {
 				<PickerLine color="dim">{"↑↓ move  ←→ tools  enter select  esc cancel"}</PickerLine>
 			</PickerList>
 		);
-	}
+	};
 }

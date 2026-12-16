@@ -82,6 +82,21 @@ export function PickerTitle(props: {
 	);
 }
 
+export function PickerSearch(props: { focused?: boolean | undefined; onInput: (value: string) => void }) {
+	return (
+		<box flexDirection="row" height={1}>
+			<PickerLine>{"  Search: "}</PickerLine>
+			<input
+				flexGrow={1}
+				focused={props.focused ?? true}
+				textColor={COLORS.text}
+				cursorColor={COLORS.blue}
+				onInput={props.onInput}
+			/>
+		</box>
+	);
+}
+
 export function firstVisible(length: number, index: number, budget: number) {
 	return Math.max(0, Math.min(length - budget, index - Math.floor(budget / 2)));
 }

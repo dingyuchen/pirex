@@ -2,7 +2,7 @@ import { useTerminalDimensions } from "@opentui/solid";
 import { batch, createMemo, createSignal, For, onCleanup, Show, type Signal } from "solid-js";
 import { createMutable } from "solid-js/store";
 import stringWidth from "string-width";
-import { shortcut, type Shortcut } from "./keys.ts";
+import { pickerNavigation, type Shortcut } from "./keys.ts";
 import type { ModelChoice } from "../agents/types.ts";
 import { displaySafe } from "../attachments.ts";
 import { attempt, Effect, fromSync, Result } from "../effect.ts";
@@ -15,6 +15,7 @@ import {
 	PickerLine,
 	PickerList,
 	PickerRows,
+	PickerSearch,
 	PickerTitle,
 	type PickerViewProps,
 } from "./picker-list.tsx";
@@ -238,7 +239,7 @@ export class ModelPicker {
 	}
 
 	key(key: Shortcut & { super?: boolean }): "textarea" | void {
-		let { name, ctrl } = shortcut(key);
+		const { name } = key;
 		if (this.#applying) return;
 		if (name === "escape" || (key.ctrl && name === "c")) return this.close();
 		if (name === "return" || name === "enter" || name === "kpenter") {
@@ -246,23 +247,20 @@ export class ModelPicker {
 			if (entry) Effect.runFork(this.#pick(entry.catalog, entry.choice));
 			return;
 		}
-		// Ctrl-J can arrive as linefeed. Neither form edits a single-line input.
-		if (key.meta || key.shift || key.super) return "textarea";
-		if (name === "linefeed" || (ctrl && name === "j")) name = "down";
-		else if (ctrl) return "textarea";
-		if (name === "up" || name === "down") {
+		const direction = pickerNavigation(key);
+		if (direction === "up" || direction === "down") {
 			this.#moved = true;
-			this.#state.index = movePicker(name, this.#state.index, this.#matches().length)!;
-		} else if (name === "left" || name === "right") {
+			this.#state.index = movePicker(direction, this.#state.index, this.#matches().length)!;
+		} else if (direction === "left" || direction === "right") {
 			this.#moved = true;
 			const row = this.#matches()[this.#state.index]?.choice;
 			if (!row?.efforts?.length) return;
 			const levels = row.efforts;
 			const effort = this.#effort(row);
-			const index = effort === undefined ? (name === "left" ? 0 : -1) : levels.indexOf(effort);
+			const index = effort === undefined ? (direction === "left" ? 0 : -1) : levels.indexOf(effort);
 			this.#state.efforts = new Map(this.#state.efforts).set(
 				row,
-				levels[(index + levels.length + (name === "left" ? -1 : 1)) % levels.length],
+				levels[(index + levels.length + (direction === "left" ? -1 : 1)) % levels.length],
 			);
 		} else return "textarea";
 	}
@@ -305,23 +303,17 @@ export class ModelPicker {
 						index={this.#state.index}
 						length={rows().length}
 					/>
-					<box flexDirection="row" height={1}>
-						<PickerLine>{"  Search: "}</PickerLine>
-						<input
-							flexGrow={1}
-							focused={props.focused ?? true}
-							textColor={COLORS.text}
-							cursorColor={COLORS.blue}
-							onInput={value => {
-								if (value === this.#state.filter) return;
-								this.#moved = true;
-								batch(() => {
-									this.#state.filter = value;
-									this.#state.index = 0;
-								});
-							}}
-						/>
-					</box>
+					<PickerSearch
+						focused={props.focused}
+						onInput={value => {
+							if (value === this.#state.filter) return;
+							this.#moved = true;
+							batch(() => {
+								this.#state.filter = value;
+								this.#state.index = 0;
+							});
+						}}
+					/>
 					<Show when={roomy()}>
 						<PickerLine color="dim">{"          ────────────────────"}</PickerLine>
 					</Show>

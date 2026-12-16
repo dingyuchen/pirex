@@ -16,3 +16,11 @@ export function shortcut(key: Shortcut): Shortcut {
 	const name = key.ctrl && !key.meta && !key.shift ? directions.get(key.name) : undefined;
 	return name ? { name, ctrl: false, meta: false, shift: false, sequence: "" } : key;
 }
+
+/** Reserve unmodified picker shortcuts; other keys reach the search input unchanged. */
+export function pickerNavigation(key: Shortcut & { super?: boolean }) {
+	if (key.meta || key.shift || key.super) return;
+	const { name, ctrl } = shortcut(key);
+	if (name === "linefeed" || (ctrl && name === "j")) return "down";
+	return ctrl ? undefined : name;
+}

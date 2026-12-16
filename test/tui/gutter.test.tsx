@@ -118,7 +118,7 @@ test("the right edge tracks the whole selected image and caption through folding
 		log.scrollBy(3);
 		await t.renderOnce();
 		assert.equal(edge(35), "▐".repeat(4));
-		view.fold(1, true);
+		view.fold("attachments", true);
 		await t.renderOnce();
 		assert.equal(edge(35), "▕▕▐");
 	} finally {
@@ -129,17 +129,17 @@ test("the right edge tracks the whole selected image and caption through folding
 test("folding a nested link moves the gutter to the containing work group", async () => {
 	const { t, view, dispose } = await setup();
 	try {
-		view.work("expand");
+		view.fold("work", false);
 		view.entry({ kind: "message", phase: "commentary", at, text: "first [link](https://example.org)" });
 		view.entry({ kind: "message", phase: "commentary", at, text: "second" });
 		await t.renderOnce();
 		view.select(view.items[1]);
 		await t.renderOnce();
 		assert.match(t.captureCharFrame(), /▏ .*Working.*\n▌ +first link.*\n▏ +second/);
-		view.work("collapse");
+		view.fold("work", true);
 		await t.renderOnce();
 		assert.match(t.captureCharFrame(), /▌ .*Working.*\n▌ +second/);
-		view.work("expand");
+		view.fold("work", false);
 		view.entry({ kind: "message", phase: "commentary", at, text: "third" });
 		await t.renderOnce();
 		assert.match(t.captureCharFrame(), /▌ .*Working.*\n▌ +first link.*\n▌ +second.*\n▌ +third/);
@@ -172,7 +172,7 @@ test("selected Mermaid preview keeps the gutter across the viewport and its fold
 test("streaming tool output and grouping keep the original call and selected row", async () => {
 	const { t, view, dispose } = await setup();
 	try {
-		view.fold(undefined, false);
+		view.fold("all", false);
 		view.entry({ kind: "tool", at, id: "one", name: "first", text: "arguments" });
 		await t.renderOnce();
 		const label = () =>

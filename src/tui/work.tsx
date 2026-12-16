@@ -77,16 +77,9 @@ export class WorkGroup extends DisclosureState {
 		live: true,
 		thought: "∴ Thinking…",
 	});
-	#manual = false;
-
 	get preview(): string {
 		const update = this.rows.findLast(row => row instanceof MarkdownEntry);
 		return oneLine(update?.rendered?.plainText ?? "") || this.status.thought;
-	}
-
-	override expand(open: boolean, manual = true): void {
-		this.#manual = manual;
-		super.expand(open);
 	}
 
 	thought(text: string): void {
@@ -105,10 +98,9 @@ export class WorkGroup extends DisclosureState {
 		this.rows.splice(index, 0, new MarkdownEntry(text, { dim: true, onChange: this.changed }));
 	}
 
-	start(showTools: boolean): void {
+	start(): void {
 		this.status.calls++;
 		this.status.running++;
-		if (showTools && !this.#manual) this.expand(true, false);
 	}
 
 	finish(name: string, ok: boolean): void {

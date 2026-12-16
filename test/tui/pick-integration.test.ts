@@ -71,7 +71,7 @@ test("/pick previews matches as they arrive and Enter keeps the navigated select
 	assert.match(await screen(), /Edit selected/);
 	keys.pressEnter();
 	const confirmed = await screen();
-	assert.doesNotMatch(confirmed, /Pick +needle/);
+	assert.doesNotMatch(confirmed, /Search:/);
 	assert.match(confirmed, /Edit selected/);
 	assert.equal(ui.draftText, "");
 	assert.deepEqual(session.sent, []);
@@ -86,11 +86,16 @@ test("Ctrl-X p routes pasted search text and Escape restores selection, draft, f
 	t.mockInput.pressKey("n", { meta: true });
 	assert.match(await screen(), /work selected/);
 	shortcut();
-	t.renderer.keyInput.processPaste(new TextEncoder().encode("needle"));
-	assert.match(await screen(), /Read selected/);
+	assert.notEqual(t.renderer.currentFocusedRenderable, composer);
+	await keys.typeText("dle");
+	keys.pressKey("a", { ctrl: true });
+	t.renderer.keyInput.processPaste(new TextEncoder().encode("nee"));
+	const searching = await screen();
+	assert.match(searching, /Search: needle/);
+	assert.match(searching, /Read selected/);
 	keys.pressEscape();
 	const cancelled = await screen();
-	assert.doesNotMatch(cancelled, /Pick +needle/);
+	assert.doesNotMatch(cancelled, /Search:/);
 	assert.match(cancelled, /work selected/);
 	assert.equal(t.renderer.currentFocusedRenderable, composer);
 	keys.pressKey("x");

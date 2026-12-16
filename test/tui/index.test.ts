@@ -491,7 +491,7 @@ test("transcript: selections skip both message borders and the expanded tool gut
 	conversation.record({ kind: "tool", id: "a", name: "Read" });
 	conversation.record({ kind: "tool", id: "b", name: "Edit" });
 	conversation.record({ kind: "message", text: "end here" });
-	await type("/work expand");
+	await type("/unfold work");
 	const summary = await frame(() => text().includes("2 tool calls"), "tool summary");
 	const arrow = arrowOf(summary, "2 tool calls");
 	await t.mockMouse.click(arrow.x, arrow.y);
@@ -743,7 +743,7 @@ test("an image from a tool call is shown under the tool; an undecodable image sa
 	await frame(() => /no preview: /.test(text()), "the transcript's note");
 	session.reply("done", { data: redOverBlue(8, 4) }, "tool-1");
 	await frame(() => /\[▣ #2 .*8×4 ▸\]/.test(text()), "the folded image");
-	await type("/unfold 2");
+	await type("/unfold");
 	await frame(f => picture(f) !== undefined, "the tool's picture");
 });
 
@@ -778,7 +778,7 @@ test("tool starts fold earlier assistant prose within a turn, live and on replay
 		await view.frame(() => view.text().includes("Final answer"), "completed turn");
 		assert.match(view.text(), /▸ ✓ Work · 2 calls · 3 updates *\n ▏ ──────────── *\n ▏ Final answer/);
 		assert.doesNotMatch(view.text(), /First update|Checking|Another update|Answer|Working/);
-		await view.type("/work expand");
+		await view.type("/unfold work");
 		const frame = await view.frame(() => view.text().includes("First update"), "inferred progress");
 		assert.match(view.text(), /First update.*Read.*Checking.*Another update.*Build.*Final answer/s);
 		const spans = frame.lines.flatMap(line => line.spans);
@@ -825,7 +825,7 @@ test("explicit phases override tool inference live and on replay", async () => {
 
 	async function check(view: typeof live) {
 		await view.frame(() => view.text().includes("Ordinary answer"), "visible prose");
-		await view.type("/work expand");
+		await view.type("/unfold work");
 		const frame = await view.frame(() => view.text().includes("Reading more in file.ts"), "explicit commentary");
 		const spans = frame.lines.flatMap(line => line.spans);
 		const color = (text: string) => {
@@ -896,15 +896,14 @@ test("work previews clip to cells, then give way to a bright final reply and a c
 	assert.notDeepEqual(color("Fixed"), color("result.ts"));
 	t.mockInput.pressEscape();
 	await frame(() => text().includes("Alt-n/p select"), "back to composer");
-	await type("/work collapse");
+	await type("/fold work");
 	await frame(() => !text().includes("Checking"), "fold by command");
-	await type("/unfold");
-	await frame(() => text().includes("argument"), "unfold opens work");
-	await type("/work auto");
-	await frame(() => !text().includes("argument"), "auto resets disclosures");
-	await type("/fold");
-	await type("/work expand");
-	await frame(() => text().includes("▸ ✓ Read") && !text().includes("argument"), "details folded inside closed work");
+	await type("/unfold tools");
+	await frame(() => !text().includes("Checking"), "unfolding tools leaves work folded");
+	await type("/unfold work");
+	await frame(() => text().includes("argument"), "unfolding work reveals the open tool");
+	await type("/fold tools");
+	await frame(() => text().includes("▸ ✓ Read") && !text().includes("argument"), "folding tools leaves work open");
 });
 
 test("plain replies and questions stay outside work, and replay settles even an incomplete segment", async () => {
@@ -1140,10 +1139,10 @@ test("mouse folding, numbered reuse and keyboard attachment selection", async ()
 	await frame(() => text().includes("[▣ #2"), "folded");
 	await type("/fold all");
 	await frame(f => !picture(f), "all folded");
-	await type("/unfold 2");
-	await frame(f => picture(f)?.cols === 8, "one image");
+	await type("/unfold attachments");
+	await frame(f => !!picture(f), "attachments unfolded");
 	await type("/fold 9");
-	await frame(() => text().includes("no attachment #9"), "missing number");
+	await frame(() => text().includes("usage: /fold [all|attachments|tools|work]"), "numbers are no longer accepted");
 	const files = () => fs.readdirSync(path.join(dir, "attachments"));
 	const before = files();
 	await type("/attach #1");
@@ -1275,7 +1274,7 @@ test("each child result opens on click and keeps the person's choice through new
 	await frame(() => !text().includes("FIRST answer"), "first closed again");
 	assert.match(text(), /THIRD answer/);
 	await type("/fold");
-	await frame(() => text().includes("▸ ✓ Read"), "tools collapsed");
+	await frame(() => text().includes("▸ ⚙ Working") && !text().includes("✓ Read"), "work collapsed");
 	assert.match(text(), /THIRD answer/, "/fold leaves replies open");
 });
 
@@ -1314,7 +1313,7 @@ test("j/k moves between child results; reaching a picture opens its reply; legac
 	assert.match(text(), /from c-2/);
 	t.mockInput.pressEscape();
 	await frame(() => !text().includes("selected"), "back at the composer");
-	await type("/unfold 1");
+	await type("/unfold");
 	await frame(() => text().includes("with pictures") && text().includes("from c-1"), "/unfold opens the reply");
 	assert.doesNotMatch(text(), /BODY/);
 	await select("p", "#2 selected");
@@ -1491,7 +1490,7 @@ test("tool rows collapse arguments, output and results without hiding status or 
 	await type("/unfold all");
 	await frame(() => text().includes("compiler failed"), "all tools");
 	await type("/fold all");
-	await frame(() => text().includes("7 tool calls") && !text().includes("source.ts"), "collapsed again");
+	await frame(() => text().includes("▸ ✗ Work · 7 calls") && !text().includes("source.ts"), "collapsed again");
 });
 
 test("streamed tool output buffers and truncates each call independently", async () => {
@@ -2432,11 +2431,12 @@ test("tool images stay in their group while displays and Markdown replies split 
 	assert.equal(picture(screen)?.y, preview + 1);
 	assert.match(text(), /Work · 2 calls.*Preview.*Work · 1 call/s);
 	assert.doesNotMatch(text(), /plot.png|Read|Build|\*\*|## Report|▣ #|from agent|\[a\]ttach|\[z\] fold/);
-	await type("/unfold 1");
-	await frame(f => !!picture(f) && text().includes("plot.png"), "unfold reveals the containing group and call");
+	await type("/unfold attachments");
+	await frame(() => !text().includes("plot.png"), "unfolding attachments leaves tools and work folded");
+	await type("/unfold all");
+	await frame(f => !!picture(f) && text().includes("plot.png"), "unfold all reveals the containing group and call");
 	assert.match(text(), /▾ ✓ Read/);
-	assert.doesNotMatch(text(), /▾ .*Build|▾ .*Test/);
-	await type("/fold 1");
+	await type("/fold attachments");
 	await frame(() => text().includes("▾ ✓ Read") && text().includes("[▣ #1"), "fold leaves the tool open");
 });
 
@@ -2501,16 +2501,16 @@ test("slash suggestions: fuzzy rows with highlights, keyboard navigation, Tab, E
 	await frame(() => !text().includes("Account usage unavailable"), "close usage before typing");
 
 	// Tab completes a command, then its argument from the known set.
-	await t.mockInput.typeText("/wo");
+	await t.mockInput.typeText("/fo");
 	t.mockInput.pressTab();
 	await frame(
-		() => composer().startsWith("│ /work ") && /› collapse/.test(text()) && text().includes("expand"),
-		"/work arguments",
+		() => composer().startsWith("│ /fold ") && /› all/.test(text()) && text().includes("attachments"),
+		"/fold arguments",
 	);
-	await t.mockInput.typeText("ex");
+	await t.mockInput.typeText("to");
 	t.mockInput.pressTab();
-	await frame(() => composer().startsWith("│ /work expand ") && !open_(), "argument completed");
-	for (let i = 0; i < "/work expand ".length; i++) t.mockInput.pressBackspace();
+	await frame(() => composer().startsWith("│ /fold tools ") && !open_(), "argument completed");
+	for (let i = 0; i < "/fold tools ".length; i++) t.mockInput.pressBackspace();
 
 	// File paths complete for /attach; Enter takes the highlighted one and sends the line.
 	await t.mockInput.typeText("/attach no");

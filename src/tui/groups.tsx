@@ -21,6 +21,7 @@ import type { Attachment, TranscriptEntry } from "../domain.ts";
 import type { MathCache } from "./latex.ts";
 import type { MermaidCache } from "./mermaid.tsx";
 import type { Thumbnails } from "../images.ts";
+import type { FoldTarget } from "./commands.tsx";
 import {
 	MarkdownEntry,
 	oneLine,
@@ -255,7 +256,7 @@ export class TranscriptView {
 	#divider: TextEntry | undefined;
 	readonly #workGroups: WorkGroup[] = [];
 	#active: WorkGroup | undefined;
-	#workMode: "collapse" | "expand" | "auto" = "auto";
+	#expandWork = false;
 	readonly #running = new Map<string, ToolCall>();
 	readonly #output = new Map<string, { shown: number; partial: string }>();
 	#expandTools = false;
@@ -286,7 +287,7 @@ export class TranscriptView {
 	clear(): TranscriptView {
 		this.rows.length = 0;
 		const next = new TranscriptView(this.ctx, this.log, { ...this.opts, width: this.width });
-		next.#workMode = this.#workMode;
+		next.#expandWork = this.#expandWork;
 		next.#expandTools = this.#expandTools;
 		return next;
 	}
@@ -329,7 +330,7 @@ export class TranscriptView {
 			this.#active.status.live = true;
 			return this.#active;
 		}
-		const work = new WorkGroup(this.#workMode === "expand", () => this.#reconcileSelection());
+		const work = new WorkGroup(this.#expandWork, () => this.#reconcileSelection());
 		group.rows.push(work);
 		this.#workGroups.push(work);
 		this.#active = work;
@@ -495,7 +496,7 @@ export class TranscriptView {
 					case "tool": {
 						const work = this.#work(group);
 						this.#inferUpdates(group, work);
-						work.start(this.#expandTools && this.#workMode === "auto");
+						work.start();
 						if (!this.#batch) {
 							this.#batch = new ToolGroup(this.#expandTools, work);
 							work.rows.push(this.#batch);
@@ -600,11 +601,6 @@ export class TranscriptView {
 		const call = this.#running.get(id);
 		if (call) call.output(line);
 		else this.#agentGroup(new Date().toISOString()).text(() => <span style={{ fg: COLORS.faint }}>{`│ ${line}`}</span>);
-	}
-
-	work(mode: "collapse" | "expand" | "auto"): void {
-		this.#workMode = mode;
-		for (const work of this.#workGroups) work.expand(mode === "expand", false);
 	}
 
 	/** Anchor a gutter drag to the adjacent text, keeping the pointer outside the text until
@@ -717,30 +713,27 @@ export class TranscriptView {
 		};
 	}
 
-	/** Fold or expand attachment n, or all attachments, inline Markdown previews and tools. */
-	fold(n: number | undefined, folded: boolean): boolean {
-		let found = false;
-		for (const { view, owner } of this.#media) {
-			if (!view || (n !== undefined && view.number !== n)) continue;
-			if (!folded) owner?.revealMedia();
-			view.setFolded(folded);
-			found = true;
+	fold(target: FoldTarget, folded: boolean): void {
+		const open = !folded;
+		if (target === "all" || target === "work") {
+			this.#expandWork = open;
+			for (const work of this.#workGroups) work.expand(open);
 		}
-		if (n === undefined) {
-			this.#expandTools = !folded;
+		if (target === "all" || target === "tools") {
+			this.#expandTools = open;
 			for (const work of this.#workGroups) {
-				if (!work.status.calls) continue;
-				if (!folded) work.expand(true);
-				for (const row of work.rows) if (row instanceof ToolGroup) row.expandAll(!folded);
-				found = true;
+				for (const row of work.rows) if (row instanceof ToolGroup) row.expandAll(open);
+			}
+		}
+		if (target === "all" || target === "attachments") {
+			for (const { view, owner } of this.#media) {
+				if (open && target === "all" && view) owner?.revealMedia();
+				view?.setFolded(folded);
 			}
 			for (const item of this.#items()) {
-				if (!isMarkdownImage(item)) continue;
-				item.setFolded(folded);
-				found = true;
+				if (isMarkdownImage(item)) item.setFolded(folded);
 			}
 		}
-		return found;
 	}
 
 	get selected(): Item | undefined {

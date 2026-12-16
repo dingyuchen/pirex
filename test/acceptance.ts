@@ -261,7 +261,7 @@ describe.serial("Rex acceptance", () => {
 		});
 		const [first] = ids;
 		const block = await reopen(runDir, first!);
-		await Effect.runPromise(rex.send(session, block, "/work expand"));
+		await Effect.runPromise(rex.send(session, block, "/unfold work"));
 		await Effect.runPromise(rex.sendKey(session, block, "enter"));
 		const screen = await until("replayed write tool", async () => {
 			const s = await Effect.runPromise(rex.capture(session, block));
@@ -653,9 +653,12 @@ describe.serial("Rex acceptance", () => {
 			);
 		});
 		const childBlock = await reopen(runDir, id);
-		await Effect.runPromise(rex.send(session, childBlock, "/unfold"));
-		await Effect.runPromise(rex.sendKey(session, childBlock, "enter"));
-		const childScreen = await until("replayed reply", async () => {
+		// Open the tool details while preserving the default folded tool image.
+		for (const command of ["/unfold work", "/unfold tools"]) {
+			await Effect.runPromise(rex.send(session, childBlock, command));
+			await Effect.runPromise(rex.sendKey(session, childBlock, "enter"));
+		}
+		await until("replayed reply", async () => {
 			const s = await Effect.runPromise(rex.capture(session, childBlock));
 			return s.includes("agent-image") && s;
 		});
@@ -663,7 +666,7 @@ describe.serial("Rex acceptance", () => {
 		// up to 8 rows high): page through it from the top.
 		const pages = await scrollThrough(session, childBlock);
 		check("the child pane shows the task's picture and file, and the pictures its agent and its tool sent back", () => {
-			assert.match(childScreen, /fake \d\d:\d\d[\s\S]*▣ #\d+ agent-image/);
+			assert.match(pages.text, /fake \d\d:\d\d[\s\S]*▣ #\d+ agent-image/);
 			assert.match(pages.text, /parent \d\d:\d\d[\s\S]*?▏ inspect the screenshot/);
 			assert.match(pages.text, /▣ #\d+ shot\.png[\s\S]*?64×32/);
 			assert.match(pages.text, /▤ #\d+ notes\.md · text\/markdown/);
