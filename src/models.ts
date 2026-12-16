@@ -10,6 +10,7 @@ import { attempt, Effect, fromSync, Result } from "./effect.ts";
 import fs from "node:fs";
 import { saveModelPreference, listAgents, parseAgentRef, providerLabel, startAgent } from "./agents/registry.ts";
 import { aborted, type ModelChoice, type StartOptions } from "./agents/types.ts";
+import { ThreadBusyError } from "./servers/thread.ts";
 import { type Conversation, HANDOFF_CONTINUE_PROMPT } from "./conversation.ts";
 import { readTranscript } from "./transcript.ts";
 import {
@@ -302,7 +303,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 				? active
 				: yield* start(saved?.sessionId).pipe(
 						Effect.catch(error => {
-							if (!saved || signal.aborted) return Effect.fail(error);
+							if (!saved || signal.aborted || error instanceof ThreadBusyError) return Effect.fail(error);
 							return start(undefined);
 						}),
 					);

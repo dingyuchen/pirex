@@ -393,7 +393,7 @@ export type TranscriptEntry = Static<typeof TranscriptEntrySchema>;
 export const LaunchExitSchema = openObject({ code: int(), at: str(), pid: int() });
 export type LaunchExit = Static<typeof LaunchExitSchema>;
 
-export const LOCK_ROLES = ["parent", "worker", "supervisor", "prune", "mailbox"] as const;
+export const LOCK_ROLES = ["parent", "worker", "supervisor", "prune", "mailbox", "session"] as const;
 export type LockRole = (typeof LOCK_ROLES)[number];
 
 /** `<base>.owner.json`: who holds a writer lock. Informational; never decides ownership. */
@@ -402,6 +402,7 @@ export const StoreOwnerSchema = openObject({
 	pid: int(),
 	host: str(),
 	acquiredAt: str(),
+	claimToken: opt(str()),
 	runId: opt(str()),
 	childId: opt(str()),
 	launch: opt(int()),
@@ -417,7 +418,7 @@ export type StoreOwner = Static<typeof StoreOwnerSchema>;
 /** What a lock taker adds to its owner record. */
 export type StoreOwnerInfo = Pick<
 	StoreOwner,
-	"runId" | "childId" | "launch" | "interactive" | "blockId" | "rexSessionId" | "ownedPane"
+	"runId" | "childId" | "launch" | "claimToken" | "interactive" | "blockId" | "rexSessionId" | "ownedPane"
 >;
 
 /** `stop.json`: parent requested this child worker to exit cleanly and close its owned pane. */

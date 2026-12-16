@@ -55,6 +55,7 @@ import { type ThreadHistory, workspaceThreads } from "./history.ts";
 import { childPaths, defaultStateDir, inboxFiles, isChildId, newRunId, runPaths } from "./layout.ts";
 import { currentPaneOwnerInfo, runLineage, stopDescendants, type StopDescendantsResult } from "./lineage.ts";
 import { acquireStoreLock, type StoreLock, StoreLockedError } from "./lock.ts";
+import { ThreadBusyError } from "./servers/thread.ts";
 import { agentFiles, awaitingReplies, InboxPump, PARENT, postMessage, readInbox, resultMessageId } from "./messages.ts";
 import { reportResume } from "./resume.ts";
 import * as rex from "./rex.ts";
@@ -480,6 +481,7 @@ export function startPaneAgent(
 		}
 		return { session: yield* startAgent(agent, options), resumed: false };
 	}).pipe(Effect.catchDefect(Effect.fail));
+			if (error instanceof ThreadBusyError) return yield* Effect.fail(error);
 }
 
 /** Carry handoff and context history across relaunches. A worker with a pending task sends it immediately. */
