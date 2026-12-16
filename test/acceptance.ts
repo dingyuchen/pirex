@@ -654,10 +654,8 @@ describe.serial("Rex acceptance", () => {
 		});
 		const childBlock = await reopen(runDir, id);
 		// Open the tool details while preserving the default folded tool image.
-		for (const command of ["/unfold work", "/unfold tools"]) {
-			await Effect.runPromise(rex.send(session, childBlock, command));
-			await Effect.runPromise(rex.sendKey(session, childBlock, "enter"));
-		}
+		await Effect.runPromise(rex.send(session, childBlock, "/unfold tools"));
+		await Effect.runPromise(rex.sendKey(session, childBlock, "enter"));
 		await until("replayed reply", async () => {
 			const s = await Effect.runPromise(rex.capture(session, childBlock));
 			return s.includes("agent-image") && s;

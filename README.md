@@ -116,8 +116,8 @@ Children can finish while the parent is closed. Reattaching delivers pending res
 | `/new` or `/clear` | Start a fresh session and clear scrollback |
 | `/resume [SEARCH]` | Pick a saved thread of this workspace, most recent first, and continue it in this pane. Type to search, ↑ / ↓ to move, Enter to open, Esc to stay |
 | `/lineage` | Open a filetree picker of this run's parent and all current and previously opened subagents (current instance selected). ↑ / ↓ move, ← / → fold, Enter jumps focus to a live Rex pane or reopens a closed instance, Esc closes |
-| `/fold [all\|attachments\|tools\|work]` | Collapse attachment previews, tool calls or work logs (default: all) |
-| `/unfold [all\|attachments\|tools\|work]` | Expand attachment previews, tool calls or work logs (default: all) |
+| `/fold [all\|attachments\|tools\|work]` | Collapse everything by default. `/fold work` also closes nested tools. `/fold tools` leaves work logs open. |
+| `/unfold [all\|attachments\|tools\|work]` | Expand everything by default. `/unfold tools` also opens work logs. `/unfold work` leaves tool details as they are. |
 | `/changes` | Current Git branch, changed paths and untracked files |
 | `/diff [--staged]` or `/hunk [--staged]` | Open [Hunk](https://github.com/modem-dev/hunk) in a focused Rex split or, when space is tight, a floating pane (press **Ctrl+Enter** in Hunk to send saved review comments to this pane; falls back to colour-coded Git diff, up to 200 lines, when unavailable) |
 | `/pick` or Ctrl-X p | Search the transcript. Use ↑ / ↓ to preview matches and → / ← to expand or collapse Tools. Press Enter to select an item, then **z** to fold or unfold it. Esc cancels the search. |

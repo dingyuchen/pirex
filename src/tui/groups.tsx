@@ -715,14 +715,14 @@ export class TranscriptView {
 
 	fold(target: FoldTarget, folded: boolean): void {
 		const open = !folded;
-		if (target === "all" || target === "work") {
-			this.#expandWork = open;
-			for (const work of this.#workGroups) work.expand(open);
-		}
-		if (target === "all" || target === "tools") {
-			this.#expandTools = open;
+		if (target !== "attachments") {
+			// The deepest requested expansion (or outermost collapse) includes both levels.
+			const tools = target === "tools" || (target === "all" && open);
+			if (!tools || open) this.#expandWork = open;
+			if (tools || !open) this.#expandTools = open;
 			for (const work of this.#workGroups) {
-				for (const row of work.rows) if (row instanceof ToolGroup) row.expandAll(open);
+				if (tools) work.expandTools(open);
+				else work.expand(open);
 			}
 		}
 		if (target === "all" || target === "attachments") {

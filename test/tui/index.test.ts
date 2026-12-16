@@ -899,9 +899,13 @@ test("work previews clip to cells, then give way to a bright final reply and a c
 	await type("/fold work");
 	await frame(() => !text().includes("Checking"), "fold by command");
 	await type("/unfold tools");
-	await frame(() => !text().includes("Checking"), "unfolding tools leaves work folded");
+	await frame(() => text().includes("Checking") && text().includes("argument"), "tools open their work log");
+	await type("/fold work");
+	await frame(() => !text().includes("Checking"), "work hides tools");
 	await type("/unfold work");
-	await frame(() => text().includes("argument"), "unfolding work reveals the open tool");
+	await frame(() => text().includes("▸ ✓ Read") && !text().includes("argument"), "work reset nested tools");
+	await type("/unfold tools");
+	await frame(() => text().includes("argument"), "tool details reopen");
 	await type("/fold tools");
 	await frame(() => text().includes("▸ ✓ Read") && !text().includes("argument"), "folding tools leaves work open");
 });

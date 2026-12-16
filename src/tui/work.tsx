@@ -62,7 +62,7 @@ function preview(text: string, cells: number): string {
 	return result + "…";
 }
 
-/** One uninterrupted stretch of agent work. Its nested tool disclosures keep their own state. */
+/** One uninterrupted stretch of agent work, including its nested tool disclosures. */
 export class WorkGroup extends DisclosureState {
 	readonly name = "work";
 	scrollTarget!: TextRenderable;
@@ -80,6 +80,16 @@ export class WorkGroup extends DisclosureState {
 	get preview(): string {
 		const update = this.rows.findLast(row => row instanceof MarkdownEntry);
 		return oneLine(update?.rendered?.plainText ?? "") || this.status.thought;
+	}
+
+	override expand(open: boolean): void {
+		super.expand(open);
+		if (!open) this.expandTools(false);
+	}
+
+	expandTools(open: boolean): void {
+		if (open) this.expand(true);
+		for (const row of this.rows) if (row instanceof ToolGroup) row.expandAll(open);
 	}
 
 	thought(text: string): void {

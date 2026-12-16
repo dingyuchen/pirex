@@ -190,7 +190,7 @@ In parent and child panes, each stretch of thoughts, progress updates and tool c
 Click the row or select it from the composer with Alt-p / Alt-n and press **z** or Space to read the full work log in order. Individual tool groups and calls keep their own open or folded state. Failed calls appear in red on the summary. Questions, approval prompts and interruption notices remain visible outside the log.
 
 - `/fold [all|attachments|tools|work]` and `/unfold [all|attachments|tools|work]` collapse or expand transcript sections. With no argument, they apply to all three categories.
-- `attachments` controls pictures and inline image previews, `tools` controls tool groups and call details, and `work` controls work logs. Each category keeps its own fold state, so `/unfold tools` inside a folded work log becomes visible once the log is opened. New tool calls and work logs follow the chosen state for their category.
+- `/unfold tools` opens work logs and their tool details. `/fold work` collapses both. To see work logs without tool details, use `/unfold work` followed by `/fold tools`. New work logs and calls follow these settings. `attachments` controls pictures and inline image previews separately.
 - To toggle one item, select it with `/pick` and use `z`.
 - A manual choice survives updates and resizing. Reopening a pane starts with folded logs. For providers without message phases, prose stays visible until a later tool starts in the same segment. Pirex then moves it into the log as an update, both live and on replay.
 
