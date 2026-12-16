@@ -1,6 +1,8 @@
-// A small JSON-RPC peer over newline-delimited JSON on a child process's stdio, as Codex's app-server speaks it:
+// A small JSON-RPC peer over a child process's stdio or a shared server's Unix WebSocket:
 // requests and responses in both directions, plus notifications.
 import { Fiber, Stream } from "effect";
+// Bun replaces the bare "ws" import with a client that lacks ws+unix support.
+import WebSocket from "pirex-ws";
 import { attempt, Result, Effect, fromSync, fromPromise } from "../effect.ts";
 import { errorMessage, settleWithin } from "../fsutil.ts";
 
@@ -49,20 +51,34 @@ export class JsonRpcProcess {
 	#gone?: Fiber.Fiber<void, unknown>;
 	#closing?: Fiber.Fiber<void, unknown>;
 	#version: Record<string, string>;
+	#socket?: WebSocket;
 
 	/** `jsonrpc2` adds `"jsonrpc": "2.0"` to every message (ACP needs it; Codex leaves it out). */
 	constructor(
-		command: string,
+		command: string | { socketPath: string },
 		args: readonly string[],
 		{
 			cwd,
 			env,
 			handlers,
 			jsonrpc2 = false,
-		}: { cwd: string; env?: NodeJS.ProcessEnv; handlers: JsonRpcHandlers; jsonrpc2?: boolean },
+		}: {
+			cwd: string;
+			env?: NodeJS.ProcessEnv;
+			handlers: JsonRpcHandlers;
+			jsonrpc2?: boolean;
+		},
 	) {
 		this.#handlers = handlers;
 		this.#version = jsonrpc2 ? { jsonrpc: "2.0" } : {};
+		if (typeof command !== "string") {
+			const socket = new WebSocket(`ws+unix://${command.socketPath}:/`, { handshakeTimeout: 5000 });
+			this.#socket = socket;
+			socket.on("message", data => this.#line(data.toString()));
+			socket.on("error", error => this.#exit(error.message));
+			socket.on("close", code => this.#exit(`socket closed (${code})`));
+			return;
+		}
 		const spawned = attempt(() =>
 			Bun.spawn([command, ...args], {
 				cwd,
@@ -115,6 +131,13 @@ export class JsonRpcProcess {
 	}
 
 	#write(message: Record<string, unknown>): void {
+		if (this.#socket && !this.#exited) {
+			const socket = this.#socket;
+			const text = JSON.stringify({ ...this.#version, ...message });
+			if (socket.readyState === WebSocket.CONNECTING) socket.once("open", () => socket.send(text));
+			else socket.send(text);
+			return;
+		}
 		if (this.#exited !== undefined || !this.child) throw new Error(`the agent process has ended: ${this.#exited}`);
 		const child = this.child;
 		attempt(() => child.stdin.write(`${JSON.stringify({ ...this.#version, ...message })}\n`));
@@ -189,6 +212,11 @@ export class JsonRpcProcess {
 	/** End the process: close stdin, then SIGTERM, then SIGKILL. */
 	close(): Effect.Effect<void, unknown> {
 		return Effect.gen({ self: this }, function* () {
+			if (this.#socket) {
+				this.#socket.terminate();
+				this.#exit("connection closed");
+				return;
+			}
 			const child = this.child,
 				gone = this.#gone;
 			if (!child || !gone || this.#exited !== undefined) return;
