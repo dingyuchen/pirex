@@ -26,7 +26,7 @@ export type RexSessionDeps = {
 /** Resolve the Rex session holding this process's pane (`$REX_BLOCK`), or undefined when unset or unreachable. */
 export function resolveCallerRexSession(
 	deps: Pick<RexSessionDeps, "resolveSession"> = {},
-): Effect.Effect<string | undefined, unknown> {
+): Effect.Effect<string | undefined> {
 	return Effect.gen(function* () {
 		const blockId = process.env["REX_BLOCK"]?.trim();
 		if (!blockId) return undefined;
@@ -36,9 +36,9 @@ export function resolveCallerRexSession(
 }
 
 // Concurrent child launches should create at most one replacement session in this process.
-const replacements = new Map<string, Effect.Effect<RunManifest["rex"], unknown>>();
+const replacements = new Map<string, Effect.Effect<RunManifest["rex"], rex.RexError>>();
 
-function replacement(run: RunManifest, deps: RexSessionDeps): Effect.Effect<RunManifest["rex"], unknown> {
+function replacement(run: RunManifest, deps: RexSessionDeps): Effect.Effect<RunManifest["rex"], rex.RexError> {
 	return Effect.gen(function* () {
 		const caller = yield* resolveCallerRexSession(deps);
 		if (caller) return { sessionId: caller, created: false };
@@ -112,7 +112,7 @@ export function isLocalInteractiveOwner(
  * Check whether the Rex block of `owner` is confirmed gone or exited across all live Rex sessions.
  * Returns false whenever the pane is still running or Rex cannot be reached to confirm.
  */
-function isOwnerPaneGone(blockId: string, deps: RexSessionDeps): Effect.Effect<boolean, unknown> {
+function isOwnerPaneGone(blockId: string, deps: RexSessionDeps): Effect.Effect<boolean> {
 	return Effect.gen(function* () {
 		const resolveSession = deps.resolveSession ?? rex.resolveSession;
 		const blockProcess = deps.blockProcess ?? rex.blockProcess;
@@ -197,7 +197,7 @@ function waitForRelease(
 	lockBase: string,
 	owner: StoreOwner,
 	timeoutMs: number,
-): Effect.Effect<"released" | "same" | "changed", unknown> {
+): Effect.Effect<"released" | "same" | "changed"> {
 	return Effect.gen(function* () {
 		const deadline = Date.now() + timeoutMs;
 		for (;;) {

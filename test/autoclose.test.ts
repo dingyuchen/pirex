@@ -19,7 +19,7 @@ import {
 	SubagentAutoCloser,
 } from "../src/autoclose.ts";
 import { hasPendingModelRequest, serveChildModels } from "../src/child-model.ts";
-import { createChild } from "../src/children.ts";
+import * as children from "../src/children.ts";
 import { Conversation } from "../src/conversation.ts";
 import { readTranscript } from "../src/transcript.ts";
 import { type ChildManifest, type ChildResult, Records, type RunManifest, type StoreOwner } from "../src/domain.ts";
@@ -29,7 +29,7 @@ import { activateLineageNode, buildLineageNodes, OWNED_PANE_ENV, REX_SESSION_ENV
 import { probeStoreLock } from "../src/lock.ts";
 import { PARENT, postMessage, readInbox } from "../src/messages.ts";
 import { PIREX_COMMAND, workerPaneArgv } from "../src/pane.ts";
-import { ChildSupervisor } from "../src/parent.ts";
+import { ChildSupervisor, interactiveParent } from "../src/parent.ts";
 import * as rex from "../src/rex.ts";
 import { superviseChild } from "../src/supervise.ts";
 import { ChatUI } from "../src/tui/index.tsx";
@@ -221,7 +221,7 @@ test("eligibility and pure safety predicate guard every required condition", () 
 
 test("SubagentAutoCloser defers on UI draft/interaction, respects grace period, and disarms on post-task follow-up or /new", async () => {
 	const { runDir, run } = makeRun("closer-unit");
-	const child = createChild(runDir, run, { task: "unit task" });
+	const child = await Effect.runPromise(children.createChild(runDir, run, { task: "unit task" }));
 	const cp = childPaths(runDir, child.childId);
 	const session = new FakeSession();
 	const conversation = new Conversation(session, cp.transcript);
@@ -285,7 +285,9 @@ test("SubagentAutoCloser defers on UI draft/interaction, respects grace period, 
 
 	// Delivered, but user has an unsent draft -> stays open.
 	writeJsonAtomic(cp.delivered, { at: new Date().toISOString(), status: "done" });
-	const nested = createChild(runDir, run, { task: "still working", parentId: child.childId });
+	const nested = await Effect.runPromise(
+		children.createChild(runDir, run, { task: "still working", parentId: child.childId }),
+	);
 	closer.tick();
 	closer.tick();
 	assert.equal(closed, 0);
@@ -408,7 +410,12 @@ test("SubagentAutoCloser defers on UI draft/interaction, respects grace period, 
 
 test("original delegated worker auto-closes once delivered, preserves state, and reopened conversation stays open", async () => {
 	const { runDir, run } = makeRun("e2e-autoclose");
-	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "complete task quickly" }), 1, "block:c1");
+	const child = addPlacedLaunch(
+		runDir,
+		await Effect.runPromise(children.createChild(runDir, run, { task: "complete task quickly" })),
+		1,
+		"block:c1",
+	);
 	const cp = childPaths(runDir, child.childId);
 	const { opened, checkStaysOpen } = useHeadlessChatUI();
 	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:c1" });
@@ -468,7 +475,12 @@ test("original delegated worker auto-closes once delivered, preserves state, and
 
 test("unsent composer draft, pending tray attachment, and open /lineage picker block autoclose; user follow-up disarms it", async () => {
 	const { runDir, run } = makeRun("ui-guards");
-	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "quick work" }), 1, "block:u1");
+	const child = addPlacedLaunch(
+		runDir,
+		await Effect.runPromise(children.createChild(runDir, run, { task: "quick work" })),
+		1,
+		"block:u1",
+	);
 	const cp = childPaths(runDir, child.childId);
 	const { opened, checkStaysOpen } = useHeadlessChatUI();
 	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:u1" });
@@ -506,7 +518,7 @@ test("pending and unanswered inbox messages block autoclose until the reply fini
 	// 1. Deterministic check: undelivered and delivered-but-unanswered inbox messages both block autoclose.
 	{
 		const { runDir, run } = makeRun("inbox-deterministic");
-		const child = createChild(runDir, run, { task: "task" });
+		const child = await Effect.runPromise(children.createChild(runDir, run, { task: "task" }));
 		const cp = childPaths(runDir, child.childId);
 		const session = new FakeSession();
 		const conversation = new Conversation(session, cp.transcript);
@@ -587,7 +599,12 @@ test("pending and unanswered inbox messages block autoclose until the reply fini
 
 	// 2. End-to-end worker check: a message posted right as delivery arrives is answered before the worker auto-closes.
 	const { runDir, run } = makeRun("inbox-guard");
-	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "initial task" }), 1, "block:i1");
+	const child = addPlacedLaunch(
+		runDir,
+		await Effect.runPromise(children.createChild(runDir, run, { task: "initial task" })),
+		1,
+		"block:i1",
+	);
 	const cp = childPaths(runDir, child.childId);
 	useHeadlessChatUI();
 	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:i1" });
@@ -629,7 +646,10 @@ test("Rex launches pirex worker directly with literal arguments", () => {
 
 test("superseded workers record their refusal without touching the newer launch", async () => {
 	const { runDir, run } = makeRun("superseded");
-	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "superseded" }));
+	const child = addPlacedLaunch(
+		runDir,
+		await Effect.runPromise(children.createChild(runDir, run, { task: "superseded" })),
+	);
 	addPlacedLaunch(runDir, child, 2);
 	const cp = childPaths(runDir, child.childId);
 	assert.equal(await Effect.runPromise(runWorker({ runDir, childId: child.childId, launch: 1 })), EXIT_SUPERSEDED);
@@ -640,7 +660,10 @@ test("superseded workers record their refusal without touching the newer launch"
 
 test("worker records a startup error before propagating it", async () => {
 	const { runDir, run } = makeRun("startup-error");
-	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "invalid manifest" }));
+	const child = addPlacedLaunch(
+		runDir,
+		await Effect.runPromise(children.createChild(runDir, run, { task: "invalid manifest" })),
+	);
 	const cp = childPaths(runDir, child.childId);
 	fs.writeFileSync(cp.manifest, "invalid json");
 	await assert.rejects(Effect.runPromise(runWorker({ runDir, childId: child.childId, launch: 1 })), SyntaxError);
@@ -650,7 +673,10 @@ test("worker records a startup error before propagating it", async () => {
 for (const stop of ["parent", "SIGTERM"] as const) {
 	test(`headless worker records its exit when stopped by ${stop}`, async () => {
 		const { runDir, run } = makeRun("headless-stop");
-		const { childId } = addPlacedLaunch(runDir, createChild(runDir, run, { task: "working [slow:30000]" }));
+		const { childId } = addPlacedLaunch(
+			runDir,
+			await Effect.runPromise(children.createChild(runDir, run, { task: "working [slow:30000]" })),
+		);
 		const cp = childPaths(runDir, childId);
 		const proc = Bun.spawn(workerPaneArgv({ runDir, childId, n: 1 }), {
 			env: { ...process.env, PIREX_AGENTS_FILE: path.join(tmp, "agents.json") },
@@ -675,7 +701,10 @@ for (const stop of ["parent", "SIGTERM"] as const) {
 
 test("supervisor uses the Rex exit code when a killed worker left no exit record", async () => {
 	const { runDir, run } = makeRun("killed");
-	const { childId } = addPlacedLaunch(runDir, createChild(runDir, run, { task: "interrupted" }));
+	const { childId } = addPlacedLaunch(
+		runDir,
+		await Effect.runPromise(children.createChild(runDir, run, { task: "interrupted" })),
+	);
 	const proc = spyOn(rex, "launchProcess").mockReturnValue(
 		Effect.succeed({ state: "exited", exitCode: 137, detail: {} }),
 	);
@@ -687,7 +716,12 @@ test("supervisor uses the Rex exit code when a killed worker left no exit record
 
 test("supervisor delivers result and never relaunches an auto-closed worker", async () => {
 	const { runDir, run } = makeRun("no-relaunch-race");
-	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "fast supervised task" }), 1, "block:sup1");
+	const child = addPlacedLaunch(
+		runDir,
+		await Effect.runPromise(children.createChild(runDir, run, { task: "fast supervised task" })),
+		1,
+		"block:sup1",
+	);
 	const cp = childPaths(runDir, child.childId);
 	useHeadlessChatUI();
 	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:sup1" });
@@ -728,7 +762,12 @@ test("supervisor delivers result and never relaunches an auto-closed worker", as
 test("pending tray attachment and open /lineage picker block autoclose; relaunched launch 2 auto-closes cleanly", async () => {
 	// 1. Pending attachment in composer tray blocks autoclose.
 	const { workspace, runDir, run } = makeRun("tray-and-relaunch");
-	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "quick check" }), 1, "block:t1");
+	const child = addPlacedLaunch(
+		runDir,
+		await Effect.runPromise(children.createChild(runDir, run, { task: "quick check" })),
+		1,
+		"block:t1",
+	);
 	const cp = childPaths(runDir, child.childId);
 	const noteFile = path.join(workspace, "notes.txt");
 	fs.writeFileSync(noteFile, "keep me open\n");
@@ -756,7 +795,7 @@ test("pending tray attachment and open /lineage picker block autoclose; relaunch
 	assert.equal(await workerPromise, 0);
 
 	// 2. Relaunched launch 2 after an earlier launch crashed mid-task still auto-closes.
-	const child2 = createChild(runDir, run, { task: "recover on launch 2" });
+	const child2 = await Effect.runPromise(children.createChild(runDir, run, { task: "recover on launch 2" }));
 	const cp2 = childPaths(runDir, child2.childId);
 	writeJsonAtomic(cp2.manifest, {
 		...child2,
@@ -792,7 +831,12 @@ test("pending tray attachment and open /lineage picker block autoclose; relaunch
 
 test("cancelled_before_start records a clean exit", async () => {
 	const { runDir, run } = makeRun("cancel-before-start");
-	const child = addPlacedLaunch(runDir, createChild(runDir, run, { task: "never starts" }), 1, "block:cbs");
+	const child = addPlacedLaunch(
+		runDir,
+		await Effect.runPromise(children.createChild(runDir, run, { task: "never starts" })),
+		1,
+		"block:cbs",
+	);
 	const cp = childPaths(runDir, child.childId);
 	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:cbs" });
 	writeJsonAtomic(cp.cancel, { requestedAt: new Date().toISOString(), by: "parent", pid: process.pid });
@@ -801,4 +845,68 @@ test("cancelled_before_start records a clean exit", async () => {
 	assert.equal(code, 0);
 	assert.equal(readRecord(Records.childResult, cp.result)?.reason, "cancelled_before_start");
 	assertExit(cp.launchExit(1));
+});
+
+test("a pane whose result could not be written ends with a failure code, and its relaunch records the result", async () => {
+	const { runDir, run } = makeRun("result-write-fails");
+	const child = addPlacedLaunch(
+		runDir,
+		await Effect.runPromise(children.createChild(runDir, run, { task: "quick work" })),
+		1,
+		"block:w1",
+	);
+	const cp = childPaths(runDir, child.childId);
+	useHeadlessChatUI();
+	withEnv({ [OWNED_PANE_ENV]: "1", [REX_SESSION_ENV]: "session:autoclose", REX_BLOCK: "block:w1" });
+	const write = spyOn(children, "recordChildResult").mockImplementationOnce(() => {
+		throw new Error("no space left on device");
+	});
+	onTestFinished(() => write.mockRestore());
+
+	const code = await Effect.runPromise(runWorker({ runDir, childId: child.childId, launch: 1, interactive: true }));
+	assert.equal(code, 1);
+	assertExit(cp.launchExit(1), 1);
+	assert.equal(probeStoreLock(cp.lock).held, false);
+	assert.equal(fs.existsSync(cp.result), false);
+	assert.match(
+		fs.readFileSync(cp.log, "utf8"),
+		/could not record the delegated task's result: no space left on device/,
+	);
+
+	addPlacedLaunch(runDir, child, 2, "block:w2");
+	const relaunched = Effect.runPromise(runWorker({ runDir, childId: child.childId, launch: 2, interactive: true }));
+	await until(() => fs.existsSync(cp.result), "relaunched worker records the result");
+	writeJsonAtomic(cp.delivered, { at: new Date().toISOString(), status: "done" });
+	assert.equal(await relaunched, 0);
+	assert.equal(readRecord(Records.childResult, cp.result)?.status, "done");
+	assert.equal(
+		readTranscript(cp.transcript).filter(entry => entry.kind === "idle").length,
+		1,
+		"the work is not redone",
+	);
+});
+
+test("a parent pane says so when it can no longer tell whether the run is settled", async () => {
+	const { runDir, run } = makeRun("watch-fails");
+	writeJsonAtomic(runPaths(runDir).manifest, { ...run, task: null });
+	const { opened } = useHeadlessChatUI();
+	withEnv({ REX_BLOCK: undefined });
+	const realScan = ChildSupervisor.prototype.scan;
+	let scans = 0;
+	const scan = spyOn(ChildSupervisor.prototype, "scan").mockImplementation(function (this: ChildSupervisor) {
+		if (scans++ === 1) throw new Error("inbox unreadable");
+		return realScan.call(this);
+	});
+	const note = spyOn(ChatUI.prototype, "note");
+	onTestFinished(() => {
+		scan.mockRestore();
+		note.mockRestore();
+	});
+	const pane = Effect.runPromise(interactiveParent(runDir));
+	await until(
+		() => note.mock.calls.some(([line]) => /stopped watching for the run's result: inbox unreadable/.test(line)),
+		"the failure in the pane",
+	);
+	opened[0]!.ui.close();
+	assert.equal(await pane, 0);
 });

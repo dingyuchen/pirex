@@ -209,8 +209,8 @@ test("runWorker passes child terminal title to ChatUI for named and unnamed chil
 	};
 	writeJsonAtomic(runPaths(runDir).manifest, run);
 
-	const named = createChild(runDir, run, { name: "Login tests", task: "run login tests" });
-	const unnamed = createChild(runDir, run, { task: "unnamed work" });
+	const named = await Effect.runPromise(createChild(runDir, run, { name: "Login tests", task: "run login tests" }));
+	const unnamed = await Effect.runPromise(createChild(runDir, run, { task: "unnamed work" }));
 
 	const seenTitles: (string | undefined)[] = [];
 	const realOpen = ChatUI.open.bind(ChatUI);

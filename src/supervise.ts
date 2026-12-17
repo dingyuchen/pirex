@@ -306,5 +306,5 @@ export function superviseChild({
 			checkAbort();
 			yield* sleep(pollMs, signal);
 		}
-	}).pipe(Effect.catchDefect(Effect.fail));
+	});
 }

@@ -1,5 +1,5 @@
 import { executePirex } from "./fixtures/execute.ts";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,16 +9,18 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { checkToolPath } from "../src/attachments.ts";
 import { callerWorkspace, createChild, describeChild, listChildren } from "../src/children.ts";
+import type { Conversation } from "../src/conversation.ts";
 import { drainDisplays, postDisplay } from "../src/display.ts";
 import type { RunManifest } from "../src/domain.ts";
+import { attempt, Result } from "../src/effect.ts";
 import { writeJsonAtomic } from "../src/fsutil.ts";
 import { excludeStateDir } from "../src/git-exclude.ts";
 import { formatInspection, inspectRun } from "../src/inspect.ts";
 import { childPaths, runPaths } from "../src/layout.ts";
 import { activateLineageNode, buildLineageNodes } from "../src/lineage.ts";
 import { paneMcpServer } from "../src/mcp.ts";
-import { PARENT, sendMessage } from "../src/messages.ts";
-import { deliveryText, parseDelivery } from "../src/parent.ts";
+import { PARENT, readInbox, sendMessage } from "../src/messages.ts";
+import { ChildSupervisor, deliveryText, parseDelivery } from "../src/parent.ts";
 import { pruneRuns } from "../src/prune.ts";
 import { createWorktree, inspectWorktree, removeWorktree } from "../src/worktree.ts";
 import { redOverBlue } from "./fixtures/png.ts";
@@ -71,75 +73,85 @@ function fixture() {
 	return { root, repo, app, stateDir, runDir, run, baseCommit };
 }
 
-test("a worktree requires a repository and a committed HEAD", () => {
+test("a worktree requires a repository and a committed HEAD", async () => {
 	const root = temporary();
-	const create = () => createWorktree(root, path.join(root, "checkout"), "test");
-	assert.throws(create, /Git repository with at least one commit/);
+	const create = () => Effect.runPromise(createWorktree(root, path.join(root, "checkout"), "test"));
+	await assert.rejects(create, /Git repository with at least one commit/);
 	git(root, "init");
-	assert.throws(create, /Git repository with at least one commit/);
+	await assert.rejects(create, /Git repository with at least one commit/);
 });
 
-test("checkout starts clean at HEAD, counts pending work and preserves an unmerged branch", () => {
+test("checkout starts clean at HEAD, counts pending work and preserves an unmerged branch", async () => {
 	const { root, repo, app, baseCommit } = fixture();
 	fs.writeFileSync(path.join(app, "file"), "local");
 	const dir = path.join(root, "other checkout");
-	const { worktree, workspace } = createWorktree(repo, dir, "topic");
+	const { worktree, workspace } = await Effect.runPromise(createWorktree(repo, dir, "topic"));
 	assert.equal(workspace, dir);
 	assert.deepEqual(worktree, { path: dir, branch: "topic", repoRoot: repo, baseCommit });
 	assert.equal(fs.readFileSync(path.join(dir, "packages/app/file"), "utf8"), "original");
-	assert.deepEqual(inspectWorktree(worktree), { exists: true, branch: "topic", commitsAhead: 0, dirty: 0 });
+	assert.deepEqual(await Effect.runPromise(inspectWorktree(worktree)), {
+		exists: true,
+		branch: "topic",
+		commitsAhead: 0,
+		dirty: 0,
+	});
 	const tip = commit(dir, "new");
 	fs.writeFileSync(path.join(dir, "file"), "dirty");
 	fs.writeFileSync(path.join(dir, "untracked"), "new");
-	assert.deepEqual(inspectWorktree(worktree), { exists: true, branch: "topic", commitsAhead: 1, dirty: 2 });
-	removeWorktree(worktree, { deleteBranchIfMerged: true });
+	assert.deepEqual(await Effect.runPromise(inspectWorktree(worktree)), {
+		exists: true,
+		branch: "topic",
+		commitsAhead: 1,
+		dirty: 2,
+	});
+	await Effect.runPromise(removeWorktree(worktree, { deleteBranchIfMerged: true }));
 	assert.equal(git(repo, "rev-parse", "topic"), tip);
-	assert.deepEqual(inspectWorktree(worktree), { exists: false, commitsAhead: 0, dirty: 0 });
-	removeWorktree(worktree);
+	assert.deepEqual(await Effect.runPromise(inspectWorktree(worktree)), { exists: false, commitsAhead: 0, dirty: 0 });
+	await Effect.runPromise(removeWorktree(worktree));
 });
 
-test("subdirectory workspaces survive checkout and manual removal is recoverable", () => {
+test("subdirectory workspaces survive checkout and manual removal is recoverable", async () => {
 	const { root, repo, app } = fixture();
 	const dir = path.join(root, "checkout");
-	const { worktree, workspace } = createWorktree(app, dir, "topic");
+	const { worktree, workspace } = await Effect.runPromise(createWorktree(app, dir, "topic"));
 	assert.equal(workspace, path.join(dir, "packages/app"));
 	assert.equal(worktree.path, dir);
 	fs.rmSync(path.join(dir, ".git"));
-	assert.equal(inspectWorktree(worktree).exists, false);
+	assert.equal((await Effect.runPromise(inspectWorktree(worktree))).exists, false);
 	fs.rmSync(dir, { recursive: true });
-	removeWorktree(worktree, { deleteBranchIfMerged: true });
+	await Effect.runPromise(removeWorktree(worktree, { deleteBranchIfMerged: true }));
 	assert.equal(git(repo, "branch", "--list", "topic"), "");
 	assert.ok(!git(repo, "worktree", "list").includes(dir));
 });
 
-test("nested children share the caller's workspace or branch from its HEAD and import its files", () => {
+test("nested children share the caller's workspace or branch from its HEAD and import its files", async () => {
 	const { repo, runDir, run, app } = fixture();
 	run.workspace = app;
-	const child = createChild(runDir, run, { task: "first", worktree: true });
+	const child = await Effect.runPromise(createChild(runDir, run, { task: "first", worktree: true }));
 	assert.equal(child.worktree?.path, childPaths(runDir, child.childId).worktree);
 	assert.equal(child.worktree?.branch, `pirex/${child.childId}`);
 	const tip = commit(child.workspace, "from child");
 	fs.writeFileSync(path.join(child.workspace, "note"), "attachment");
 	const options = { parentId: child.childId, task: "nested", attachments: ["note"] };
-	const shared = createChild(runDir, run, options);
+	const shared = await Effect.runPromise(createChild(runDir, run, options));
 	assert.equal(shared.workspace, child.workspace);
 	assert.equal(shared.worktree, undefined);
-	const nested = createChild(runDir, run, { ...options, worktree: true });
+	const nested = await Effect.runPromise(createChild(runDir, run, { ...options, worktree: true }));
 	assert.equal(nested.worktree?.baseCommit, tip);
 	assert.equal(nested.worktree?.repoRoot, child.worktree.path);
 	assert.equal(fs.readFileSync(path.join(nested.workspace, "file"), "utf8"), "from child");
 	assert.equal(fs.readFileSync(nested.attachments![0]!.path, "utf8"), "attachment");
 	assert.ok(!fs.existsSync(path.join(nested.workspace, "note")));
 	assert.equal(git(repo, "status", "--porcelain"), "");
-	removeWorktree(nested.worktree);
+	await Effect.runPromise(removeWorktree(nested.worktree));
 	assert.equal(callerWorkspace(runDir, run, nested.childId), app);
 });
 
-test("an attachment failure after worktree creation removes the checkout and new branch", () => {
+test("an attachment failure after worktree creation removes the checkout and new branch", async () => {
 	const { repo, runDir, run } = fixture();
 	const before = git(repo, "worktree", "list");
-	assert.throws(
-		() => createChild(runDir, run, { task: "bad", worktree: true, attachments: ["missing"] }),
+	await assert.rejects(
+		() => Effect.runPromise(createChild(runDir, run, { task: "bad", worktree: true, attachments: ["missing"] })),
 		/no such file/,
 	);
 	assert.equal(git(repo, "worktree", "list"), before);
@@ -149,26 +161,30 @@ test("an attachment failure after worktree creation removes the checkout and new
 
 test("delivery, children and inspect report the checkout and its current state", async () => {
 	const { runDir, run } = fixture();
-	const { childId, workspace, worktree, task, agent } = createChild(runDir, run, { task: "edit", worktree: true });
+	const { childId, workspace, worktree, task, agent } = await Effect.runPromise(
+		createChild(runDir, run, { task: "edit", worktree: true }),
+	);
 	assert.ok(worktree);
 	commit(workspace, "change");
 	fs.writeFileSync(path.join(workspace, "other"), "dirty");
-	const text = deliveryText(
-		task,
-		agent,
-		childId,
-		{
-			childId,
+	const text = await Effect.runPromise(
+		deliveryText(
+			task,
 			agent,
-			model: null,
-			status: "done",
-			finishedAt: run.createdAt,
-			launch: 1,
-			answer: "ready",
-			reason: null,
-			interrupted: false,
-		},
-		worktree,
+			childId,
+			{
+				childId,
+				agent,
+				model: null,
+				status: "done",
+				finishedAt: run.createdAt,
+				launch: 1,
+				answer: "ready",
+				reason: null,
+				interrupted: false,
+			},
+			worktree,
+		),
 	);
 	assert.equal(parseDelivery(text)?.status, "finished");
 	assert.match(text, /1 commit ahead, 1 uncommitted change/);
@@ -181,9 +197,9 @@ test("delivery, children and inspect report the checkout and its current state",
 	}
 });
 
-test("supervised displays and messages use the caller's workspace and reject symlink escapes", () => {
+test("supervised displays and messages use the caller's workspace and reject symlink escapes", async () => {
 	const { root, runDir, run, repo } = fixture();
-	const { workspace, childId } = createChild(runDir, run, { task: "show", worktree: true });
+	const { workspace, childId } = await Effect.runPromise(createChild(runDir, run, { task: "show", worktree: true }));
 	const transcript = childPaths(runDir, childId).transcript;
 	const png = redOverBlue(8, 4);
 	fs.writeFileSync(path.join(workspace, "plot.png"), png);
@@ -205,14 +221,18 @@ test("supervised displays and messages use the caller's workspace and reject sym
 	assert.deepEqual(fs.readFileSync(message.attachments![0]!.path), png);
 });
 
-test("prune removes nested checkouts under the run, retaining only unmerged branches", () => {
+test("prune removes nested checkouts under the run, retaining only unmerged branches", async () => {
 	const { runDir, stateDir, run, repo } = fixture();
-	const child = createChild(runDir, run, { task: "first", worktree: true });
-	const nested = createChild(runDir, run, { task: "second", worktree: true, parentId: child.childId });
+	const child = await Effect.runPromise(createChild(runDir, run, { task: "first", worktree: true }));
+	const nested = await Effect.runPromise(
+		createChild(runDir, run, { task: "second", worktree: true, parentId: child.childId }),
+	);
 	const tip = commit(nested.workspace, "preserve");
-	const removed = createChild(runDir, run, { task: "removed", worktree: true });
-	const orphan = createChild(runDir, run, { task: "orphan", worktree: true, parentId: removed.childId });
-	removeWorktree(removed.worktree!);
+	const removed = await Effect.runPromise(createChild(runDir, run, { task: "removed", worktree: true }));
+	const orphan = await Effect.runPromise(
+		createChild(runDir, run, { task: "orphan", worktree: true, parentId: removed.childId }),
+	);
+	await Effect.runPromise(removeWorktree(removed.worktree!));
 	for (const { childId } of [child, nested, removed, orphan])
 		writeJsonAtomic(childPaths(runDir, childId).delivered, { at: run.createdAt, status: "done" });
 	writeJsonAtomic(runPaths(runDir).result, {
@@ -223,9 +243,9 @@ test("prune removes nested checkouts under the run, retaining only unmerged bran
 		reason: null,
 	});
 	const now = Date.now() + 60 * 86400000;
-	assert.equal(pruneRuns(stateDir, { dryRun: true, now }).deleted.length, 1);
+	assert.equal((await Effect.runPromise(pruneRuns(stateDir, { dryRun: true, now }))).deleted.length, 1);
 	assert.ok(git(repo, "worktree", "list").includes(nested.workspace));
-	assert.equal(pruneRuns(stateDir, { now }).deleted.length, 1);
+	assert.equal((await Effect.runPromise(pruneRuns(stateDir, { now }))).deleted.length, 1);
 	assert.ok(!git(repo, "worktree", "list").includes(runDir));
 	assert.equal(git(repo, "branch", "--list", "pirex/*"), nested.worktree!.branch);
 	assert.equal(git(repo, "rev-parse", nested.worktree!.branch), tip);
@@ -251,7 +271,7 @@ test("MCP validates worktree requests and reports a newly isolated child", async
 
 test("lineage reopens a child in its checkout and falls back when it has been removed", async () => {
 	const { runDir, run } = fixture();
-	const child = createChild(runDir, run, { task: "reopen", worktree: true });
+	const child = await Effect.runPromise(createChild(runDir, run, { task: "reopen", worktree: true }));
 	writeJsonAtomic(childPaths(runDir, child.childId).delivered, { at: run.createdAt, status: "done" });
 	const node = buildLineageNodes(runDir, PARENT).find(entry => entry.address === child.childId)!;
 	const directories: (string | undefined)[] = [];
@@ -264,14 +284,14 @@ test("lineage reopens a child in its checkout and falls back when it has been re
 				}),
 		});
 	assert.equal((await Effect.runPromise(reopen())).action, "reopened");
-	removeWorktree(child.worktree!);
+	await Effect.runPromise(removeWorktree(child.worktree!));
 	assert.equal((await Effect.runPromise(reopen())).action, "reopened");
 	assert.deepEqual(directories, [child.workspace, run.workspace]);
 });
 
 test("a child MCP server resolves relative attachment paths in its own worktree", async () => {
 	const { runDir, run } = fixture();
-	const child = createChild(runDir, run, { task: "send", worktree: true });
+	const child = await Effect.runPromise(createChild(runDir, run, { task: "send", worktree: true }));
 	fs.writeFileSync(path.join(child.workspace, "child.png"), redOverBlue(2, 2));
 	const spec = paneMcpServer(runDir, child.childId);
 	const client = new Client({ name: "test", version: "1" });
@@ -288,7 +308,7 @@ test("a child MCP server resolves relative attachment paths in its own worktree"
 	assert.equal(listChildren(runDir, child.childId)[0]!.child.workspace, child.workspace);
 });
 
-test("a failed checkout rolls back its registration without deleting existing branches or checkouts", () => {
+test("a failed checkout rolls back its registration without deleting existing branches or checkouts", async () => {
 	const { repo, root, baseCommit } = fixture();
 	const dir = path.join(root, "checkout");
 	const before = git(repo, "worktree", "list");
@@ -296,12 +316,132 @@ test("a failed checkout rolls back its registration without deleting existing br
 	fs.mkdirSync(hooks);
 	fs.writeFileSync(path.join(hooks, "post-checkout"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
 	git(repo, "config", "core.hooksPath", hooks);
-	assert.throws(() => createWorktree(repo, dir, "failed"));
+	await assert.rejects(() => Effect.runPromise(createWorktree(repo, dir, "failed")));
 	assert.equal(git(repo, "worktree", "list"), before);
 	assert.equal(git(repo, "branch", "--list", "failed"), "");
 	git(repo, "branch", "existing");
-	assert.throws(() => createWorktree(repo, dir, "existing"));
+	await assert.rejects(() => Effect.runPromise(createWorktree(repo, dir, "existing")));
 	assert.equal(git(repo, "rev-parse", "existing"), baseCommit);
-	assert.throws(() => createWorktree(repo, repo, "main"));
+	await assert.rejects(() => Effect.runPromise(createWorktree(repo, repo, "main")));
 	assert.equal(git(repo, "rev-parse", "HEAD"), baseCommit);
+});
+
+/** A `post-checkout` hook for `repo` that records its process and then runs `script`. */
+function checkoutHook(root: string, repo: string, script: string) {
+	const hooks = path.join(root, "hooks");
+	const pidFile = path.join(root, "hook.pid");
+	fs.mkdirSync(hooks, { recursive: true });
+	fs.writeFileSync(path.join(hooks, "post-checkout"), `#!/bin/sh\necho $$ > "${pidFile}"\n${script}\n`, {
+		mode: 0o755,
+	});
+	git(repo, "config", "core.hooksPath", hooks);
+	return pidFile;
+}
+
+async function until(ready: () => boolean, label: string) {
+	const deadline = Date.now() + 10_000;
+	while (!ready()) {
+		assert.ok(Date.now() < deadline, `timed out waiting for: ${label}`);
+		await Bun.sleep(10);
+	}
+}
+
+const isRunning = (pid: number) => Result.isSuccess(attempt(() => process.kill(pid, 0)));
+
+test("timers keep firing while a slow post-checkout hook runs", async () => {
+	const { root, repo, runDir, run } = fixture();
+	checkoutHook(root, repo, "sleep 0.5");
+	let ticks = 0;
+	const timer = setInterval(() => ticks++, 10);
+	onTestFinished(() => clearInterval(timer));
+	const child = await Effect.runPromise(createChild(runDir, run, { task: "edit", worktree: true }));
+	assert.ok(ticks >= 10, `${ticks} ticks`);
+	assert.equal(fs.readFileSync(path.join(child.workspace, "packages/app/file"), "utf8"), "original");
+});
+
+for (const stage of ["checkout", "post-checkout hook"] as const) {
+	test(`interrupting a delegation during its ${stage} stops Git and leaves no checkout, branch or child`, async () => {
+		const { root, repo, runDir, run } = fixture();
+		const before = git(repo, "worktree", "list");
+		let pidFile = path.join(root, "filter.pid");
+		if (stage === "checkout") {
+			fs.mkdirSync(path.join(repo, ".git", "info"), { recursive: true });
+			fs.writeFileSync(path.join(repo, ".git", "info", "attributes"), "file filter=slow\n");
+			git(repo, "config", "filter.slow.smudge", `echo $$ > '${pidFile}'; sleep 30; cat`);
+		} else pidFile = checkoutHook(root, repo, "sleep 30");
+		const creating = Effect.runFork(createChild(runDir, run, { task: "edit", worktree: true }));
+		await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").endsWith("\n"), stage);
+		const pid = Number(fs.readFileSync(pidFile, "utf8"));
+		assert.equal(isRunning(pid), true);
+		await Effect.runPromise(Fiber.interrupt(creating));
+		assert.equal(isRunning(pid), false);
+		assert.equal(git(repo, "worktree", "list"), before);
+		assert.equal(git(repo, "branch", "--list", "pirex/*"), "");
+		assert.deepEqual(fs.readdirSync(runPaths(runDir).children), []);
+	});
+}
+
+test("cancelling an MCP call stops the program it runs", async () => {
+	const { root, repo, runDir } = fixture();
+	const pidFile = checkoutHook(root, repo, "sleep 30");
+	const spec = paneMcpServer(runDir);
+	const client = new Client({ name: "test", version: "1" });
+	await client.connect(new StdioClientTransport({ command: spec.command, args: [...spec.args] }));
+	onTestFinished(() => client.close());
+	const abort = new AbortController();
+	const code = 'return await tools.pirex.delegate({ task: "edit", worktree: true })';
+	const call = client.callTool({ name: "pirex_execute", arguments: { code } }, undefined, { signal: abort.signal });
+	const rejected = assert.rejects(call);
+	await until(() => fs.existsSync(pidFile), "post-checkout hook");
+	abort.abort();
+	await rejected;
+	await until(() => fs.readdirSync(runPaths(runDir).children).length === 0, "the delegation to be undone");
+	assert.equal(git(repo, "branch", "--list", "pirex/*"), "");
+});
+
+test("a result is posted once however often the supervisor scans while Git reads its checkout, and not after stop", async () => {
+	const { root, runDir, run } = fixture();
+	const child = await Effect.runPromise(createChild(runDir, run, { task: "edit", worktree: true }));
+	const calls = path.join(root, "status");
+	const monitor = path.join(root, "fsmonitor");
+	fs.writeFileSync(monitor, `#!/bin/sh\necho x >> "${calls}"\nsleep 0.4\nexit 1\n`, { mode: 0o755 });
+	git(child.workspace, "config", "core.fsmonitor", monitor);
+	writeJsonAtomic(childPaths(runDir, child.childId).result, {
+		childId: child.childId,
+		agent: child.agent,
+		model: null,
+		status: "done",
+		finishedAt: run.createdAt,
+		launch: 1,
+		answer: "ready",
+		reason: null,
+		interrupted: false,
+	});
+	const sent: string[] = [];
+	const conversation = {
+		deliver: (text: string) => Effect.sync(() => void sent.push(text)),
+	} as unknown as Conversation;
+	const supervise = () => {
+		const supervisor = new ChildSupervisor(runDir, run, conversation, () => {}, { pollMs: 10 });
+		onTestFinished(() => supervisor.stop());
+		supervisor.start();
+		return supervisor;
+	};
+	const reads = () => (fs.existsSync(calls) ? fs.statSync(calls).size : 0);
+
+	const stopped = supervise();
+	await until(() => reads() > 0, "git status");
+	stopped.stop();
+	await Effect.runPromise(stopped.drain());
+	assert.equal(readInbox(runPaths(runDir).inbox).length, 0);
+	const once = reads();
+
+	const supervisor = supervise();
+	await until(() => reads() > once, "git status again");
+	for (let i = 0; i < 5; i++) assert.equal(supervisor.scan(), 1, "still awaited");
+	await until(() => sent.length > 0, "delivery");
+	for (let i = 0; i < 5; i++) supervisor.scan();
+	await Effect.runPromise(supervisor.drain());
+	assert.equal(sent.length, 1);
+	assert.equal(reads(), 2 * once, "one supervision read the checkout");
 });

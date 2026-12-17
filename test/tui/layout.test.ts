@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -74,14 +75,14 @@ test("terminal palette, geometry, local timestamps and speaker identities", () =
 	assert.equal(foldedByDefault({ kind: "media", id: "id", at }), true);
 });
 
-test("legacy child deliveries recover status, interruption, images and full answer", () => {
+test("legacy child deliveries recover status, interruption, images and full answer", async () => {
 	for (const result of [
 		child,
 		{ ...child, status: "failed", reason: "bad input", answer: "" } as const,
 		{ ...child, interrupted: true, attachments: [image] },
 		{ childId: "c-1", status: "worker_missing", reason: "lost" } as const,
 	]) {
-		const text = deliveryText("test\n this", "codex", "c-1", result);
+		const text = await Effect.runPromise(deliveryText("test\n this", "codex", "c-1", result));
 		const parsed = parseDelivery(text);
 		assert.equal(parsed?.summary, "test this");
 		assert.equal(

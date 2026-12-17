@@ -309,7 +309,7 @@ const main = Effect.fnUntraced(function* (argv: string[]): Effect.fn.Return<numb
 			if (parseAge(olderThan) === undefined)
 				return usage(`--older-than takes an age such as 30d, 12h or 90m, not "${olderThan}"`);
 			const stateDir = values["state-dir"] ?? defaultStateDir(path.resolve(values.workspace ?? process.cwd()));
-			const report = pruneRuns(stateDir, { olderThan, dryRun: values["dry-run"] });
+			const report = yield* pruneRuns(stateDir, { olderThan, dryRun: values["dry-run"] });
 			console.log(values.json ? JSON.stringify(report, null, 2) : formatPrune(report));
 			return report.kept.some(run => run.reason === "failed") ? 1 : 0;
 		}

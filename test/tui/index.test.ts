@@ -1196,17 +1196,19 @@ async function delivery(
 	more: { status?: "done" | "cancelled"; reason?: string; interrupted?: boolean; task?: string } = {},
 ): Promise<string> {
 	const { deliveryText } = await import("../../src/parent.ts");
-	return deliveryText(more.task ?? "check UI", "codex", childId, {
-		childId,
-		agent: "codex",
-		model: null,
-		finishedAt: new Date().toISOString(),
-		launch: 1,
-		status: more.status ?? "done",
-		answer,
-		reason: more.reason ?? null,
-		interrupted: more.interrupted ?? false,
-	});
+	return await Effect.runPromise(
+		deliveryText(more.task ?? "check UI", "codex", childId, {
+			childId,
+			agent: "codex",
+			model: null,
+			finishedAt: new Date().toISOString(),
+			launch: 1,
+			status: more.status ?? "done",
+			answer,
+			reason: more.reason ?? null,
+			interrupted: more.interrupted ?? false,
+		}),
+	);
 }
 
 /** The `▸`/`▾` arrow of the row that contains `label`. */

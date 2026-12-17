@@ -270,39 +270,39 @@ export const runDelegate = Effect.fnUntraced(function* (
 		};
 	}
 	const delegated = yield* Effect.result(
-		fromSync((): ToolResult<DelegateData> => {
-			const child = createChild(ctx.runDir, run, {
-				workspace,
-				worktree: worktree ?? false,
-				parentId: from,
-				name: typeof args["name"] === "string" ? args["name"] : undefined,
-				task,
-				...target,
-				attachments,
-			});
-			const files = child.attachments?.length
-				? ` with ${child.attachments.length} attachment${child.attachments.length === 1 ? "" : "s"}`
-				: "";
-			const checkout = child.worktree ? ` Worktree ${child.worktree.path} on branch ${child.worktree.branch}.` : "";
-			const chosen = `${child.agent}${child.effort ? ` · ${child.effort}` : ""}`;
-			const message =
-				`Delegated to ${child.childId}${child.name ? ` · ${child.name}` : ""} (${chosen})${files}.${checkout} It opens in its own pane and works there; its result will ` +
-				"arrive as a message from Pirex when it finishes. Don't wait or poll for it: carry on, or end your turn.";
-			return {
-				ok: true,
-				data: {
-					action: "delegated",
-					child_id: child.childId,
-					...identity(child),
-					workspace: child.workspace,
-					...(child.worktree ? { worktree: { path: child.worktree.path, branch: child.worktree.branch } } : {}),
-					attachments: child.attachments?.length ?? 0,
-					message,
-				},
-			};
+		createChild(ctx.runDir, run, {
+			workspace,
+			worktree: worktree ?? false,
+			parentId: from,
+			name: typeof args["name"] === "string" ? args["name"] : undefined,
+			task,
+			...target,
+			attachments,
 		}),
 	);
-	if (Result.isSuccess(delegated)) return delegated.success;
+	if (Result.isSuccess(delegated)) {
+		const child = delegated.success;
+		const files = child.attachments?.length
+			? ` with ${child.attachments.length} attachment${child.attachments.length === 1 ? "" : "s"}`
+			: "";
+		const checkout = child.worktree ? ` Worktree ${child.worktree.path} on branch ${child.worktree.branch}.` : "";
+		const chosen = `${child.agent}${child.effort ? ` · ${child.effort}` : ""}`;
+		const message =
+			`Delegated to ${child.childId}${child.name ? ` · ${child.name}` : ""} (${chosen})${files}.${checkout} It opens in its own pane and works there; its result will ` +
+			"arrive as a message from Pirex when it finishes. Don't wait or poll for it: carry on, or end your turn.";
+		return {
+			ok: true,
+			data: {
+				action: "delegated",
+				child_id: child.childId,
+				...identity(child),
+				workspace: child.workspace,
+				...(child.worktree ? { worktree: { path: child.worktree.path, branch: child.worktree.branch } } : {}),
+				attachments: child.attachments?.length ?? 0,
+				message,
+			},
+		};
+	}
 	const error = delegated.failure;
 	// A model without a provider is for the default provider: never record the model as an agent name.
 	const requested = provider || model ? `${provider ?? "(default)"}${model ? `:${model}` : ""}` : null;

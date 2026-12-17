@@ -7,7 +7,8 @@
 // this process holds every one of the run's locks, so no Pirex process can open the run meanwhile. The run directory
 // is first moved out of `runs/`, so `list` and `attach` never see a half-deleted run; a move left behind by an
 // interrupted prune is swept by the next one.
-import { attempt, Result } from "./effect.ts";
+import { attempt, Effect, Result } from "./effect.ts";
+import type { Scope } from "effect";
 import fs from "node:fs";
 import path from "node:path";
 import { removeWorktree } from "./worktree.ts";
@@ -126,12 +127,12 @@ const lockBases = (runDir: string): { base: string; name: string }[] => [
 ];
 
 /** Decide one run at a time. A dry run stops before acquiring locks or moving any files. */
-function pruneRun(
+const pruneRun = Effect.fnUntraced(function* (
 	runDir: string,
 	cutoff: number,
 	{ stateDir, olderThan, dryRun }: PruneReport,
 	beforeLocks?: (runDir: string) => void,
-): KeptRun | PrunedRun {
+): Effect.fn.Return<KeptRun | PrunedRun, never, Scope.Scope> {
 	const manifest = readRecordLenient(Records.run, runPaths(runDir).manifest);
 	const name = path.basename(runDir);
 	const runId = manifest?.runId ?? name;
@@ -156,7 +157,8 @@ function pruneRun(
 	if (dryRun) return { ...run, bytes: diskBytes(runDir) };
 
 	beforeLocks?.(runDir);
-	using locks = new DisposableStack();
+	const locks = new DisposableStack();
+	yield* Effect.addFinalizer(() => Effect.sync(() => locks.dispose()));
 	const acquired = attempt(() => {
 		for (const { base, name } of lockBases(runDir)) {
 			const held = attempt(() => {
@@ -179,7 +181,7 @@ function pruneRun(
 		return keep("failed", `could not take its locks: ${errorMessage(error)}`);
 	}
 	if (acquired.success) return acquired.success;
-	const removed = attempt(() => {
+	return yield* Effect.gen(function* () {
 		// Recheck under the locks in case the run changed since the probe: used again, or left unfinished.
 		const now = lastActivity(runDir);
 		if (now > cutoff)
@@ -195,20 +197,19 @@ function pruneRun(
 			if (!worktree || worktree.path !== childPaths(runDir, child.childId).worktree) continue;
 			// The parent checkout may already have been removed manually.
 			const repoRoot = workspace && !fs.existsSync(worktree.repoRoot) ? workspace : worktree.repoRoot;
-			removeWorktree({ ...worktree, repoRoot }, { deleteBranchIfMerged: true });
+			yield* removeWorktree({ ...worktree, repoRoot }, { deleteBranchIfMerged: true });
 		}
 		fs.renameSync(runDir, moved);
 		fs.rmSync(moved, { recursive: true, force: true });
 		return { ...run, bytes };
-	});
-	return Result.getOrElse(removed, error => keep("failed", errorMessage(error)));
-}
+	}).pipe(Effect.catchDefect(error => Effect.succeed(keep("failed", errorMessage(error)))));
+}, Effect.scoped);
 
 /**
  * Delete the finished runs under `stateDir` whose last activity is older than `olderThan` (an age such as `30d`).
  * With `dryRun`, report what would be deleted and change nothing.
  */
-export function pruneRuns(
+export const pruneRuns = Effect.fnUntraced(function* (
 	stateDir: string,
 	{
 		olderThan = DEFAULT_PRUNE_AGE,
@@ -222,9 +223,10 @@ export function pruneRuns(
 		/** Called just before a run's locks are taken (tests change the run here, as another process could). */
 		beforeLocks?: (runDir: string) => void;
 	} = {},
-): PruneReport {
+): Effect.fn.Return<PruneReport, Error> {
 	const age = parseAge(olderThan);
-	if (age === undefined) throw new Error(`--older-than takes an age such as 30d, 12h or 90m, not "${olderThan}"`);
+	if (age === undefined)
+		return yield* Effect.fail(new Error(`--older-than takes an age such as 30d, 12h or 90m, not "${olderThan}"`));
 	const root = path.resolve(stateDir);
 	const cutoff = now - age;
 	const report: PruneReport = {
@@ -242,13 +244,13 @@ export function pruneRuns(
 		? fs.readdirSync(runsDir, { withFileTypes: true }).filter(entry => entry.isDirectory())
 		: [];
 	for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-		const run = pruneRun(path.join(runsDir, entry.name), cutoff, report, beforeLocks);
+		const run = yield* pruneRun(path.join(runsDir, entry.name), cutoff, report, beforeLocks);
 		if ("reason" in run) report.kept.push(run);
 		else report.deleted.push(run);
 	}
 	if (!dryRun) fs.rmSync(pruningDir(root), { recursive: true, force: true });
 	return report;
-}
+});
 
 const size = (bytes: number): string =>
 	bytes >= 1024 * 1024

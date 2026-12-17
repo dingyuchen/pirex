@@ -1,4 +1,5 @@
 // Run-state hygiene: `pirex prune`, the state directory's git exclude entry, and diagnostic log rotation.
+import { Effect } from "effect";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -119,7 +120,7 @@ test("ages parse in seconds, minutes, hours, days and weeks", () => {
 	for (const bad of ["30", "d", "-1d", "1.5d", "30 days", ""]) assert.equal(parseAge(bad), undefined, bad);
 });
 
-test("prune deletes old finished runs and keeps recent, unfinished and never-ended ones", () => {
+test("prune deletes old finished runs and keeps recent, unfinished and never-ended ones", async () => {
 	const state = fresh("state");
 	const done = makeRun(state, "r-done", { children: [{}, {}] });
 	const empty = makeRun(state, "r-empty", { result: false, task: null });
@@ -131,7 +132,7 @@ test("prune deletes old finished runs and keeps recent, unfinished and never-end
 	fs.appendFileSync(runPaths(cutOff).transcript, `${JSON.stringify({ at: "x", kind: "busy" })}\n`);
 	age(cutOff, 60);
 
-	const report = pruneRuns(state, { olderThan: "30d" });
+	const report = await Effect.runPromise(pruneRuns(state, { olderThan: "30d" }));
 	assert.deepEqual(report.deleted.map(run => run.runId).sort(), ["r-done", "r-empty"]);
 	assert.ok(report.deleted.every(run => run.bytes > 0));
 	assert.equal(fs.existsSync(done), false);
@@ -150,23 +151,23 @@ test("prune deletes old finished runs and keeps recent, unfinished and never-end
 	// Recent activity in a child (a person kept talking to it) keeps an old run.
 	const talked = makeRun(state, "r-talked", { children: [{}] });
 	fs.appendFileSync(childPaths(talked, "c-r-talked-0").transcript, "{}\n");
-	assert.equal(pruneRuns(state, { olderThan: "30d" }).deleted.length, 0);
+	assert.equal((await Effect.runPromise(pruneRuns(state, { olderThan: "30d" }))).deleted.length, 0);
 	assert.equal(
-		pruneRuns(state, { olderThan: "0d" })
-			.deleted.map(run => run.runId)
-			.join(),
+		(await Effect.runPromise(pruneRuns(state, { olderThan: "0d" }))).deleted.map(run => run.runId).join(),
 		"r-recent,r-talked",
 	);
 });
 
-test("activity between the first look and taking the locks keeps the run: the cutoff is checked again under them", () => {
+test("activity between the first look and taking the locks keeps the run: the cutoff is checked again under them", async () => {
 	const state = fresh("state");
 	const runDir = makeRun(state, "r-used", { children: [{}] });
-	const report = pruneRuns(state, {
-		olderThan: "30d",
-		// Someone opens the run and talks to its child just before prune locks it.
-		beforeLocks: dir => fs.appendFileSync(childPaths(dir, "c-r-used-0").transcript, "{}\n"),
-	});
+	const report = await Effect.runPromise(
+		pruneRuns(state, {
+			olderThan: "30d",
+			// Someone opens the run and talks to its child just before prune locks it.
+			beforeLocks: dir => fs.appendFileSync(childPaths(dir, "c-r-used-0").transcript, "{}\n"),
+		}),
+	);
 	assert.deepEqual(report.deleted, []);
 	assert.equal(report.kept[0]?.reason, "recent");
 	assert.ok(Date.parse(report.kept[0]?.lastActivity ?? "") > Date.now() - DAY, "reports the new activity");
@@ -179,12 +180,12 @@ const find = (...args: string[]): string => {
 	return result.stdout.toString();
 };
 
-test("--dry-run reports what it would delete and deletes nothing", () => {
+test("--dry-run reports what it would delete and deletes nothing", async () => {
 	const state = fresh("state");
 	const done = makeRun(state, "r-done", { children: [{}] });
 	makeRun(state, "r-open", { result: false });
 	const before = find(state);
-	const report = pruneRuns(state, { olderThan: "30d", dryRun: true });
+	const report = await Effect.runPromise(pruneRuns(state, { olderThan: "30d", dryRun: true }));
 	assert.equal(report.dryRun, true);
 	assert.deepEqual(
 		report.deleted.map(run => run.runId),
@@ -231,7 +232,7 @@ test("prune never touches a run whose parent or worker lock is held", async () =
 		reader.releaseLock();
 		const snapshot = find(state, "-type", "f");
 		for (const dryRun of [true, false]) {
-			const report = pruneRuns(state, { olderThan: "30d", dryRun });
+			const report = await Effect.runPromise(pruneRuns(state, { olderThan: "30d", dryRun }));
 			assert.equal(report.deleted.length, 0);
 			const kept = Object.fromEntries(report.kept.map(run => [run.runId, run]));
 			assert.equal(kept["r-parent"]?.reason, "locked");
@@ -246,7 +247,7 @@ test("prune never touches a run whose parent or worker lock is held", async () =
 	}
 	// Released by the kernel with the holder: now both go.
 	assert.deepEqual(
-		pruneRuns(state, { olderThan: "30d" }).deleted.map(run => run.runId),
+		(await Effect.runPromise(pruneRuns(state, { olderThan: "30d" }))).deleted.map(run => run.runId),
 		["r-parent", "r-worker"],
 	);
 });

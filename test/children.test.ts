@@ -69,12 +69,12 @@ function finish(runDir: string, childId: string): void {
 	writeJsonAtomic(childPaths(runDir, childId).result, result);
 }
 
-test("working counts exclude completed and missing workers", () => {
+test("working counts exclude completed and missing workers", async () => {
 	const { runDir, run } = makeRun("counts");
 	assert.deepEqual(childUsage([]), { started: 0, working: 0 });
-	const first = createChild(runDir, run, { task: "one" });
-	const second = createChild(runDir, run, { task: "two" });
-	createChild(runDir, run, { task: "three" });
+	const first = await Effect.runPromise(createChild(runDir, run, { task: "one" }));
+	const second = await Effect.runPromise(createChild(runDir, run, { task: "two" }));
+	await Effect.runPromise(createChild(runDir, run, { task: "three" }));
 	finish(runDir, first.childId);
 	writeJsonAtomic(childPaths(runDir, second.childId).delivered, {
 		at: new Date().toISOString(),
@@ -83,9 +83,9 @@ test("working counts exclude completed and missing workers", () => {
 	assert.equal(describeChildUsage(childUsage(listChildren(runDir))), "3 started, 1 working");
 });
 
-test("new runs support more than four outstanding children", () => {
+test("new runs support more than four outstanding children", async () => {
 	const { runDir, run } = makeRun("new");
-	for (let i = 0; i < 6; i++) createChild(runDir, run, { task: `task ${i}` });
+	for (let i = 0; i < 6; i++) await Effect.runPromise(createChild(runDir, run, { task: `task ${i}` }));
 	assert.deepEqual(childUsage(listChildren(runDir)), { started: 6, working: 6 });
 });
 
@@ -181,8 +181,8 @@ test("delegate accepts provider, model, and effort and rejects legacy agent", as
 
 test("inspect shows total starts and concurrent usage", async () => {
 	const { runDir, run } = makeRun("inspect");
-	const a = createChild(runDir, run, { task: "a" });
-	createChild(runDir, run, { task: "b" });
+	const a = await Effect.runPromise(createChild(runDir, run, { task: "a" }));
+	await Effect.runPromise(createChild(runDir, run, { task: "b" }));
 	finish(runDir, a.childId);
 	const view = await Effect.runPromise(inspectRun(runDir, { rexStatus: false }));
 	assert.deepEqual(view.childLimits, { started: 2, working: 1 });
@@ -202,7 +202,7 @@ test("removed child limit options are rejected", () => {
 
 test("supervision uses the recorded worker exit even during the startup grace period", async () => {
 	const { runDir, run } = makeRun("worker-exit");
-	const child = createChild(runDir, run, { task: "test" });
+	const child = await Effect.runPromise(createChild(runDir, run, { task: "test" }));
 	const paths = childPaths(runDir, child.childId);
 	const at = new Date().toISOString();
 	child.launches.push({
@@ -225,8 +225,8 @@ test("supervision uses the recorded worker exit even during the startup grace pe
 
 test("cancel_child stops only the named working child: no ID, a bad ID, or a finished child cancels nothing", async () => {
 	const { runDir, run } = makeRun("cancel-child");
-	const working = createChild(runDir, run, { task: "working" });
-	const missing = createChild(runDir, run, { task: "missing worker" });
+	const working = await Effect.runPromise(createChild(runDir, run, { task: "working" }));
+	const missing = await Effect.runPromise(createChild(runDir, run, { task: "missing worker" }));
 	writeJsonAtomic(childPaths(runDir, missing.childId).delivered, {
 		at: new Date().toISOString(),
 		status: "worker_missing",
@@ -254,13 +254,13 @@ test("cancel_child stops only the named working child: no ID, a bad ID, or a fin
 	assert.equal((await cancel({ child_id: working.childId })).isError, false);
 	assert.deepEqual(cancelled(), [working.childId]);
 	// `pirex cancel <run>` without --child still asks every working child, and only those.
-	const second = createChild(runDir, run, { task: "second" });
+	const second = await Effect.runPromise(createChild(runDir, run, { task: "second" }));
 	assert.deepEqual(cancelChildren(runDir), [working.childId, second.childId]);
 });
 
 test("a Rex that cannot place the worker counts toward --max-worker-launches, so the child ends as worker_missing", async () => {
 	const { runDir, run } = makeRun("placement-fails");
-	const child = createChild(runDir, run, { task: "test" });
+	const child = await Effect.runPromise(createChild(runDir, run, { task: "test" }));
 	const saved = process.env["PIREX_REX_BIN"];
 	process.env["PIREX_REX_BIN"] = "/usr/bin/false";
 	onTestFinished(() => {
@@ -291,7 +291,7 @@ test("a Rex that cannot place the worker counts toward --max-worker-launches, so
 
 test("a stopped child supervisor starts no more supervision, however often it is asked to scan", async () => {
 	const { runDir, run } = makeRun("stopped-supervisor");
-	const child = createChild(runDir, run, { task: "test" });
+	const child = await Effect.runPromise(createChild(runDir, run, { task: "test" }));
 	const saved = process.env["PIREX_REX_BIN"];
 	process.env["PIREX_REX_BIN"] = "/usr/bin/false";
 	onTestFinished(() => {
@@ -320,9 +320,11 @@ test("a stopped child supervisor starts no more supervision, however often it is
 	assert.deepEqual(sent, []);
 });
 
-test("child listings show the agent and effort a child runs on now, not those it was delegated with", () => {
+test("child listings show the agent and effort a child runs on now, not those it was delegated with", async () => {
 	const { runDir, run } = makeRun("live-choice");
-	const child = createChild(runDir, run, { task: "switch me", provider: "codex", model: "gpt-6-luna", effort: "low" });
+	const child = await Effect.runPromise(
+		createChild(runDir, run, { task: "switch me", provider: "codex", model: "gpt-6-luna", effort: "low" }),
+	);
 	const state = () => listChildren(runDir).find(s => s.child.childId === child.childId)!;
 	assert.match(describeChild(state(), currentChoice(runDir, child)), /\[codex:gpt-6-luna · low\]/);
 	writeJsonAtomic(childPaths(runDir, child.childId).session, {
@@ -334,4 +336,19 @@ test("child listings show the agent and effort a child runs on now, not those it
 		updatedAt: new Date().toISOString(),
 	});
 	assert.match(describeChild(state(), currentChoice(runDir, child)), /\[claude:claude-opus-5-5 · high\]/);
+});
+
+test("a supervisor outlives an inbox it cannot read", async () => {
+	const { runDir, run } = makeRun("unreadable-inbox");
+	const logs: string[] = [];
+	const conversation = {} as Conversation;
+	const supervisor = new ChildSupervisor(runDir, run, conversation, line => logs.push(line), { pollMs: 10 });
+	onTestFinished(() => supervisor.stop());
+	supervisor.start();
+	fs.writeFileSync(runPaths(runDir).inbox, "not a directory");
+	const deadline = Date.now() + 5000;
+	while (logs.filter(line => /^could not look for .*ENOTDIR/.test(line)).length < 2) {
+		assert.ok(Date.now() < deadline, logs.join("\n"));
+		await Bun.sleep(10);
+	}
 });

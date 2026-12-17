@@ -1,4 +1,4 @@
-import { Effect, fromSync } from "../../src/effect.ts";
+import { Effect } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -208,10 +208,10 @@ test("hunkDiffLauncher cleans up the per-launch review directory when Rex launch
 			{
 				findExecutable: () => "/opt/homebrew/bin/hunk",
 				runInSession: (_sessionId, _argv, opts) =>
-					fromSync(() => {
+					Effect.suspend(() => {
 						createdDir = opts?.env?.["PIREX_REVIEW_DIR"];
 						assert.ok(createdDir && fs.existsSync(createdDir));
-						throw new Error("rex run failed: server unreachable");
+						return Effect.fail(new rex.RexError("rex run failed: server unreachable"));
 					}),
 			},
 		);

@@ -1,4 +1,5 @@
-import { Effect, fromPromise, fromSync } from "../src/effect.ts";
+import { RexError } from "../src/rex.ts";
+import { Effect, fromPromise } from "../src/effect.ts";
 // `/lineage` filetree picker, focus/reopen resolution, and explicit-exit descendant teardown.
 // All Rex interactions are mocked via injectable dependencies; real Rex sessions are never touched.
 import assert from "node:assert/strict";
@@ -155,10 +156,9 @@ function makeFakeRex(
 				return { state: "running", detail: {} };
 			}),
 		resolveSession: target =>
-			fromSync(() => {
+			Effect.suspend(() => {
 				const info = state.blocks.get(target);
-				if (!info) throw new Error(`block not found: ${target}`);
-				return info.sessionId;
+				return info ? Effect.succeed(info.sessionId) : Effect.fail(new RexError(`block not found: ${target}`));
 			}),
 		focus: (sessionId, target) =>
 			Effect.sync(() => {
@@ -292,13 +292,15 @@ test("flattenLineage renders filetree prefixes and collapses/expands subtrees", 
 
 test("lineage focuses live Rex panes, reopens closed instances via attach, ignores stale shells, and prevents duplicates", async () => {
 	const { runDir, run } = makeRun("focus-reopen", "session:run-1");
-	const openChild = createChild(runDir, run, { task: "live child task" });
-	const staleShellChild = createChild(runDir, run, {
-		name: "Login tests",
-		task: "finished child whose pane became a shell",
-	});
-	const headlessChild = createChild(runDir, run, { task: "running without a Rex pane" });
-	const bootingChild = createChild(runDir, run, { task: "booting worker launch" });
+	const openChild = await Effect.runPromise(createChild(runDir, run, { task: "live child task" }));
+	const staleShellChild = await Effect.runPromise(
+		createChild(runDir, run, {
+			name: "Login tests",
+			task: "finished child whose pane became a shell",
+		}),
+	);
+	const headlessChild = await Effect.runPromise(createChild(runDir, run, { task: "running without a Rex pane" }));
+	const bootingChild = await Effect.runPromise(createChild(runDir, run, { task: "booting worker launch" }));
 
 	// 1. openChild: live worker holding lock with verified Rex block.
 	locks.push(
@@ -409,7 +411,7 @@ test("lineage focuses live Rex panes, reopens closed instances via attach, ignor
 
 test("from a child pane, /lineage can focus a live parent in another Rex session or reopen a closed parent", async () => {
 	const { runDir, run } = makeRun("child-to-parent", "session:children");
-	const child = createChild(runDir, run, { task: "child work" });
+	const child = await Effect.runPromise(createChild(runDir, run, { task: "child work" }));
 
 	// Parent lives in another Rex session (e.g. --rex-session pointed children elsewhere).
 	const parentLock = acquireStoreLock(runPaths(runDir).lock, {
@@ -694,14 +696,16 @@ test("ChatUI.exitReason distinguishes explicit /exit, /resume switch, and extern
 
 test("stopDescendants stops active and idle children, closes owned worker panes, preserves leftover shells, manual attaches, siblings and ancestors", async () => {
 	const { runDir, run } = makeRun("teardown-run", "session:teardown");
-	const activeChild = createChild(runDir, run, { task: "still working" });
-	const idleChild = createChild(runDir, run, { task: "done but idle at prompt" });
+	const activeChild = await Effect.runPromise(createChild(runDir, run, { task: "still working" }));
+	const idleChild = await Effect.runPromise(createChild(runDir, run, { task: "done but idle at prompt" }));
 	recordResult(runDir, idleChild.childId, "done");
-	const manualAttachChild = createChild(runDir, run, { task: "manually attached in user shell" });
+	const manualAttachChild = await Effect.runPromise(
+		createChild(runDir, run, { task: "manually attached in user shell" }),
+	);
 	recordResult(runDir, manualAttachChild.childId, "done");
-	const exitedShellChild = createChild(runDir, run, { task: "already exited into shell" });
+	const exitedShellChild = await Effect.runPromise(createChild(runDir, run, { task: "already exited into shell" }));
 	recordResult(runDir, exitedShellChild.childId, "done");
-	const unstartedChild = createChild(runDir, run, { task: "booting launch not yet locked" });
+	const unstartedChild = await Effect.runPromise(createChild(runDir, run, { task: "booting launch not yet locked" }));
 
 	// Active child: holding worker lock, ownedPane: true, no result yet.
 	const activeLock = acquireStoreLock(childPaths(runDir, activeChild.childId).lock, {
@@ -856,7 +860,7 @@ test("stopDescendants stops active and idle children, closes owned worker panes,
 
 test("stopDescendants escalates to SIGTERM and SIGKILL when a worker does not release its lock", async () => {
 	const { runDir, run } = makeRun("stuck-worker", "session:stuck");
-	const stuck = createChild(runDir, run, { task: "hung worker" });
+	const stuck = await Effect.runPromise(createChild(runDir, run, { task: "hung worker" }));
 	const stuckLock = acquireStoreLock(childPaths(runDir, stuck.childId).lock, {
 		role: "worker",
 		info: {
@@ -899,7 +903,7 @@ test("stopDescendants escalates to SIGTERM and SIGKILL when a worker does not re
 
 test("ChildSupervisor.stop() + drain() settles promptly without relaunching during teardown", async () => {
 	const { runDir, run } = makeRun("supervisor-drain", "session:drain");
-	const child = createChild(runDir, run, { task: "supervised task" });
+	const child = await Effect.runPromise(createChild(runDir, run, { task: "supervised task" }));
 	const childLock = acquireStoreLock(childPaths(runDir, child.childId).lock, {
 		role: "worker",
 		info: { runId: run.runId, childId: child.childId, launch: 1, interactive: true },
@@ -922,10 +926,10 @@ test("ChildSupervisor.stop() + drain() settles promptly without relaunching duri
 
 test("nested lineage folds a branch and explicit exit stops only that subtree", async () => {
 	const { runDir, run } = makeRun("nested");
-	const owner = createChild(runDir, run, { task: "owner" });
-	const sibling = createChild(runDir, run, { task: "sibling" });
-	const middle = createChild(runDir, run, { task: "middle", parentId: owner.childId });
-	const leaf = createChild(runDir, run, { task: "leaf", parentId: middle.childId });
+	const owner = await Effect.runPromise(createChild(runDir, run, { task: "owner" }));
+	const sibling = await Effect.runPromise(createChild(runDir, run, { task: "sibling" }));
+	const middle = await Effect.runPromise(createChild(runDir, run, { task: "middle", parentId: owner.childId }));
+	const leaf = await Effect.runPromise(createChild(runDir, run, { task: "leaf", parentId: middle.childId }));
 	const nodes = buildLineageNodes(runDir, leaf.childId);
 	const rows = flattenLineage(nodes, new Set());
 	assert.deepEqual(
@@ -956,7 +960,7 @@ test("nested lineage folds a branch and explicit exit stops only that subtree", 
 	const branch = await Effect.runPromise(stopDescendants(runDir, { parentId: owner.childId, rex: deps }));
 	assert.deepEqual(branch, { stopped: [middle.childId, leaf.childId], closedPanes: ["block:leaf"] });
 	for (const child of [owner, sibling]) assert.ok(!fs.existsSync(childPaths(runDir, child.childId).cancel));
-	const other = createChild(runDir, run, { task: "other", parentId: sibling.childId });
+	const other = await Effect.runPromise(createChild(runDir, run, { task: "other", parentId: sibling.childId }));
 	const all = await Effect.runPromise(stopDescendants(runDir, { parentId: PARENT, rex: deps }));
 	assert.deepEqual(all.stopped.sort(), [owner.childId, sibling.childId, other.childId].sort());
 });

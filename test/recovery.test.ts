@@ -6,9 +6,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, test } from "bun:test";
+import { afterAll, beforeAll, onTestFinished, spyOn, test } from "bun:test";
 import { registerAgent } from "../src/agents/registry.ts";
-import { describeChild, listChildren } from "../src/children.ts";
+import * as children from "../src/children.ts";
 import { Conversation } from "../src/conversation.ts";
 import { endsBusy, readTranscript } from "../src/transcript.ts";
 import { type ModelChoice, SessionBase } from "../src/agents/types.ts";
@@ -169,10 +169,10 @@ test("worker: a usage limit leaves the child working until the reset, then it fi
 	using clock = recoveryClock();
 	const worker = Effect.runPromise(runWorker({ runDir, childId, launch: 1, interactive: false }));
 	await written(paths.usageWait, () => fs.existsSync(paths.usageWait));
-	const [state] = listChildren(runDir);
+	const [state] = children.listChildren(runDir);
 	assert.ok(state?.usageWait, "the wait is visible to the parent");
 	assert.equal(state.result, undefined, "no result while it waits");
-	assert.match(describeChild(state), /working, paused by a usage limit: resumes by itself at \d{4}-/);
+	assert.match(children.describeChild(state), /working, paused by a usage limit: resumes by itself at \d{4}-/);
 
 	clock.advance(Date.parse(state.usageWait.resumeAt) - Date.now() + 1);
 	assert.equal(await worker, 0);
@@ -238,9 +238,9 @@ test("worker: with --no-auto-resume a usage limit fails the child, and its resul
 	assert.equal(result?.status, "failed");
 	assert.equal(result?.failure?.kind, "usage_limit");
 	assert.ok(result?.failure?.resetsAt);
-	const [state] = listChildren(runDir);
+	const [state] = children.listChildren(runDir);
 	assert.ok(state);
-	assert.match(describeChild(state), /failed \[usage_limit\]/);
+	assert.match(children.describeChild(state), /failed \[usage_limit\]/);
 	const event = readEvents(runPaths(runDir).events).find(entry => entry.type === "child_result");
 	assert.equal(event?.["failure"], "usage_limit");
 });
@@ -1007,4 +1007,25 @@ test("conversation: closing waits for the sessions it replaced", async () => {
 	assert.deepEqual([old.closes, next.closes, closed], [1, 1, false]);
 	release.resolve();
 	await closing;
+});
+
+test("a cancelled child whose interrupt fails is interrupted again, and its delegates are cancelled once", async () => {
+	const { runDir, childId } = childRun("long work [slow:60000]");
+	const paths = childPaths(runDir, childId);
+	const interrupt = spyOn(Conversation.prototype, "interrupt").mockImplementationOnce(() =>
+		Effect.fail(new Error("the server went away")),
+	);
+	const cancelDelegates = spyOn(children, "cancelChildren");
+	onTestFinished(() => {
+		interrupt.mockRestore();
+		cancelDelegates.mockRestore();
+	});
+	const worker = Effect.runPromise(runWorker({ runDir, childId, launch: 1, interactive: false }));
+	await written(paths.started, () => fs.existsSync(paths.started));
+	writeJsonAtomic(paths.cancel, { requestedAt: new Date().toISOString(), by: "parent", pid: process.pid });
+	assert.equal(await worker, 0);
+	assert.equal(readRecord(Records.childResult, paths.result)?.status, "cancelled");
+	assert.equal(interrupt.mock.calls.length, 2);
+	assert.equal(cancelDelegates.mock.calls.length, 1);
+	assert.match(fs.readFileSync(paths.log, "utf8"), /could not stop the agent: the server went away/);
 });

@@ -79,7 +79,7 @@ test("only a parent can switch its own live child, during work and after deliver
 			keepWorkerPanes: true,
 		};
 		writeJsonAtomic(runPaths(dir).manifest, run);
-		const manifest = createChild(dir, run, { task: "work [slow:1200]", effort: "low" });
+		const manifest = await Effect.runPromise(createChild(dir, run, { task: "work [slow:1200]", effort: "low" }));
 		const { childId } = manifest;
 		const paths = childPaths(dir, childId);
 		const session = () => requireRecord(Records.session, paths.session);
@@ -161,9 +161,9 @@ test("only a parent can switch its own live child, during work and after deliver
 		assert.equal(session().handoff?.state, "injected");
 		assert.equal(readTranscript(paths.transcript).filter(e => e.kind === "handoff").length, 1);
 		assert.equal(fs.readFileSync(paths.result, "utf8"), result);
-		const sibling = createChild(dir, run, { task: "sibling" });
+		const sibling = await Effect.runPromise(createChild(dir, run, { task: "sibling" }));
 		assert.match(await call({ effort: "low" }, sibling.childId, child), /not your direct child/);
-		const nested = createChild(dir, run, { task: "nested", parentId: childId });
+		const nested = await Effect.runPromise(createChild(dir, run, { task: "nested", parentId: childId }));
 		nestedWorker = Effect.runPromise(runWorker({ runDir: dir, childId: nested.childId, interactive: true }));
 		await assert.rejects(Effect.runPromise(ui.mock.calls[0]![0].models!.newSession!()), /outstanding children/);
 		await until(() => ui.mock.calls.length === 2);
@@ -206,7 +206,7 @@ test("an effort-only switch never picks a model for the active provider", async 
 		keepWorkerPanes: true,
 	};
 	writeJsonAtomic(runPaths(dir).manifest, run);
-	const { childId } = createChild(dir, run, { task: "work" });
+	const { childId } = await Effect.runPromise(createChild(dir, run, { task: "work" }));
 	const paths = childPaths(dir, childId);
 	const lock = acquireStoreLock(paths.lock, { role: "worker", info: { runId: run.runId, childId, launch: 1 } });
 	const selected: { provider: string; id: string; effort: string | undefined }[] = [];

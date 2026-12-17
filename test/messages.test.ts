@@ -538,7 +538,7 @@ test("a delivery that fails is tried again, in order, and recorded only once the
 
 test("a worker delivers a nested result once to its own conversation without replying or supervising peers", async () => {
 	const { runDir, run } = makeRun([CHILD, SIBLING]);
-	const nested = createChild(runDir, run, { task: "nested", parentId: CHILD });
+	const nested = await Effect.runPromise(createChild(runDir, run, { task: "nested", parentId: CHILD }));
 	const cp = childPaths(runDir, nested.childId);
 	const lock = acquireStoreLock(cp.lock, { role: "worker" });
 	const owner = childPaths(runDir, CHILD);
@@ -572,7 +572,7 @@ test("cancelling a worker cancels the work it delegated, and its result waits fo
 	const owner = childPaths(runDir, CHILD);
 	const manifest = readRecord(Records.child, owner.manifest)!;
 	writeJsonAtomic(owner.manifest, { ...manifest, task: "work [slow:20000]" });
-	const nested = createChild(runDir, run, { task: "nested", parentId: CHILD });
+	const nested = await Effect.runPromise(createChild(runDir, run, { task: "nested", parentId: CHILD }));
 	const cp = childPaths(runDir, nested.childId);
 	const lock = acquireStoreLock(cp.lock, { role: "worker" });
 	const worker = Effect.runPromise(runWorker({ runDir, childId: CHILD, launch: 1, interactive: false }));
@@ -604,12 +604,18 @@ test("a worker keeps the effort a normalized legacy model ID carried, for a reop
 	assert.equal(session.effort, "high");
 });
 
-test("`claudecode` means Claude unless an ACP agent is registered under that name", () => {
+test("`claudecode` means Claude unless an ACP agent is registered under that name", async () => {
 	const { runDir, run } = makeRun([]);
-	assert.equal(createChild(runDir, run, { task: "a", provider: "claudecode" }).agent, "claude");
+	assert.equal(
+		(await Effect.runPromise(createChild(runDir, run, { task: "a", provider: "claudecode" }))).agent,
+		"claude",
+	);
 	registerAgent("claudecode", { command: process.execPath, args: [FAKE_ACP], env: {} });
 	try {
-		assert.equal(createChild(runDir, run, { task: "b", provider: "claudecode" }).agent, "claudecode");
+		assert.equal(
+			(await Effect.runPromise(createChild(runDir, run, { task: "b", provider: "claudecode" }))).agent,
+			"claudecode",
+		);
 	} finally {
 		unregisterAgent("claudecode");
 	}

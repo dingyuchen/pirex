@@ -1822,7 +1822,7 @@ test("Codex: interrupt, close, and queued input during account/rateLimits/read r
 	}
 });
 
-test("the parent is told a failed child's failure kind and what to do about it", () => {
+test("the parent is told a failed child's failure kind and what to do about it", async () => {
 	const base = {
 		childId: "c-0123456789",
 		agent: "codex",
@@ -1832,12 +1832,14 @@ test("the parent is told a failed child's failure kind and what to do about it",
 		answer: "",
 		interrupted: false,
 	} as const;
-	const text = deliveryText("fix it", "codex", "c-0123456789", {
-		...base,
-		status: "failed",
-		reason: "You've hit your usage limit.",
-		failure: { kind: "usage_limit", message: "You've hit your usage limit." },
-	});
+	const text = await Effect.runPromise(
+		deliveryText("fix it", "codex", "c-0123456789", {
+			...base,
+			status: "failed",
+			reason: "You've hit your usage limit.",
+			failure: { kind: "usage_limit", message: "You've hit your usage limit." },
+		}),
+	);
 	assert.match(
 		text,
 		/Ended failed \(usage_limit: You've hit your usage limit\.\)\. .*delegate again with another `provider`/,

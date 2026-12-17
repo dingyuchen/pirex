@@ -288,7 +288,7 @@ function verifyRunningBlock(
 	runSession: string,
 	allowResolveFallback: boolean,
 	rexDeps: LineageRex,
-): Effect.Effect<string | undefined, unknown> {
+): Effect.Effect<string | undefined> {
 	return Effect.gen(function* () {
 		const proc = yield* rexDeps.blockProcess(preferredSession, blockId);
 		if (proc.state === "running") return preferredSession;
@@ -311,7 +311,7 @@ function verifyCandidateBlocks(
 	run: RunManifest,
 	nodes: readonly LineageNode[],
 	rexDeps: LineageRex,
-): Effect.Effect<Map<string, string>, unknown> {
+): Effect.Effect<Map<string, string>> {
 	return Effect.gen(function* () {
 		const live = new Map<string, string>();
 		const candidates = nodes.filter(node => !node.current && node.pane === "open" && node.blockId);
@@ -360,9 +360,9 @@ function resolveLivePane(
 	run: RunManifest,
 	address: string,
 	rexDeps: LineageRex,
-): Effect.Effect<ResolvedPane, unknown> {
+): Effect.Effect<ResolvedPane> {
 	return Effect.gen(function* () {
-		const running = (owner: StoreOwner | undefined, child?: ChildManifest): Effect.Effect<ResolvedPane, unknown> =>
+		const running = (owner: StoreOwner | undefined, child?: ChildManifest): Effect.Effect<ResolvedPane> =>
 			Effect.gen(function* () {
 				const target = owner?.role === (child ? "worker" : "parent") ? ownerTarget(run, owner, child) : undefined;
 				if (target) {
@@ -730,9 +730,7 @@ export function stopDescendants(
 						if (Result.isSuccess(closing) && closing.success) closedPanes.push(blockId);
 						if (Result.isFailure(closing)) {
 							const error = closing.failure;
-							options.log?.(
-								`could not close pane ${blockId}: ${error instanceof Error ? error.message : String(error)}`,
-							);
+							options.log?.(`could not close pane ${blockId}: ${error.message}`);
 						}
 					}),
 				{ concurrency: "unbounded", discard: true },

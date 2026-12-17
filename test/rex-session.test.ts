@@ -1,4 +1,5 @@
-import { Effect, fromSync } from "../src/effect.ts";
+import { Fiber } from "effect";
+import { Effect } from "../src/effect.ts";
 // Stale Rex session rebinding on /resume, attach, delegation, /lineage, /diff,
 // orphaned parent lock recovery when a previous pane did not exit properly, and parent /new creating a fresh run.
 import assert from "node:assert/strict";
@@ -15,9 +16,9 @@ import { childPaths, runPaths } from "../src/layout.ts";
 import { activateLineageNode, type LineageNode } from "../src/lineage.ts";
 import { probeStoreLock, StoreLockedError } from "../src/lock.ts";
 import { PIREX_COMMAND } from "../src/pane.ts";
-import { openParent, finishPane } from "../src/parent.ts";
+import { createRun, openParent, finishPane } from "../src/parent.ts";
 import { resumeSequence } from "../src/resume.ts";
-import { isTargetNotFound, RexError } from "../src/rex.ts";
+import { createSession, isTargetNotFound, RexError } from "../src/rex.ts";
 import { rebindDeadRexSession, reclaimOrphanedPaneLock } from "../src/rex-session.ts";
 import { superviseChild } from "../src/supervise.ts";
 
@@ -228,21 +229,20 @@ test("activateLineageNode rebinds a dead Rex session when reopening a closed pan
 			activateLineageNode(runDir, "parent", node, {
 				listBlocks: () => Effect.sync(() => []),
 				blockProcess: () => Effect.sync(() => ({ state: "gone" })),
-				resolveSession: () =>
-					fromSync(() => {
-						throw new RexError("not found", { code: 1, stderr: "not found" });
-					}),
+				resolveSession: () => Effect.fail(new RexError("not found", { code: 1, stderr: "not found" })),
 				createSession: () => Effect.sync(() => "session:rebound-lineage"),
 				focus: () => Effect.sync(() => ""),
 				closeBlock: () => Effect.sync(() => false),
 				runInSession: sessionId =>
-					fromSync(() => {
+					Effect.gen(function* () {
 						seenSessions.push(sessionId);
 						if (sessionId === "session:dead-old") {
-							throw new RexError('rex run failed: Error: session target "session:dead-old" not found', {
-								code: 1,
-								stderr: 'Error: session target "session:dead-old" not found',
-							});
+							return yield* Effect.fail(
+								new RexError('rex run failed: Error: session target "session:dead-old" not found', {
+									code: 1,
+									stderr: 'Error: session target "session:dead-old" not found',
+								}),
+							);
 						}
 						return { windowId: "window:2", blockId: "block:2" };
 					}),
@@ -269,10 +269,7 @@ test("hunkDiffLauncher retries on a rebound session when the saved Rex session i
 			rebindRexSession: failed =>
 				rebindDeadRexSession(runDir, run, failed, {
 					rex: {
-						resolveSession: () =>
-							fromSync(() => {
-								throw new RexError("not found", { code: 1, stderr: "not found" });
-							}),
+						resolveSession: () => Effect.fail(new RexError("not found", { code: 1, stderr: "not found" })),
 						createSession: () => Effect.sync(() => "session:hunk-rebound"),
 					},
 				}),
@@ -283,13 +280,15 @@ test("hunkDiffLauncher retries on a rebound session when the saved Rex session i
 			hunkBin: () => "hunk",
 			findExecutable: () => "/usr/local/bin/hunk",
 			runInSession: sessionId =>
-				fromSync(() => {
+				Effect.gen(function* () {
 					seenSessions.push(sessionId);
 					if (sessionId === "session:dead-old") {
-						throw new RexError('rex run failed: Error: session target "session:dead-old" not found', {
-							code: 1,
-							stderr: 'Error: session target "session:dead-old" not found',
-						});
+						return yield* Effect.fail(
+							new RexError('rex run failed: Error: session target "session:dead-old" not found', {
+								code: 1,
+								stderr: 'Error: session target "session:dead-old" not found',
+							}),
+						);
 					}
 					return { windowId: "window:h", blockId: "block:h" };
 				}),
@@ -602,9 +601,7 @@ test.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
 			const owner = readRecord(Records.owner, ownerFile)!;
 			const rex = {
 				resolveSession: () =>
-					fromSync(() => {
-						throw new RexError("gone", { code: 1, stderr: 'Error: session target "block:missing" not found' });
-					}),
+					Effect.fail(new RexError("gone", { code: 1, stderr: 'Error: session target "block:missing" not found' })),
 			};
 			const stale = { ...owner, pid: other.pid };
 			writeJsonAtomic(ownerFile, stale);
@@ -626,3 +623,34 @@ test.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
 		}
 	},
 );
+
+test("a run that is not created leaves no directory, whether Rex fails or creation is interrupted", async () => {
+	const { workspace } = makeRun();
+	const stateDir = path.join(workspace, "state");
+	const runs = path.join(stateDir, "runs");
+	const file = path.join(workspace, "notes.txt");
+	fs.writeFileSync(file, "notes");
+	const asked = path.join(workspace, "asked");
+	const create = createRun({ task: "x", agent: "fake", workspace, stateDir, rexSession: "mine", attachments: [file] });
+	await withEnv({ PIREX_REX_BIN: writeFakeRex(workspace, "exit 1") }, async () => {
+		await assert.rejects(Effect.runPromise(create), RexError);
+	});
+	assert.deepEqual(fs.readdirSync(runs), []);
+
+	await withEnv({ PIREX_REX_BIN: writeFakeRex(workspace, `touch "${asked}"; exec sleep 30`) }, async () => {
+		const creating = Effect.runFork(create);
+		while (!fs.existsSync(asked)) await Bun.sleep(10);
+		assert.equal(fs.readdirSync(runs).length, 1, "the attachment was imported");
+		await Effect.runPromise(Fiber.interrupt(creating));
+	});
+	assert.deepEqual(fs.readdirSync(runs), []);
+});
+
+test("unexpected Rex output fails with a RexError", async () => {
+	const { workspace } = makeRun();
+	for (const output of ["not json", "{}"]) {
+		await withEnv({ PIREX_REX_BIN: writeFakeRex(workspace, `echo '${output}'`) }, () =>
+			assert.rejects(Effect.runPromise(createSession("label")), RexError),
+		);
+	}
+});

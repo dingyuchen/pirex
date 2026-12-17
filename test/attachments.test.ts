@@ -1,4 +1,5 @@
 // Attachments: what is accepted, how it is typed and stored, and the boundaries (size, kind of file, names, paths).
+import { Effect } from "effect";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -155,7 +156,7 @@ test("paths as people give them: quotes, file:// URLs, ~, escaped spaces; pastes
 	assert.equal(pastedPaths(tmp, tmp), undefined, "a directory is not attached");
 });
 
-test("delegate: files are copied into the child; under supervised access only workspace and run files may go", () => {
+test("delegate: files are copied into the child; under supervised access only workspace and run files may go", async () => {
 	const workspace = fs.mkdtempSync(path.join(tmp, "ws-"));
 	const runDir = path.join(workspace, ".pirex", "runs", "r1");
 	const run = (access: RunManifest["access"]): RunManifest => ({
@@ -175,7 +176,9 @@ test("delegate: files are copied into the child; under supervised access only wo
 	fs.symlinkSync(outside, path.join(workspace, "sneaky.txt"));
 	const stored = importFile("inside.png", path.join(runDir, "attachments"), { cwd: workspace });
 
-	const child = createChild(runDir, run("supervised"), { task: "look", attachments: ["inside.png", stored.path] });
+	const child = await Effect.runPromise(
+		createChild(runDir, run("supervised"), { task: "look", attachments: ["inside.png", stored.path] }),
+	);
 	assert.deepEqual(
 		child.attachments?.map(a => a.name),
 		["inside.png", "inside.png"],
@@ -184,28 +187,35 @@ test("delegate: files are copied into the child; under supervised access only wo
 	assert.ok(
 		child.attachments?.every(a => a.path.startsWith(path.join(runDir, "children", child.childId, "attachments"))),
 	);
-	assert.throws(
-		() => createChild(runDir, run("supervised"), { task: "x", attachments: [outside] }),
+	await assert.rejects(
+		() => Effect.runPromise(createChild(runDir, run("supervised"), { task: "x", attachments: [outside] })),
 		/outside the workspace/,
 	);
-	assert.throws(
-		() => createChild(runDir, run("supervised"), { task: "x", attachments: ["sneaky.txt"] }),
+	await assert.rejects(
+		() => Effect.runPromise(createChild(runDir, run("supervised"), { task: "x", attachments: ["sneaky.txt"] })),
 		/outside the workspace/,
 		"symlinks are resolved first",
 	);
-	assert.throws(() => createChild(runDir, run("full"), { task: "x", attachments: ["missing.png"] }), /no such file/);
+	await assert.rejects(
+		() => Effect.runPromise(createChild(runDir, run("full"), { task: "x", attachments: ["missing.png"] })),
+		/no such file/,
+	);
 	assert.equal(
-		createChild(runDir, run("full"), { task: "x", attachments: [outside] }).attachments?.[0]?.name,
+		(await Effect.runPromise(createChild(runDir, run("full"), { task: "x", attachments: [outside] }))).attachments?.[0]
+			?.name,
 		"secret.txt",
 		"full access may pass any file",
 	);
-	assert.throws(
-		() => createChild(runDir, run("full"), { task: "x", attachments: Array.from({ length: 11 }, () => "inside.png") }),
+	await assert.rejects(
+		() =>
+			Effect.runPromise(
+				createChild(runDir, run("full"), { task: "x", attachments: Array.from({ length: 11 }, () => "inside.png") }),
+			),
 		/at most 10/,
 	);
 });
 
-test("supervised delegate: a name starting with .. is inside the workspace; a missing file is missing, not outside", () => {
+test("supervised delegate: a name starting with .. is inside the workspace; a missing file is missing, not outside", async () => {
 	// tmpdir is reached through a symlink on macOS (/var → /private/var), as many workspaces are.
 	const workspace = fs.mkdtempSync(path.join(tmp, "ws-dots-"));
 	const runDir = path.join(workspace, ".pirex", "runs", "r1");
@@ -223,12 +233,16 @@ test("supervised delegate: a name starting with .. is inside the workspace; a mi
 	};
 	fs.writeFileSync(path.join(workspace, "..notes.png"), redOverBlue(4, 4));
 	assert.equal(
-		createChild(runDir, run, { task: "look", attachments: ["..notes.png"] }).attachments?.[0]?.name,
+		(await Effect.runPromise(createChild(runDir, run, { task: "look", attachments: ["..notes.png"] }))).attachments?.[0]
+			?.name,
 		"..notes.png",
 	);
-	assert.throws(() => createChild(runDir, run, { task: "x", attachments: ["missing.png"] }), /no such file/);
-	assert.throws(
-		() => createChild(runDir, run, { task: "x", attachments: ["../elsewhere.png"] }),
+	await assert.rejects(
+		() => Effect.runPromise(createChild(runDir, run, { task: "x", attachments: ["missing.png"] })),
+		/no such file/,
+	);
+	await assert.rejects(
+		() => Effect.runPromise(createChild(runDir, run, { task: "x", attachments: ["../elsewhere.png"] })),
 		/outside the workspace/,
 	);
 });

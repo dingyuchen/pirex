@@ -9,7 +9,7 @@
 // Pirex as it arrives (steering the parent if it is busy): children's results, and the messages and replies other
 // agents of the run send it. The run's answer is the parent's last message once the parent is idle, every child's
 // result has been delivered, its inbox is empty, and no open child is still answering one of its messages.
-import { Fiber } from "effect";
+import { Cause, Fiber } from "effect";
 import { attempt, Effect, fromPromise, Result } from "./effect.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -153,55 +153,53 @@ export function createRun(options: CreateRunOptions): Effect.Effect<string, unkn
 		const stateDir = path.resolve(options.stateDir ?? defaultStateDir(workspace));
 		const runDir = path.join(stateDir, "runs", runId);
 
-		// Attachments first: a missing or oversized file stops the run before anything else is created.
-		const imported = attempt(() =>
-			(options.attachments ?? []).map(spec => importFile(spec, attachmentsDir(runPaths(runDir).transcript))),
-		);
-		if (Result.isFailure(imported)) {
-			fs.rmSync(runDir, { recursive: true, force: true });
-			return yield* Effect.fail(imported.failure);
-		}
-		const taskAttachments = imported.success;
+		const manifest = yield* Effect.gen(function* () {
+			// Attachments first: a missing or oversized file stops the run before anything else is created.
+			const taskAttachments = (options.attachments ?? []).map(spec =>
+				importFile(spec, attachmentsDir(runPaths(runDir).transcript)),
+			);
 
-		let sessionId: string | undefined;
-		const callerBlock = process.env["REX_BLOCK"]?.trim();
-		if (options.rexSession) sessionId = yield* rex.resolveSession(options.rexSession);
-		else if (options.sessionOfCaller && callerBlock) {
-			sessionId = yield* rex
-				.resolveSession(callerBlock)
-				.pipe(Effect.catch(error => (rex.isTargetNotFound(error) ? Effect.succeed(undefined) : Effect.fail(error))));
-		}
-		const created = sessionId === undefined;
-		sessionId ??= yield* rex.createSession(`pirex ${runId}`, { cwd: workspace });
+			let sessionId: string | undefined;
+			const callerBlock = process.env["REX_BLOCK"]?.trim();
+			if (options.rexSession) sessionId = yield* rex.resolveSession(options.rexSession);
+			else if (options.sessionOfCaller && callerBlock) {
+				sessionId = yield* rex
+					.resolveSession(callerBlock)
+					.pipe(Effect.catch(error => (rex.isTargetNotFound(error) ? Effect.succeed(undefined) : Effect.fail(error))));
+			}
+			const created = sessionId === undefined;
+			sessionId ??= yield* rex.createSession(`pirex ${runId}`, { cwd: workspace });
 
-		const manifest: RunManifest = {
-			runId,
-			createdAt: new Date().toISOString(),
-			workspace,
-			task: options.task ?? null,
-			...(taskAttachments.length ? { taskAttachments } : {}),
-			agent,
-			...(effort ? { effort } : {}),
-			childAgent,
-			access: options.access ?? "full",
-			rex: { sessionId, created },
-			maxWorkerLaunches: options.maxWorkerLaunches ?? 2,
-			keepWorkerPanes: options.keepWorkerPanes ?? true,
-			...(options.autoResume === false ? { autoResume: false } : {}),
-		};
-		fs.mkdirSync(path.join(runDir, "children"), { recursive: true });
-		excludeStateDir(workspace, stateDir);
-		writeJsonAtomic(runPaths(runDir).manifest, manifest);
+			const manifest: RunManifest = {
+				runId,
+				createdAt: new Date().toISOString(),
+				workspace,
+				task: options.task ?? null,
+				...(taskAttachments.length ? { taskAttachments } : {}),
+				agent,
+				...(effort ? { effort } : {}),
+				childAgent,
+				access: options.access ?? "full",
+				rex: { sessionId, created },
+				maxWorkerLaunches: options.maxWorkerLaunches ?? 2,
+				keepWorkerPanes: options.keepWorkerPanes ?? true,
+				...(options.autoResume === false ? { autoResume: false } : {}),
+			};
+			fs.mkdirSync(path.join(runDir, "children"), { recursive: true });
+			excludeStateDir(workspace, stateDir);
+			writeJsonAtomic(runPaths(runDir).manifest, manifest);
+			return manifest;
+		}).pipe(Effect.onError(() => Effect.sync(() => fs.rmSync(runDir, { recursive: true, force: true }))));
 		appendEvent(runPaths(runDir).events, {
 			at: manifest.createdAt,
 			type: "run_created",
 			runId,
 			agent,
 			childAgent,
-			rexSessionId: sessionId,
+			rexSessionId: manifest.rex.sessionId,
 		});
 		return runDir;
-	}).pipe(Effect.catchDefect(Effect.fail));
+	});
 }
 
 export const shutdownSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -217,16 +215,16 @@ const FAILURE_ADVICE: Record<FailureKind, string> = {
 };
 
 /** The text Pirex sends the parent when a child's work ends. */
-export function deliveryText(
+export const deliveryText = Effect.fnUntraced(function* (
 	task: string,
 	agent: string,
 	childId: string,
 	result: Delivery,
 	worktree?: ChildWorktree,
-): string {
+): Effect.fn.Return<string> {
 	let checkout = "";
 	if (worktree) {
-		const status = inspectWorktree(worktree);
+		const status = yield* inspectWorktree(worktree);
 		const changes = status.exists
 			? `${status.commitsAhead} commit${status.commitsAhead === 1 ? "" : "s"} ahead, ${status.dirty} uncommitted change${status.dirty === 1 ? "" : "s"}`
 			: "checkout unavailable";
@@ -263,7 +261,7 @@ export function deliveryText(
 	if (checkout) lines.push(`Its final message:\n${checkout}.\n${result.answer || "It gave no final message."}`);
 	else lines.push(result.answer ? `Its final message:\n${result.answer}` : "It gave no final message.");
 	return lines.join("\n");
-}
+});
 
 /**
  * Supervises one agent's direct children, posts each result to its inbox as a `result` message, and runs
@@ -323,7 +321,10 @@ export class ChildSupervisor {
 	/** Begin supervising and delivering, and keep looking for new children. Does nothing once stopped or already started. */
 	start(): void {
 		if (this.stopped || this.#timer) return;
-		this.#timer = setInterval(() => this.scan(), this.#options?.pollMs ?? 300);
+		this.#timer = setInterval(() => {
+			const scanned = attempt(() => this.scan());
+			if (Result.isFailure(scanned)) this.#log(`could not look for children's work: ${errorMessage(scanned.failure)}`);
+		}, this.#options?.pollMs ?? 300);
 		this.#inbox.start();
 		this.scan();
 	}
@@ -366,8 +367,11 @@ export class ChildSupervisor {
 				log: this.#log,
 				options: this.#options,
 			});
+			const { task, agent, worktree } = child;
+			const text = yield* deliveryText(task, agent, childId, result, worktree);
+			// Stopped while Git answered: whoever opens the thread next posts the result. No yield from here to `#posted`.
 			if (this.stopped) return;
-			postResult(this.#runDir, this.#owner, child, result);
+			postResult(this.#runDir, this.#owner, child, result, text);
 			this.#posted.add(childId);
 			// A model change can hold delivery past drain(); only supervision must finish there.
 			yield* Effect.forkDetach(this.#inbox.pass(), { startImmediately: true });
@@ -397,13 +401,14 @@ export class ChildSupervisor {
 
 /**
  * Post a child's result (or that it has no worker) to the parent's inbox as its `result` message: one per child, so
- * posting it again (a restarted parent) changes nothing. Images the child's agent sent back go with it.
+ * posting it again (a restarted parent) changes nothing. Images the child's agent sent back go with `text`.
  */
 function postResult(
 	runDir: string,
 	owner: string,
-	{ childId, task, agent, worktree }: ChildManifest,
+	{ childId, agent }: ChildManifest,
 	result: Delivery,
+	text: string,
 ): void {
 	const paths = agentFiles(runDir, owner);
 	const id = resultMessageId(childId);
@@ -425,7 +430,7 @@ function postResult(
 		to: owner,
 		kind: "result",
 		agent,
-		text: deliveryText(task, agent, childId, result, worktree),
+		text,
 		attachments,
 		status: result.status,
 	});
@@ -708,7 +713,7 @@ function quiescent(parent: OpenParent): Effect.Effect<boolean, unknown> {
 			yield* sleep(250);
 		}
 		return false;
-	}).pipe(Effect.catchDefect(Effect.fail));
+	});
 }
 
 function writeParentResult(runDir: string, run: RunManifest, outcome: TurnOutcome | undefined): ParentResult {
@@ -829,7 +834,7 @@ export function driveParent(
 				return parent.close();
 			}),
 		);
-	}).pipe(Effect.catchDefect(Effect.fail));
+	});
 }
 
 /** The outcome the transcript shows for the latest work, when this process saw none itself. */
@@ -918,7 +923,7 @@ export function interactiveParent(
 			}
 			({ parent, log } = outcome.next);
 		}
-	}).pipe(Effect.catchDefect(Effect.fail));
+	});
 }
 
 type PaneStart = {
@@ -1185,7 +1190,14 @@ function parentPane(
 						ui?.refresh();
 						yield* conversation.nextIdle();
 					}
-				}),
+				}).pipe(
+					Effect.tapCause(cause =>
+						Effect.sync(() => {
+							if (!Cause.hasInterruptsOnly(cause))
+								log.write(`stopped watching for the run's result: ${errorMessage(Cause.squash(cause))}`);
+						}),
+					),
+				),
 				{ startImmediately: true },
 			);
 			const next = yield* ui.run();
@@ -1202,7 +1214,7 @@ function parentPane(
 				}),
 			),
 		);
-	}).pipe(Effect.catchDefect(Effect.fail));
+	});
 }
 
 /** Resolve a `<run>` argument: a run directory, or a run ID under the state directory. */

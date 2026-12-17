@@ -2,7 +2,7 @@
 // (`--focus=false`), so Pirex never acts on whatever session or pane the user happens to be looking at unless a
 // command explicitly asks to focus the new tab. Rex's JSON output is checked against the fields Pirex reads before it
 // is used.
-import { Effect, fromSync, Result } from "./effect.ts";
+import { attempt, Effect, Result } from "./effect.ts";
 import { arr, compile, int, nullable, opt, type Schema, type Static, str } from "@earendil-works/pi-schema";
 import { type JsonObject, JsonObjectSchema, parseRecord, openObject, recordKind } from "./domain.ts";
 import { commandOutput, errorCode, errorMessage } from "./fsutil.ts";
@@ -28,13 +28,18 @@ export class RexError extends Error {
 }
 
 /** Whether `error` came from Rex reporting a missing session or block target (never a missing `rex` binary). */
-export function isTargetNotFound(error: unknown): boolean {
-	if (!(error instanceof RexError)) return false;
+export function isTargetNotFound(error: RexError): boolean {
 	if (typeof error.code !== "number") return false;
 	return /^(?:Error: )?(?:session|block) target "[^"\n]+" not found\b/im.test(error.stderr ?? "");
 }
 
-function rex(args: readonly string[]): Effect.Effect<string, unknown> {
+function rex(args: readonly string[]): Effect.Effect<string, RexError> {
+	const failed = (error: unknown) =>
+		new RexError(`rex ${args[0] ?? ""} failed: ${errorMessage(error).trim()}`, {
+			args,
+			stderr: "",
+			code: errorCode(error) ?? null,
+		});
 	return Effect.gen(function* () {
 		const proc = yield* Effect.try({
 			try: () =>
@@ -45,14 +50,9 @@ function rex(args: readonly string[]): Effect.Effect<string, unknown> {
 					timeout: 20_000,
 					maxBuffer: 16 * 1024 * 1024,
 				}),
-			catch: error =>
-				new RexError(`rex ${args[0] ?? ""} failed: ${errorMessage(error).trim()}`, {
-					args,
-					stderr: "",
-					code: errorCode(error) ?? null,
-				}),
+			catch: failed,
 		});
-		const { stdout, stderr, ok } = yield* commandOutput(proc);
+		const { stdout, stderr, ok } = yield* commandOutput(proc).pipe(Effect.mapError(failed));
 		if (!ok) {
 			const detail =
 				stderr.trim() || (proc.signalCode ? `terminated by ${proc.signalCode}` : `exit code ${proc.exitCode}`);
@@ -68,20 +68,22 @@ function rex(args: readonly string[]): Effect.Effect<string, unknown> {
 	});
 }
 
-const json = <T>(schema: Schema<T>, args: readonly string[]): Effect.Effect<T, unknown> =>
+const json = <T>(schema: Schema<T>, args: readonly string[]): Effect.Effect<T, RexError> =>
 	rex(args).pipe(
 		Effect.flatMap(text =>
-			fromSync(() =>
-				parseRecord(recordKind(`\`rex ${args[0] ?? ""}\` output`, schema), JSON.parse(text), `rex ${args.join(" ")}`),
-			),
+			Effect.try({
+				try: () =>
+					parseRecord(recordKind(`\`rex ${args[0] ?? ""}\` output`, schema), JSON.parse(text), `rex ${args.join(" ")}`),
+				catch: error => new RexError(errorMessage(error), { args }),
+			}),
 		),
 	);
 
 /** Who and where the calling process is in Rex (`rex whoami --json`). */
-export const whoami = (): Effect.Effect<JsonObject, unknown> => json(JsonObjectSchema, ["whoami", "--json"]);
+export const whoami = (): Effect.Effect<JsonObject, RexError> => json(JsonObjectSchema, ["whoami", "--json"]);
 
 /** Create a session (does not ask any app to display it) and return its full ID. */
-export function createSession(label: string, { cwd }: { cwd?: string } = {}): Effect.Effect<string, unknown> {
+export function createSession(label: string, { cwd }: { cwd?: string } = {}): Effect.Effect<string, RexError> {
 	return Effect.gen(function* () {
 		const args = ["new", label, "--window", "pirex", "--json"];
 		if (cwd) args.push("-c", cwd);
@@ -97,7 +99,7 @@ const InspectedSession = openObject({
 });
 
 /** Resolve a user-supplied session target (full ID, label, or a block ID inside it) to a full session ID. */
-export function resolveSession(target: string): Effect.Effect<string, unknown> {
+export function resolveSession(target: string): Effect.Effect<string, RexError> {
 	return Effect.gen(function* () {
 		const inspected = yield* json(InspectedSession, ["session", "inspect", target, "--json"]);
 		const id = inspected.session_id ?? inspected.session?.session_id ?? inspected.id;
@@ -135,7 +137,7 @@ export function runInSession(
 		keepOpen?: boolean;
 		env?: Readonly<Record<string, string>>;
 	} = {},
-): Effect.Effect<Placement, unknown> {
+): Effect.Effect<Placement, RexError> {
 	return Effect.gen(function* () {
 		if (pane?.position === "float") {
 			const windowId = pane.anchor
@@ -193,18 +195,16 @@ export type BlockProcess =
  * Process state of a block: `running`, `exited` with its exit code, or `gone` when the block no longer exists.
  * `unknown` when Rex itself cannot be reached (or answers with something else).
  */
-export function blockProcess(sessionId: string, blockId: string): Effect.Effect<BlockProcess, unknown> {
+export function blockProcess(sessionId: string, blockId: string): Effect.Effect<BlockProcess> {
 	return Effect.gen(function* () {
-		const parsed = yield* Effect.result(
-			rex(["block", "call", "-s", sessionId, "-b", blockId, "process"]).pipe(
-				Effect.flatMap(text => fromSync((): unknown => JSON.parse(text))),
-			),
-		);
-		if (Result.isFailure(parsed)) {
-			const error = parsed.failure;
+		const called = yield* Effect.result(rex(["block", "call", "-s", sessionId, "-b", blockId, "process"]));
+		if (Result.isFailure(called)) {
+			const error = called.failure;
 			if (isTargetNotFound(error)) return { state: "gone" };
-			return { state: "unknown", error: errorMessage(error) };
+			return { state: "unknown", error: error.message };
 		}
+		const parsed = attempt((): unknown => JSON.parse(called.success));
+		if (Result.isFailure(parsed)) return { state: "unknown", error: errorMessage(parsed.failure) };
 		const out = parsed.success;
 		if (!processInfo.check(out) || !processDetail.check(out)) {
 			return { state: "unknown", error: `unexpected \`rex block call process\` output: ${JSON.stringify(out)}` };
@@ -219,7 +219,7 @@ const BlockSchema = openObject({ block_id: str(), window_id: opt(str()), label: 
 /** One block of a session, as `rex block ls` lists it. */
 export type Block = Static<typeof BlockSchema>;
 
-export const listBlocks = (sessionId: string): Effect.Effect<Block[], unknown> =>
+export const listBlocks = (sessionId: string): Effect.Effect<Block[], RexError> =>
 	json(openObject({ blocks: opt(arr(BlockSchema)) }), ["block", "ls", "-s", sessionId, "--json"]).pipe(
 		Effect.map(result => result.blocks ?? []),
 	);
@@ -229,37 +229,36 @@ export const capture = (
 	sessionId: string,
 	blockId: string,
 	{ format = "text" }: { format?: "text" | "vt" } = {},
-): Effect.Effect<string, unknown> =>
+): Effect.Effect<string, RexError> =>
 	rex(["capture", "-s", sessionId, "-b", blockId, "--trim", ...(format === "text" ? [] : ["--format", format])]);
 
 /** Type `text` into a block exactly as given (no Enter). */
-export const send = (sessionId: string, blockId: string, text: string): Effect.Effect<string, unknown> =>
+export const send = (sessionId: string, blockId: string, text: string): Effect.Effect<string, RexError> =>
 	rex(["send", "-s", sessionId, "-b", blockId, text]);
 
 /** Press keys in a block, in Rex's key syntax (`enter`, `ctrl+c`, ...). */
-export const sendKey = (sessionId: string, blockId: string, ...keys: string[]): Effect.Effect<string, unknown> =>
+export const sendKey = (sessionId: string, blockId: string, ...keys: string[]): Effect.Effect<string, RexError> =>
 	rex(["send-key", "-s", sessionId, "-b", blockId, ...keys]);
 
 /** Focus `target` (a block or window ID) in `sessionId`. */
-export const focus = (sessionId: string, target: string): Effect.Effect<string, unknown> =>
+export const focus = (sessionId: string, target: string): Effect.Effect<string, RexError> =>
 	rex(["focus", "-s", sessionId, target]);
 
 /** Close `blockId` in `sessionId`. Returns false when the block is already gone. */
-export function closeBlock(sessionId: string, blockId: string): Effect.Effect<boolean, unknown> {
+export function closeBlock(sessionId: string, blockId: string): Effect.Effect<boolean, RexError> {
 	return Effect.gen(function* () {
 		const closed = yield* Effect.result(rex(["block", "close", "-s", sessionId, blockId]));
 		if (Result.isSuccess(closed)) return true;
 		const error = closed.failure;
-		const text = error instanceof RexError ? (error.stderr ?? error.message) : String(error);
-		if (/not found/i.test(text)) return false;
+		if (/not found/i.test(error.stderr ?? error.message)) return false;
 		return yield* Effect.fail(error);
 	});
 }
 
-export const killSession = (sessionId: string): Effect.Effect<string, unknown> => rex(["kill", sessionId]);
+export const killSession = (sessionId: string): Effect.Effect<string, RexError> => rex(["kill", sessionId]);
 
 /** `blockProcess` of a launch's block; `unknown` while the launch has no block recorded. */
-export const launchProcess = (sessionId: string, blockId: string | undefined): Effect.Effect<BlockProcess, unknown> =>
+export const launchProcess = (sessionId: string, blockId: string | undefined): Effect.Effect<BlockProcess> =>
 	blockId === undefined
 		? Effect.succeed({ state: "unknown", error: "the launch has no Rex block recorded" })
 		: blockProcess(sessionId, blockId);

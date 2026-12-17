@@ -2,7 +2,7 @@
 // (mcp.ts) creates a child; the parent's supervisor (parent.ts) notices it, launches its worker, and delivers its
 // result. Nothing here needs the parent process, so the tool can run in the MCP server the agent starts.
 import fs from "node:fs";
-import { attempt, Result } from "./effect.ts";
+import { attempt, Effect, Result } from "./effect.ts";
 import { checkToolPath, displaySafe, importFile, LIMITS } from "./attachments.ts";
 import { canonicalProvider, formatAgentRef, parseAgentRef, resolveAgentRef } from "./agents/registry.ts";
 import { attachmentsDir } from "./conversation.ts";
@@ -69,7 +69,7 @@ export function describeChildUsage(usage: ChildUsage): string {
  * from the workspace or the run's own directory (where the person's attachments are kept): nothing else leaves the
  * machine without the person seeing.
  */
-export function createChild(
+export const createChild = Effect.fnUntraced(function* (
 	runDir: string,
 	run: RunManifest,
 	{
@@ -95,7 +95,7 @@ export function createChild(
 		worktree?: boolean;
 		workspace?: string;
 	},
-): ChildManifest {
+): Effect.fn.Return<ChildManifest, unknown> {
 	const paneName = name && displaySafe(name.replace(/\s+/g, " ").trim(), 32);
 	const rawProvider = provider?.trim();
 	const rawModel = model?.trim();
@@ -122,9 +122,9 @@ export function createChild(
 			if (errorCode(error) === "EEXIST") continue;
 			throw error;
 		}
-		let checkout: ReturnType<typeof createWorktree> | undefined;
-		const published = attempt(() => {
-			if (worktree) checkout = createWorktree(parentWorkspace, paths.worktree, `pirex/${childId}`);
+		let checkout: Effect.Success<ReturnType<typeof createWorktree>> | undefined;
+		const published = yield* Effect.gen(function* () {
+			if (worktree) checkout = yield* createWorktree(parentWorkspace, paths.worktree, `pirex/${childId}`);
 			const stored = attachments.map(spec =>
 				importFile(spec, attachmentsDir(paths.transcript), { cwd: parentWorkspace }),
 			);
@@ -152,17 +152,19 @@ export function createChild(
 				});
 				return child;
 			}
-			if (checkout) removeWorktree(checkout.worktree, { deleteBranchIfMerged: true });
+			if (checkout) yield* removeWorktree(checkout.worktree, { deleteBranchIfMerged: true });
 			return undefined;
-		});
-		if (Result.isFailure(published)) {
-			if (checkout) removeWorktree(checkout.worktree, { deleteBranchIfMerged: true });
-			fs.rmSync(paths.dir, { recursive: true, force: true });
-			throw published.failure;
-		}
-		if (published.success) return published.success;
+		}).pipe(
+			Effect.onError(() =>
+				Effect.gen(function* () {
+					if (checkout) yield* removeWorktree(checkout.worktree, { deleteBranchIfMerged: true });
+					fs.rmSync(paths.dir, { recursive: true, force: true });
+				}),
+			),
+		);
+		if (published) return published;
 	}
-}
+}, Effect.catchDefect(Effect.fail));
 
 export function hasOutstandingChildren(runDir: string, parentId: string): boolean {
 	return listChildren(runDir, parentId).some(state => !state.delivered);

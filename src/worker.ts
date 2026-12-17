@@ -11,7 +11,7 @@
 //
 // The worker also supervises its direct children and pumps its inbox. Only explicit messages get automatic replies.
 // When the task delegates, its final answer includes the turn that handles the last outstanding result.
-import { Deferred, Exit, Fiber } from "effect";
+import { Cause, Deferred, Exit, Fiber } from "effect";
 import { attempt, Effect, fromPromise, Result } from "./effect.ts";
 import fs from "node:fs";
 import type { TurnOutcome } from "./agents/types.ts";
@@ -150,7 +150,7 @@ export function runWorker(options: {
 				}),
 			),
 		);
-	}).pipe(Effect.catchDefect(Effect.fail));
+	});
 }
 
 function runWorkerSession(
@@ -398,6 +398,7 @@ function runWorkerSession(
 		shutdown = () => finishPane([conversation.close(), supervisor.drain()]);
 		let closing = false;
 		let stopping = false;
+		let taskFailed = false;
 		let cancelTimer: NodeJS.Timeout | undefined;
 		const autoCloser = new SubagentAutoCloser({
 			runDir,
@@ -473,8 +474,6 @@ function runWorkerSession(
 			// the transcript since the task was sent (an earlier launch), and those recorded from here on.
 			const earlierMedia = mediaSince(replay, sentAt + 1);
 			const record = (outcome: TurnOutcome, interrupted: boolean): void => {
-				pending = false;
-				clearInterval(cancelTimer);
 				const status =
 					cancelRequested() && outcome.status !== "completed"
 						? "cancelled"
@@ -494,6 +493,8 @@ function runWorkerSession(
 					conversation.session.model ?? null,
 					conversation.session.agent,
 				);
+				pending = false;
+				clearInterval(cancelTimer);
 				log(`delegated task ${status}${outcome.text ? `: ${outcome.text}` : ""}`, { show: false });
 				showTaskResult({ status, owner, autoCloseEligible });
 			};
@@ -533,17 +534,46 @@ function runWorkerSession(
 					conversation.send(task, "task", attachments);
 				}
 				taskCompletion = outcome.pipe(Effect.flatMap(result => complete(result, Boolean(started))));
+				let cancelling = false;
+				let interrupting = false;
 				cancelTimer = setInterval(() => {
-					if (!cancelRequested()) return;
-					clearInterval(cancelTimer);
-					log("cancellation requested; stopping the agent", { show: true });
-					cancelDelegated();
-					Effect.runFork(conversation.interrupt());
+					if (interrupting || !cancelRequested()) return;
+					if (!cancelling) {
+						cancelling = true;
+						log("cancellation requested; stopping the agent", { show: true });
+						cancelDelegated();
+					}
+					interrupting = true;
+					Effect.runFork(
+						conversation.interrupt().pipe(
+							Effect.matchCause({
+								onSuccess: () => clearInterval(cancelTimer),
+								// The next tick tries again: the agent is still working.
+								onFailure: cause => log(`could not stop the agent: ${errorMessage(Cause.squash(cause))}`),
+							}),
+							Effect.ensuring(
+								Effect.sync(() => {
+									interrupting = false;
+								}),
+							),
+						),
+					);
 				}, 300);
 				cancelTimer.unref();
 			}
+			const watched = taskCompletion.pipe(
+				Effect.tapCause(cause =>
+					Effect.sync(() => {
+						if (Cause.hasInterruptsOnly(cause)) return;
+						log(`could not record the delegated task's result: ${errorMessage(Cause.squash(cause))}`);
+						// Left open, the pane would hold its lock with no result. A relaunched worker records it.
+						taskFailed = true;
+						ui?.close();
+					}),
+				),
+			);
 			// The UI, cancellation and headless completion all observe the same result writer.
-			initial = Fiber.join(yield* Effect.forkScoped(taskCompletion, { startImmediately: true }));
+			initial = Fiber.join(yield* Effect.forkScoped(watched, { startImmediately: true }));
 		}
 
 		// After the task, so messages that arrived before it started come after it.
@@ -631,7 +661,7 @@ function runWorkerSession(
 					},
 				});
 				if (pendingResult) showTaskResult(pendingResult);
-				if (stopping) {
+				if (stopping || taskFailed) {
 					ui.close();
 					return undefined;
 				}
@@ -648,6 +678,7 @@ function runWorkerSession(
 			console.error(`pirex: ${errorMessage(error)}`);
 			return 1;
 		}
+		if (taskFailed) return 1;
 		if (!rendered.success) return 0;
 		if (stopping) {
 			log("stopped by parent exit", { show: false });
