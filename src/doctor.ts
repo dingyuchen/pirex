@@ -174,19 +174,24 @@ const runtimeChecks = Effect.fnUntraced(function* (): Effect.fn.Return<Check[], 
 	else if (compareVersions(version, min) < 0)
 		checks.push(check("runtime", "fail", `Bun ${bun} is below the required version ${min}`, fixRuntime));
 	else checks.push(ok("runtime", `Bun ${bun}${COMPILED ? " (embedded)" : ""}`));
-	const loaded = yield* fromPromise(() => import("@opentui/core")).pipe(
-		Effect.flatMap(({ resolveRenderLib }) => fromSync(() => resolveRenderLib())),
-		Effect.result,
-	);
-	if (Result.isSuccess(loaded)) checks.push(ok("opentui", "native library loaded"));
-	else {
-		const fix = COMPILED
-			? "download the Pirex binary for this operating system and architecture"
-			: "reinstall Pirex's dependencies with `bun install`";
-		checks.push(
-			check("opentui", "fail", `native library did not load: ${displaySafe(errorMessage(loaded.failure), 160)}`, fix),
+	const fixNative = COMPILED
+		? "download the Pirex binary for this operating system and architecture"
+		: "reinstall Pirex's dependencies with `bun install`";
+	const native = (name: string, missing: "fail" | "warn", load: () => Promise<unknown>) =>
+		Effect.map(Effect.result(fromPromise(load)), loaded =>
+			Result.isSuccess(loaded)
+				? ok(name, "native library loaded")
+				: check(
+						name,
+						missing,
+						`native library did not load: ${displaySafe(errorMessage(loaded.failure), 160)}`,
+						fixNative,
+					),
 		);
-	}
+	checks.push(
+		yield* native("opentui", "fail", () => import("@opentui/core").then(m => m.resolveRenderLib())),
+		yield* native("file search", "warn", () => import("@ff-labs/fff-bun").then(m => m.FileFinder.ensureLoaded())),
+	);
 	return checks;
 });
 

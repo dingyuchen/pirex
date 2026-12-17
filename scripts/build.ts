@@ -5,13 +5,13 @@
 //   bun run build -- --target linux-x64   one target (repeatable): dist/pirex-linux-x64
 //   bun run build:all                     every release target: dist/pirex-<os>-<arch>
 //
-// The binary embeds Bun, Pirex and its dependencies, and OpenTUI's native library for the target, so it needs nothing
-// else installed except Rex and the agent CLIs. It reads no `.env`, `bunfig.toml`, `tsconfig.json` or `package.json`
+// The binary embeds Bun, Pirex and its dependencies, and the native libraries of OpenTUI and fff for the target, so it
+// needs nothing else installed except Rex and the agent CLIs. It reads no `.env`, `bunfig.toml`, `tsconfig.json` or `package.json`
 // from the directory it runs in.
 //
-// `bun install` only fetches OpenTUI's native package for the host. For another target, this script downloads that
-// package from the npm registry, checks it against the integrity hash in bun.lock, and unpacks it under
-// dist/.opentui/, without touching node_modules.
+// `bun install` only fetches the native packages for the host. For another target, this script downloads them from the
+// npm registry, checks them against the integrity hashes in bun.lock, and unpacks them under dist/.native/, without
+// touching node_modules.
 import fs from "node:fs";
 import path from "node:path";
 import type { BunPlugin } from "bun";
@@ -57,9 +57,8 @@ const lockedPackage = Effect.fn(function* (pkg: string) {
 	return { version: match[1]!, integrity: match[2]! };
 });
 
-/** A directory holding OpenTUI's native package for `target`: node_modules when installed, else a verified download. */
-const opentuiPackage = Effect.fn(function* (target: Target) {
-	const pkg = `@opentui/core-${target}`;
+/** A directory holding the native package `pkg`: node_modules when installed, else a verified download. */
+const nativePackage = Effect.fn(function* (pkg: string) {
 	const { version, integrity } = yield* lockedPackage(pkg);
 	const installed = path.join(ROOT, "node_modules", pkg);
 	const installedVersion = yield* Effect.result(
@@ -69,9 +68,10 @@ const opentuiPackage = Effect.fn(function* (target: Target) {
 	);
 	if (Result.getOrUndefined(installedVersion) === version) return installed;
 
-	const staged = path.join(DIST, ".opentui", `core-${target}-${version}`);
+	const archiveName = `${path.basename(pkg)}-${version}`;
+	const staged = path.join(DIST, ".native", archiveName);
 	if (yield* fromPromise(() => Bun.file(path.join(staged, "package.json")).exists())) return staged;
-	const url = `https://registry.npmjs.org/${pkg}/-/core-${target}-${version}.tgz`;
+	const url = `https://registry.npmjs.org/${pkg}/-/${archiveName}.tgz`;
 	console.log(`fetching ${pkg}@${version}`);
 	const response = yield* fromPromise(signal => fetch(url, { signal }));
 	if (!response.ok) return yield* Effect.fail(new Error(`${url}: HTTP ${response.status}`));
@@ -114,6 +114,23 @@ function opentuiPlugin(target: Target, dir: string): BunPlugin {
 	};
 }
 
+/** fff's native package for `target`. Bun's Linux targets use glibc, so theirs do too. */
+const fffPackageName = (target: Target): string =>
+	`@ff-labs/fff-bin-${target}${target.startsWith("linux-") ? "-gnu" : ""}`;
+
+/** Resolve the library fff embeds for `target` to its package in `dir`, which may not be in node_modules. */
+function fffPlugin(target: Target, dir: string): BunPlugin {
+	const pkg = fffPackageName(target);
+	return {
+		name: "pirex-fff-platform",
+		setup(build) {
+			build.onResolve({ filter: /^@ff-labs\/fff-bin-/ }, args =>
+				args.path.startsWith(`${pkg}/`) ? { path: path.join(dir, args.path.slice(pkg.length + 1)) } : undefined,
+			);
+		},
+	};
+}
+
 /**
  * Resolve `@mathlabs/mathra` to its web entry so the compiled single-file binary never runs
  * `fs.readFileSync(__dirname + "/../mathra.wasm")`. Instead, `src/tui/latex.ts` embeds `mathra.wasm` via
@@ -133,12 +150,13 @@ const bunBuildTemps = (): string[] =>
 	fs.readdirSync(ROOT).filter(name => name.startsWith(".") && name.endsWith(".bun-build"));
 
 const compile = Effect.fn(function* (target: Target, outfile: string) {
-	const dir = yield* opentuiPackage(target);
+	const opentui = yield* nativePackage(`@opentui/core-${target}`);
+	const fff = yield* nativePackage(fffPackageName(target));
 	const before = new Set(bunBuildTemps());
 	const result = yield* fromPromise(() =>
 		Bun.build({
 			entrypoints: [path.join(ROOT, "bin", "pirex.ts")],
-			define: { PIREX_COMPILED: "true" },
+			define: { PIREX_COMPILED: "true", FFF_LIBC: '"gnu"' },
 			throw: false,
 			compile: {
 				target: `bun-${target}`,
@@ -149,7 +167,7 @@ const compile = Effect.fn(function* (target: Target, outfile: string) {
 				autoloadPackageJson: false,
 			},
 			// Unminified, so stack traces from the binary stay readable without a separate source map.
-			plugins: [opentuiPlugin(target, dir), mathraPlugin(), solidPlugin],
+			plugins: [opentuiPlugin(target, opentui), fffPlugin(target, fff), mathraPlugin(), solidPlugin],
 		}),
 	).pipe(
 		Effect.ensuring(

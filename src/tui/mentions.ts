@@ -1,8 +1,8 @@
 // Composer `@` mention picker: project files under `cwd` and available delegate providers/models (including `/effort`
 // thinking-level variants matched directly by fuzzy search). Triggers when `@` starts the draft or follows whitespace,
-// up to the current cursor offset on single-line or multiline drafts (never mid-word like `foo@bar.com`). Files come
-// from `git ls-files` in Git repositories with a bounded filesystem fallback outside Git; delegate models load lazily
-// through `ModelSource` and cache per provider.
+// up to the current cursor offset on single-line or multiline drafts (never mid-word like `foo@bar.com`). The chat searches
+// files with fff (`file-index.ts`). The fallback here lists them with `git ls-files` in Git repositories and a bounded
+// filesystem walk outside Git. Delegate models load lazily through `ModelSource` and cache per provider.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -49,8 +49,19 @@ export type DelegateMention = {
 	explicitEffort?: boolean;
 };
 
+export type FileHit = {
+	/** Relative to the project directory. */
+	path: string;
+	/** Matched positions in `path`. */
+	positions: number[];
+	/** On `fuzzyMatch`'s scale, to rank among delegates. */
+	score: number;
+};
+
 export type MentionSources = {
 	cwd: string;
+	/** Finds project files for a query, best first (defaults to `rankFiles` over `files`). */
+	searchFiles?: (query: string) => readonly FileHit[];
 	/** Pre-listed relative project files (defaults to `listProjectFiles(cwd)`). */
 	files?: readonly string[];
 	/** Available delegate providers and already-discovered models. */
@@ -137,7 +148,7 @@ function gitLsFiles(root: string, maxFiles: number): string[] | undefined {
 	);
 }
 
-function walkProjectFiles(root: string, maxFiles: number): string[] {
+export function walkProjectFiles(root: string, maxFiles: number): string[] {
 	const files: string[] = [];
 	const queue: string[] = [""];
 	while (queue.length > 0 && files.length < maxFiles) {
@@ -182,6 +193,16 @@ export function listProjectFiles(cwd: string, options?: { maxFiles?: number; ttl
 	}
 	fileCache.set(root, { at: now, maxFiles, files });
 	return files;
+}
+
+/** Score the `files` that contain the letters of `query` in order. */
+export function rankFiles(query: string, files: readonly string[]): FileHit[] {
+	const hits: FileHit[] = [];
+	for (const file of files) {
+		const match = fuzzyMatch(query, file);
+		if (match) hits.push({ path: file, positions: match.positions, score: match.score });
+	}
+	return hits;
 }
 
 // ── Delegate model cache ──────────────────────────────────────────────────
@@ -383,13 +404,15 @@ export function suggestMentions(
 ): Suggestions | undefined {
 	const found = findMention(text, cursor, excluded);
 	if (!found) return undefined;
-	const files = sources.files ?? listProjectFiles(sources.cwd);
+	const files = sources.searchFiles
+		? sources.searchFiles(found.query)
+		: rankFiles(found.query, sources.files ?? listProjectFiles(sources.cwd));
 	const delegates = sources.delegates ?? [];
 	const loading = sources.loading?.length ? "loading models…" : undefined;
 
 	if (!found.query) {
 		const delegateItems = delegates.map(d => delegateSuggestion(d, []));
-		const fileItems = files.map(f => fileSuggestion(f, []));
+		const fileItems = files.map(f => fileSuggestion(f.path, []));
 		const items = [
 			...delegateItems.slice(0, BARE_DELEGATE_LEAD),
 			...fileItems.slice(0, BARE_FILE_LEAD),
@@ -404,10 +427,8 @@ export function suggestMentions(
 	const scored: Scored[] = [];
 	for (const delegate of delegates) scoreDelegate(found.query, delegate, scored);
 	for (const file of files) {
-		const match = fuzzyMatch(found.query, file);
-		if (!match) continue;
-		const positions = match.positions.map(p => p + 1);
-		scored.push({ suggestion: fileSuggestion(file, positions), score: match.score });
+		const positions = file.positions.map(p => p + 1);
+		scored.push({ suggestion: fileSuggestion(file.path, positions), score: file.score });
 	}
 	if (!scored.length) {
 		const colon = found.query.indexOf(":");

@@ -85,9 +85,13 @@ import {
 	usage,
 	type CommandName,
 } from "./commands.tsx";
+import { ProjectFileIndex } from "./file-index.ts";
 import { findMention, MentionModelCache, suggestMentions } from "./mentions.ts";
 import { COLORS, type ColorName } from "./style.ts";
 export { COLORS, type ColorName };
+
+const MENTION_DEBOUNCE_MS = 100;
+const SUGGESTION_KEYS = new Set(["up", "down", "tab", "return", "enter", "kpenter", "linefeed", "escape"]);
 
 type ChatTitle = { agent: string; model: string | null | undefined; workspace: string };
 
@@ -316,8 +320,11 @@ export class ChatUI {
 	#openingThread: AbortController | undefined;
 	#suggestions: SuggestionList;
 	#mentions: MentionModelCache;
+	#files: ProjectFileIndex;
 	#questions: QuestionList;
 	#approvalDraft: ComposerDraft | undefined;
+	/** Set while typing in an `@` mention: the list is searched again when it stops. */
+	#suggestTimer: ReturnType<typeof setTimeout> | undefined;
 	/** The line the suggestion list was closed for (Esc, history recall): it stays closed until the line changes. */
 	#dismissed: string | undefined;
 	readonly #pick = createSignal<Picker>();
@@ -380,6 +387,7 @@ export class ChatUI {
 		this.#questions = new QuestionList();
 		this.#suggestions = new SuggestionList(index => this.#acceptSuggestion(index, "click"));
 		this.#mentions = new MentionModelCache(options.models);
+		this.#files = new ProjectFileIndex(options.cwd ?? process.cwd());
 		this.#approvalPicker = new ApprovalPicker(answer => {
 			if (this.#stackedApproval) this.#approvalInput.value = answer;
 		});
@@ -618,7 +626,7 @@ export class ChatUI {
 						cursorColor={COLORS.text}
 						onInput={() => this.#composerChanged()}
 						onCursorChange={() => {
-							if (this.#suggestions.open) this.#suggest();
+							if (this.#suggestions.open) this.#suggestTyped();
 						}}
 						onSubmit={() => this.#submitComposer(false)}
 					/>
@@ -733,10 +741,12 @@ export class ChatUI {
 			clearInterval(timer);
 			this.#cancelPrefix();
 			clearTimeout(this.#noticeTimer);
+			clearTimeout(this.#suggestTimer);
 			this.#openingThread?.abort();
 			this.#pick[0]()?.cancel();
 			this.#pickers.usage.close();
 			this.#mentions.close();
+			this.#files.close();
 			this.#closeReviews();
 			// Unanswered requests are withdrawn when the conversation closes.
 			this.#approvals = [];
@@ -840,7 +850,7 @@ export class ChatUI {
 		if (!this.#inputReady) return;
 		this.#syncPillsFromComposer();
 		this.#syncComposerHeight();
-		this.#suggest();
+		this.#suggestTyped();
 		if (this.#questions.pending) {
 			if (!this.#input.value && !this.#pending.length && !this.#approvals.length) this.#questions.deferred = false;
 			this.refresh();
@@ -1036,6 +1046,8 @@ export class ChatUI {
 
 	#beforeKey(key: KeyEvent): "consume" | "textarea" | undefined {
 		const input = shortcut(key);
+		// A key that may act on the list must not act on one for text typed since.
+		if (this.#suggestTimer && (input.ctrl || input.meta || SUGGESTION_KEYS.has(input.name))) this.#suggest();
 		if (this.#stackedApproval) {
 			if (this.#approvalPicker.key(input)) return "consume";
 			if (!input.ctrl || input.name !== "return") return "textarea";
@@ -1182,8 +1194,24 @@ export class ChatUI {
 		this.#input.gotoBufferEnd();
 	}
 
+	/** Update the list after the text or cursor moved. While an `@` mention is typed, wait for a pause before searching. */
+	#suggestTyped(): void {
+		const mention = this.#input.slashCommand()
+			? undefined
+			: findMention(this.#input.value, this.#input.cursorIndex, this.#input.pillRanges());
+		const shown = this.#suggestions.found;
+		if (!mention?.query || (shown && (shown.kind !== "mention" || shown.start !== mention.start))) {
+			this.#suggest();
+			return;
+		}
+		clearTimeout(this.#suggestTimer);
+		this.#suggestTimer = setTimeout(() => this.#suggest(), MENTION_DEBOUNCE_MS);
+	}
+
 	/** Open, update or close the suggestion list for what the composer holds. */
 	#suggest(): void {
+		clearTimeout(this.#suggestTimer);
+		this.#suggestTimer = undefined;
 		if (this.#prefix && this.#covered) return;
 		const value = this.#input.value;
 		if (this.#dismissed !== undefined && value !== this.#dismissed) this.#dismissed = undefined;
@@ -1208,14 +1236,17 @@ export class ChatUI {
 			const cursor = this.#input.cursorIndex;
 			const pillRanges = this.#input.pillRanges();
 			if (findMention(value, cursor, pillRanges)) {
-				this.#mentions.ensureLoaded(() => {
+				const update = () => {
 					if (!this.#renderer.isDestroyed) this.#suggest();
-				});
+				};
+				this.#mentions.ensureLoaded(update);
+				this.#files.refresh(update);
 				found = suggestMentions(
 					value,
 					cursor,
 					{
 						cwd,
+						searchFiles: query => this.#files.search(query),
 						delegates: this.#mentions.delegates(),
 						loading: this.#mentions.loading(),
 					},
@@ -1238,8 +1269,8 @@ export class ChatUI {
 		const item = found?.items[index];
 		if (!found || !item) return false;
 		if (found.kind === "mention") {
-			const end = found.end ?? this.#input.cursorIndex;
-			this.#input.replaceRange(found.start, end, item.insert + " ");
+			// A click can land before the list catches up with the typed text, which it replaces all the same.
+			this.#input.replaceRange(found.start, this.#input.cursorIndex, item.insert + " ");
 			this.#input.focus();
 			return true;
 		}

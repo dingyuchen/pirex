@@ -5,13 +5,14 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, spyOn, test } from "bun:test";
 import { createMockKeys, createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 import { SessionBase, type ModelChoice } from "../../src/agents/types.ts";
 import { Conversation } from "../../src/conversation.ts";
 import type { Attachment } from "../../src/domain.ts";
 import type { ModelSource } from "../../src/models.ts";
 import { complete, helpLines } from "../../src/tui/commands.tsx";
+import { ProjectFileIndex } from "../../src/tui/file-index.ts";
 import { ChatUI, chatTitle } from "../../src/tui/index.tsx";
 import {
 	clearProjectFileCache,
@@ -412,7 +413,7 @@ test("ChatUI @ picker: Tab and Enter insert without sending, Esc dismisses, and 
 
 	// 5. Email address does NOT trigger the @ picker.
 	await t.mockInput.typeText("email foo@bar.com");
-	await new Promise(resolve => setTimeout(resolve, 30));
+	await new Promise(resolve => setTimeout(resolve, 130));
 	await t.renderOnce();
 	assert.equal(pickerOpen(), false, "mid-word @ (email) does not open picker");
 	t.mockInput.pressKey("c", { ctrl: true });
@@ -446,7 +447,7 @@ test("ChatUI @ picker: Tab and Enter insert without sending, Esc dismisses, and 
 	t.mockInput.pressKey("c", { ctrl: true });
 
 	await t.mockInput.typeText("/find @ma");
-	await new Promise(resolve => setTimeout(resolve, 30));
+	await new Promise(resolve => setTimeout(resolve, 130));
 	await t.renderOnce();
 	assert.equal(pickerOpen(), false, "single-line /find @ma does not trigger @ picker");
 	t.mockInput.pressKey("c", { ctrl: true });
@@ -560,7 +561,7 @@ test("ChatUI @ picker: live async model arrival preserves highlight, caches acro
 
 	// Claude finishes loading and adds a model: highlight stays on @readme.md!
 	resolveClaude([{ id: "claude-opus-5-5", label: "Claude Opus 5.5" }]);
-	await new Promise(resolve => setTimeout(resolve, 30));
+	await new Promise(resolve => setTimeout(resolve, 130));
 	await t.renderOnce();
 	assert.match(text(), /› @readme\.md/, "highlight stayed on @readme.md after async models arrived");
 
@@ -854,9 +855,7 @@ test("ChatUI @ picker fuzzy-matches model + effort directly alongside project fi
 	await frame(() => /› @claude:no-effort/.test(text()), "highlights no-effort model");
 	assert.ok(!text().includes("effort · Claude Code"), "no effort rows for model without efforts");
 	await t.mockInput.typeText("/");
-	await new Promise(resolve => setTimeout(resolve, 30));
-	await t.renderOnce();
-	assert.equal(pickerOpen(), false, "no bogus effort suggestions for model without efforts");
+	await frame(() => !pickerOpen(), "no bogus effort suggestions for model without efforts");
 	t.mockInput.pressKey("c", { ctrl: true });
 	await frame(() => text().includes("type a message"), "cleared composer");
 
@@ -878,7 +877,7 @@ test("ChatUI @ picker fuzzy-matches model + effort directly alongside project fi
 
 	await t.mockInput.typeText("click @astra/");
 	const effortScreen = await frame(
-		() => pickerOpen() && text().includes("@codex:gpt-6.3-astra/high"),
+		() => pickerOpen() && /› @codex:gpt-6\.3-astra\/low/.test(text()),
 		"effort picker open for mouse click",
 	);
 	const effortLines = effortScreen.split("\n");
@@ -994,4 +993,60 @@ test("ChatUI @ picker shows loading state while provider catalog loads and popul
 		() => !text().includes("loading models…") && !text().includes("Esc close"),
 		"loading closes for model without efforts",
 	);
+});
+
+test("ChatUI @ picker waits for a pause in typing, and a key that uses the list never gets an outdated one", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "tui-debounce-"));
+	for (const name of ["alpha.ts", "beta.ts", "gamma.ts"]) fs.writeFileSync(path.join(dir, name), "");
+	const models: ModelSource = { providers: () => [], open: () => Effect.fail(new Error("unused")) };
+	const { t, session, frame, text } = await openChat(dir, { models });
+	const listed = (name: string) => text().includes(`@${name}.ts  `);
+	const clear = async () => {
+		t.mockInput.pressKey("c", { ctrl: true });
+		await frame(() => text().includes("type a message"), "cleared composer");
+	};
+
+	await t.mockInput.typeText("@");
+	await frame(() => listed("alpha") && listed("beta"), "a bare @ opens the list");
+	const search = spyOn(ProjectFileIndex.prototype, "search");
+	try {
+		// Letters typed together are searched once, after the pause, and the old list stays up until then.
+		await t.mockInput.typeText("bet");
+		await t.renderOnce();
+		assert.equal(search.mock.calls.length, 0, "nothing is searched while typing");
+		assert.ok(listed("alpha"), "the list does not flicker");
+		await frame(() => !listed("alpha") && /› @beta\.ts/.test(text()), "the list catches up");
+		assert.deepEqual(search.mock.calls, [["bet"]]);
+	} finally {
+		search.mockRestore();
+	}
+	await clear();
+
+	// Enter and Tab straight after typing use the list for what was typed, and replace all of it.
+	for (const press of [() => t.mockInput.pressEnter(), () => t.mockInput.pressTab()]) {
+		await t.mockInput.typeText("see @");
+		await frame(() => listed("alpha"), "the list is open");
+		await t.mockInput.typeText("gam");
+		press();
+		await t.renderOnce();
+		assert.equal(composerRows(text())[0], "see @gamma.ts");
+		await clear();
+	}
+	assert.deepEqual(session.sent, []);
+
+	// A click takes the row under the pointer, even if the list is about to change.
+	await t.mockInput.typeText("see @");
+	const lines = (await frame(() => listed("alpha"), "the list is open")).split("\n");
+	const y = lines.findIndex(line => line.includes("@alpha.ts"));
+	await t.mockInput.typeText("bet");
+	await t.mockMouse.click(lines[y]!.indexOf("@alpha.ts") + 1, y);
+	await t.renderOnce();
+	assert.equal(composerRows(text())[0], "see @alpha.ts");
+
+	// Leaving the mention closes the list at once, and no late search reopens it.
+	await t.mockInput.typeText("@bet");
+	await t.mockInput.typeText(" ");
+	await new Promise(resolve => setTimeout(resolve, 130));
+	await t.renderOnce();
+	assert.ok(!text().includes("Tab/Enter insert"), "the list stays closed");
 });

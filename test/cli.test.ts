@@ -271,6 +271,7 @@ test("`pirex doctor` passes when everything is in place, and starts each registe
 	assert.match(named(checks, "acp fake").detail, /initialize answered/);
 	assert.match(named(checks, "git").detail, /not in a git repository/);
 	assert.match(named(checks, "opentui").detail, /loaded/);
+	assert.match(named(checks, "file search").detail, /loaded/);
 
 	// The text report: a line per check, and the summary.
 	const text = await runDoctor(env, ["--workspace", workspace]);

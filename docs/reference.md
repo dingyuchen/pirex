@@ -4,7 +4,7 @@
 
 ## Requirements
 
-- The `pirex` binary from a release, which embeds Bun and OpenTUI's native library. Or, to run from source, [Bun](https://bun.sh) 1.4.5 or later (tested with 1.4.5).
+- The `pirex` binary from a release, which embeds Bun and the native libraries of OpenTUI and fff. Or, to run from source, [Bun](https://bun.sh) 1.4.5 or later (tested with 1.4.5).
 - A running Rex server (tested with Rex 1.0.1). The `rex` CLI must be on `PATH`, or set in `PIREX_REX_BIN`.
 - At least one signed-in agent:
   - Codex CLI (tested with `codex-cli 0.177.4`). Sign in with `codex login`.
@@ -40,7 +40,7 @@ Pirex is written in strict TypeScript, which Bun runs directly: edits take effec
 | `bun run test` | Unit tests run in isolated files in parallel. Use `bun test --timeout 120000` for a serial run. Codex and Claude tests skip when their CLI is not installed. With `PIREX_LIVE=1`, also a live Claude test that uses your login |
 | `bun run acceptance [--keep]` | End-to-end scenarios in their own Rex session, killed at the end unless `--keep`. With `PIREX_ACCEPTANCE_BIN=dist/pirex`, against a compiled binary |
 | `bun run build` | Compiles `dist/pirex` for this machine with `bun build --compile` (`scripts/build.ts`) |
-| `bun run build:all` | Compiles `dist/pirex-<os>-<arch>` for darwin-arm64, darwin-x64, linux-x64 and linux-arm64. OpenTUI's native package for another platform is downloaded and checked against `bun.lock` |
+| `bun run build:all` | Compiles `dist/pirex-<os>-<arch>` for darwin-arm64, darwin-x64, linux-x64 and linux-arm64. Native packages for another platform are downloaded and checked against `bun.lock` |
 
 CI (`.github/workflows/ci.yml`) checks linting, formatting and types, runs the unit tests on Linux and macOS, and builds the binary on every push and pull request. A `v*` tag also builds every target and publishes them as a GitHub release. The acceptance tests need Rex, so `.github/workflows/acceptance.yml` runs them only when started by hand, on a runner with a Rex server.
 
@@ -402,6 +402,7 @@ pirex doctor [--json] [--timeout SECONDS] [--workspace DIR] [--state-dir DIR]
 | Check | How |
 | --- | --- |
 | `runtime`, `opentui` | Bun 1.4.5 or later, embedded in the release binary, and OpenTUI's native library loads |
+| `file search` | fff's native library, which finds files for `@`, loads. Without it `@` falls back to a slower built-in search |
 | `rex`, `rex server` | `$PIREX_REX_BIN` or `rex` on `PATH`; `rex server status --json` answers. The Rex version is compared with the tested range |
 | `default agent` | What a run uses without `--agent`: `$PIREX_AGENT`, then the last parent `/model` selection, then the first installed CLI in order — `codex`, `claude`, `agy`, `opencode` — then bundled Claude Code when running from source |
 | `opencode` | OpenCode CLI availability and version |
