@@ -64,7 +64,7 @@ export const serveMcp = Effect.fnUntraced(function* (
 		],
 	}));
 
-	server.setRequestHandler(CallToolRequestSchema, async request => {
+	server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
 		const args = request.params.arguments ?? {};
 		if (request.params.name !== CODE_MODE_TOOL_NAME) return text(`unknown tool ${request.params.name}`, true);
 		const code = args["code"];
@@ -79,7 +79,7 @@ export const serveMcp = Effect.fnUntraced(function* (
 			if (!route || !ownsRoute(id, route.token)) return text("Pane disconnected", true);
 			target = createPirexCodeMode(route.runDir, route.childId, undefined, route.freshParent);
 		}
-		const result = await Effect.runPromise(target.execute(code));
+		const result = await Effect.runPromise(target.execute(code), { signal });
 		return text(result.text, result.isError);
 	});
 

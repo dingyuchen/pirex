@@ -42,8 +42,10 @@ export function claudeCodeServer(name: string, mode: CodeModeSpec) {
 	return createSdkMcpServer({
 		name,
 		tools: [
-			tool("pirex_execute", mode.description, { code: z.string() }, async ({ code }) => {
-				const { text, isError } = await Effect.runPromise(mode.execute(code));
+			tool("pirex_execute", mode.description, { code: z.string() }, async ({ code }, extra) => {
+				// The SDK leaves `extra` untyped: it is the MCP request's, with the signal that cancels the call.
+				const { signal } = extra as { signal?: AbortSignal };
+				const { text, isError } = await Effect.runPromise(mode.execute(code), { signal });
 				return { content: [{ type: "text", text }], isError };
 			}),
 		],

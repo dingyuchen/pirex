@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "bun:test";
+import { onTestFinished, test } from "bun:test";
 import { Effect } from "effect";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -101,4 +101,34 @@ test("Codex registers one dynamic tool on start and serves it on start and resum
 		else process.env["PIREX_CODEX_BIN"] = saved;
 		fs.rmSync(cwd, { recursive: true, force: true });
 	}
+});
+
+test("cancelling a Claude tool call interrupts its program", async () => {
+	const running = Promise.withResolvers<void>();
+	const interrupted = Promise.withResolvers<void>();
+	const { instance } = claudeCodeServer("pirex", {
+		...codeMode,
+		execute: () =>
+			Effect.sync(running.resolve).pipe(
+				Effect.andThen(Effect.never),
+				Effect.onInterrupt(() => Effect.sync(interrupted.resolve)),
+			),
+	});
+	const client = new Client({ name: "test", version: "1" });
+	const [host, peer] = InMemoryTransport.createLinkedPair();
+	await instance.connect(host);
+	onTestFinished(async () => {
+		await client.close();
+		await instance.close();
+	});
+	await client.connect(peer);
+	const abort = new AbortController();
+	const call = client.callTool({ name: "pirex_execute", arguments: { code: "wait" } }, undefined, {
+		signal: abort.signal,
+	});
+	const rejected = assert.rejects(call);
+	await running.promise;
+	abort.abort();
+	await rejected;
+	await interrupted.promise;
 });
