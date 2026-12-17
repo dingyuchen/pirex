@@ -88,7 +88,7 @@ rex.set("resume.trust.pirex", {
 })
 ```
 
-Use the exact command prefix through `"attach"` from the pane’s record. The example shows a compiled binary. For a source install, include the absolute Bun path, Bun flags and `bin/pirex.ts` path exactly as reported. Set `dir` to the reported `cwd` and the matcher to the trusted runs directory (`<state-dir>/runs` with `--state-dir`). A child needs a separate rule with `"--child"` and its exact child ID after the matcher. Only trust commands and run files you control. Run `rex config check`, then `rex config reload` and verify the record again.
+Use the exact command prefix through `"attach"` from the pane’s record. Pirex reports the absolute path of the `pirex` on your `PATH` when it is the running installation, such as `~/.bun/bin/pirex` expanded. Otherwise it reports the full command. For a source install, that is the absolute Bun path, Bun flags and `bin/pirex.ts` path. Set `dir` to the reported `cwd` and the matcher to the trusted runs directory (`<state-dir>/runs` with `--state-dir`). A child needs a separate rule with `"--child"` and its exact child ID after the matcher. Only trust commands and run files you control. Run `rex config check`, then `rex config reload` and verify the record again.
 
 </details>
 

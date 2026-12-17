@@ -1,4 +1,6 @@
-#!/usr/bin/env -S bun --no-env-file
+#!/usr/bin/env -S BUN_OPTIONS="--no-env-file\_--config=/dev/null" bun
+// The options keep Bun from reading the workspace's `.env` and `bunfig.toml`. They are in the environment because Rex
+// recognises `bun <path>/pirex` as `pirex`, and so trusts its resume command, only without flags before the path.
 import { cli } from "../src/cli.ts";
 import { Effect } from "../src/effect.ts";
 import { takeResumeToken } from "../src/resume.ts";
@@ -26,6 +28,8 @@ function drained(stream: NodeJS.WriteStream): Effect.Effect<void> {
 }
 
 takeResumeToken();
+// Set by the first line for this process alone, not for the agents and tools it starts.
+if (process.env["BUN_OPTIONS"] === "--no-env-file --config=/dev/null") delete process.env["BUN_OPTIONS"];
 const code = await Effect.runPromise(
 	Effect.gen(function* () {
 		const code = yield* cli(process.argv.slice(2));

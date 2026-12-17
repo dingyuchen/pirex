@@ -8,7 +8,8 @@
 export const COMPILED = import.meta.url.includes("$bunfs") || /^B:[\\/]~BUN/i.test(import.meta.path);
 
 /**
- * The command that starts Pirex again, for worker panes, MCP servers and OSC 7577: the compiled binary itself
+ * The command that starts Pirex again, for worker panes, MCP servers and, when no `pirex` on PATH is this installation,
+ * OSC 7577 (see `resumeCommand`): the compiled binary itself
  * (`process.execPath`), or Bun running the entry point `bin/pirex.ts` beside this module's `src/`. Either way Pirex
  * reads no `.env` or `bunfig.toml` from the workspace it runs in: the binary is built without them, and from source
  * Bun is told to skip `.env` and use Pirex's own `bunfig.toml`.

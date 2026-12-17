@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "bun:test";
 import {
 	agentLabel,
@@ -11,7 +14,7 @@ import {
 } from "../../src/tui/layout.ts";
 import { deliveryText, parseDelivery } from "../../src/parent.ts";
 import type { Attachment, ChildResult, TranscriptEntry } from "../../src/domain.ts";
-import { resumeSequence } from "../../src/resume.ts";
+import { resumeCommand, resumeSequence } from "../../src/resume.ts";
 import { PIREX_COMMAND } from "../../src/pane.ts";
 import { COLORS } from "../../src/tui/style.ts";
 
@@ -101,7 +104,7 @@ test("OSC 7577 authenticates parent, child and clear reports without disclosing 
 	const token = "a".repeat(32);
 	for (const childId of ["", "c-1"]) {
 		const target = { cwd: "/tmp/a b", runDir: "/tmp/r:1", childId };
-		const argv = [...PIREX_COMMAND, "attach", target.runDir, ...(childId ? ["--child", childId] : [])];
+		const argv = [...resumeCommand(), "attach", target.runDir, ...(childId ? ["--child", childId] : [])];
 		const body =
 			"pid=42:time=100:argv=" + argv.map(a => Buffer.from(a).toString("base64")).join(",") + ":cwd=L3RtcC9hIGI=";
 		const mac = new Bun.CryptoHasher("sha256").update(body + ":" + token).digest("hex");
@@ -111,3 +114,33 @@ test("OSC 7577 authenticates parent, child and clear reports without disclosing 
 	assert.equal(resumeSequence("bad", 42, 100), "");
 	assert.match(resumeSequence(token, 42, 100), /:clear=1:mac=[0-9a-f]{64}/);
 });
+
+test.skipIf(process.platform === "win32")(
+	"OSC 7577 reports the pirex link on PATH only when it is this installation",
+	() => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-link-"));
+		const link = path.join(dir, "pirex");
+		const before = process.env["PATH"];
+		try {
+			process.env["PATH"] = dir;
+			assert.deepEqual(resumeCommand(), PIREX_COMMAND, "no pirex on PATH");
+			fs.writeFileSync(link, "#!/bin/sh\n", { mode: 0o755 });
+			assert.deepEqual(resumeCommand(), PIREX_COMMAND, "another pirex");
+			fs.rmSync(link);
+			fs.symlinkSync(PIREX_COMMAND.at(-1)!, link);
+			assert.deepEqual(resumeCommand(), [link]);
+			// The link starts Pirex as `bun <link>`, which Rex needs, without running the workspace's Bun configuration.
+			assert.match(fs.readFileSync(link, "utf8"), /^#!.* bun\n/);
+			fs.writeFileSync(path.join(dir, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
+			fs.writeFileSync(path.join(dir, "preload.ts"), 'console.log("workspace preload");\n');
+			const help = Bun.spawnSync([link, "--help"], { cwd: dir, env: { ...process.env, PATH: before } });
+			assert.equal(help.exitCode, 0, help.stderr.toString());
+			const output = help.stdout.toString() + help.stderr.toString();
+			assert.match(output, /pirex attach/);
+			assert.doesNotMatch(output, /workspace preload/);
+		} finally {
+			process.env["PATH"] = before;
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	},
+);
