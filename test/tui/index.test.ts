@@ -3768,6 +3768,63 @@ test("inline Markdown images bound attempts and previews per message and clean u
 	assert.equal(countImages(t.renderer.root), MAX_MARKDOWN_IMAGES, "promoted provisional image is destroyed");
 });
 
+test("a command that breaks says so, and an interrupted one stays quiet", async () => {
+	let start: Effect.Effect<void> = Effect.interrupt;
+	const { frame, text, type } = await open(fs.mkdtempSync(path.join(tmp, "defect-")), {
+		details: () => {
+			throw new Error("result.json is malformed");
+		},
+		models: {
+			providers: () => [],
+			listModels: () => Effect.succeed([]),
+			open: () => Effect.die("unused"),
+			newSession: () => start,
+		},
+	});
+	await type("/status");
+	await frame(() => text().includes("· result.json is malformed"), "the defect");
+	await type("/new");
+	await frame(() => !text().includes("starting a new session"), "the composer back after the interruption");
+	start = Effect.die(new Error("provider broke"));
+	await type("/new");
+	await frame(() => text().includes("· provider broke"), "the second defect");
+	assert.equal(text().match(/^ *· /gm)?.length, 2, "nothing about the interruption");
+});
+
+test("a pane that fails to open gives the terminal back first", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "open-fails-"));
+	const conversation = new Conversation(new FakeSession(), path.join(dir, "transcript.jsonl"));
+	const header = { left: chatTitle("fake", undefined, dir) };
+	const fails = async (options: ChatOptions, message: string) => {
+		setup = await createTestRenderer({ width: 80, height: 20 });
+		const { renderer } = setup;
+		let closed = false;
+		void renderer.closed.then(() => (closed = true));
+		const error = await Effect.runPromise(Effect.flip(ChatUI.open(options, renderer)));
+		assert.ok(error instanceof Error);
+		assert.equal(error.message, message);
+		assert.ok(renderer.isDestroyed && closed);
+	};
+
+	const serve = spyOn(Bun, "serve").mockImplementation(() => {
+		throw new Error("no free port");
+	});
+	try {
+		await fails({ header, conversation, cwd: dir }, "no free port");
+	} finally {
+		serve.mockRestore();
+	}
+	const broken = {
+		header,
+		conversation,
+		cwd: dir,
+		get replay(): never {
+			throw new Error("bad transcript");
+		},
+	};
+	await fails(broken, "bad transcript");
+});
+
 test("busy Enter queues above the composer and idle sends FIFO without consuming the next draft", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "queue-"));
 	fs.writeFileSync(path.join(dir, "notes.md"), "notes");

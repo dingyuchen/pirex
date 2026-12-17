@@ -63,7 +63,7 @@ async function openPane(
 		history,
 	}: {
 		diff?: DiffLauncher;
-		intercept?: (text: string, attachments: readonly Attachment[]) => boolean | Effect.Effect<boolean, unknown>;
+		intercept?: (text: string, attachments: readonly Attachment[]) => boolean;
 		history?: ThreadHistory;
 	} = {},
 ) {

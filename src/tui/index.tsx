@@ -240,7 +240,7 @@ export type ChatOptions = {
 	/** Runs before the work is interrupted by /cancel. */
 	onCancel?: () => void | Effect.Effect<void, unknown>;
 	/** May take a typed line (and its attachments) instead of sending it (returns true when it did). */
-	intercept?: (text: string, attachments: readonly Attachment[]) => boolean | Effect.Effect<boolean, unknown>;
+	intercept?: (text: string, attachments: readonly Attachment[]) => boolean;
 	/** Where relative attachment paths start (default: the current directory). */
 	cwd?: string;
 	/** `/resume`: this workspace's saved threads, and how to open one in this pane. */
@@ -305,7 +305,6 @@ export class ChatUI {
 	#stackedQuestions: QuestionList;
 	#approvalInput!: ComposerInput;
 	#questionInput!: ComposerInput;
-	#sendingAnswer = false;
 	#cancellingPicker = false;
 	#bindings: ReturnType<typeof createBindings>;
 	#prefix: PrefixState | undefined;
@@ -339,7 +338,6 @@ export class ChatUI {
 	#reviewClosers = new Set<() => void>();
 	#reviewsClosed = false;
 	#reviewQueue: string[] = [];
-	#drainingQueue = false;
 
 	readonly #leave = Deferred.makeUnsafe<OpenedThread | undefined>();
 
@@ -416,7 +414,7 @@ export class ChatUI {
 				options.history &&
 				new HistoryPicker(
 					options.history.threads,
-					thread => Effect.runFork(this.#switchTo(thread)),
+					thread => this.#fork(this.#switchTo(thread)),
 					closed(cancelled => {
 						if (cancelled) this.#openingThread?.cancel();
 						else this.#cancelPrefix();
@@ -648,7 +646,7 @@ export class ChatUI {
 							this.#syncComposerHeight();
 							this.refresh();
 						}}
-						onSubmit={() => Effect.runFork(this.#answerQuestion())}
+						onSubmit={() => this.#fork(this.#answerQuestion())}
 					/>
 				</box>
 				<box
@@ -690,10 +688,10 @@ export class ChatUI {
 		const frame = () => Effect.runPromise(update);
 		const blur = () => this.#cancelPrefix();
 		// Mouse reporting hands drags to OpenTUI, which highlights the text but copies nothing.
-		const selection = () => Effect.runFork(this.#copySelection());
+		const selection = () => this.#fork(this.#copySelection());
 		const paste = (event: PasteEvent) => {
 			if (this.#popup[0]() === "model" || this.#popup[0]() === "pick") return;
-			if (this.#stackedApproval || this.#sendingAnswer || this.#overlay || this.#prefix) event.preventDefault();
+			if (this.#stackedApproval || this.#overlay || this.#prefix) event.preventDefault();
 			else if (!this.#stackedQuestions.pending) this.#paste(event);
 		};
 		renderer.on("resize", resize);
@@ -771,33 +769,42 @@ export class ChatUI {
 						useMouse: true,
 					}),
 				));
-			const ui = yield* fromSync(() => new ChatUI(terminal, options));
-			yield* fromPromise(() => render(() => ui.#view(), terminal)).pipe(
-				Effect.onError(() => Effect.sync(() => ui.close())),
-			);
-			if (!renderer) {
-				const onHangup = () => {
-					if (!ui.#renderer.isDestroyed) ui.#renderer.destroy();
-				};
-				process.stdin.once("end", onHangup);
-				process.stdin.once("close", onHangup);
-				if (process.stdin.readableEnded || process.stdin.destroyed) queueMicrotask(onHangup);
-				ui.#renderer.once("destroy", () => {
-					process.stdin.off("end", onHangup);
-					process.stdin.off("close", onHangup);
-				});
-				if (options.resume) {
-					const target = options.resume;
-					const refresh = () => {
-						if (!ui.#exitReason) reportResume(target);
+			let opened: ChatUI | undefined;
+			return yield* Effect.gen(function* () {
+				const ui = yield* fromSync(() => new ChatUI(terminal, options));
+				opened = ui;
+				yield* fromPromise(() => render(() => ui.#view(), terminal));
+				if (!renderer) {
+					const onHangup = () => {
+						if (!ui.#renderer.isDestroyed) ui.#renderer.destroy();
 					};
-					refresh();
-					ui.#renderer.on("focus", refresh);
-					ui.#renderer.once("destroy", () => ui.#renderer.off("focus", refresh));
+					process.stdin.once("end", onHangup);
+					process.stdin.once("close", onHangup);
+					if (process.stdin.readableEnded || process.stdin.destroyed) queueMicrotask(onHangup);
+					ui.#renderer.once("destroy", () => {
+						process.stdin.off("end", onHangup);
+						process.stdin.off("close", onHangup);
+					});
+					if (options.resume) {
+						const target = options.resume;
+						const refresh = () => {
+							if (!ui.#exitReason) reportResume(target);
+						};
+						refresh();
+						ui.#renderer.on("focus", refresh);
+						ui.#renderer.once("destroy", () => ui.#renderer.off("focus", refresh));
+					}
 				}
-			}
-			ui.#start();
-			return ui;
+				yield* fromSync(() => ui.#start());
+				return ui;
+			}).pipe(
+				// The caller prints the error, which is lost unless the terminal has left the alternate screen by then.
+				Effect.onError(() =>
+					Effect.sync(() => (opened ? opened.close() : terminal.destroy())).pipe(
+						Effect.andThen(Effect.ignore(fromPromise(() => terminal.closed))),
+					),
+				),
+			);
 		});
 	}
 
@@ -934,7 +941,6 @@ export class ChatUI {
 			this.#switching ||
 			this.#steers.length > 0 ||
 			this.#reviewQueue.length > 0 ||
-			this.#drainingQueue ||
 			this.#reviewClosers.size > 0 ||
 			this.#transcript.selected !== undefined
 		);
@@ -1056,7 +1062,6 @@ export class ChatUI {
 			return "consume";
 		}
 		if (this.#stackedQuestions.pending) {
-			if (this.#sendingAnswer) return "consume";
 			if (input.name === "escape") this.#dismissQuestion();
 			else if (!this.#questionInput.value && (input.name === "up" || input.name === "down")) {
 				if (this.#stackedQuestions.move(input.name === "up" ? -1 : 1)) this.refresh();
@@ -1109,7 +1114,7 @@ export class ChatUI {
 	}
 
 	#runAction(action: Action, name: string): boolean {
-		if (action === "new" || opensPicker(action)) Effect.runFork(this.#command("/" + action));
+		if (action === "new" || opensPicker(action)) this.#fork(this.#command("/" + action));
 		else if (action === "suggest.accept") return this.#acceptSuggestion(this.#suggestions.index, "enter");
 		else {
 			const step = name === "up" || name === "k" || name === "p" ? -1 : 1;
@@ -1173,7 +1178,7 @@ export class ChatUI {
 				));
 		},
 		exit: () => this.#exit(),
-		paste: () => Effect.runFork(this.pasteClipboard()),
+		paste: () => this.#fork(this.pasteClipboard()),
 		detach: () => this.detach(this.#pending.length - 1),
 		edit: () => this.#editLastSteer(),
 		page: ({ name }) => {
@@ -1284,12 +1289,23 @@ export class ChatUI {
 		if (run) {
 			this.#input.replaceRange(cmd.removeStart, cmd.removeEnd, "");
 			this.#historyIndex = this.#history.length;
-			Effect.runFork(this.#command(next.trim()));
+			this.#fork(this.#command(next.trim()));
 		} else {
 			this.#input.replaceRange(cmd.start, cmd.end, next);
 			this.#input.focus();
 		}
 		return true;
+	}
+
+	/** Run what an event handler starts, and show a defect, which `runFork` alone would drop. */
+	#fork(effect: Effect.Effect<void>): void {
+		Effect.runFork(
+			Effect.catchDefect(effect, defect =>
+				Effect.sync(() => {
+					if (!this.#renderer.isDestroyed) this.note(displaySafe(errorMessage(defect), 300), "red");
+				}),
+			),
+		);
 	}
 
 	/** Print a line in the transcript. */
@@ -1496,7 +1512,7 @@ export class ChatUI {
 		if (event.bytes.length === 0) {
 			// Terminals paste nothing when the clipboard holds only an image: take it from the clipboard itself.
 			event.preventDefault();
-			Effect.runFork(this.pasteClipboard());
+			this.#fork(this.pasteClipboard());
 			return;
 		}
 		const files = pastedPaths(decodePasteBytes(event.bytes), this.#options.cwd ?? process.cwd());
@@ -1577,42 +1593,25 @@ ${remove}`;
 		this.refresh();
 	}
 
-	// Keep synchronous interceptions in the same turn as the input event.
-	#intercept(text: string, attachments: readonly Attachment[]) {
-		return Effect.flatMap(
-			fromSync(() => this.#options.intercept?.(text, attachments)),
-			handled => (Effect.isEffect(handled) ? handled : Effect.succeed(handled)),
-		);
+	#intercept(text: string, attachments: readonly Attachment[]): Result.Result<boolean, unknown> {
+		return attempt(() => this.#options.intercept?.(text, attachments) ?? false);
 	}
 
 	#answerQuestion(): Effect.Effect<void> {
-		return Effect.gen({ self: this }, function* () {
+		return Effect.sync(() => {
 			const text = this.#stackedQuestions.answer(this.#questionInput.value);
 			if (!text) {
 				this.#questionInput.value = "";
 				this.refresh();
 				return;
 			}
-			this.#sendingAnswer = true;
-			yield* this.#intercept(text, []).pipe(
-				Effect.flatMap(handled =>
-					fromSync(() => {
-						if (this.#renderer.isDestroyed) return;
-						if (!handled) this.#options.conversation.send(text, "user", []);
-						this.#dismissQuestion();
-					}),
-				),
-				Effect.catch(error =>
-					Effect.sync(() => {
-						if (!this.#renderer.isDestroyed) this.note(`could not send: ${errorMessage(error)}`, "red");
-					}),
-				),
-				Effect.ensuring(
-					Effect.sync(() => {
-						this.#sendingAnswer = false;
-					}),
-				),
+			const sent = Result.flatMap(this.#intercept(text, []), handled =>
+				attempt(() => {
+					if (!handled) this.#options.conversation.send(text, "user", []);
+					this.#dismissQuestion();
+				}),
 			);
+			if (Result.isFailure(sent)) this.note(`could not send: ${errorMessage(sent.failure)}`, "red");
 		});
 	}
 
@@ -1841,7 +1840,7 @@ ${remove}`;
 		if (cmd) {
 			this.#input.replaceRange(cmd.removeStart, cmd.removeEnd, "");
 			this.#historyIndex = this.#history.length;
-			Effect.runFork(this.#command(cmd.text.trim()));
+			this.#fork(this.#command(cmd.text.trim()));
 			return;
 		}
 		const rawText = this.#input.strippedText();
@@ -1881,7 +1880,7 @@ ${remove}`;
 			this.#input.value = "";
 		});
 		this.#historyIndex = this.#history.length;
-		Effect.runFork(this.#submit(text, answering, immediate, draft));
+		this.#fork(this.#submit(text, answering, immediate, draft));
 	}
 
 	#submit(text: string, answering: boolean, immediate: boolean, draft: ComposerDraft): Effect.Effect<void> {
@@ -1903,21 +1902,17 @@ ${remove}`;
 			const batch = immediate && !answering ? this.#steers.slice() : [];
 			const attachments = [...batch.flatMap(item => item.attachments), ...this.#pending];
 			if (batch.length) text = [...batch.map(item => item.text), text].filter(Boolean).join("\n\n");
-			const sent = yield* Effect.result(
-				this.#intercept(text, attachments).pipe(
-					Effect.flatMap(handled =>
-						fromSync(() => {
-							if (!handled)
-								o.conversation.send(text, "user", attachments, undefined, immediate ? { immediate: true } : undefined);
-							if (answering) this.#questions.dismiss(!!this.#input.value);
-							if (batch.length) {
-								this.#steers.splice(0, batch.length);
-								this.#renderQueue();
-							}
-							this.#emptyTray();
-						}),
-					),
-				),
+			const sent = Result.flatMap(this.#intercept(text, attachments), handled =>
+				attempt(() => {
+					if (!handled)
+						o.conversation.send(text, "user", attachments, undefined, immediate ? { immediate: true } : undefined);
+					if (answering) this.#questions.dismiss(!!this.#input.value);
+					if (batch.length) {
+						this.#steers.splice(0, batch.length);
+						this.#renderQueue();
+					}
+					this.#emptyTray();
+				}),
 			);
 			if (Result.isFailure(sent)) {
 				if (!this.#input.value && !this.#renderer.isDestroyed) {
@@ -2207,8 +2202,8 @@ ${remove}`;
 		if (this.#reviewsClosed || this.#renderer.isDestroyed) return;
 		if (!prompt.trim()) return;
 		this.#reviewQueue.push(prompt);
-		if (this.#canDrain() && !this.#drainingQueue) {
-			Effect.runFork(this.#drainQueue());
+		if (this.#canDrain()) {
+			this.#fork(this.#drainQueue());
 		} else {
 			this.note("Hunk review queued (will send when idle)");
 		}
@@ -2217,35 +2212,18 @@ ${remove}`;
 	#scheduleDrain(): void {
 		if ((!this.#steers.length && !this.#reviewQueue.length) || this.#reviewsClosed || this.#renderer.isDestroyed)
 			return;
-		queueMicrotask(() => Effect.runFork(this.#drainQueue()));
+		queueMicrotask(() => this.#fork(this.#drainQueue()));
 	}
 
 	#drainQueue(): Effect.Effect<void> {
-		return Effect.gen({ self: this }, function* () {
-			if (this.#drainingQueue) return;
-			this.#drainingQueue = true;
-			yield* Effect.addFinalizer(() =>
-				Effect.sync(() => {
-					this.#drainingQueue = false;
-				}),
-			);
+		return Effect.sync(() => {
 			while ((this.#steers.length || this.#reviewQueue.length) && this.#canDrain()) {
 				const steer = this.#steers[0];
 				const prompt = steer?.text ?? this.#reviewQueue[0]!;
 				const attachments = steer?.attachments ?? [];
-				const o = this.#options;
-				const interception = o.intercept
-					? yield* Effect.result(this.#intercept(prompt, attachments))
-					: Result.succeed(false);
-				if (Result.isSuccess(interception)) {
-					if (this.#renderer.isDestroyed || this.#reviewsClosed) return;
-					// An edit, cancellation or immediate send may have removed this item during interception.
-					if (steer && this.#steers[0] !== steer) continue;
-					if (!interception.success && !this.#canDrain()) break;
-				}
-				const sent = Result.flatMap(interception, intercepted =>
+				const sent = Result.flatMap(this.#intercept(prompt, attachments), intercepted =>
 					attempt(() => {
-						if (!intercepted) o.conversation.send(prompt, "user", attachments);
+						if (!intercepted) this.#options.conversation.send(prompt, "user", attachments);
 						if (steer) {
 							this.#steers.shift();
 							this.#renderQueue();
@@ -2253,7 +2231,6 @@ ${remove}`;
 					}),
 				);
 				if (Result.isFailure(sent)) {
-					if (this.#renderer.isDestroyed) return;
 					this.note(
 						`could not send ${steer ? "queued steer" : "review"}: ${displaySafe(errorMessage(sent.failure), 300)}`,
 						"red",
@@ -2261,9 +2238,9 @@ ${remove}`;
 					if (steer) return;
 				}
 				if (!steer) this.#reviewQueue.shift();
-				if (!this.#renderer.isDestroyed) this.refresh();
+				this.refresh();
 			}
-		}).pipe(Effect.scoped);
+		});
 	}
 
 	/** Close all active Hunk review inboxes for this conversation and drop any unsent queued reviews. Idempotent. */
