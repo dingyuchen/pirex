@@ -321,13 +321,18 @@ test.skipIf(process.platform === "win32")(
 			[
 				process.execPath,
 				"-e",
-				`import { acquireStoreLock } from ${JSON.stringify(lockModule)};
+				`import fs from "node:fs";
+import { acquireStoreLock } from ${JSON.stringify(lockModule)};
 const lock = acquireStoreLock(${JSON.stringify(lockBase)}, {
   role: "parent",
   info: { runId: "r1", interactive: true, blockId: "block:orphan-1", rexSessionId: "session:dead-old" },
 });
 console.log("LOCKED");
-process.on("SIGTERM", () => { lock.release(); process.exit(0); });
+// Releasing removes the owner record, then drops the lock. Stretch the moment in between.
+process.on("SIGTERM", () => {
+  fs.rmSync(${JSON.stringify(lockBase + ".owner.json")});
+  setTimeout(() => { lock.release(); process.exit(0); }, 200);
+});
 setInterval(() => {}, 1000);`,
 			],
 			{ stdout: "pipe", stderr: "pipe" },

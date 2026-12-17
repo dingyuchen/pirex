@@ -178,9 +178,13 @@ function terminalGone(pid: number): boolean {
 	);
 }
 
-function sameOwner(lockBase: string, owner: StoreOwner): "released" | "same" | "changed" {
+type Holder = "released" | "releasing" | "same" | "changed";
+
+function sameOwner(lockBase: string, owner: StoreOwner): Holder {
 	const probe = probeStoreLock(lockBase);
 	if (!probe.held) return "released";
+	// A holder removes its owner record just before it lets go of the lock (and a new one writes its own just after).
+	if (!probe.owner) return "releasing";
 	if (
 		probe.owner?.pid === owner.pid &&
 		probe.owner?.acquiredAt === owner.acquiredAt &&
@@ -193,16 +197,12 @@ function sameOwner(lockBase: string, owner: StoreOwner): "released" | "same" | "
 	return "changed";
 }
 
-function waitForRelease(
-	lockBase: string,
-	owner: StoreOwner,
-	timeoutMs: number,
-): Effect.Effect<"released" | "same" | "changed"> {
+function waitForRelease(lockBase: string, owner: StoreOwner, timeoutMs: number): Effect.Effect<Holder> {
 	return Effect.gen(function* () {
 		const deadline = Date.now() + timeoutMs;
 		for (;;) {
 			const state = sameOwner(lockBase, owner);
-			if (state !== "same" || Date.now() >= deadline) return state;
+			if (state === "released" || state === "changed" || Date.now() >= deadline) return state;
 			yield* sleep(50);
 		}
 	});

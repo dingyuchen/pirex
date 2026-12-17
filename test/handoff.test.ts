@@ -444,12 +444,13 @@ test("a queued switch that comes due during another selection applies once that 
 	const p = await pane(fs.mkdtempSync(path.join(tmp, "due-")));
 	const gate = Promise.withResolvers<void>();
 	try {
-		const done = p.turn("work [slow:300]");
+		const done = p.turn("work [slow:60000]");
 		assert.equal((await p.switchTo("other")).result, "queued");
 		const second = await Effect.runPromise(p.models.open("third"));
 		const setModel = spyOn(AcpSession.prototype, "setModel").mockReturnValue(fromPromise(() => gate.promise));
 		const selecting = Effect.runPromise(Effect.result(second.select(second.models[0]!)));
 		setModel.mockRestore();
+		await Effect.runPromise(p.conversation.interrupt());
 		await done;
 		assert.equal(p.conversation.session.agent.split(":")[0], "fake", "the other selection is still in progress");
 		gate.reject(new Error("no such model"));
