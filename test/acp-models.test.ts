@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect, Exit } from "effect";
 // Model listing and switching for ACP agents (/model), against the fake ACP agent.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -28,12 +28,16 @@ function run(session: AcpSession, text: string): Promise<TurnOutcome> {
 
 test("ACP models: cancellation applies only during startup", async () => {
 	const controller = new AbortController();
-	const options = { cwd: cwd(), access: "full", signal: controller.signal } as const;
-	const session = await Effect.runPromise(AcpSession.start("fake", fake(), options));
+	const options = { cwd: cwd(), access: "full" } as const;
+	const start = () => Effect.runPromiseExit(AcpSession.start("fake", fake(), options), { signal: controller.signal });
+	const started = await start();
+	assert.ok(Exit.isSuccess(started));
+	const session = started.value;
 	try {
 		controller.abort(new Error("catalog dismissed"));
 		assert.equal((await run(session, "hello")).text, "done: hello");
-		await assert.rejects(Effect.runPromise(AcpSession.start("fake", fake(), options)), /catalog dismissed/);
+		const cancelled = await start();
+		assert.ok(Exit.isFailure(cancelled) && Cause.hasInterrupts(cancelled.cause));
 	} finally {
 		await Effect.runPromise(session.close());
 	}

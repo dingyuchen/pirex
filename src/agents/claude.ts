@@ -8,7 +8,7 @@
 // 5 MB, the API's limit), a PDF or small text file as a `document` block, anything else by the path in the attachment
 // note. Image blocks in Claude's replies and in tool results (the Read tool on an image) come back as media.
 import { Stream } from "effect";
-import { Result, Effect, fromSync, fromPromise } from "../effect.ts";
+import { attempt, Result, Effect, fromSync, fromPromise } from "../effect.ts";
 import { classifyFailure } from "./failures.ts";
 import { accountLimits } from "./limits.ts";
 import {
@@ -29,7 +29,6 @@ import { errorMessage } from "../fsutil.ts";
 import { claudeBin, claudeUnavailable } from "./binaries.ts";
 export { claudeBin, claudeUnavailable };
 import {
-	aborted,
 	type CodeModeSpec,
 	type Failure,
 	oneLine,
@@ -137,6 +136,7 @@ export class ClaudeSession extends SessionBase {
 	#effort: string | undefined;
 	#model: string | undefined;
 	#queue = inputQueue();
+	#log: (line: string) => void;
 	#query: Query;
 	#interrupted = false;
 	/** Interrupting the active turn to run an immediate steering message next, without ending the busy period. */
@@ -156,6 +156,7 @@ export class ClaudeSession extends SessionBase {
 		this.sessionId = options.resume ?? crypto.randomUUID();
 		this.#model = options.model;
 		this.#effort = options.effort;
+		this.#log = line => options.log?.(`claude: ${line}`);
 		const mcpServers: Record<string, McpServerConfig> = {};
 		for (const server of options.mcpServers ?? []) {
 			if (server.codeMode) {
@@ -180,7 +181,7 @@ export class ClaudeSession extends SessionBase {
 			systemPrompt: options.instructions
 				? { type: "preset", preset: "claude_code", append: options.instructions }
 				: { type: "preset", preset: "claude_code" },
-			stderr: data => options.log?.(`claude: ${data.trimEnd()}`),
+			stderr: data => this.#log(data.trimEnd()),
 			// Echo each input when Claude Code takes it up, so a result that comes before a late input is not
 			// mistaken for the end of the work.
 			extraArgs: { "replay-user-messages": null },
@@ -439,20 +440,20 @@ export class ClaudeSession extends SessionBase {
 		});
 	}
 
-	close(): Effect.Effect<void, unknown> {
-		return Effect.gen({ self: this }, function* () {
+	close(): Effect.Effect<void> {
+		return Effect.sync(() => {
 			if (this.closed) return;
 			this.closed = true;
 			this.#queue.input.close();
-			yield* fromSync(() => this.#query.close());
+			const ended = attempt(() => this.#query.close());
+			if (Result.isFailure(ended)) this.#log(`close failed: ${errorMessage(ended.failure)}`);
 		});
 	}
 }
 
 /** Read the SDK's plan windows without sending a message or scanning local transcripts. */
-export function claudeUsage(cwd: string, signal: AbortSignal) {
+export function claudeUsage(cwd: string) {
 	return Effect.gen(function* () {
-		if (signal.aborted) return yield* Effect.fail(signal.reason);
 		const { prompt, input } = inputQueue();
 		const executable = claudeBin();
 		const client = yield* fromSync(() =>
@@ -470,7 +471,6 @@ export function claudeUsage(cwd: string, signal: AbortSignal) {
 		const result = yield* fromPromise(() =>
 			client.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
 		).pipe(
-			Effect.raceFirst(aborted(signal)),
 			Effect.ensuring(
 				Effect.sync(() => {
 					input.close();

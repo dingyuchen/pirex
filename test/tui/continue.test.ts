@@ -115,7 +115,7 @@ test("/cancel disables auto-resume before a second /cancel ends the task", async
 
 test("/model during a usage wait immediately hands the work off", async () => {
 	const p = await waitingPane("handoff");
-	const catalog = await Effect.runPromise(p.models.open("other", new AbortController().signal));
+	const catalog = await Effect.runPromise(p.models.open("other"));
 	const idle = p.conversation.nextIdle();
 	assert.equal(await Effect.runPromise(catalog.select(catalog.models[0]!)), "applied");
 	const outcome = await Effect.runPromise(idle);

@@ -10,7 +10,7 @@ import { attempt, Result, Effect, fromSync, fromPromise } from "../effect.ts";
 import { errorMessage, writeJsonAtomic } from "../fsutil.ts";
 import { ThreadOwner } from "../servers/thread.ts";
 import { classifyFailure } from "./failures.ts";
-import { aborted, oneLine, SessionBase, type ModelChoice, type SendOptions, type StartOptions } from "./types.ts";
+import { oneLine, SessionBase, type ModelChoice, type SendOptions, type StartOptions } from "./types.ts";
 
 const modelId = (model: ModelRef) => `${model.providerID}/${model.id}`;
 
@@ -43,7 +43,7 @@ export class OpenCodeSession extends SessionBase {
 	static start(agent: string, options: StartOptions) {
 		return Effect.gen(function* () {
 			const session = yield* fromSync(() => new OpenCodeSession(agent, options));
-			return yield* session.initialize(options.signal, () => session.#init());
+			return yield* session.initialize(session.#init());
 		});
 	}
 
@@ -51,8 +51,9 @@ export class OpenCodeSession extends SessionBase {
 		return Effect.gen({ self: this }, function* () {
 			const o = this.options;
 			if (o.resume) yield* fromSync(() => this.#owner.claim(o.resume!));
-			const signal = AbortSignal.any([this.#stop.signal, AbortSignal.timeout(30000), ...(o.signal ? [o.signal] : [])]);
-			const { url, headers, routes } = yield* Effect.raceFirst(openCodeEndpoint(), aborted(signal));
+			// Ends the requests and the subscription below when startup ends, however it does.
+			const signal = yield* Effect.abortSignal;
+			const { url, headers, routes } = yield* openCodeEndpoint();
 			const client = OpenCode.make({ baseUrl: url, headers });
 			this.#client = client;
 			const location = { directory: o.cwd };
@@ -139,8 +140,8 @@ export class OpenCodeSession extends SessionBase {
 					),
 				),
 			);
-			yield* Effect.raceFirst(Deferred.await(ready), aborted(signal));
-		});
+			yield* Deferred.await(ready);
+		}).pipe(Effect.scoped, Effect.timeout("30 seconds"));
 	}
 
 	#ref(id: string, effort?: string): ModelRef {
@@ -333,7 +334,7 @@ export class OpenCodeSession extends SessionBase {
 		Effect.runFork(this.close());
 	}
 
-	close() {
+	close(): Effect.Effect<void> {
 		return Effect.gen({ self: this }, function* () {
 			if (this.closed) return;
 			this.closed = true;

@@ -119,9 +119,15 @@ function fakeHistory(threads: HistoryThread[], { released }: { released?: Promis
 	const history: ThreadHistory = {
 		threads: () => threads,
 		open: chosen =>
-			Effect.callback<OpenedThread, unknown>(resume => {
+			Effect.suspend(() => {
 				calls.opened.push(chosen.runId);
-				settle = { resolve: value => resume(Effect.succeed(value)), reject: error => resume(Effect.fail(error)) };
+				const arrival = Promise.withResolvers<OpenedThread>();
+				settle = arrival;
+				const arrived = fromPromise(() => arrival.promise);
+				// Like a real thread, one given up while it opens is released before the interruption completes.
+				return arrived.pipe(
+					Effect.onInterrupt(() => Effect.ignore(Effect.flatMap(arrived, thread => thread.cancel()))),
+				);
 			}),
 	};
 	const opened = (runId: string): OpenedThread => ({
@@ -163,6 +169,7 @@ test("/continue during a usage wait hands off to the provider queued with /model
 	let queued = false;
 	const models: ModelSource = {
 		providers: () => [],
+		listModels: () => Effect.succeed([]),
 		open: () => Effect.fail(new Error("unexpected picker")),
 		hasQueuedProvider: () => queued,
 	};
@@ -337,14 +344,16 @@ test("/resume is unavailable in a pane without saved threads (a child's)", async
 
 test("/resume checks a locked local pane on Enter and click, and Esc aborts startup", async () => {
 	const row = thread("locked", "Check this thread", { locked: true, reclaimable: true });
-	const signals: AbortSignal[] = [];
+	let opened = 0;
+	let interrupted = 0;
 	const history: ThreadHistory = {
 		threads: () => [row],
-		open: (_, signal) =>
-			Effect.callback<OpenedThread, unknown>(resume => {
-				assert.ok(signal);
-				signals.push(signal);
-				signal.addEventListener("abort", () => resume(Effect.fail(new Error("startup cancelled"))));
+		open: () =>
+			Effect.callback<OpenedThread, unknown>(() => {
+				opened++;
+				return Effect.sync(() => {
+					interrupted++;
+				});
 			}),
 	};
 	const { t, type, shows, text } = await open({ history });
@@ -363,8 +372,8 @@ test("/resume checks a locked local pane on Enter and click, and Esc aborts star
 		await shows("Checking pane for");
 		t.mockInput.pressEscape();
 		await settle();
-		assert.equal(signals.at(-1)?.aborted, true);
-		assert.doesNotMatch(text(), /startup cancelled/);
+		assert.equal(interrupted, opened);
+		assert.doesNotMatch(text(), /Could not open/);
 	}
-	assert.equal(signals.length, 2);
+	assert.equal(opened, 2);
 });

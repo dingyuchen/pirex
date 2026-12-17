@@ -550,7 +550,7 @@ test("models: the pane is busy while its model changes, and a change that ends a
 		record: { ...record },
 		options: { cwd: dir, access: "full" },
 	});
-	const catalog = await Effect.runPromise(models.open("fake", new AbortController().signal));
+	const catalog = await Effect.runPromise(models.open("fake"));
 	const selected = Effect.runPromise(catalog.select(catalog.models.find(m => m.id === "b")!));
 	await settled(
 		new Promise<void>(resolve => {

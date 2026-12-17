@@ -2,6 +2,7 @@
 // Keep it separate from the chat inbox and acknowledge only the live catalog's decision.
 import fs from "node:fs";
 import path from "node:path";
+import { Cause, Fiber } from "effect";
 import { attempt, Effect, fromSync, Result } from "./effect.ts";
 import { canonicalProvider } from "./agents/registry.ts";
 import { Records, type StoreOwner } from "./domain.ts";
@@ -119,24 +120,31 @@ export function switchChildModel(
 	});
 }
 
+const LOOKUP_TIMED_OUT = new Error("Model lookup timed out");
+
 export function serveChildModels(dir: string, owner: StoreOwner, models: ModelSource, log: (message: string) => void) {
 	const root = channel(dir, owner);
 	fs.mkdirSync(root, { mode: 0o700 });
-	let active: AbortController | undefined;
+	/** Stops the lookup in progress, or closes the catalog it opened. */
+	let cancel: (() => void) | undefined;
 	let closed = false;
 	const handle = Effect.fnUntraced(function* (file: string) {
 		const request = yield* fromSync(() => readJson(file + ".request") as Record<string, unknown> | undefined);
 		if (!request || typeof request["deadline"] !== "number" || request["deadline"] <= Date.now()) return;
-		const controller = new AbortController();
-		active = controller;
-		const timer = setTimeout(() => controller.abort(), Math.min(15000, request["deadline"] - Date.now()));
+		const timeoutMs = Math.min(15000, request["deadline"] - Date.now());
 		const select = Effect.gen(function* () {
 			const spec = yield* fromSync(() => modelTarget(request, "switch"));
 			const provider = spec.provider ?? (yield* fromSync(() => models.providers().find(p => p.current)?.id));
 			if (!provider) return yield* Effect.fail(new Error("No active provider"));
-			const catalog = yield* models.open(provider, controller.signal);
-			if (controller.signal.aborted) return yield* Effect.fail(controller.signal.reason);
-			clearTimeout(timer);
+			const opening = yield* Effect.forkChild(
+				models.open(provider).pipe(
+					Effect.timeout(timeoutMs),
+					Effect.mapError(error => (Cause.isTimeoutError(error) ? LOOKUP_TIMED_OUT : error)),
+				),
+			);
+			cancel = () => opening.interruptUnsafe();
+			const catalog = yield* Fiber.join(opening);
+			cancel = () => Effect.runFork(catalog.close);
 			const { choice, effort } = yield* fromSync(() => {
 				// Without a model, keep the current one. Guess only for another provider; on the active one, an effort-only
 				// request must never switch models.
@@ -165,14 +173,13 @@ export function serveChildModels(dir: string, owner: StoreOwner, models: ModelSo
 		const reply = yield* select.pipe(
 			Effect.catch(error =>
 				Effect.succeed(
-					controller.signal.aborted ? "Model lookup timed out" : "Selection failed: " + errorMessage(error),
+					error === LOOKUP_TIMED_OUT ? "Model lookup timed out" : "Selection failed: " + errorMessage(error),
 				),
 			),
 			Effect.ensuring(
 				Effect.sync(() => {
-					clearTimeout(timer);
-					controller.abort();
-					active = undefined;
+					cancel?.();
+					cancel = undefined;
 				}),
 			),
 		);
@@ -211,7 +218,7 @@ export function serveChildModels(dir: string, owner: StoreOwner, models: ModelSo
 		if (closed) return;
 		closed = true;
 		watcher?.close();
-		active?.abort();
+		cancel?.();
 		const removed = attempt(() => fs.rmSync(root, { recursive: true, force: true }));
 		if (Result.isFailure(removed)) log(errorMessage(removed.failure));
 	}

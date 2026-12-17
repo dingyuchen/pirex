@@ -297,7 +297,7 @@ async function pane(dir: string, agent = "fake", hasOutstandingChildren?: () => 
 		return idle;
 	};
 	const switchTo = async (provider: string, fresh = false) => {
-		const catalog = await Effect.runPromise(models.open(provider, new AbortController().signal, { fresh }));
+		const catalog = await Effect.runPromise(models.open(provider, { fresh }));
 		return { catalog, result: await Effect.runPromise(catalog.select(catalog.models[0]!)) };
 	};
 	return {
@@ -414,7 +414,7 @@ test("a prompt sent as a queued model switch on the same provider applies waits 
 	try {
 		const idle = Effect.runPromise(p.conversation.nextIdle());
 		p.conversation.send("SLOW work [slow:600]");
-		const catalog = await Effect.runPromise(p.models.open("fake", new AbortController().signal));
+		const catalog = await Effect.runPromise(p.models.open("fake"));
 		assert.equal(await Effect.runPromise(catalog.select(catalog.models.find(m => m.id === "fake-smart")!)), "queued");
 		await idle;
 		// At once, as a child's result is delivered when the work ends.
@@ -501,7 +501,7 @@ test("/new keeps the selected model and effort, archives history and bounds full
 	try {
 		await p.turn("ARCHIVED");
 		const original = p.record.sessionId;
-		const catalog = await Effect.runPromise(p.models.open("thinking", new AbortController().signal));
+		const catalog = await Effect.runPromise(p.models.open("thinking"));
 		await Effect.runPromise(
 			catalog.select(
 				catalog.models.find(m => m.id === "fake-smart")!,
@@ -566,7 +566,7 @@ test("/new refuses work, outstanding children and concurrent switches, and check
 		const turn = p.turn("working [slow:100]");
 		await assert.rejects(Effect.runPromise(p.models.newSession!()), /idle/);
 		await turn;
-		const catalog = await Effect.runPromise(p.models.open("fake", new AbortController().signal));
+		const catalog = await Effect.runPromise(p.models.open("fake"));
 		const reset = Effect.runPromise(p.models.newSession!());
 		children = true;
 		await assert.rejects(Effect.runPromise(p.models.newSession!()), /in progress/);
@@ -651,7 +651,7 @@ test("a reopened thread whose handed-off session cannot be reloaded hands the wh
 	try {
 		parent.start();
 		await send(parent, "ALPHA before the switch");
-		const catalog = await Effect.runPromise(parent.models.open("noload", new AbortController().signal));
+		const catalog = await Effect.runPromise(parent.models.open("noload"));
 		await Effect.runPromise(catalog.select(catalog.models[0]!));
 		await send(parent, "BETA after the switch");
 		assert.match(promptText(readPromptLog(workspace).at(-1)!), /ALPHA before the switch[\s\S]*User message:\nBETA/);

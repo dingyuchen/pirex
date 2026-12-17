@@ -166,15 +166,13 @@ export interface AgentSession {
 	send(text: string, attachments?: readonly Attachment[], options?: SendOptions): void;
 	/** Stop the work in progress; queued input is dropped. Resolves once the runtime has been told. */
 	interrupt(): Effect.Effect<void, unknown>;
-	/** End the session and its process. */
-	close(): Effect.Effect<void, unknown>;
+	/** End the session and its process. Never fails: there is nothing left to do about a session that is going away. */
+	close(): Effect.Effect<void>;
 	on(listener: AgentListener): () => void;
 }
 
-/** What every runtime is started with. */
+/** What every runtime is started with. Interrupting the start closes the session being opened. */
 export type StartOptions = {
-	/** Cancels startup while browsing another provider. */
-	readonly signal?: AbortSignal;
 	readonly cwd: string;
 	readonly effort?: string | undefined;
 	readonly model?: string | undefined;
@@ -187,16 +185,6 @@ export type StartOptions = {
 	/** Diagnostics that are not part of the conversation (stderr of the runtime, protocol oddities). */
 	readonly log?: ((line: string) => void) | undefined;
 };
-
-/** Race an operation against caller cancellation, releasing the listener when the operation wins. */
-export function aborted(signal: AbortSignal): Effect.Effect<never, unknown> {
-	return Effect.callback(resume => {
-		const abort = () => resume(Effect.fail(signal.reason));
-		if (signal.aborted) return abort();
-		signal.addEventListener("abort", abort, { once: true });
-		return Effect.sync(() => signal.removeEventListener("abort", abort));
-	});
-}
 
 /**
  * Listener bookkeeping and the busy/idle state machine shared by the runtimes. A runtime calls `begin()` when work
@@ -219,7 +207,7 @@ export abstract class SessionBase implements AgentSession {
 
 	abstract send(text: string, attachments?: readonly Attachment[], options?: SendOptions): void;
 	abstract interrupt(): Effect.Effect<void, unknown>;
-	abstract close(): Effect.Effect<void, unknown>;
+	abstract close(): Effect.Effect<void>;
 
 	on(listener: AgentListener): () => void {
 		this.#listeners.add(listener);
@@ -232,16 +220,12 @@ export abstract class SessionBase implements AgentSession {
 		for (const listener of listeners) attempt(() => listener(event));
 	}
 
-	/** Close a newly created session on failure or cancellation. The signal only applies during startup. */
-	protected initialize(
-		signal: AbortSignal | undefined,
-		init: () => Effect.Effect<void, unknown>,
-	): Effect.Effect<this, unknown> {
-		return Effect.gen({ self: this }, function* () {
-			if (signal?.aborted) return yield* Effect.fail(signal.reason);
-			yield* signal ? Effect.raceFirst(init(), aborted(signal)) : init();
-			return this;
-		}).pipe(Effect.onError(() => Effect.ignore(this.close())));
+	/** Run a new session's startup, closing the session when it fails or is interrupted. */
+	protected initialize(init: Effect.Effect<void, unknown>): Effect.Effect<this, unknown> {
+		return init.pipe(
+			Effect.as(this),
+			Effect.onError(() => this.close()),
+		);
 	}
 
 	protected requestApproval(request: Omit<ApprovalRequest, "respond">): Effect.Effect<boolean> {

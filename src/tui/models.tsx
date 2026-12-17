@@ -5,6 +5,7 @@ import stringWidth from "string-width";
 import { pickerNavigation, type Shortcut } from "./keys.ts";
 import type { ModelChoice } from "../agents/types.ts";
 import { displaySafe } from "../attachments.ts";
+import { Cause, type Fiber } from "effect";
 import { attempt, Effect, fromSync, Result } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import { directModel, modelEffort } from "../model-choice.ts";
@@ -82,7 +83,8 @@ function EffortBar(props: { levels: readonly string[]; value: string | undefined
 type Lookup = {
 	provider: string;
 	label: string;
-	controller: AbortController;
+	/** Stops the lookup, or closes the catalog it opened. */
+	cancel: () => void;
 	catalog: Signal<Catalog | undefined>;
 	error: string | undefined;
 };
@@ -105,6 +107,8 @@ export class ModelPicker {
 	constructor(
 		private readonly source: ModelSource,
 		private readonly done: (error?: string) => void,
+		/** A selection failed after its list was dismissed: there is no picker left to close. */
+		private readonly failedLate: (error: string) => void = () => {},
 	) {}
 
 	get active(): boolean {
@@ -132,17 +136,12 @@ export class ModelPicker {
 				.map(({ id, label }) => ({
 					provider: id,
 					label,
-					controller: new AbortController(),
+					cancel: () => {},
 					catalog: createSignal<Catalog>(),
 					error: undefined,
 				}));
 			if (!this.#state.lookups.length) throw new Error(`Unknown or unavailable provider "${name}". See pirex agents`);
-			Effect.runFork(
-				Effect.forEach(this.#state.lookups, lookup => this.#load(lookup, name ? model.join(":") : ""), {
-					concurrency: "unbounded",
-					discard: true,
-				}),
-			);
+			for (const lookup of this.#state.lookups) this.#load(lookup, name ? model.join(":") : "");
 		});
 		if (Result.isFailure(shown)) {
 			this.close(errorMessage(shown.failure));
@@ -150,24 +149,22 @@ export class ModelPicker {
 	}
 
 	#cancelLookups(): void {
-		for (const lookup of this.#state.lookups) lookup.controller.abort();
+		for (const lookup of this.#state.lookups) lookup.cancel();
 		this.#state.lookups = [];
 	}
 
-	#load(lookup: Lookup, direct: string): Effect.Effect<void> {
-		return Effect.gen({ self: this }, function* () {
-			const { controller, provider } = lookup;
-			const timeout = setTimeout(() => {
-				controller.abort();
-				this.#failed(lookup, provider + " model lookup timed out");
-			}, 15000);
-			controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
-			const catalog = yield* this.source.open(provider, controller.signal, { fresh: this.#fresh });
-			if (controller.signal.aborted) return;
-			clearTimeout(timeout);
+	#load(lookup: Lookup, direct: string): void {
+		const load = Effect.gen({ self: this }, function* () {
+			const catalog = yield* this.source.open(lookup.provider, { fresh: this.#fresh }).pipe(
+				Effect.timeout("15 seconds"),
+				Effect.mapError(error =>
+					Cause.isTimeoutError(error) ? new Error(lookup.provider + " model lookup timed out") : error,
+				),
+			);
+			lookup.cancel = () => Effect.runFork(catalog.close);
 			if (direct) {
 				const row = yield* fromSync(() => directModel(catalog, direct));
-				yield* this.#pick(catalog, row);
+				Effect.runFork(this.#pick(catalog, row));
 				return;
 			}
 			// Preserve the highlighted model when a slower provider inserts rows above it.
@@ -187,13 +184,14 @@ export class ModelPicker {
 		}).pipe(
 			Effect.catch(error =>
 				Effect.sync(() => {
-					const { controller } = lookup;
-					if (controller.signal.aborted) return;
-					controller.abort();
+					lookup.cancel();
 					this.#failed(lookup, errorMessage(error));
 				}),
 			),
 		);
+		let loading: Fiber.Fiber<void> | undefined;
+		lookup.cancel = () => loading?.interruptUnsafe();
+		loading = Effect.runFork(load);
 	}
 
 	#failed(lookup: Lookup, message: string): void {
@@ -206,9 +204,16 @@ export class ModelPicker {
 			if (this.#applying) return;
 			this.#applying = true;
 			this.#state.loading = "Selecting " + row.label + "…";
+			const { lookups } = this.#state;
 			const picked = yield* Effect.result(catalog.select(row, this.#effort(row)));
-			this.close(Result.isFailure(picked) ? errorMessage(picked.failure) : undefined);
+			this.#selected(lookups, Result.isFailure(picked) ? errorMessage(picked.failure) : undefined);
 		});
+	}
+
+	#selected(lookups: Lookup[], error: string | undefined): void {
+		if (this.#state.lookups === lookups) this.close(error);
+		// Dismissed meanwhile. The picker may even be open again, with other lookups.
+		else if (error) this.failedLate(error);
 	}
 
 	close(error?: string): void {

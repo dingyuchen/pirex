@@ -1347,6 +1347,7 @@ test("live images renumber the tray, and usage reports stay local", async () => 
 	let reads = 0;
 	const models: ModelSource = {
 		providers: () => [],
+		listModels: () => Effect.succeed([]),
 		open: () => Effect.fail(new Error("no model lookup expected")),
 		usage: () =>
 			Effect.gen(function* () {
@@ -1403,15 +1404,22 @@ test("live images renumber the tray, and usage reports stay local", async () => 
 
 test("/usage cancels dismissed checks and scrolls long reports inside the picker", async () => {
 	const first = Promise.withResolvers<void>();
-	let pending: AbortSignal | undefined;
+	let cancelled: boolean | undefined;
 	const models: ModelSource = {
 		providers: () => [],
+		listModels: () => Effect.succeed([]),
 		open: () => Effect.fail(new Error("no model lookup expected")),
-		usage: signal =>
+		usage: () =>
 			Effect.gen(function* () {
-				if (!pending) {
-					pending = signal;
-					yield* fromPromise(() => first.promise);
+				if (cancelled === undefined) {
+					cancelled = false;
+					yield* fromPromise(() => first.promise).pipe(
+						Effect.onInterrupt(() =>
+							Effect.sync(() => {
+								cancelled = true;
+							}),
+						),
+					);
 					return [{ label: "Stale report", limits: [] }];
 				}
 				return Array.from({ length: 8 }, (_, i) => ({ label: "Provider " + i, limits: [] }));
@@ -1422,7 +1430,7 @@ test("/usage cancels dismissed checks and scrolls long reports inside the picker
 	await frame(() => text().includes("Checking usage"), "pending query");
 	t.mockInput.pressEscape();
 	await frame(() => !text().includes("Checking usage"), "query cancelled");
-	assert.ok(pending?.aborted);
+	assert.ok(cancelled);
 	await type("/usage");
 	await frame(() => text().includes("Provider 0"), "new query");
 	assert.ok(!text().includes("Provider 7"));
@@ -1439,6 +1447,7 @@ test.each([48, 100])("/usage shows model scopes, remaining quota and reset times
 	const dir = fs.mkdtempSync(path.join(tmp, "usage-"));
 	const models: ModelSource = {
 		providers: () => [],
+		listModels: () => Effect.succeed([]),
 		open: () => Effect.fail(new Error("no model lookup expected")),
 		usage: () =>
 			Effect.succeed([
@@ -1551,12 +1560,14 @@ async function openKeymaps(draft = "my draft") {
 	const chat = await open(fs.mkdtempSync(path.join(tmp, "keymaps-")), {
 		models: {
 			providers: () => [{ id: "fake", label: "Fake", current: true }],
+			listModels: () => Effect.succeed([]),
 			open: provider =>
 				Effect.succeed({
 					provider,
 					context: "new" as const,
 					handoff: undefined,
 					models: [{ id: "large", label: "Large" }],
+					close: Effect.void,
 					select: () => Effect.succeed("applied" as const),
 				}),
 			newSession: () => Effect.void,
@@ -1787,6 +1798,7 @@ test("model picker cycles effort with Ctrl-B and Ctrl-F while keeping Ctrl-K for
 	const { t, type, text, frame } = await open(fs.mkdtempSync(path.join(tmp, "model-edit-")), {
 		models: {
 			providers: () => [{ id: "fake", label: "Fake" }],
+			listModels: () => Effect.succeed([]),
 			open: provider =>
 				Effect.succeed({
 					provider,
@@ -1796,6 +1808,7 @@ test("model picker cycles effort with Ctrl-B and Ctrl-F while keeping Ctrl-K for
 						{ id: "one", label: "One" },
 						{ id: "two", label: "Two", efforts: ["low", "high"], defaultEffort: "low" },
 					],
+					close: Effect.void,
 					select: () => Effect.succeed("applied" as const),
 				}),
 		},
@@ -2065,6 +2078,7 @@ test("/new blocks sends during startup and clears scrollback and the tray on suc
 	let ready!: () => void;
 	const models: ModelSource = {
 		providers: () => [],
+		listModels: () => Effect.succeed([]),
 		open: () => Effect.fail(new Error("unexpected picker")),
 		newSession: () =>
 			Effect.callback<void>(resume => {
@@ -2102,6 +2116,7 @@ test("/clear removes rendered messages and attachments but keeps the saved trans
 	fs.writeFileSync(path.join(dir, "notes.md"), "notes");
 	const models: ModelSource = {
 		providers: () => [],
+		listModels: () => Effect.succeed([]),
 		open: () => Effect.fail(new Error("unexpected picker")),
 		newSession: () => Effect.void,
 	};
@@ -2127,6 +2142,7 @@ test("/clear rejects arguments and reports a refused reset without losing attach
 	let calls = 0;
 	const models: ModelSource = {
 		providers: () => [],
+		listModels: () => Effect.succeed([]),
 		open: () => Effect.fail(new Error("unexpected picker")),
 		newSession: () =>
 			Effect.gen(function* () {
@@ -2152,6 +2168,7 @@ test("the picker selects the model default unless a saved effort takes precedenc
 	const selected: (string | undefined)[] = [];
 	const models: ModelSource = {
 		providers: () => [{ id: "fake", label: "Fake" }],
+		listModels: () => Effect.succeed([]),
 		open: provider =>
 			Effect.succeed({
 				provider,
@@ -2167,6 +2184,7 @@ test("the picker selects the model default unless a saved effort takes precedenc
 						...(selected.length ? { effort: "high" } : {}),
 					},
 				],
+				close: Effect.void,
 				select: (_, effort) =>
 					Effect.sync(() => {
 						selected.push(effort);
@@ -2188,6 +2206,7 @@ test("the picker selects the model default unless a saved effort takes precedenc
 test("the effort track scrolls with the selected level in a narrow pane", async () => {
 	const models: ModelSource = {
 		providers: () => [{ id: "fake", label: "Fake" }],
+		listModels: () => Effect.succeed([]),
 		open: provider =>
 			Effect.succeed({
 				provider,
@@ -2202,6 +2221,7 @@ test("the effort track scrolls with the selected level in a narrow pane", async 
 						efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
 					},
 				],
+				close: Effect.void,
 				select: () => Effect.succeed("applied" as const),
 			}),
 	};
@@ -2221,15 +2241,17 @@ test("the effort track scrolls with the selected level in a narrow pane", async 
 
 test("late and unavailable providers leave the highlighted model selectable and previews close", async () => {
 	const slow = Promise.withResolvers<void>();
-	const signals: AbortSignal[] = [];
+	const opened: string[] = [];
+	const closed: string[] = [];
 	const chosen: string[] = [];
 	const models: ModelSource = {
 		providers: () => ["slow", "broken", "fast"].map(id => ({ id, label: id })),
-		open: (provider, signal) =>
+		listModels: () => Effect.succeed([]),
+		open: provider =>
 			Effect.gen(function* () {
-				signals.push(signal);
 				if (provider === "broken") return yield* Effect.fail(new Error("offline"));
 				if (provider === "slow") yield* fromPromise(() => slow.promise);
+				opened.push(provider);
 				return {
 					provider,
 					context: "new" as const,
@@ -2238,6 +2260,9 @@ test("late and unavailable providers leave the highlighted model selectable and 
 						{ id: "a", label: "First" },
 						{ id: "b", label: "Second" },
 					],
+					close: Effect.sync(() => {
+						closed.push(provider);
+					}),
 					select: choice =>
 						Effect.sync(() => {
 							chosen.push(provider + ":" + choice.id);
@@ -2259,7 +2284,7 @@ test("late and unavailable providers leave the highlighted model selectable and 
 	t.mockInput.pressEnter();
 	await frame(() => !text().includes("Switch Model"), "applied" as const);
 	assert.deepEqual(chosen, ["fast:b"]);
-	assert.ok(signals.every(signal => signal.aborted));
+	assert.deepEqual(closed.toSorted(), opened.toSorted(), "every opened catalog is closed");
 });
 
 test("model picker filters providers and models, cancels, handles direct picks, --fresh, and opens during busy turns", async () => {
@@ -2270,7 +2295,8 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 			{ id: "fake", label: "Fake", current: true },
 			{ id: "claude", label: "Claude Code" },
 		],
-		open: (provider, _signal, options) =>
+		listModels: () => Effect.succeed([]),
+		open: (provider, options) =>
 			Effect.sync(() => {
 				opened.push({ provider, fresh: options?.fresh === true });
 				return {
@@ -2281,6 +2307,7 @@ test("model picker filters providers and models, cancels, handles direct picks, 
 						{ id: "quick", label: "Quick" },
 						{ id: "large", label: "Large model with a label wider than the entire terminal", efforts: ["low", "high"] },
 					],
+					close: Effect.void,
 					select: (choice, effort) =>
 						Effect.sync(() => {
 							chosen.push(provider + ":" + choice.id + (effort ? ":" + effort : ""));
@@ -2559,12 +2586,14 @@ test("slash suggestions leave the model picker and approvals alone", async () =>
 			{ id: "fake", label: "Fake", current: true },
 			{ id: "claude", label: "Claude Code" },
 		],
+		listModels: () => Effect.succeed([]),
 		open: provider =>
 			Effect.succeed({
 				provider,
 				context: "active" as const,
 				handoff: undefined,
 				models: [{ id: "quick", label: "Quick" }],
+				close: Effect.void,
 				select: () => Effect.succeed("applied" as const),
 			}),
 	};
@@ -3824,12 +3853,14 @@ test("queued steers survive approvals and commands, guard thread changes and cle
 test("queued steer waits for the model picker to close and model changes to settle", async () => {
 	const models: ModelSource = {
 		providers: () => [{ id: "fake", label: "Fake", current: true }],
+		listModels: () => Effect.succeed([]),
 		open: provider =>
 			Effect.succeed({
 				provider,
 				context: "active" as const,
 				handoff: undefined,
 				models: [{ id: "quick", label: "Quick" }],
+				close: Effect.void,
 				select: () => Effect.succeed("applied" as const),
 			}),
 	};

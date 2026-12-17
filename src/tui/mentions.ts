@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { listAgents, providerLabel } from "../agents/registry.ts";
 import type { ModelChoice } from "../agents/types.ts";
+import type { Fiber } from "effect";
 import { attempt, Effect, Result } from "../effect.ts";
 import { modelEffort } from "../model-choice.ts";
 import type { ModelSource } from "../models.ts";
@@ -207,29 +208,12 @@ export function rankFiles(query: string, files: readonly string[]): FileHit[] {
 
 // ── Delegate model cache ──────────────────────────────────────────────────
 
-function fetchProviderModels(
-	source: ModelSource,
-	provider: string,
-	signal: AbortSignal,
-): Effect.Effect<ModelChoice[], unknown> {
-	if (source.listModels) return source.listModels(provider, signal);
-	return Effect.acquireUseRelease(
-		Effect.sync(() => new AbortController()),
-		local =>
-			Effect.map(
-				source.open(provider, AbortSignal.any([signal, local.signal]), { fresh: true }),
-				catalog => catalog.models,
-			),
-		local => Effect.sync(() => local.abort()),
-	);
-}
-
 /** Session-scoped cache for delegate providers and asynchronously discovered models. */
 export class MentionModelCache {
 	#source: ModelSource | undefined;
 	#timeoutMs: number;
 	#cache = new Map<string, readonly ModelChoice[]>();
-	#inFlight = new Map<string, AbortController>();
+	#inFlight = new Map<string, Fiber.Fiber<void> | undefined>();
 	#failed = new Set<string>();
 	#closed = false;
 
@@ -295,33 +279,31 @@ export class MentionModelCache {
 		for (const provider of source.providers()) {
 			const id = provider.id;
 			if (!id || this.#cache.has(id) || this.#inFlight.has(id) || this.#failed.has(id)) continue;
-			const controller = new AbortController();
-			this.#inFlight.set(id, controller);
-			const timer = setTimeout(() => controller.abort(), this.#timeoutMs);
-			timer.unref?.();
-			Effect.runFork(
-				Effect.gen({ self: this }, function* () {
-					const loaded = yield* Effect.result(fetchProviderModels(source, id, controller.signal));
-					if (controller.signal.aborted || this.#closed) return;
-					if (Result.isFailure(loaded)) this.#failed.add(id);
-					else this.#cache.set(id, loaded.success);
-				}).pipe(
+			this.#inFlight.set(id, undefined);
+			const lookup = Effect.runFork(
+				source.listModels(id).pipe(
+					Effect.timeout(this.#timeoutMs),
+					// A provider that failed or did not answer in time is not asked again.
+					Effect.match({
+						onSuccess: models => void this.#cache.set(id, models),
+						onFailure: () => void this.#failed.add(id),
+					}),
 					Effect.ensuring(
 						Effect.sync(() => {
-							clearTimeout(timer);
-							if (this.#inFlight.get(id) === controller) this.#inFlight.delete(id);
+							this.#inFlight.delete(id);
 							if (!this.#closed) onUpdate();
 						}),
 					),
 				),
 			);
+			if (this.#inFlight.has(id)) this.#inFlight.set(id, lookup);
 		}
 	}
 
-	/** Abort all in-flight model discovery requests. Idempotent. */
+	/** Stop all in-flight model discovery. Idempotent. */
 	close(): void {
 		this.#closed = true;
-		for (const controller of this.#inFlight.values()) controller.abort();
+		for (const lookup of this.#inFlight.values()) lookup?.interruptUnsafe();
 		this.#inFlight.clear();
 	}
 }

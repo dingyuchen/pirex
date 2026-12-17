@@ -482,8 +482,6 @@ export function startPaneAgent(
 				return { session: reopened.success, resumed: reopened.success.sessionId === earlier.sessionId };
 			const error = reopened.failure;
 			if (error instanceof ThreadBusyError) return yield* Effect.fail(error);
-
-			options.signal?.throwIfAborted();
 			log(
 				`could not reopen ${parent ? "the parent's " : ""}session ${earlier.sessionId}: ${errorMessage(error)}; starting a new one`,
 			);
@@ -534,12 +532,10 @@ export function openParent(
 		interactive = false,
 		respectTarget = false,
 		freshParent = false,
-		signal,
 		supervisorOptions,
 	}: {
 		log: Log;
 		interactive?: boolean;
-		signal?: AbortSignal | undefined;
 		respectTarget?: boolean;
 		freshParent?: boolean;
 		supervisorOptions?: SupervisorOptions | undefined;
@@ -549,7 +545,6 @@ export function openParent(
 		const paths = runPaths(runDir);
 		const { runId } = requireRecord(Records.run, paths.manifest);
 		const callerSessionId = interactive ? yield* resolveCallerRexSession() : undefined;
-		signal?.throwIfAborted();
 		const ownerInfo = {
 			runId,
 			...currentPaneOwnerInfo(interactive),
@@ -560,8 +555,7 @@ export function openParent(
 		if (Result.isFailure(acquired)) {
 			const error = acquired.failure;
 			if (!(error instanceof StoreLockedError)) return yield* Effect.fail(error);
-			if (!(yield* reclaimOrphanedPaneLock(paths.lock, error.owner, { log, signal }))) return yield* Effect.fail(error);
-			signal?.throwIfAborted();
+			if (!(yield* reclaimOrphanedPaneLock(paths.lock, error.owner, { log }))) return yield* Effect.fail(error);
 			lock = acquireStoreLock(paths.lock, { role: "parent", waitMs: 500, info: ownerInfo });
 		} else lock = acquired.success;
 		let opened: AgentSession | Conversation | undefined;
@@ -590,8 +584,7 @@ export function openParent(
 
 			// A switch writes session.json first. It is authoritative if a crash leaves the run's default behind.
 			const agent = earlier?.agent ?? run.agent;
-			const startup = signal ? { ...options, signal } : options;
-			const { session, resumed } = yield* startPaneAgent(agent, startup, earlier, log, true).pipe(
+			const { session, resumed } = yield* startPaneAgent(agent, options, earlier, log, true).pipe(
 				Effect.mapError(error => new Error(`${agent} did not start: ${errorMessage(error)}`)),
 			);
 
@@ -973,7 +966,7 @@ function parentPane(
 		let chosen: NextPane | undefined;
 		let ui: ChatUI | undefined;
 		const stateDir = path.dirname(path.dirname(runDir));
-		const preparePane = (target: string, signal: AbortSignal | undefined, fresh = false, reclaimable = false) =>
+		const preparePane = (target: string, { fresh = false, reclaimable = false } = {}) =>
 			Effect.gen(function* () {
 				const nextLog = paneLog();
 				const discard = () => fs.rmSync(target, { recursive: true, force: true });
@@ -983,8 +976,13 @@ function parentPane(
 						interactive: true,
 						freshParent: fresh,
 						supervisorOptions,
-						signal,
 					}),
+				).pipe(
+					Effect.onInterrupt(() =>
+						Effect.sync(() => {
+							if (fresh) discard();
+						}),
+					),
 				);
 				if (Result.isFailure(prepared)) {
 					const error = prepared.failure;
@@ -1029,12 +1027,12 @@ function parentPane(
 						parent.supervisor.stop();
 					},
 				};
-			}).pipe(Effect.catchDefect(Effect.fail));
+			});
 		const history: ThreadHistory = {
 			threads: () => workspaceThreads(stateDir, run.workspace, { current: runDir }),
-			open: (thread, signal) => preparePane(thread.runDir, signal, false, thread.reclaimable),
+			open: thread => preparePane(thread.runDir, { reclaimable: thread.reclaimable ?? false }),
 		};
-		const newRun = (signal: AbortSignal) =>
+		const newRun = () =>
 			Effect.gen(function* () {
 				if (parentOutstanding(runDir))
 					return yield* Effect.fail(new Error("Wait for outstanding children before starting a new session"));
@@ -1052,8 +1050,8 @@ function parentPane(
 					keepWorkerPanes: run.keepWorkerPanes,
 					autoResume: run.autoResume,
 				});
-				return yield* preparePane(nextRunDir, signal, true);
-			}).pipe(Effect.catchDefect(Effect.fail));
+				return yield* preparePane(nextRunDir, { fresh: true });
+			});
 		return yield* Effect.gen(function* () {
 			const record = (typed: string, attachments: readonly Attachment[]): void => {
 				const text = typed || "(see the attached files)";

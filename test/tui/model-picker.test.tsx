@@ -25,6 +25,7 @@ test("late catalogs keep a moved selection, even when their rows shift the viewp
 				{ id: "slow", label: "Slow" },
 				{ id: "rapid", label: "Rapid" },
 			],
+			listModels: () => Effect.succeed([]),
 			open: provider => fromPromise(() => (provider === "slow" ? late.promise : early.promise)),
 		},
 		done.resolve,
@@ -42,6 +43,7 @@ test("late catalogs keep a moved selection, even when their rows shift the viewp
 		context: "active" as const,
 		handoff: undefined,
 		models: [{ id: "primary", label: "Primary model" }, second],
+		close: Effect.void,
 		select: (choice, effort) =>
 			Effect.sync(() => {
 				picked.push({ choice, effort });
@@ -56,6 +58,7 @@ test("late catalogs keep a moved selection, even when their rows shift the viewp
 		context: "new" as const,
 		handoff: undefined,
 		models: Array.from({ length: 6 }, (_, index) => ({ id: `slow-${index}`, label: `Slow model ${index}` })),
+		close: Effect.void,
 		select: () => Effect.succeed("applied" as const),
 	});
 	await late.promise;
@@ -72,4 +75,39 @@ test("late catalogs keep a moved selection, even when their rows shift the viewp
 	assert.equal(await done.promise, undefined);
 	assert.equal(picked[0]?.choice, second);
 	assert.equal(picked[0]?.effort, "low");
+});
+
+test("a selection that fails after its list was dismissed is reported and leaves a reopened picker alone", async () => {
+	const selecting = Promise.withResolvers<"applied">();
+	const closed: string[] = [];
+	const done: (string | undefined)[] = [];
+	const late: string[] = [];
+	const picker = new ModelPicker(
+		{
+			providers: () => [{ id: "only", label: "Only" }],
+			open: provider =>
+				Effect.succeed<Catalog>({
+					provider,
+					context: "new",
+					handoff: undefined,
+					models: [{ id: "m", label: "Model" }],
+					close: Effect.sync(() => void closed.push(provider)),
+					select: () => fromPromise(() => selecting.promise),
+				}),
+			listModels: () => Effect.succeed([]),
+		},
+		error => done.push(error),
+		error => late.push(error),
+	);
+	setup = await testRender(() => <picker.View />, { width: 80, height: 21 });
+	picker.show();
+	await Bun.sleep(5);
+	picker.key({ name: "enter", sequence: "", ctrl: false, shift: false, meta: false });
+	picker.close();
+	picker.show();
+	await Bun.sleep(5);
+	selecting.reject(new Error("the candidate went away"));
+	await Bun.sleep(5);
+	assert.ok(picker.active);
+	assert.deepEqual([done, late, closed], [[undefined], ["the candidate went away"], ["only"]]);
 });

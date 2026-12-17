@@ -3,7 +3,8 @@ import { useTerminalDimensions } from "@opentui/solid";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import stringWidth from "string-width";
 import { displaySafe } from "../attachments.ts";
-import { Effect, Result } from "../effect.ts";
+import type { Fiber } from "effect";
+import { Effect } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import type { ModelSource } from "../models.ts";
 import type { UsageReport } from "../usage.ts";
@@ -87,36 +88,37 @@ function Reports(props: { reports: readonly UsageReport[]; width: number }) {
 }
 
 export class UsagePicker {
-	#request = createSignal<AbortController>();
+	#active = createSignal(false);
+	#query: Fiber.Fiber<void> | undefined;
 	#result = createSignal<UsageReport[] | string>();
 	#scroll: ScrollBoxRenderable | undefined;
 
 	constructor(private readonly done: () => void) {}
 
 	get active() {
-		return !!this.#request[0]();
+		return this.#active[0]();
 	}
 
 	show(read: ModelSource["usage"]) {
-		return Effect.gen({ self: this }, function* () {
-			this.close();
-			const request = new AbortController();
-			this.#result[1](undefined);
-			this.#request[1](request);
-			if (!read) {
-				this.#result[1]("Account usage unavailable in this pane");
-				return;
-			}
-			const loaded = yield* Effect.result(read(request.signal));
-			if (request.signal.aborted) return;
-			if (Result.isFailure(loaded)) this.#result[1](displaySafe(errorMessage(loaded.failure)));
-			else this.#result[1](loaded.success.length ? loaded.success : "No plan limits reported");
-		});
+		this.close();
+		this.#result[1](undefined);
+		this.#active[1](true);
+		if (!read) {
+			this.#result[1]("Account usage unavailable in this pane");
+			return;
+		}
+		this.#query = Effect.runFork(
+			Effect.match(read(), {
+				onSuccess: reports => void this.#result[1](reports.length ? reports : "No plan limits reported"),
+				onFailure: error => void this.#result[1](displaySafe(errorMessage(error))),
+			}),
+		);
 	}
 
 	close() {
-		this.#request[0]()?.abort();
-		this.#request[1](undefined);
+		this.#query?.interruptUnsafe();
+		this.#query = undefined;
+		this.#active[1](false);
 		this.#scroll = undefined;
 	}
 

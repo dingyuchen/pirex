@@ -332,11 +332,11 @@ test("a confirmed parent choice restores the model and effort on a new session",
 			sessionFile: path.join(cwd, "session.json"),
 			updateRun() {},
 		});
-		const catalog = await Effect.runPromise(source.open("fake", new AbortController().signal));
+		const catalog = await Effect.runPromise(source.open("fake"));
 		const smart = catalog.models.find(m => m.id === "fake-smart")!;
 		assert.deepEqual(smart.efforts, ["low", "high"]);
 		await Effect.runPromise(catalog.select(smart, "low"));
-		const reopened = await Effect.runPromise(source.open("fake", new AbortController().signal));
+		const reopened = await Effect.runPromise(source.open("fake"));
 		await Effect.runPromise(
 			reopened.select(
 				reopened.models.find(m => m.current)!,
@@ -379,7 +379,7 @@ test("selecting the recorded effort still applies it when the live ACP effort di
 			updatedAt: "",
 		};
 		const source = paneModels({ conversation, record, options, sessionFile: path.join(cwd, "session.json") });
-		const catalog = await Effect.runPromise(source.open("fake", new AbortController().signal));
+		const catalog = await Effect.runPromise(source.open("fake"));
 		const current = catalog.models.find(m => m.current)!;
 		assert.equal(current.effort, "low");
 		assert.equal(await Effect.runPromise(catalog.select(current, "high")), "applied");
@@ -1944,7 +1944,7 @@ test.skipIf(!hasCodex)(
 			assert.equal((await turn(conversation, "HANDOFF-ONE create notes.txt")).status, "completed");
 
 			// /model codex: a new Codex thread, owed the whole conversation.
-			const catalog = await Effect.runPromise(models.open("codex", new AbortController().signal));
+			const catalog = await Effect.runPromise(models.open("codex"));
 			assert.equal(catalog.handoff, "full_thread_summary");
 			assert.equal(
 				await Effect.runPromise(catalog.select(catalog.models.find(m => m.current) ?? catalog.models[0]!)),

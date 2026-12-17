@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { Fiber } from "effect";
 import { Effect, fromSync } from "../effect.ts";
 import { acquireStoreLock, StoreLockedError } from "../lock.ts";
 
@@ -16,18 +17,26 @@ export function privateDirectory(name: string) {
 	return dir;
 }
 
-export function withStartupLock<T>(dir: string, work: Effect.Effect<T, unknown>) {
-	// Retry asynchronously so a sibling fiber can finish starting the service.
-	const lock = fromSync(() => acquireStoreLock(`${dir}/gate`, { role: "supervisor" })).pipe(
-		Effect.retry({
-			times: 1200,
-			while: error =>
-				error instanceof StoreLockedError ? Effect.sleep(25).pipe(Effect.as(true)) : Effect.succeed(false),
+/**
+ * Run `work` while holding the startup gate in `dir`. An interrupted caller returns at once, whether it was waiting for
+ * the gate or for `work`. Work that has begun still finishes, and gives the gate back only then, so the next caller
+ * finds the service it started.
+ */
+export function withStartupLock<T>(dir: string, work: Effect.Effect<T, unknown>): Effect.Effect<T, unknown> {
+	return Effect.uninterruptibleMask(restore =>
+		Effect.gen(function* () {
+			// Retry asynchronously so a sibling fiber can finish starting the service.
+			const owner = yield* fromSync(() => acquireStoreLock(`${dir}/gate`, { role: "supervisor" })).pipe(
+				Effect.retry({
+					times: 1200,
+					while: error =>
+						error instanceof StoreLockedError ? restore(Effect.sleep(25)).pipe(Effect.as(true)) : Effect.succeed(false),
+				}),
+			);
+			const working = yield* Effect.forkDetach(work.pipe(Effect.ensuring(Effect.sync(() => owner.release()))), {
+				startImmediately: true,
+			});
+			return yield* restore(Fiber.join(working));
 		}),
-	);
-	return Effect.acquireUseRelease(
-		lock,
-		() => Effect.uninterruptible(work),
-		owner => Effect.sync(() => owner.release()),
 	);
 }

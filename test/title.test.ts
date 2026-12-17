@@ -183,7 +183,8 @@ test("ChatUI sets and clears the terminal title via OpenTUI renderer", async () 
 				renderer,
 			),
 		);
-		await new Promise(resolve => setTimeout(resolve, 80));
+		for (const limit = Date.now() + 5000; !out.includes("\x1b]0;Login tests\x07") && Date.now() < limit;)
+			await new Promise(resolve => setTimeout(resolve, 10));
 		assert.ok(out.includes("\x1b]0;Login tests\x07"), `expected OSC 0 set in ${JSON.stringify(out)}`);
 		out = "";
 		ui.close();

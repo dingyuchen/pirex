@@ -362,7 +362,7 @@ export const probeAcpAgent = Effect.fnUntraced(function* (
 					},
 				}),
 		),
-		rpc => Effect.orDie(rpc.close()),
+		rpc => rpc.close(),
 	);
 	const probe = yield* rpc
 		.request("initialize", {

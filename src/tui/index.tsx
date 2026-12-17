@@ -44,7 +44,7 @@ import { displaySafe, LIMITS, pastedPaths, shellWords } from "../attachments.ts"
 import type { ApprovalRequest } from "../agents/types.ts";
 import { type Conversation, HANDOFF_CONTINUE_PROMPT, resumeLabel } from "../conversation.ts";
 import type { ApprovalOutcome, Attachment, TranscriptEntry } from "../domain.ts";
-import { Deferred } from "effect";
+import { Cause, Deferred, Exit, Fiber } from "effect";
 import { attempt, Effect, fromPromise, fromSync, Result } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import type { HistoryThread, OpenedThread, ThreadHistory } from "../history.ts";
@@ -246,7 +246,7 @@ export type ChatOptions = {
 	/** `/resume`: this workspace's saved threads, and how to open one in this pane. */
 	history?: ThreadHistory;
 	/** `/new` / `/clear` in a parent pane: create and open a fresh run in place of this one. */
-	newRun?: (signal: AbortSignal) => Effect.Effect<OpenedThread, unknown>;
+	newRun?: () => Effect.Effect<OpenedThread, unknown>;
 	/** Show the fresh-context divider on open (after `/new` switched to a fresh run). */
 	fresh?: boolean;
 	/** Initial composer text (e.g. text drafted while `/new` was starting). */
@@ -317,7 +317,7 @@ export class ChatUI {
 	/** The /resume switch in flight, if any: run() waits for it, so a thread opened late is released. */
 	#switch: Deferred.Deferred<void> | undefined;
 	/** The opening thread was given up on (Esc): it is released when it arrives. */
-	#openingThread: AbortController | undefined;
+	#openingThread: { cancelled: boolean; cancel: () => void } | undefined;
 	#suggestions: SuggestionList;
 	#mentions: MentionModelCache;
 	#files: ProjectFileIndex;
@@ -410,6 +410,7 @@ export class ChatUI {
 						if (error) this.note(displaySafe(error, 300), "yellow");
 						if (!this.#cancellingPicker) this.#sessionChanged();
 					}),
+					error => this.note(displaySafe(error, 300), "yellow"),
 				),
 			resume:
 				options.history &&
@@ -417,7 +418,7 @@ export class ChatUI {
 					options.history.threads,
 					thread => Effect.runFork(this.#switchTo(thread)),
 					closed(cancelled => {
-						if (cancelled) this.#openingThread?.abort();
+						if (cancelled) this.#openingThread?.cancel();
 						else this.#cancelPrefix();
 					}),
 				),
@@ -742,7 +743,7 @@ export class ChatUI {
 			this.#cancelPrefix();
 			clearTimeout(this.#noticeTimer);
 			clearTimeout(this.#suggestTimer);
-			this.#openingThread?.abort();
+			this.#openingThread?.cancel();
 			this.#pick[0]()?.cancel();
 			this.#pickers.usage.close();
 			this.#mentions.close();
@@ -888,7 +889,7 @@ export class ChatUI {
 
 	/** A thread chosen with /resume is opening and not given up on: the composer waits for it. */
 	get #opening(): boolean {
-		return !this.#startingSession && this.#switching && !this.#openingThread?.signal.aborted;
+		return !this.#startingSession && this.#switching && !this.#openingThread?.cancelled;
 	}
 
 	#closePickers(cancelThread = false, except?: PickerName): void {
@@ -2294,7 +2295,7 @@ ${remove}`;
 
 	#showPicker(name: PickerName, arg: string): void {
 		const { usage: quota, model, lineage } = this.#pickers;
-		if (name === "usage") Effect.runFork(quota.show(this.#options.models?.usage));
+		if (name === "usage") quota.show(this.#options.models?.usage);
 		else if (name === "model") {
 			// While the pane works, a choice is queued and applies when the work ends.
 			lineage?.close();
@@ -2337,21 +2338,21 @@ ${remove}`;
 			if (!history || !picker || this.#switching) return;
 			const refusal = this.#switchRefusal();
 			if (refusal) return picker.fail(refusal);
-			yield* this.#openThread(signal => history.open(thread, signal), { picker, thread });
+			yield* this.#openThread(history.open(thread), { picker, thread });
 		});
 	}
 
-	#startNewRun(create: (signal: AbortSignal) => Effect.Effect<OpenedThread, unknown>): Effect.Effect<void> {
+	#startNewRun(create: () => Effect.Effect<OpenedThread, unknown>): Effect.Effect<void> {
 		return Effect.gen({ self: this }, function* () {
 			if (this.#switching) return this.note("A thread is already opening", "yellow");
 			const refusal = this.#switchRefusal("new");
 			if (refusal) return this.note(refusal, "yellow");
-			yield* this.#openThread(create);
+			yield* this.#openThread(create());
 		});
 	}
 
 	#openThread(
-		open: (signal: AbortSignal) => Effect.Effect<OpenedThread, unknown>,
+		open: Effect.Effect<OpenedThread, unknown>,
 		resume?: { picker: HistoryPicker; thread: HistoryThread },
 	): Effect.Effect<void> {
 		return Effect.gen({ self: this }, function* () {
@@ -2363,8 +2364,15 @@ ${remove}`;
 				this.#startingSession = true;
 				this.#closePickers(true);
 			}
-			const controller = new AbortController();
-			this.#openingThread = controller;
+			let opening: Fiber.Fiber<OpenedThread, unknown> | undefined;
+			const attemptToOpen = {
+				cancelled: false,
+				cancel() {
+					this.cancelled = true;
+					opening?.interruptUnsafe();
+				},
+			};
+			this.#openingThread = attemptToOpen;
 			resume?.picker.opened(resume.thread);
 			this.#suggest();
 			this.refresh();
@@ -2375,7 +2383,7 @@ ${remove}`;
 				if (!resume) this.#startingSession = false;
 				if (this.#renderer.isDestroyed) return;
 				if (!resume) this.note(`Could not start a new session: ${reason}`, "yellow");
-				else if (!controller.signal.aborted) {
+				else if (!attemptToOpen.cancelled) {
 					const message = error ? `Could not open that thread: ${reason}` : reason;
 					if (resume.picker.active) resume.picker.fail(message, error ? "red" : undefined);
 					else this.note(message, error ? "red" : "yellow");
@@ -2385,11 +2393,15 @@ ${remove}`;
 				this.#scheduleDrain();
 			};
 
-			const opening = yield* Effect.result(open(controller.signal));
-			if (Result.isFailure(opening)) return failed(displaySafe(errorMessage(opening.failure), 300), true);
-			const opened = opening.success;
+			opening = yield* Effect.forkChild(open, { startImmediately: true });
+			const exit = yield* Fiber.await(opening);
+			if (Exit.isFailure(exit)) {
+				if (attemptToOpen.cancelled) return failed("Cancelled");
+				return failed(displaySafe(errorMessage(Cause.squash(exit.cause)), 300), true);
+			}
+			const opened = exit.value;
 			const refusal = this.#switchRefusal(resume ? "resume" : "starting");
-			if (this.#renderer.isDestroyed || controller.signal.aborted || refusal) {
+			if (this.#renderer.isDestroyed || attemptToOpen.cancelled || refusal) {
 				// Keep switching until the thread is released so another resume cannot race it.
 				yield* Effect.ignore(opened.cancel());
 				return failed(refusal ?? "Cancelled");

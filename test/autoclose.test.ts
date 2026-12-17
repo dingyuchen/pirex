@@ -312,6 +312,7 @@ test("SubagentAutoCloser defers on UI draft/interaction, respects grace period, 
 		owner,
 		{
 			providers: () => [],
+			listModels: () => Effect.succeed([]),
 			open: () => {
 				started = true;
 				return fromPromise(() => lookup.promise);

@@ -255,35 +255,27 @@ test("bare @ shows both delegate models/providers and project files; typed queri
 	assert.equal(byFile.items[0]?.description, "file");
 });
 
-test("MentionModelCache loads via listModels or open (aborting temporary preview), caches, and aborts on close", async () => {
-	// 1. Fallback to `open()` immediately aborts the temporary preview signal after reading models.
-	const openSignals: AbortSignal[] = [];
-	let openCalls = 0;
-	const openOnlySource: ModelSource = {
+test("MentionModelCache loads models, caches them, gives up on a silent provider, and stops on close", async () => {
+	// 1. Models are fetched once per provider.
+	let lookups = 0;
+	const source: ModelSource = {
 		providers: () => [
 			{ id: "codex", label: "Codex", current: true },
 			{ id: "claude", label: "Claude Code" },
 		],
-		open: (provider, signal) =>
+		open: () => Effect.fail(new Error("unused")),
+		listModels: provider =>
 			Effect.sync(() => {
-				openCalls++;
-				openSignals.push(signal);
-				return {
-					provider,
-					context: provider === "codex" ? ("active" as const) : ("new" as const),
-					handoff: undefined,
-					models:
-						provider === "codex"
-							? [{ id: "gpt-5.4", label: "GPT-5.4" }]
-							: [
-									{ id: "default", label: "Default" },
-									{ id: "claude-opus-5-5", label: "Claude Opus 5.5" },
-								],
-					select: () => Effect.succeed("applied" as const),
-				};
+				lookups++;
+				return provider === "codex"
+					? [{ id: "gpt-5.4", label: "GPT-5.4" }]
+					: [
+							{ id: "default", label: "Default" },
+							{ id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+						];
 			}),
 	};
-	const cache = new MentionModelCache(openOnlySource);
+	const cache = new MentionModelCache(source);
 	assert.deepEqual(
 		cache.delegates().map(d => d.ref),
 		["codex", "claude"],
@@ -297,11 +289,7 @@ test("MentionModelCache loads via listModels or open (aborting temporary preview
 		});
 	});
 	assert.equal(updates, 2);
-	assert.equal(openCalls, 2);
-	assert.ok(
-		openSignals.every(s => s.aborted),
-		"every temporary preview signal is immediately aborted after listing models",
-	);
+	assert.equal(lookups, 2);
 	assert.deepEqual(
 		cache.delegates().map(d => d.ref),
 		["codex", "claude", "codex:gpt-5.4", "claude:claude-opus-5-5"],
@@ -313,32 +301,41 @@ test("MentionModelCache loads via listModels or open (aborting temporary preview
 		updates++;
 	});
 	await new Promise(resolve => setTimeout(resolve, 20));
-	assert.equal(openCalls, 2, "cached providers are not fetched again");
+	assert.equal(lookups, 2, "cached providers are not fetched again");
 	cache.close();
 
-	// 2. Closing aborts in-flight listModels calls cleanly.
-	let inFlightSignal: AbortSignal | undefined;
+	// 2. A provider that never answers is given up on once, even when the update asks again.
+	let asked = 0;
+	let interrupted = 0;
 	const slowSource: ModelSource = {
 		providers: () => [{ id: "agy", label: "Antigravity (agy)" }],
 		open: () => Effect.fail(new Error("should use listModels")),
-		listModels: (_provider, signal) => {
-			inFlightSignal = signal;
-			return Effect.callback<ModelChoice[], unknown>(resume => {
-				const reject = (error: Error) => resume(Effect.fail(error));
-
-				signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-			});
-		},
+		listModels: () =>
+			Effect.callback<ModelChoice[]>(() => {
+				asked++;
+				return Effect.sync(() => {
+					interrupted++;
+				});
+			}),
 	};
+	const silent = new MentionModelCache(slowSource, { timeoutMs: 20 });
+	const ask = () => silent.ensureLoaded(ask);
+	ask();
+	await new Promise(resolve => setTimeout(resolve, 150));
+	assert.deepEqual([asked, interrupted, silent.loading()], [1, 1, []]);
+	silent.close();
+
+	// 3. Closing stops in-flight lookups.
+	asked = interrupted = 0;
 	const slowCache = new MentionModelCache(slowSource);
 	let notifiedAfterClose = false;
 	slowCache.ensureLoaded(() => {
 		notifiedAfterClose = true;
 	});
-	assert.ok(inFlightSignal && !inFlightSignal.aborted);
+	assert.deepEqual([asked, interrupted], [1, 0]);
 	assert.deepEqual(slowCache.loading(), ["agy"]);
 	slowCache.close();
-	assert.equal(inFlightSignal.aborted, true, "close() aborts in-flight model discovery");
+	assert.equal(interrupted, 1, "close() stops in-flight model discovery");
 	assert.deepEqual(slowCache.loading(), []);
 	await new Promise(resolve => setTimeout(resolve, 20));
 	assert.equal(notifiedAfterClose, false, "no updates emitted after close()");
@@ -519,7 +516,7 @@ test("ChatUI @ picker: live async model arrival preserves highlight, caches acro
 
 	let resolveClaude!: (models: ModelChoice[]) => void;
 	let claudeCalls = 0;
-	let agySignal: AbortSignal | undefined;
+	let agyStopped: boolean | undefined;
 
 	const models: ModelSource = {
 		providers: () => [
@@ -528,7 +525,7 @@ test("ChatUI @ picker: live async model arrival preserves highlight, caches acro
 			{ id: "agy", label: "Antigravity (agy)" },
 		],
 		open: () => Effect.fail(new Error("unused")),
-		listModels: (provider, signal) => {
+		listModels: provider => {
 			if (provider === "codex") return Effect.succeed([{ id: "gpt-5.4", label: "GPT-5.4" }]);
 			if (provider === "claude") {
 				claudeCalls++;
@@ -538,12 +535,12 @@ test("ChatUI @ picker: live async model arrival preserves highlight, caches acro
 					resolveClaude = resolve;
 				});
 			}
-			agySignal = signal;
-			return Effect.callback<ModelChoice[], unknown>(resume => {
-				const reject = (error: Error) => resume(Effect.fail(error));
-
-				signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-			});
+			agyStopped = false;
+			return Effect.callback<ModelChoice[]>(() =>
+				Effect.sync(() => {
+					agyStopped = true;
+				}),
+			);
 		},
 	};
 
@@ -577,9 +574,9 @@ test("ChatUI @ picker: live async model arrival preserves highlight, caches acro
 	assert.equal(claudeCalls, 1, "claude models cached for the session");
 
 	// Closing ChatUI aborts still-in-flight agy model discovery.
-	assert.ok(agySignal && !agySignal.aborted, "agy discovery still in flight before close");
+	assert.equal(agyStopped, false, "agy discovery still in flight before close");
 	chat.close();
-	assert.equal(agySignal.aborted, true, "ChatUI.close() aborts in-flight model discovery");
+	assert.equal(agyStopped, true, "ChatUI.close() stops in-flight model discovery");
 });
 
 test("ChatUI @ picker without ModelSource lists project files and never spawns external CLIs", async () => {
@@ -998,7 +995,11 @@ test("ChatUI @ picker shows loading state while provider catalog loads and popul
 test("ChatUI @ picker waits for a pause in typing, and a key that uses the list never gets an outdated one", async () => {
 	const dir = fs.mkdtempSync(path.join(tmp, "tui-debounce-"));
 	for (const name of ["alpha.ts", "beta.ts", "gamma.ts"]) fs.writeFileSync(path.join(dir, name), "");
-	const models: ModelSource = { providers: () => [], open: () => Effect.fail(new Error("unused")) };
+	const models: ModelSource = {
+		providers: () => [],
+		listModels: () => Effect.succeed([]),
+		open: () => Effect.fail(new Error("unused")),
+	};
 	const { t, session, frame, text } = await openChat(dir, { models });
 	const listed = (name: string) => text().includes(`@${name}.ts  `);
 	const clear = async () => {

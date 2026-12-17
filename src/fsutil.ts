@@ -167,24 +167,52 @@ export function settleWithin(
 	});
 }
 
-/** Drain both pipes concurrently so a full buffer cannot stall the process. */
-export function commandOutput(proc: Bun.Subprocess<"ignore", "pipe", "pipe">) {
-	return Effect.all(
-		[
-			fromPromise(() => new Response(proc.stdout).text()),
-			fromPromise(() => new Response(proc.stderr).text()),
-			fromPromise(() => proc.exited),
-		],
-		{ concurrency: "unbounded" },
-	).pipe(
-		Effect.map(([stdout, stderr]) => ({ stdout, stderr, ok: proc.exitCode === 0 && proc.signalCode === null })),
+/** How long to keep reading a command's output once it has exited. */
+const OUTPUT_DRAIN_MS = 500;
+
+/** Read `stream` to its end. `text` holds what has arrived so far. */
+function collectText(stream: ReadableStream<Uint8Array>) {
+	const collected = { text: "" };
+	const reader = stream.getReader();
+	const decoder = new TextDecoder();
+	const read = fromPromise(async () => {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			collected.text += decoder.decode(value, { stream: true });
+		}
+		collected.text += decoder.decode();
+	}).pipe(Effect.ensuring(Effect.ignore(fromPromise(() => reader.cancel()))));
+	return { collected, read };
+}
+
+/**
+ * Drain both pipes concurrently so a full buffer cannot stall the process. The process's exit ends the wait, not the
+ * end of its pipes: a background child can inherit them and hold them open long after the command, or its timeout.
+ */
+export const commandOutput = (proc: Bun.Subprocess<"ignore", "pipe", "pipe">) =>
+	Effect.gen(function* () {
+		const stdout = collectText(proc.stdout);
+		const stderr = collectText(proc.stderr);
+		const readers = yield* Effect.forkChild(
+			Effect.all([stdout.read, stderr.read], { concurrency: "unbounded", discard: true }),
+		);
+		return yield* Effect.gen(function* () {
+			yield* fromPromise(() => proc.exited);
+			yield* Effect.raceFirst(Fiber.join(readers), Effect.sleep(OUTPUT_DRAIN_MS));
+			return {
+				stdout: stdout.collected.text,
+				stderr: stderr.collected.text,
+				ok: proc.exitCode === 0 && proc.signalCode === null,
+			};
+		}).pipe(Effect.ensuring(Fiber.interrupt(readers)));
+	}).pipe(
 		Effect.onInterrupt(() =>
 			Effect.sync(() => {
 				proc.kill();
 			}),
 		),
 	);
-}
 
 /** The absolute path of `command` (a path, or a name on PATH), or undefined when there is none. */
 export function findExecutable(command: string): string | undefined {

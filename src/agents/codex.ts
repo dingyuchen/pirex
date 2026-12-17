@@ -17,7 +17,6 @@ import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.ts";
 import { codexEndpoint, type CodexEndpoint } from "./codex-server.ts";
 import { ThreadOwner } from "../servers/thread.ts";
 import {
-	aborted,
 	type CodeModeSpec,
 	type Failure,
 	type McpServerSpec,
@@ -190,11 +189,9 @@ export class CodexSession extends SessionBase {
 
 	static start(agent: string, options: StartOptions): Effect.Effect<CodexSession, unknown> {
 		return Effect.gen(function* () {
-			const endpoint = yield* options.signal
-				? Effect.raceFirst(codexEndpoint(options.cwd), aborted(options.signal))
-				: codexEndpoint(options.cwd);
+			const endpoint = yield* codexEndpoint(options.cwd);
 			const session = yield* fromSync(() => new CodexSession(agent, options, endpoint));
-			return yield* session.initialize(options.signal, () => session.#init());
+			return yield* session.initialize(session.#init());
 		});
 	}
 
@@ -349,12 +346,12 @@ export class CodexSession extends SessionBase {
 		const probe = Effect.acquireUseRelease(
 			fromSync(() => new JsonRpcProcess(endpoint, [], { cwd: this.#options.cwd, handlers: {} })),
 			rpc => rpc.request("initialize", { clientInfo: CLIENT, capabilities: null }).pipe(Effect.timeout("3 seconds")),
-			rpc => Effect.ignore(rpc.close()),
+			rpc => rpc.close(),
 		);
 		this.#unloaded = true;
 		return probe.pipe(
 			Effect.matchEffect({ onSuccess: () => Effect.void, onFailure: () => endpoint.invalidate }),
-			Effect.ensuring(Effect.ignore(this.#rpc.close())),
+			Effect.ensuring(this.#rpc.close()),
 		);
 	}
 
@@ -373,7 +370,7 @@ export class CodexSession extends SessionBase {
 				yield* this.#init().pipe(
 					Effect.onError(() => {
 						this.#unloaded = true;
-						return this.#rpc.close().pipe(Effect.ignore);
+						return this.#rpc.close();
 					}),
 				);
 			}),
@@ -724,7 +721,7 @@ export class CodexSession extends SessionBase {
 		});
 	}
 
-	close(): Effect.Effect<void, unknown> {
+	close(): Effect.Effect<void> {
 		return Effect.gen({ self: this }, function* () {
 			if (this.closed) return;
 			this.closed = true;
@@ -760,18 +757,18 @@ export function codexInput(text: string, attachments: readonly Attachment[] = []
 }
 
 /** A separate account query doesn't open a thread or interrupt an active turn. */
-export function codexUsage(cwd: string, signal: AbortSignal): Effect.Effect<unknown, unknown> {
-	return Effect.acquireUseRelease(
-		Effect.raceFirst(codexEndpoint(cwd), aborted(signal)).pipe(
-			Effect.flatMap(endpoint => fromSync(() => new JsonRpcProcess(endpoint, [], { cwd, handlers: {} }))),
+export function codexUsage(cwd: string): Effect.Effect<unknown, unknown> {
+	// Finding the server can take a while; an acquire step could not be interrupted meanwhile.
+	return Effect.flatMap(codexEndpoint(cwd), endpoint =>
+		Effect.acquireUseRelease(
+			fromSync(() => new JsonRpcProcess(endpoint, [], { cwd, handlers: {} })),
+			rpc =>
+				Effect.gen(function* () {
+					yield* rpc.request("initialize", { clientInfo: CLIENT, capabilities: null });
+					yield* fromSync(() => rpc.notify("initialized"));
+					return yield* rpc.request("account/rateLimits/read", {});
+				}),
+			rpc => rpc.close(),
 		),
-		rpc =>
-			Effect.gen(function* () {
-				if (signal.aborted) return yield* Effect.fail(signal.reason);
-				yield* rpc.request("initialize", { clientInfo: CLIENT, capabilities: null });
-				yield* fromSync(() => rpc.notify("initialized"));
-				return yield* rpc.request("account/rateLimits/read", {});
-			}).pipe(Effect.raceFirst(aborted(signal))),
-		rpc => Effect.ignore(rpc.close()),
 	);
 }

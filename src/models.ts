@@ -9,7 +9,7 @@
 import { attempt, Effect, fromSync, Result } from "./effect.ts";
 import fs from "node:fs";
 import { saveModelPreference, listAgents, parseAgentRef, providerLabel, startAgent } from "./agents/registry.ts";
-import { aborted, type ModelChoice, type StartOptions } from "./agents/types.ts";
+import type { ModelChoice, StartOptions } from "./agents/types.ts";
 import { ThreadBusyError } from "./servers/thread.ts";
 import { type Conversation, HANDOFF_CONTINUE_PROMPT } from "./conversation.ts";
 import { readTranscript } from "./transcript.ts";
@@ -32,15 +32,17 @@ export type Catalog = {
 	models: ModelChoice[];
 	/** Applies the choice now, or queues it until the pane's work ends. */
 	select: (choice: ModelChoice, effort?: string) => Effect.Effect<"applied" | "queued", unknown>;
+	/** Ends the preview and closes its session, unless `select` took it over. Whoever opened the catalog calls this. */
+	close: Effect.Effect<void>;
 };
 
 export type ModelSource = {
 	newSession?: () => Effect.Effect<void, unknown>;
-	usage?: (signal: AbortSignal) => Effect.Effect<UsageReport[], unknown>;
+	usage?: () => Effect.Effect<UsageReport[], unknown>;
 	providers: () => ModelChoice[];
-	open: (provider: string, signal: AbortSignal, options?: { fresh?: boolean }) => Effect.Effect<Catalog, unknown>;
+	open: (provider: string, options?: { fresh?: boolean }) => Effect.Effect<Catalog, unknown>;
 	/** Discover models for `provider` without keeping a temporary preview session open. */
-	listModels?: (provider: string, signal: AbortSignal) => Effect.Effect<ModelChoice[], unknown>;
+	listModels: (provider: string) => Effect.Effect<ModelChoice[], unknown>;
 	/** Whether a switch to another provider is queued (chosen while the pane works): the next prompt goes there. */
 	hasQueuedProvider?: () => boolean;
 };
@@ -223,7 +225,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			};
 			save(next);
 			replace(next);
-		}).pipe(Effect.onError(() => Effect.ignore(candidate.close())));
+		}).pipe(Effect.onError(() => candidate.close()));
 		conversation.replaceSession(candidate, { reset: true });
 	});
 
@@ -281,11 +283,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		return option;
 	}
 
-	function open(
-		provider: string,
-		signal: AbortSignal,
-		{ fresh = false }: { fresh?: boolean } = {},
-	): Effect.Effect<Catalog, unknown> {
+	function open(provider: string, { fresh = false }: { fresh?: boolean } = {}): Effect.Effect<Catalog, unknown> {
 		return Effect.gen(function* () {
 			const option = yield* fromSync(() => providerOption(provider));
 			const active = conversation.session;
@@ -295,7 +293,6 @@ export function paneModels(pane: PaneOptions): ModelSource {
 					...pane.options,
 					model: undefined,
 					effort: saved?.effort,
-					signal,
 					resume,
 				});
 			// A saved session that cannot reopen is replaced by a new one, which is then handed the whole history.
@@ -303,22 +300,23 @@ export function paneModels(pane: PaneOptions): ModelSource {
 				? active
 				: yield* start(saved?.sessionId).pipe(
 						Effect.catch(error => {
-							if (!saved || signal.aborted || error instanceof ThreadBusyError) return Effect.fail(error);
+							if (!saved || error instanceof ThreadBusyError) return Effect.fail(error);
 							return start(undefined);
 						}),
 					);
 			let retained = candidate === active;
-			const discard = Effect.suspend(() => {
+			let dismissed = false;
+			const close = Effect.suspend(() => {
+				dismissed = true;
 				if (retained) return Effect.void;
 				retained = true;
-				return Effect.ignore(candidate.close());
+				return candidate.close();
 			});
-			const onAbort = () => Effect.runFork(discard);
-			if (!retained) signal.addEventListener("abort", onAbort, { once: true });
+			const checkOpen = Effect.suspend(() =>
+				dismissed ? Effect.fail(new Error("The model list was closed before the switch")) : Effect.void,
+			);
 			return yield* Effect.gen(function* (): Effect.fn.Return<Catalog, unknown> {
-				if (signal.aborted) return yield* Effect.fail(signal.reason);
 				const models = candidate.listModels ? yield* candidate.listModels() : [];
-				if (signal.aborted) return yield* Effect.fail(signal.reason);
 				// An ACP agent may offer only its own default, with no model-selection capability.
 				if (!models.length) models.push({ id: "", label: candidate.model || "Provider default", current: true });
 				const priorEffort = option.current ? record.effort : saved?.effort;
@@ -341,10 +339,11 @@ export function paneModels(pane: PaneOptions): ModelSource {
 					context,
 					models,
 					handoff,
+					close,
 					select: (choice, effort) =>
 						change(() =>
 							Effect.gen(function* () {
-								if (signal.aborted) return yield* Effect.fail(signal.reason);
+								yield* checkOpen;
 								if (!models.includes(choice) || active !== conversation.session)
 									return yield* Effect.fail(new Error("Reopen /model to refresh the list"));
 								if (effort && effort !== choice.effort && !choice.efforts?.includes(effort))
@@ -378,13 +377,12 @@ export function paneModels(pane: PaneOptions): ModelSource {
 									if (!candidate.setModel)
 										return yield* Effect.fail(new Error("This agent does not support model selection"));
 									yield* candidate.setModel(choice.id, effort);
-									if (signal.aborted) return yield* Effect.fail(signal.reason);
+									yield* checkOpen;
 								}
 								retained = true;
-								signal.removeEventListener("abort", onAbort);
 								const release = Effect.gen(function* () {
 									if (candidate !== active && candidate !== conversation.session)
-										yield* Effect.forkDetach(Effect.ignore(candidate.close()), { startImmediately: true });
+										yield* Effect.forkDetach(candidate.close(), { startImmediately: true });
 								});
 								const apply = Effect.fnUntraced(function* (): Effect.fn.Return<void, unknown> {
 									if (active !== conversation.session)
@@ -482,33 +480,23 @@ export function paneModels(pane: PaneOptions): ModelSource {
 							}),
 						),
 				};
-			}).pipe(
-				Effect.onError(() => {
-					signal.removeEventListener("abort", onAbort);
-					return discard;
-				}),
-			);
+			}).pipe(Effect.onError(() => close));
 		});
 	}
 
-	const listModels = Effect.fnUntraced(function* (provider: string, signal: AbortSignal) {
+	const listModels = Effect.fnUntraced(function* (provider: string) {
 		const option = yield* fromSync(() => providerOption(provider));
-		if (signal.aborted) return yield* Effect.fail(signal.reason);
 		if (option.current) {
 			const session = conversation.session;
 			const models = session.listModels ? yield* session.listModels() : [];
-			if (signal.aborted) return yield* Effect.fail(signal.reason);
 			return models.map(m => (m.current && record.effort && !m.explicitEffort ? { ...m, effort: record.effort } : m));
 		}
 		const candidate = yield* startAgent(provider, {
 			...pane.options,
 			model: undefined,
 			resume: undefined,
-			signal,
 		});
-		return yield* Effect.raceFirst(aborted(signal), candidate.listModels?.() ?? Effect.succeed([])).pipe(
-			Effect.ensuring(Effect.ignore(candidate.close())),
-		);
+		return yield* (candidate.listModels?.() ?? Effect.succeed([])).pipe(Effect.ensuring(candidate.close()));
 	});
 
 	const hasQueuedProvider = (): boolean =>
@@ -520,6 +508,6 @@ export function paneModels(pane: PaneOptions): ModelSource {
 		listModels,
 		hasQueuedProvider,
 		newSession: () => change(reset),
-		usage: signal => queryUsage(providers(), pane.options.cwd, signal),
+		usage: () => queryUsage(providers(), pane.options.cwd),
 	};
 }

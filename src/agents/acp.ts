@@ -222,7 +222,7 @@ export class AcpSession extends SessionBase {
 	static start(agent: string, command: AcpCommand, options: StartOptions): Effect.Effect<AcpSession, unknown> {
 		return Effect.gen(function* () {
 			const session = yield* fromSync(() => new AcpSession(agent, command, options));
-			return yield* session.initialize(options.signal, () => session.#init());
+			return yield* session.initialize(session.#init());
 		});
 	}
 
@@ -759,7 +759,7 @@ export class AcpSession extends SessionBase {
 		attempt(() => this.#rpc.notify("session/cancel", { sessionId: this.#sessionId }));
 	}
 
-	close(): Effect.Effect<void, unknown> {
+	close(): Effect.Effect<void> {
 		return Effect.gen({ self: this }, function* () {
 			this.closed = true;
 			this.#cancelElicitations();

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test, onTestFinished } from "bun:test";
 import { Effect, Fiber } from "effect";
+import { fromPromise } from "../src/effect.ts";
 import { withStartupLock } from "../src/servers/manager.ts";
 import { ThreadOwner, ownsRoute, pruneRoutes } from "../src/servers/thread.ts";
 
@@ -41,6 +42,31 @@ test("a canceled startup keeps the gate until native discovery finishes", async 
 	await Effect.runPromise(Fiber.await(fiber));
 	await second;
 	assert.deepEqual(order, ["started", "joined"]);
+});
+
+test("a canceled startup returns at once, waiting for the gate or for its own work", async () => {
+	const dir = fixture();
+	const resume = Promise.withResolvers<void>();
+	const working = Effect.runFork(
+		withStartupLock(
+			dir,
+			fromPromise(() => resume.promise),
+		),
+	);
+	const waiting = Effect.runFork(
+		withStartupLock(
+			dir,
+			Effect.sync(() => assert.fail("a canceled waiter must not start")),
+		),
+	);
+	await Bun.sleep(40);
+	for (const fiber of [waiting, working]) {
+		const started = performance.now();
+		await Effect.runPromise(Fiber.interrupt(fiber));
+		assert.ok(performance.now() - started < 1000);
+	}
+	resume.resolve();
+	assert.equal(await Effect.runPromise(withStartupLock(dir, Effect.succeed("next"))), "next");
 });
 
 test("MCP routes require the exact live claim and pruning respects active writers", () => {

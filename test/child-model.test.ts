@@ -221,6 +221,7 @@ test("an effort-only switch never picks a model for the active provider", async 
 			context: provider === "codex" ? "active" : "new",
 			handoff: undefined,
 			models,
+			close: Effect.void,
 			select: (choice, effort) =>
 				Effect.sync(() => {
 					selected.push({ provider, id: choice.id, effort });
@@ -236,6 +237,7 @@ test("an effort-only switch never picks a model for the active provider", async 
 				{ id: "codex", label: "codex", current: true },
 				{ id: "claude", label: "claude" },
 			],
+			listModels: () => Effect.succeed([]),
 			open: provider => Effect.succeed(catalog(provider)),
 		},
 		() => {},

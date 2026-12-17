@@ -45,7 +45,8 @@ export type OpenedThread = {
 /** How a pane lists saved threads and opens one in place of its own (`/resume`). */
 export type ThreadHistory = {
 	threads: () => readonly HistoryThread[];
-	open: (thread: HistoryThread, signal?: AbortSignal) => Effect.Effect<OpenedThread, unknown>;
+	/** Interrupting it releases the thread again. */
+	open: (thread: HistoryThread) => Effect.Effect<OpenedThread, unknown>;
 };
 
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();

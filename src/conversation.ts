@@ -210,7 +210,7 @@ export class Conversation {
 		this.#withdrawApprovals();
 		this.#session = session;
 		this.#off = this.#listen(session);
-		Effect.runFork(Effect.ignore(old.close()));
+		Effect.runFork(old.close());
 		this.#emit({ type: "session" });
 	}
 

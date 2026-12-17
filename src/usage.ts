@@ -1,10 +1,11 @@
 // Read-only account queries. None of these start a turn, read chat history or reuse an earlier reading.
+import { Cause } from "effect";
 import { Effect, fromPromise, fromSync } from "./effect.ts";
 import { commandOutput } from "./fsutil.ts";
 import path from "node:path";
 import { accountLimits, type Limit } from "./agents/limits.ts";
 import { acpAgents } from "./agents/registry.ts";
-import { aborted, type ModelChoice } from "./agents/types.ts";
+import type { ModelChoice } from "./agents/types.ts";
 
 export type UsageReport = { label: string; limits: Limit[]; note?: string };
 type Reading = Omit<UsageReport, "label">;
@@ -73,28 +74,22 @@ export function antigravityPlan(data: unknown): Reading {
 	return { limits };
 }
 
-export function queryUsage(
-	providers: ModelChoice[],
-	cwd: string,
-	cancel: AbortSignal,
-): Effect.Effect<UsageReport[], unknown> {
+export function queryUsage(providers: ModelChoice[], cwd: string): Effect.Effect<UsageReport[], unknown> {
 	return Effect.gen(function* () {
 		const agents = yield* fromSync(() => acpAgents());
 		return yield* Effect.forEach(
 			providers,
 			({ id, label }) => {
-				const signal = AbortSignal.any([cancel, AbortSignal.timeout(15000)]);
 				const command = agents.get(id);
 				const read = Effect.gen(function* (): Effect.fn.Return<Reading, unknown> {
-					if (signal.aborted) return yield* Effect.fail(signal.reason);
 					if (id === "opencode") return { limits: [], note: "OpenCode does not report account quotas" };
 					if (id === "claude") {
 						const { claudeUsage } = yield* fromPromise(() => import("./agents/claude.ts"));
-						return claudePlan(yield* claudeUsage(cwd, signal));
+						return claudePlan(yield* claudeUsage(cwd));
 					}
 					if (id === "codex") {
 						const { codexUsage } = yield* fromPromise(() => import("./agents/codex.ts"));
-						return codexPlan(yield* codexUsage(cwd, signal));
+						return codexPlan(yield* codexUsage(cwd));
 					}
 					if (command && path.basename(command.command) === "agy") {
 						const proc = yield* fromSync(() =>
@@ -103,12 +98,10 @@ export function queryUsage(
 								stdin: "ignore",
 								stdout: "pipe",
 								stderr: "pipe",
-								signal,
 								env: { ...process.env, ...command.env },
 							}),
 						);
 						const { stdout, stderr, ok } = yield* commandOutput(proc);
-						if (signal.aborted) return yield* Effect.fail(signal.reason);
 						if (!ok) {
 							return yield* Effect.fail(
 								new Error(stderr.trim() || `agy usage failed (${proc.signalCode ?? `code ${proc.exitCode}`})`),
@@ -118,12 +111,14 @@ export function queryUsage(
 					}
 					return { limits: [], note: "Account quotas unavailable over ACP" };
 				});
-				return Effect.match(Effect.raceFirst(read, aborted(signal)), {
+				return Effect.match(Effect.timeout(read, "15 seconds"), {
 					onSuccess: result => ({ label, ...result }),
-					onFailure: () => ({
+					onFailure: error => ({
 						label,
 						limits: [],
-						note: signal.aborted ? "Usage query timed out" : "Unable to read usage · check CLI login and version",
+						note: Cause.isTimeoutError(error)
+							? "Usage query timed out"
+							: "Unable to read usage · check CLI login and version",
 					}),
 				});
 			},

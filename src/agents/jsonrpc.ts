@@ -48,8 +48,8 @@ export class JsonRpcProcess {
 	#exited: string | undefined;
 	#stderrTail: string[] = [];
 	/** Resolves once the process has ended, or could not start (then no `exit` event comes). */
-	#gone?: Fiber.Fiber<void, unknown>;
-	#closing?: Fiber.Fiber<void, unknown>;
+	#gone?: Fiber.Fiber<void>;
+	#closing?: Fiber.Fiber<void>;
 	#version: Record<string, string>;
 	#socket?: WebSocket;
 
@@ -105,7 +105,7 @@ export class JsonRpcProcess {
 				const readers = yield* Effect.forkChild(
 					Effect.all([outDone, errDone], { concurrency: "unbounded", mode: "result" }),
 				);
-				const code = yield* fromPromise(() => child.exited);
+				const code = yield* Effect.promise(() => child.exited);
 				yield* settleWithin([Fiber.await(readers)], 100, false);
 				const signal = child.signalCode;
 				this.#exit(`${command} exited (${signal ?? `code ${code}`})${this.#tail()}`);
@@ -210,7 +210,7 @@ export class JsonRpcProcess {
 	}
 
 	/** End the process: close stdin, then SIGTERM, then SIGKILL. */
-	close(): Effect.Effect<void, unknown> {
+	close(): Effect.Effect<void> {
 		return Effect.gen({ self: this }, function* () {
 			if (this.#socket) {
 				this.#socket.terminate();
