@@ -532,6 +532,8 @@ test("a delivery that fails is tried again, in order, and recorded only once the
 		["first", "second"],
 		"in the order they were sent",
 	);
+	// The pump tried the first one many times meanwhile; a failed send leaves no entry behind.
+	assert.equal(readTranscript(childPaths(runDir, CHILD).transcript).filter(entry => entry.kind === "pirex").length, 2);
 });
 
 test("a worker delivers a nested result once to its own conversation without replying or supervising peers", async () => {

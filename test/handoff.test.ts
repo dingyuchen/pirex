@@ -7,9 +7,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, test } from "bun:test";
+import { afterAll, beforeAll, spyOn, test } from "bun:test";
+import { AcpSession } from "../src/agents/acp.ts";
 import { registerAgent, startAgent, unregisterAgent } from "../src/agents/registry.ts";
 import { Conversation } from "../src/conversation.ts";
+import { fromPromise, Result } from "../src/effect.ts";
 import { readTranscript } from "../src/transcript.ts";
 import { Records, type RunManifest, type SessionRecord, type TranscriptEntry } from "../src/domain.ts";
 import { runPaths } from "../src/layout.ts";
@@ -433,6 +435,28 @@ test("a prompt sent as a queued model switch on the same provider applies waits 
 		assert.ok(changed >= 0 && changed < sent, "the switch is recorded before the prompt that waited for it");
 		assert.equal(entries.filter(e => e.kind === "notice" && e.level === "error").length, 0);
 	} finally {
+		await Effect.runPromise(p.conversation.close());
+	}
+});
+
+test("a queued switch that comes due during another selection applies once that one fails", async () => {
+	registerAgent("third", { command: process.execPath, args: [FAKE_ACP], env: {} });
+	const p = await pane(fs.mkdtempSync(path.join(tmp, "due-")));
+	const gate = Promise.withResolvers<void>();
+	try {
+		const done = p.turn("work [slow:300]");
+		assert.equal((await p.switchTo("other")).result, "queued");
+		const second = await Effect.runPromise(p.models.open("third"));
+		const setModel = spyOn(AcpSession.prototype, "setModel").mockReturnValue(fromPromise(() => gate.promise));
+		const selecting = Effect.runPromise(Effect.result(second.select(second.models[0]!)));
+		setModel.mockRestore();
+		await done;
+		assert.equal(p.conversation.session.agent.split(":")[0], "fake", "the other selection is still in progress");
+		gate.reject(new Error("no such model"));
+		assert.ok(Result.isFailure(await selecting));
+		assert.equal(p.conversation.session.agent.split(":")[0], "other");
+	} finally {
+		unregisterAgent("third");
 		await Effect.runPromise(p.conversation.close());
 	}
 });

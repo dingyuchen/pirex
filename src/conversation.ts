@@ -18,7 +18,7 @@
 // continue. `/continue` ends the wait early, `/cancel` disables automatic resume before a second stops the work, and a
 // message sent meanwhile goes at once. Only the outcome after recovery ends the busy period for listeners.
 import fs from "node:fs";
-import { Deferred } from "effect";
+import { Deferred, Fiber } from "effect";
 import { attempt, Effect, fromSync, Result } from "./effect.ts";
 import { drainDisplays } from "./display.ts";
 export { attachmentsDir } from "./attachments.ts";
@@ -164,11 +164,18 @@ export class Conversation {
 	/** A busy period is open: from the first `busy` until the outcome after any recovery. */
 	#period = false;
 	#retries = 0;
-	#retry: { readonly outcome: TurnOutcome; readonly timer: NodeJS.Timeout } | undefined;
+	#retry:
+		| { readonly outcome: TurnOutcome; readonly prompt: Held | undefined; readonly timer: NodeJS.Timeout }
+		| undefined;
 	#wait: Wait | undefined;
 	#closed = false;
 	#pendingPrelude: Prelude | undefined;
+	/** The prompt sent last, until the agent confirms it took it: recovery has to send it again. */
 	#unaccepted: Held | undefined;
+	/** Records the prompt being sent, at the session's first sign of it. One that could not be sent leaves no entry. */
+	#recordPrompt: (() => void) | undefined;
+	/** Sessions this conversation gave up, while they close. */
+	#retiring = new Set<Fiber.Fiber<void>>();
 	/** Apply a provider change queued for the next prompt before preparing that prompt. */
 	beforePrompt: (() => void) | undefined;
 	/** A change of the session's model in flight (`hold`), and the prompts that wait for it. */
@@ -210,8 +217,16 @@ export class Conversation {
 		this.#withdrawApprovals();
 		this.#session = session;
 		this.#off = this.#listen(session);
-		Effect.runFork(old.close());
+		this.retire(old);
 		this.#emit({ type: "session" });
+	}
+
+	/** Close a session that is not, or no longer, this conversation's. `close` waits for it, so no process is left behind. */
+	retire(session: AgentSession): Fiber.Fiber<void> {
+		const closing = Effect.runFork(session.close());
+		this.#retiring.add(closing);
+		closing.addObserver(() => this.#retiring.delete(closing));
+		return closing;
 	}
 
 	drainDisplays(): void {
@@ -233,6 +248,7 @@ export class Conversation {
 	#listen(session: AgentSession): () => void {
 		const outputs = new Map<string, string>();
 		return session.on(event => {
+			this.#recordPrompt?.();
 			// Drain before completion so a worker includes displayed images in its result.
 			if (event.type === "tool-done" || event.type === "message" || event.type === "idle") this.drainDisplays();
 			switch (event.type) {
@@ -389,7 +405,7 @@ export class Conversation {
 				`temporary provider error; retrying in ${Math.round(delayMs / 100) / 10} s (attempt ${attempt} of ${retries})`,
 			);
 			this.#recovery.event?.({ type: "turn_retried", attempt, delayMs, message: failure.message });
-			this.#retry = { outcome, timer: setTimeout(() => this.#retryNow(), delayMs) };
+			this.#retry = { outcome, prompt: this.#unaccepted, timer: setTimeout(() => this.#retryNow(), delayMs) };
 			this.#emit({ type: "state" });
 			return true;
 		}
@@ -406,7 +422,12 @@ export class Conversation {
 		clearTimeout(retry.timer);
 		this.#retry = undefined;
 		this.#emit({ type: "state" });
-		this.#carryOn(retryPrompt(retry.outcome.failure?.message ?? retry.outcome.error ?? "error"), [], retry.outcome);
+		const { outcome, prompt } = retry;
+		this.#carryOn(
+			prompt?.text ?? retryPrompt(outcome.failure?.message ?? outcome.error ?? "error"),
+			prompt?.attachments ?? [],
+			outcome,
+		);
 	}
 
 	/**
@@ -677,8 +698,9 @@ export class Conversation {
 		if (attachments.length > LIMITS.maxPerMessage)
 			throw new Error(`at most ${LIMITS.maxPerMessage} attachments per message`);
 		// A message sent during a usage wait or a retry delay goes at once, in the same busy period. If it cannot be
-		// sent, that period ends with the failure it was recovering from.
-		const pending = this.#retry?.outcome ?? this.#wait?.outcome;
+		// sent, that period ends with the failure it was recovering from. A prompt the agent never took goes along with it.
+		const recovering = this.#retry ?? this.#wait;
+		const pending = recovering?.outcome;
 		if (this.#retry) {
 			clearTimeout(this.#retry.timer);
 			this.#retry = undefined;
@@ -686,7 +708,9 @@ export class Conversation {
 		}
 		this.#endWait("message");
 		const failed = pending && ((error: unknown) => this.#giveUp(pending, error));
-		const sent = attempt(() => this.#sendNow(text, kind, attachments, meta, failed, delivery, options));
+		const sent = attempt(() =>
+			this.#sendNow(text, kind, attachments, meta, failed, delivery, options, recovering?.prompt),
+		);
 		if (Result.isFailure(sent)) {
 			const error = sent.failure;
 			failed?.(error);
@@ -719,7 +743,8 @@ export class Conversation {
 
 	/**
 	 * `failed` is told when a prompt held back for a model change cannot be sent after all, or is cancelled; `delivery`
-	 * when the prompt reaches the agent, or does not.
+	 * when the prompt reaches the agent, or does not. `owed` is an earlier prompt the agent never took: it goes first, in
+	 * the same message. It is in the transcript already.
 	 */
 	#sendNow(
 		text: string,
@@ -729,6 +754,7 @@ export class Conversation {
 		failed?: (error: unknown) => void,
 		delivery?: Delivery,
 		options?: SendOptions,
+		owed?: Held,
 	): void {
 		const busy = this.session.busy;
 		// A retry or resume belongs to the original provider, even with a switch queued.
@@ -737,7 +763,7 @@ export class Conversation {
 			this.#deferred.push({
 				kind,
 				send: () => {
-					const sent = attempt(() => this.#sendNow(text, kind, attachments, meta, failed, delivery, options));
+					const sent = attempt(() => this.#sendNow(text, kind, attachments, meta, failed, delivery, options, owed));
 					if (Result.isFailure(sent)) {
 						const error = sent.failure;
 						delivery?.unsent(error);
@@ -759,19 +785,27 @@ export class Conversation {
 		if (immediate) this.#withdrawApprovals();
 		const recorded = kind === "user" && busy ? "steer" : kind;
 		const prelude = busy ? undefined : this.prelude?.();
-		this.record({ ...meta, kind: recorded, text, ...(attachments.length ? { attachments: [...attachments] } : {}) });
+		const prompt: Held = owed
+			? { text: `${owed.text}\n\n${text}`, attachments: [...owed.attachments, ...attachments] }
+			: { text, attachments };
 		if (!busy) {
 			this.#pendingPrelude = prelude;
-			this.#unaccepted = { text, attachments };
+			this.#unaccepted = prompt;
 		}
 		const previousOutcome = this.lastOutcome;
+		this.#recordPrompt = () => {
+			this.#recordPrompt = undefined;
+			this.record({ ...meta, kind: recorded, text, ...(attachments.length ? { attachments: [...attachments] } : {}) });
+		};
 		const sent = attempt(() => {
 			this.session.send(
-				prelude ? withHandoff(prelude.context, text) : text,
-				attachments,
+				prelude ? withHandoff(prelude.context, prompt.text) : prompt.text,
+				prompt.attachments,
 				immediate ? { immediate: true } : undefined,
 			);
+			this.#recordPrompt?.();
 		});
+		this.#recordPrompt = undefined;
 		if (Result.isFailure(sent)) {
 			if (!busy) {
 				this.#pendingPrelude = undefined;
@@ -833,19 +867,18 @@ export class Conversation {
 		);
 	}
 
-	/** Close the session. A usage wait stays recorded, for whoever reopens the conversation. */
-	close(): Effect.Effect<void, unknown> {
-		return Effect.flatten(
-			fromSync(() => {
-				this.#withdrawApprovals();
-				this.#closed = true;
-				this.#dropDeferred(new Error("the conversation closed before the message was sent"), true);
-				if (this.#retry) clearTimeout(this.#retry.timer);
-				if (this.#wait) clearTimeout(this.#wait.timer);
-				this.#off();
-				this.#emit({ type: "closed" });
-				return this.session.close();
-			}),
-		);
+	/** Close the session, and wait for any it replaced. A usage wait stays recorded, for whoever reopens the conversation. */
+	close(): Effect.Effect<void> {
+		return Effect.suspend(() => {
+			this.#withdrawApprovals();
+			this.#closed = true;
+			this.#dropDeferred(new Error("the conversation closed before the message was sent"), true);
+			if (this.#retry) clearTimeout(this.#retry.timer);
+			if (this.#wait) clearTimeout(this.#wait.timer);
+			this.#off();
+			this.#emit({ type: "closed" });
+			this.retire(this.session);
+			return Effect.asVoid(Fiber.awaitAll([...this.#retiring]));
+		});
 	}
 }

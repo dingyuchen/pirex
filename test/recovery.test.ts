@@ -906,3 +906,105 @@ test("worker: a damaged session does not strand a started task with a transcript
 	);
 	assert.equal(readRecord(Records.childResult, paths.result)?.interrupted, true);
 });
+
+/** A session whose turns the test ends by hand. `accept` confirms the prompt, as the runtimes do. */
+class ManualSession extends SessionBase {
+	readonly agent = "manual";
+	readonly sessionId = "s-manual";
+	readonly model = undefined;
+	readonly steering = "native" as const;
+	sent: { text: string; files: number }[] = [];
+	closes = 0;
+	closing: Effect.Effect<void> = Effect.void;
+	changing: Effect.Effect<void, unknown> = Effect.void;
+	send(text: string, attachments: readonly unknown[] = []): void {
+		this.sent.push({ text, files: attachments.length });
+		this.begin();
+	}
+	accept(): void {
+		this.emit({ type: "prompt-accepted" });
+	}
+	end(kind?: "transient" | "usage_limit"): void {
+		if (!kind) return this.finish("completed");
+		const resetsAt = new Date(Date.now() + 3_600_000).toISOString();
+		this.finish("failed", kind, { kind, message: kind, ...(kind === "usage_limit" ? { resetsAt } : {}) });
+	}
+	listModels() {
+		return Effect.succeed([{ id: "m", label: "M" }]);
+	}
+	setModel() {
+		return this.changing;
+	}
+	interrupt() {
+		return Effect.void;
+	}
+	close() {
+		this.closes++;
+		return this.closing;
+	}
+}
+
+test("conversation: a retry sends a prompt the agent never took again, and only then asks it to continue", async () => {
+	const session = new ManualSession();
+	const dir = fs.mkdtempSync(path.join(tmp, "unaccepted-"));
+	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { backoffMs: 60_000 });
+	const file = path.join(dir, "notes.txt");
+	fs.writeFileSync(file, "notes");
+	try {
+		conversation.send("ORIGINAL TASK", "task", [conversation.attach(file)]);
+		session.end("transient");
+		conversation.resumeNow();
+		assert.deepEqual(session.sent[1], { text: "ORIGINAL TASK", files: 1 });
+		session.accept();
+		session.end("transient");
+		conversation.resumeNow();
+		assert.match(session.sent[2]!.text, /Continue where you left off/);
+	} finally {
+		await Effect.runPromise(conversation.close());
+	}
+});
+
+test("conversation: a message during recovery takes a prompt the agent never took along", async () => {
+	for (const failure of ["transient", "usage_limit"] as const) {
+		const session = new ManualSession();
+		const dir = fs.mkdtempSync(path.join(tmp, "owed-"));
+		const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { backoffMs: 60_000 });
+		try {
+			conversation.send("ORIGINAL TASK", "task");
+			session.end(failure);
+			await Effect.runPromise(conversation.deliver("CHILD RESULT"));
+			assert.equal(session.sent[1]?.text, "ORIGINAL TASK\n\nCHILD RESULT");
+			// Refused again: the wait holds both.
+			session.end("usage_limit");
+			conversation.resumeNow("reset");
+			assert.equal(session.sent[2]?.text, "ORIGINAL TASK\n\nCHILD RESULT");
+			session.accept();
+			session.end("usage_limit");
+			conversation.send("next");
+			assert.equal(session.sent[3]?.text, "next");
+			const texts = conversation.recorded.filter(entry => entry.kind === "task" || entry.kind === "user");
+			assert.deepEqual(
+				texts.map(entry => entry.text),
+				["ORIGINAL TASK", "next"],
+			);
+		} finally {
+			await Effect.runPromise(conversation.close());
+		}
+	}
+});
+
+test("conversation: closing waits for the sessions it replaced", async () => {
+	const old = new ManualSession();
+	const release = Promise.withResolvers<void>();
+	old.closing = Effect.promise(() => release.promise);
+	const dir = fs.mkdtempSync(path.join(tmp, "retire-"));
+	const conversation = new Conversation(old, path.join(dir, "transcript.jsonl"));
+	const next = new ManualSession();
+	conversation.replaceSession(next);
+	let closed = false;
+	const closing = Effect.runPromise(conversation.close()).then(() => (closed = true));
+	await Bun.sleep(20);
+	assert.deepEqual([old.closes, next.closes, closed], [1, 1, false]);
+	release.resolve();
+	await closing;
+});

@@ -6,6 +6,7 @@
 // whose earlier session is resumed gets what it missed. The handoff is owed in session.json (`handoff`, pending) and
 // goes inline with the next prompt and is marked injected on the provider's acknowledgement.
 // `/model PROVIDER --fresh` switches without one.
+import { Fiber } from "effect";
 import { attempt, Effect, fromSync, Result } from "./effect.ts";
 import fs from "node:fs";
 import { saveModelPreference, listAgents, parseAgentRef, providerLabel, startAgent } from "./agents/registry.ts";
@@ -177,6 +178,8 @@ export function paneModels(pane: PaneOptions): ModelSource {
 	let queued: Queued | undefined;
 	let closed = false;
 	let changing = false;
+	/** A queued switch came due during another change. */
+	let due = false;
 	function change<T>(action: () => Effect.Effect<T, unknown>): Effect.Effect<T, unknown> {
 		return Effect.acquireUseRelease(
 			fromSync(() => {
@@ -188,6 +191,8 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			() =>
 				Effect.sync(() => {
 					changing = false;
+					if (due && !conversation.busy) applyQueued();
+					due = false;
 				}),
 		);
 	}
@@ -225,7 +230,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			};
 			save(next);
 			replace(next);
-		}).pipe(Effect.onError(() => candidate.close()));
+		}).pipe(Effect.onError(() => Fiber.await(conversation.retire(candidate))));
 		conversation.replaceSession(candidate, { reset: true });
 	});
 
@@ -237,6 +242,10 @@ export function paneModels(pane: PaneOptions): ModelSource {
 	const applyQueued = (): void => {
 		const next = queued;
 		if (!next) return;
+		if (changing) {
+			due = true;
+			return;
+		}
 		queued = undefined;
 		Effect.runFork(
 			change(next.apply).pipe(
@@ -310,7 +319,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 				dismissed = true;
 				if (retained) return Effect.void;
 				retained = true;
-				return candidate.close();
+				return Fiber.join(conversation.retire(candidate));
 			});
 			const checkOpen = Effect.suspend(() =>
 				dismissed ? Effect.fail(new Error("The model list was closed before the switch")) : Effect.void,
@@ -380,9 +389,8 @@ export function paneModels(pane: PaneOptions): ModelSource {
 									yield* checkOpen;
 								}
 								retained = true;
-								const release = Effect.gen(function* () {
-									if (candidate !== active && candidate !== conversation.session)
-										yield* Effect.forkDetach(candidate.close(), { startImmediately: true });
+								const release = Effect.sync(() => {
+									if (candidate !== active && candidate !== conversation.session) conversation.retire(candidate);
 								});
 								const apply = Effect.fnUntraced(function* (): Effect.fn.Return<void, unknown> {
 									if (active !== conversation.session)

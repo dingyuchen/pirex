@@ -3919,7 +3919,8 @@ test("a message during a usage wait wakes the agent immediately", async () => {
 	assert.ok(conversation.usageWait);
 	await type("try this");
 	assert.equal(conversation.usageWait, undefined);
-	assert.deepEqual(session.sent[1], { text: "try this", attachments: [] });
+	// The agent never took "work": the limit refused it, so it goes along.
+	assert.deepEqual(session.sent[1], { text: "work\n\ntry this", attachments: [] });
 });
 
 test("Ctrl+Enter sends an immediate steering message while busy, withdraws pending approvals, and sends normally when idle", async () => {

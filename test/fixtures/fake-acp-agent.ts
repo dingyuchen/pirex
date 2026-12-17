@@ -588,7 +588,10 @@ const app = agent({ name: "fake-acp-agent" })
 				resetsAt: Math.floor(Date.now() / 1000) + Number(fail?.[2] ?? 60),
 			});
 		}
-		if (fail) throw new RequestError(-32603, "The model is overloaded", { status: 529 });
+		if (fail) {
+			await say("Starting work");
+			throw new RequestError(-32603, "The model is overloaded", { status: 529 });
+		}
 		const firstLine = text.split("\n").find(line => line.trim() && !line.startsWith("Pirex restarted")) ?? text;
 		const slow = Number(/\[slow:(\d+)\]/.exec(text)?.[1] ?? 0);
 		const file = path.join(session.cwd, "pirex-fixture", `${slug(firstLine)}.txt`);

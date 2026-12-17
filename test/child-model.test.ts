@@ -211,6 +211,7 @@ test("an effort-only switch never picks a model for the active provider", async 
 	const lock = acquireStoreLock(paths.lock, { role: "worker", info: { runId: run.runId, childId, launch: 1 } });
 	const selected: { provider: string; id: string; effort: string | undefined }[] = [];
 	let current = false;
+	let silent = false;
 	const catalog = (provider: string): Catalog => {
 		const models: ModelChoice[] = [
 			{ id: "a", label: "a", efforts: ["low", "high"] },
@@ -238,7 +239,7 @@ test("an effort-only switch never picks a model for the active provider", async 
 				{ id: "claude", label: "claude" },
 			],
 			listModels: () => Effect.succeed([]),
-			open: provider => Effect.succeed(catalog(provider)),
+			open: provider => (silent ? Effect.never : Effect.succeed(catalog(provider))),
 		},
 		() => {},
 	);
@@ -262,6 +263,20 @@ test("an effort-only switch never picks a model for the active provider", async 
 			{ provider: "claude", id: "a", effort: undefined },
 			{ provider: "codex", id: "b", effort: "high" },
 		]);
+		// A provider that never answers is given up on, and the next request still gets its turn.
+		silent = true;
+		const root = path.join(
+			paths.dir,
+			fs.readdirSync(paths.dir).find(entry => entry.startsWith("model-"))!,
+		);
+		const request = path.join(root, crypto.randomUUID());
+		writeJsonAtomic(request + ".request", { child_id: childId, effort: "low", deadline: Date.now() + 100 });
+		await until(() => !fs.existsSync(request + ".request"));
+		silent = false;
+		assert.equal(
+			(await Effect.runPromise(switchChildModel(dir, { child_id: childId, effort: "low" }))).status,
+			"applied",
+		);
 	} finally {
 		stop();
 		lock.release();
