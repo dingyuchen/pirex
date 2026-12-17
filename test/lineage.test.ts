@@ -1,4 +1,4 @@
-import { Effect, fromSync } from "../src/effect.ts";
+import { Effect, fromPromise, fromSync } from "../src/effect.ts";
 // `/lineage` filetree picker, focus/reopen resolution, and explicit-exit descendant teardown.
 // All Rex interactions are mocked via injectable dependencies; real Rex sessions are never touched.
 import assert from "node:assert/strict";
@@ -559,6 +559,89 @@ test("/lineage opens filetree with current instance selected (in both parent and
 	await frame(() => !text().includes("run r-test-1"), "picker closed on approval");
 	await type("y");
 	assert.equal(await decision, true);
+});
+
+test("/lineage stops checking and opening panes when it closes", async () => {
+	const node = (address: string, pane: LineageNode["pane"]): LineageNode => ({
+		address,
+		parentId: address === PARENT ? null : PARENT,
+		label: address,
+		title: "",
+		agent: "claude",
+		status: "done",
+		createdAt: "2026-12-13T00:00:00.000Z",
+		current: address === PARENT,
+		pane,
+	});
+	const nodes = [node(PARENT, "current"), node("c-aaaaaaaaaa", "closed")];
+	let checks = 0;
+	let stopped = 0;
+	const opened: string[] = [];
+	let place = Promise.withResolvers<void>();
+	let refresh: Effect.Effect<readonly LineageNode[]> = Effect.never;
+	let result: "reopened" | "unavailable" = "reopened";
+	const { t, type, shows, frame, text } = await openUi({
+		lineage: {
+			runId: "r-test-2",
+			current: PARENT,
+			snapshot: () => nodes,
+			refresh: () =>
+				Effect.suspend(() => {
+					checks++;
+					return refresh.pipe(Effect.onInterrupt(() => Effect.sync(() => void stopped++)));
+				}),
+			activate: ({ address }) =>
+				fromPromise(() => place.promise).pipe(
+					Effect.map(() => {
+						opened.push(address);
+						return result === "reopened"
+							? { action: "reopened", address, sessionId: "session:s" }
+							: { action: "unavailable", reason: "held elsewhere" };
+					}),
+				),
+		},
+	});
+	const choose = async () => {
+		await type("/lineage");
+		await shows("› ▾ parent");
+		t.mockInput.pressArrow("down");
+		await shows("› └─ c-aaaaaaaaaa");
+		t.mockInput.pressEnter();
+		await shows("Reopening c-aaaaaaaaaa");
+	};
+
+	// Esc while the pane is being opened.
+	await choose();
+	assert.deepEqual([checks, stopped], [1, 1], "choosing a row replaces the refresh");
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("run r-test-2"), "picker closed");
+	place.resolve();
+	await Bun.sleep(5);
+	assert.deepEqual(opened, []);
+
+	// A row that cannot be opened leaves the list up, with its panes checked after all.
+	result = "unavailable";
+	place = Promise.withResolvers();
+	await choose();
+	refresh = Effect.succeed([nodes[0]!, node("c-aaaaaaaaaa", "running")]);
+	place.resolve();
+	await shows("held elsewhere");
+	await shows(/c-aaaaaaaaaa.*no pane/);
+	t.mockInput.pressEscape();
+	await frame(() => !text().includes("run r-test-2"), "picker closed again");
+
+	// Esc, then the pane itself going away, while the list is refreshed.
+	refresh = Effect.never;
+	stopped = 0;
+	await type("/lineage");
+	await shows("run r-test-2");
+	t.mockInput.pressEscape();
+	await frame(() => stopped === 1, "refresh stopped by Esc");
+	await type("/lineage");
+	await shows("run r-test-2");
+	t.renderer.destroy();
+	await t.renderer.closed;
+	assert.equal(stopped, 2, "refresh stopped with the renderer");
 });
 
 test("ChatUI.exitReason distinguishes explicit /exit, /resume switch, and external close", async () => {

@@ -3,8 +3,10 @@ import { type JSX, useTerminalDimensions } from "@opentui/solid";
 import { batch, createMemo, createSignal, For, Index, onCleanup, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
 import stringWidth from "string-width";
+import type { Fiber } from "effect";
 import type { Shortcut } from "./keys.ts";
 import { displaySafe } from "../attachments.ts";
+import { Effect } from "../effect.ts";
 import { COLORS, type ColorName } from "./style.ts";
 
 type Candidate = {
@@ -142,7 +144,7 @@ export function PickerFields(props: { fields: PickerField[] }) {
 
 /** Shared lifecycle and navigation for browsers with a cancellable action. */
 export abstract class BrowserPicker<Row, Result, Busy> {
-	protected generation = 0;
+	#running: Fiber.Fiber<void> | undefined;
 	protected state = createMutable({ active: false, index: 0, message: undefined as PickerMessage | undefined });
 	protected busy = createSignal<Busy>();
 	abstract get rows(): readonly Row[];
@@ -162,19 +164,23 @@ export abstract class BrowserPicker<Row, Result, Busy> {
 		return this.state.index;
 	}
 
-	protected begin(initialize: () => number) {
-		const generation = ++this.generation;
+	protected begin(initialize: () => number): void {
 		batch(() => {
 			this.state.index = Math.max(0, initialize());
 			this.state.message = undefined;
 			this.busy[1](undefined);
 			this.state.active = true;
 		});
-		return generation;
+	}
+
+	/** Run `effect` until it ends, another one replaces it, or the picker closes. */
+	protected run(effect: Effect.Effect<void>): void {
+		this.#running?.interruptUnsafe();
+		this.#running = Effect.runFork(effect);
 	}
 
 	close(result?: Result): void {
-		this.generation++;
+		this.#running?.interruptUnsafe();
 		this.busy[1](undefined);
 		if (!this.active) return;
 		this.state.active = false;
@@ -200,7 +206,7 @@ export abstract class BrowserPicker<Row, Result, Busy> {
 		const dimensions = props.dimensions ?? useTerminalDimensions();
 		const rows = createMemo(() => this.rows);
 		onCleanup(() => {
-			this.generation++;
+			this.#running?.interruptUnsafe();
 			this.state.active = false;
 		});
 		return { dimensions, rows, width: () => Math.max(20, dimensions().width - 2) };

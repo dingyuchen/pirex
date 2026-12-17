@@ -87,19 +87,18 @@ export class LineagePicker extends BrowserPicker<LineageRow, LineageActionResult
 
 	/** Open the tree with the current Pirex instance selected, then refresh live Rex pane states. */
 	show(): void {
-		const generation = this.begin(() => {
+		this.begin(() => {
 			this.#nodes[1](this.source.snapshot());
 			this.#collapsed[1](new Set<string>());
 			return this.rows.findIndex(row => row.node.current);
 		});
-		Effect.runFork(this.#refresh(generation));
+		this.run(this.#refresh());
 	}
 
-	#refresh(generation: number): Effect.Effect<void> {
+	#refresh(): Effect.Effect<void> {
 		return Effect.gen({ self: this }, function* () {
 			const refreshed = yield* Effect.result(this.source.refresh());
 			if (Result.isFailure(refreshed)) return;
-			if (generation !== this.generation || !this.active) return;
 			const selectedAddress = this.rows[this.state.index]?.node.address;
 			batch(() => {
 				this.#nodes[1](refreshed.success);
@@ -113,25 +112,19 @@ export class LineagePicker extends BrowserPicker<LineageRow, LineageActionResult
 	protected pick({ node }: LineageRow): void {
 		if (this.busy[0]()) return;
 		if (node.current) return this.close({ action: "current" });
-		const generation = this.generation;
 		this.state.message = undefined;
 		const verb = node.pane === "open" ? "Focusing" : "Reopening";
 		this.busy[1](`${verb} ${displaySafe(node.label, 40)}…`);
-		Effect.runFork(
+		this.run(
 			Effect.gen({ self: this }, function* () {
 				const action = yield* Effect.result(this.source.activate(node));
-				if (generation !== this.generation || !this.active) return;
 				this.busy[1](undefined);
-				if (Result.isFailure(action)) {
-					this.state.message = { text: errorMessage(action.failure), color: "red" };
-					return;
-				}
-				const result = action.success;
-				if (result.action === "unavailable") {
-					this.state.message = { text: result.reason, color: "yellow" };
-					return;
-				}
-				this.close(result);
+				if (Result.isFailure(action)) this.state.message = { text: errorMessage(action.failure), color: "red" };
+				else if (action.success.action === "unavailable")
+					this.state.message = { text: action.success.reason, color: "yellow" };
+				else return this.close(action.success);
+				// Choosing the row stopped any refresh still checking the panes.
+				yield* this.#refresh();
 			}),
 		);
 	}
