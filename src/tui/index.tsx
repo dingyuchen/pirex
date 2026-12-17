@@ -5,7 +5,8 @@
 // Typing / opens fuzzy command suggestions above the composer (see tui/commands.ts for the table).
 // /attach, path drops and Ctrl-V add previews to the tray and inline pills for images. Delete a pill or click × on a file to remove one.
 // From the composer, Alt-p selects the newest transcript item and Alt-n selects the oldest. k / j
-// and ↑↓ move through the selection. z or Space folds or opens, a reattaches an attachment, Esc returns.
+// and ↑↓ move through the selection; Alt-a / Alt-e jump to the conversation's start / end. z or Space folds or opens, a reattaches an attachment, Esc returns
+// to the composer and the end of the log.
 // Pictures and captions also accept clicks. Replaying a transcript restores numbers and default folds. Child results fold to one
 // clickable status row each (tui/replies.ts); hidden items inside closed groups, calls or results are skipped until opened.
 // /continue ends a usage wait or retry delay now (handing off to a provider queued with /model). /resume lists this
@@ -341,7 +342,8 @@ export class ChatUI {
 			read: () => this.#keyContext(),
 			before: key => this.#beforeKey(key),
 			path: () => this.#prefix?.path,
-			release: () => this.#releaseTranscript(),
+			// Paging scrolls from where the reader is.
+			release: action => this.#releaseTranscript(action !== "page"),
 			pending: prefix => {
 				this.#cancelPrefix(false);
 				this.#prefix = prefix;
@@ -1023,9 +1025,11 @@ export class ChatUI {
 		this.#syncPopups();
 	}
 
-	#releaseTranscript() {
+	/** Leave the transcript selection and, by default, return to the end of the log, following new output. */
+	#releaseTranscript(toEnd = true) {
 		if (this.#transcript.selected) {
 			this.#transcript.select(undefined);
+			if (toEnd) this.#log.scrollTo(Infinity);
 			this.refresh();
 		}
 	}
@@ -1117,6 +1121,10 @@ export class ChatUI {
 		},
 		"transcript.move": ({ item, step, name }) => {
 			this.#transcript.select(this.#transcript.step(item, step, name === "n" || name === "p"));
+			this.refresh();
+		},
+		"transcript.edge": ({ name }) => {
+			this.#transcript.selectEdge(name === "a" ? "start" : "end");
 			this.refresh();
 		},
 		"transcript.release": () => this.#releaseTranscript(),

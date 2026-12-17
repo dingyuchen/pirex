@@ -70,6 +70,8 @@ const link = bind(shifted(["return", "enter", "z", "space"]), "link.open", "Open
 const transcript = [
 	...bind(["j", "k"], "transcript.move", "Move selection"),
 	...movement(shifted(arrows), "transcript.move", "Move selection"),
+	...bind(["meta+a"], "transcript.edge", "Start of conversation"),
+	...bind(["meta+e"], "transcript.edge", "End of conversation"),
 	...bind(shifted(["z", "space"]), "item.toggle", "Toggle item"),
 	...bind(shifted(["a"]), "item.attach", "Attach item"),
 	...bind(modified(["escape", "return", "enter"]), "transcript.release", "Clear selection"),
@@ -150,7 +152,7 @@ export function createBindings(
 		pending: (prefix: PrefixState) => void;
 		miss: (event: KeyEvent) => void;
 		path: () => readonly string[] | undefined;
-		release: () => void;
+		release: (action: Action) => void;
 	},
 ) {
 	const map = createDefaultOpenTuiKeymap(renderer);
@@ -175,7 +177,7 @@ export function createBindings(
 				// Enter may still submit a completed command with an optional argument.
 				preventDefault: command !== "suggest.accept",
 				cmd: ({ event }) => {
-					if (bindings === shared) ui.release();
+					if (bindings === shared) ui.release(command);
 					ui.run(command, event);
 				},
 			})),

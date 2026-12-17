@@ -781,6 +781,14 @@ export class TranscriptView {
 		this.#highlight(item, true);
 	}
 
+	/** Select the first or last visible item and scroll to that end of the conversation, past any text beyond the item. */
+	selectEdge(edge: "start" | "end"): void {
+		const item = this.step(undefined, edge === "start" ? 1 : -1, false);
+		if (item) this.#media.find(media => media.view === item)?.owner?.revealMedia();
+		this.#highlight(item, false);
+		this.log.scrollTo(edge === "start" ? 0 : Infinity);
+	}
+
 	#highlight(item: Item | undefined, scroll: boolean): void {
 		const revision = ++this.#selectionRevision;
 		if (this.#selected !== item) this.#selected?.setSelected(false);

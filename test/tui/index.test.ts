@@ -3103,6 +3103,91 @@ test("Alt-n/p selects mixed transcript items, scrolls nested items into view, an
 	await frame(() => /│ h/.test(text()) && text().includes("Alt-n/p select"), "typing returns to composer");
 });
 
+test("Alt-a/e jump to the conversation's start and end while an item is selected", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "select-edge-"));
+	const { t, ui, conversation, frame, text } = await open(dir, { width: 100, height: 14 });
+	const handoff = (from: string) =>
+		conversation.record({
+			kind: "handoff",
+			from,
+			status: "full_thread_summary",
+			items: 2,
+			omitted: 0,
+			text: "BODY",
+		});
+	const spacers = (label: string) => {
+		for (let i = 0; i < 12; i++) conversation.record({ kind: "message", text: `${label} ${i}.` });
+	};
+	// Text taller than the viewport surrounds the items, so the edges lie beyond the first and last item.
+	spacers("opening");
+	for (const from of ["first", "middle", "last"]) handoff(from);
+	spacers("closing");
+	await frame(() => text().includes("closing 11."), "bottom rendered");
+
+	// The shortcuts belong to the selection mode: from the composer they select nothing.
+	transcriptKey(t, "a");
+	await t.renderOnce();
+	assert.match(text(), /closing 11\./);
+	assert.match(text(), /Alt-n\/p select/);
+	assert.equal(ui.draftText, "");
+
+	transcriptKey(t, "p");
+	await frame(() => text().includes("handed off from last"), "last item in view");
+	transcriptKey(t, "a");
+	await frame(() => text().includes("opening 0.") && text().includes("handoff selected"), "start of conversation");
+	t.mockInput.pressKey("j");
+	let screen = await frame(() => text().includes("handed off from middle"), "steps on from the first item");
+	assert.ok(highlighted(screen, "▸ ⇄ handed off from middle"));
+
+	transcriptKey(t, "e");
+	await frame(() => text().includes("closing 11.") && text().includes("handoff selected"), "end of conversation");
+	conversation.record({ kind: "message", text: "streamed later" });
+	await frame(() => text().includes("streamed later"), "the end keeps following new output");
+	t.mockInput.pressKey("k");
+	screen = await frame(() => text().includes("handed off from middle"), "steps back from the last item");
+	assert.ok(highlighted(screen, "▸ ⇄ handed off from middle"));
+});
+
+test("leaving transcript selection returns to the end of the log", async () => {
+	const dir = fs.mkdtempSync(path.join(tmp, "select-leave-"));
+	const { t, ui, conversation, frame, text } = await open(dir, { width: 100, height: 14 });
+	conversation.record({
+		kind: "handoff",
+		from: "codex",
+		status: "full_thread_summary",
+		items: 2,
+		omitted: 0,
+		text: "BODY",
+	});
+	for (let i = 0; i < 20; i++) conversation.record({ kind: "message", text: `closing ${i}.` });
+	await frame(() => text().includes("closing 19."), "bottom rendered");
+
+	const leave: [string, () => void][] = [
+		["Esc", () => t.mockInput.pressEscape()],
+		["Enter", () => t.mockInput.pressEnter()],
+		["typing", () => t.mockInput.pressKey("h")],
+	];
+	for (const [how, press] of leave) {
+		transcriptKey(t, "p");
+		await frame(() => text().includes("handoff selected") && !text().includes("closing 19."), `selected before ${how}`);
+		press();
+		await frame(() => text().includes("Alt-n/p select") || ui.draftText === "h", `${how} leaves`);
+		await frame(() => text().includes("closing 19."), `${how} returns to the end`);
+		conversation.record({ kind: "message", text: `after ${how}` });
+		await frame(() => text().includes(`after ${how}`), `follows new output after ${how}`);
+		conversation.record({ kind: "message", text: "closing 19." });
+		await frame(() => text().includes("closing 19."), "bottom restored");
+	}
+	assert.equal(ui.draftText, "h");
+
+	// Paging also leaves the selection, but scrolls from the current position.
+	transcriptKey(t, "p");
+	await frame(() => text().includes("handed off from codex"), "selected before paging");
+	t.mockInput.pressKey("\x1b[5~");
+	await frame(() => !text().includes("handoff selected"), "PageUp leaves");
+	assert.match(text(), /handed off from codex/);
+});
+
 test("parent and pirex messages render Markdown while user prompts stay literal", async () => {
 	const { conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "md-split-")), {
 		taskLabel: "task (from parent)",
