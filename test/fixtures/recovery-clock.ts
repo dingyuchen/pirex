@@ -32,3 +32,28 @@ export function recoveryClock() {
 		},
 	};
 }
+
+/** Wait for `ready` without the clock, which a test may have frozen. */
+async function settled(ready: () => boolean): Promise<void> {
+	while (!ready()) await new Promise(resolve => setImmediate(resolve));
+}
+
+/** Run `work` on a frozen clock that moves on `seconds` at most. Work that outlasts them fails the test. */
+export async function withinSeconds<T>(seconds: number, work: () => Promise<T>, from?: () => boolean): Promise<T> {
+	jest.useFakeTimers();
+	try {
+		let done = false;
+		const result = work().finally(() => {
+			done = true;
+		});
+		if (from) await settled(from);
+		for (let i = 0; !done && i < seconds * 10; i++) {
+			jest.advanceTimersByTime(100);
+			await new Promise(resolve => setImmediate(resolve));
+		}
+		assert.ok(done, `still waiting after ${seconds} s`);
+		return await result;
+	} finally {
+		jest.useRealTimers();
+	}
+}

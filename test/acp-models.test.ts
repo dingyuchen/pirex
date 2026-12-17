@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterAll, test } from "bun:test";
 import { AcpSession, acpModelCatalog } from "../src/agents/acp.ts";
 import type { TurnOutcome } from "../src/agents/types.ts";
+import { withinSeconds } from "./fixtures/recovery-clock.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 const fake = (env: Record<string, string> = {}) => ({ command: process.execPath, args: [FAKE_ACP], env });
@@ -282,5 +283,26 @@ test("ACP models: a failed effort restores the earlier model and its effort", as
 		assert.equal(await currentEffort(session), "high");
 	} finally {
 		await Effect.runPromise(session.close());
+	}
+});
+
+test("ACP models: an agent that never answers a model change fails it, and cannot hold up the rollback either", async () => {
+	for (const [stall, seconds] of [
+		["all", 31],
+		["effort", 62],
+	] as const) {
+		const env = { FAKE_ACP_EFFORT: "1", FAKE_ACP_STALL: stall };
+		const session = await Effect.runPromise(AcpSession.start("fake", fake(env), { cwd: cwd(), access: "full" }));
+		try {
+			const exit = await withinSeconds(
+				seconds,
+				() => Effect.runPromiseExit(session.setModel("fake-smart", "high")),
+				() => stall === "all" || session.model === "fake-smart",
+			);
+			assert.ok(Exit.isFailure(exit) && Cause.isTimeoutError(Cause.squash(exit.cause)));
+			assert.equal(session.agent, "fake");
+		} finally {
+			await Effect.runPromise(session.close());
+		}
 	}
 });

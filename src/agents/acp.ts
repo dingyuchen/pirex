@@ -363,7 +363,9 @@ export class AcpSession extends SessionBase {
 				yield* fromSync(() => this.#confirm(response, "model", id));
 			} else {
 				// The older, unstable model selection; agents that lack it refuse the request.
-				yield* this.#rpc.request("session/set_model", { sessionId: this.#sessionId, modelId: id });
+				yield* this.#rpc
+					.request("session/set_model", { sessionId: this.#sessionId, modelId: id })
+					.pipe(Effect.timeout("30 seconds"));
 			}
 			this.#model = id;
 			this.#log(`acp model set: ${id}`);
@@ -371,11 +373,9 @@ export class AcpSession extends SessionBase {
 	}
 
 	#configure(configId: string, value: string): Effect.Effect<unknown, unknown> {
-		return this.#rpc.request("session/set_config_option", {
-			sessionId: this.#sessionId,
-			configId,
-			value,
-		});
+		return this.#rpc
+			.request("session/set_config_option", { sessionId: this.#sessionId, configId, value })
+			.pipe(Effect.timeout("30 seconds"));
 	}
 
 	#confirm(response: unknown, kind: "effort" | "model", value: string): boolean {

@@ -138,6 +138,8 @@ export class ClaudeSession extends SessionBase {
 	#effort: string | undefined;
 	#model: string | undefined;
 	#queue = inputQueue();
+	/** Claude Code's output has ended, so nothing reads the queue any more. */
+	#ended = false;
 	#log: (line: string) => void;
 	#query: Query;
 	#interrupted = false;
@@ -234,15 +236,20 @@ export class ClaudeSession extends SessionBase {
 	setModel(id: string, effort?: string): Effect.Effect<void, unknown> {
 		return Effect.gen({ self: this }, function* () {
 			if (this.busy || this.closed) return yield* Effect.fail(new Error("Claude Code is not idle"));
-			yield* fromPromise(() => this.#query.setModel(id === "default" ? undefined : id));
+			yield* fromPromise(() => this.#query.setModel(id === "default" ? undefined : id)).pipe(
+				Effect.timeout("30 seconds"),
+			);
 			if (effort !== this.#effort) {
 				yield* fromPromise(() =>
 					this.#query.applyFlagSettings({ effortLevel: (effort as EffortLevel | undefined) ?? null }),
 				).pipe(
+					Effect.timeout("30 seconds"),
 					// The effort's failure is what matters; a failed rollback must not hide it.
 					Effect.onError(() =>
 						Effect.ignore(
-							fromPromise(() => this.#query.setModel(this.agent.split(":").slice(1).join(":") || undefined)),
+							fromPromise(() => this.#query.setModel(this.agent.split(":").slice(1).join(":") || undefined)).pipe(
+								Effect.timeout("30 seconds"),
+							),
 						),
 					),
 				);
@@ -263,6 +270,7 @@ export class ClaudeSession extends SessionBase {
 
 	send(text: string, attachments: readonly Attachment[] = [], options?: SendOptions): void {
 		if (this.closed) throw new Error("the Claude session is closed");
+		if (this.#ended) throw new Error("Claude Code ended the session");
 		const content = claudeContent(text, attachments);
 		const steer = this.busy;
 		if (!steer) {
@@ -294,6 +302,8 @@ export class ClaudeSession extends SessionBase {
 					Stream.runForEach(message => fromSync(() => this.#handle(message))),
 				),
 			);
+			// Before finishing: a listener may send again as soon as it hears the work ended.
+			this.#ended = true;
 			if (Result.isSuccess(outcome)) {
 				if (!this.closed) {
 					this.emit({ type: "notice", level: "error", text: "Claude Code ended the session" });

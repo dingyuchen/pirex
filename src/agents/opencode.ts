@@ -3,7 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { openCodeEndpoint } from "./opencode-server.ts";
 import { Deferred, Fiber, Stream } from "effect";
-import { OpenCode, type OpenCodeClient, type OpenCodeEvent, type ModelRef } from "@opencode/client";
+import {
+	isFormAlreadySettledError,
+	isFormNotFoundError,
+	isPermissionNotFoundError,
+	type ModelRef,
+	OpenCode,
+	type OpenCodeClient,
+	type OpenCodeEvent,
+} from "@opencode/client";
 import { decodeBase64, isImageMime, textWithNotes } from "../attachments.ts";
 import type { Attachment } from "../domain.ts";
 import { attempt, Result, Effect, fromSync, fromPromise } from "../effect.ts";
@@ -29,6 +37,8 @@ export class OpenCodeSession extends SessionBase {
 	#sending?: Fiber.Fiber<void>;
 	#pending = 0;
 	#idle = false;
+	/** The agent is working: an execution has started and not ended. */
+	#executing = false;
 	#interrupted = false;
 	#failure: ReturnType<typeof classifyFailure> | undefined;
 
@@ -163,9 +173,9 @@ export class OpenCodeSession extends SessionBase {
 	setModel(id: string, effort?: string) {
 		return Effect.gen({ self: this }, function* () {
 			if (this.closed || this.busy) return yield* Effect.fail(new Error("OpenCode must be idle to change models"));
-			yield* fromPromise(() =>
-				this.#client.session.switchModel({ sessionID: this.sessionId, model: this.#ref(id, effort) }),
-			);
+			yield* fromPromise(signal =>
+				this.#client.session.switchModel({ sessionID: this.sessionId, model: this.#ref(id, effort) }, { signal }),
+			).pipe(Effect.timeout("30 seconds"));
 			this.model = id;
 			this.agent = `opencode:${id}`;
 			this.#effort = effort;
@@ -185,13 +195,24 @@ export class OpenCodeSession extends SessionBase {
 								formID: event.data.form.id,
 								message: "Ask the user in your text response instead.",
 							}),
-						);
+						).pipe(Effect.catch(error => this.#answerFailed(error)));
 					} else if (event.data && "sessionID" in event.data && event.data.sessionID === this.sessionId)
 						return fromSync(() => this.#event(event));
 					return Effect.void;
 				}),
 			);
 			return yield* Effect.fail(new Error("OpenCode event stream ended"));
+		});
+	}
+
+	/** An answer OpenCode did not take. It needs none if something else, such as an interrupt, settled the request. */
+	#answerFailed(error: unknown) {
+		return Effect.sync(() => {
+			const settled =
+				isPermissionNotFoundError(error) || isFormNotFoundError(error) || isFormAlreadySettledError(error);
+			if (this.closed || settled) this.options.log?.(errorMessage(error));
+			else
+				this.emit({ type: "notice", level: "warn", text: `OpenCode did not take an answer: ${errorMessage(error)}` });
 		});
 	}
 
@@ -205,6 +226,7 @@ export class OpenCodeSession extends SessionBase {
 				this.emit({ type: "prompt-accepted" });
 				break;
 			case "session.execution.started":
+				this.#executing = true;
 				this.#interrupted = this.#idle = false;
 				this.#failure = undefined;
 				break;
@@ -254,7 +276,7 @@ export class OpenCodeSession extends SessionBase {
 								this.#client.permission.reply({ sessionID, requestID: id, decision: allow ? "once" : "reject" }),
 							),
 						),
-						Effect.catch(error => Effect.sync(() => this.#lost(errorMessage(error)))),
+						Effect.catch(error => this.#answerFailed(error)),
 					),
 				);
 				break;
@@ -262,6 +284,7 @@ export class OpenCodeSession extends SessionBase {
 			case "session.execution.failed": {
 				const { message, status, type } = event.data.error;
 				this.#failure = classifyFailure({ message, status, code: type });
+				this.#executing = false;
 				this.#idle = true;
 				this.#finishIdle();
 				break;
@@ -269,6 +292,7 @@ export class OpenCodeSession extends SessionBase {
 			case "session.execution.interrupted":
 			case "session.execution.succeeded":
 				this.#interrupted = event.type === "session.execution.interrupted";
+				this.#executing = false;
 				this.#idle = true;
 				this.#finishIdle();
 				break;
@@ -310,8 +334,16 @@ export class OpenCodeSession extends SessionBase {
 			}).pipe(
 				Effect.catch(error =>
 					Effect.sync(() => {
+						// Closing aborts the request. The session stays busy so that close() interrupts the server.
+						if (this.closed) return;
 						if (this.#pending) this.#pending--;
-						this.#failure = classifyFailure({ message: errorMessage(error) });
+						const message = errorMessage(error);
+						if (this.#executing) {
+							// Only this steer is lost: the execution's own end settles the busy period.
+							this.emit({ type: "notice", level: "error", text: `OpenCode refused the message: ${message}` });
+							return;
+						}
+						this.#failure = classifyFailure({ message });
 						this.#idle = true;
 						this.#finishIdle();
 					}),

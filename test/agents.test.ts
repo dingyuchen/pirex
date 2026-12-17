@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect, Exit } from "effect";
 // The agent runtimes, driven for real: an ACP agent (the SDK-built fixture), the installed Codex app-server against a
 // local fake Responses API, the installed Claude Code (through the Claude Agent SDK) against a local fake Messages API,
 // and (with PIREX_LIVE=1) the signed-in Claude Code. Attachments are checked on the wire: the blocks the ACP agent
@@ -14,6 +14,7 @@ import { AcpSession } from "../src/agents/acp.ts";
 import { ClaudeSession, claudeBin } from "../src/agents/claude.ts";
 import { CodexSession, codexErrorInfo } from "../src/agents/codex.ts";
 import { codexEndpoint } from "../src/agents/codex-server.ts";
+import { OpenCodeSession } from "../src/agents/opencode.ts";
 import { acpFailure } from "../src/agents/acp.ts";
 import { classifyFailure } from "../src/agents/failures.ts";
 import { JsonRpcError, JsonRpcProcess } from "../src/agents/jsonrpc.ts";
@@ -42,7 +43,8 @@ import { readPromptLog } from "./fixtures/prompt-log.ts";
 import { startFakeResponsesServer } from "./fixtures/fake-responses-server.ts";
 import { cleanupTestCodex, scriptedServer } from "./fixtures/scripted-codex.ts";
 import { encodePng, redOverBlue } from "./fixtures/png.ts";
-import { recoveryClock } from "./fixtures/recovery-clock.ts";
+import { startFakeOpenCode } from "./fixtures/fake-opencode.ts";
+import { recoveryClock, withinSeconds } from "./fixtures/recovery-clock.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 const fakeAcp = { command: process.execPath, args: [FAKE_ACP], env: {} };
@@ -2369,6 +2371,172 @@ test("Codex: immediate steering interrupts the active turn and starts the steeri
 	} finally {
 		await Effect.runPromise(session.close());
 	}
+});
+
+test("Codex: a server that never listens is stopped when its startup times out", async () => {
+	const cwd = fs.mkdtempSync(path.join(tmp, "codex-mute-"));
+	const bin = path.join(cwd, "codex");
+	fs.writeFileSync(
+		bin,
+		`#!${process.execPath}
+require("node:fs").writeFileSync("started", String(process.pid));
+setInterval(() => {}, 1000);
+`,
+		{ mode: 0o755 },
+	);
+	cleanupTestCodex(bin, path.join(cwd, "home"));
+	setEnv({ PIREX_CODEX_BIN: bin, CODEX_HOME: path.join(cwd, "home") });
+	const started = path.join(cwd, "started");
+	const exit = await withinSeconds(
+		16,
+		() => Effect.runPromiseExit(codexEndpoint(cwd)),
+		() => fs.existsSync(started) && fs.readFileSync(started, "utf8") !== "",
+	);
+	assert.ok(Exit.isFailure(exit) && Cause.isTimeoutError(Cause.squash(exit.cause)));
+	const pid = Number(fs.readFileSync(started, "utf8"));
+	onTestFinished(() => void attempt(() => process.kill(pid, "SIGKILL")));
+	await waitUntil(() => Result.isFailure(attempt(() => process.kill(pid, 0))), 5_000);
+});
+
+/** Claude Code as the SDK drives it, on a script: `body` handles each `message` after the handshake. */
+async function scriptedClaude(body: string): Promise<ClaudeSession> {
+	const cwd = fs.mkdtempSync(path.join(tmp, "claude-scripted-"));
+	const bin = path.join(cwd, "claude");
+	fs.writeFileSync(
+		bin,
+		`#!${process.execPath}
+const send = message => console.log(JSON.stringify(message));
+for await (const line of console) {
+	const message = JSON.parse(line);
+	if (message.request?.subtype === "initialize") {
+		const response = { subtype: "success", request_id: message.request_id, response: { commands: [], models: [] } };
+		send({ type: "control_response", response });
+		continue;
+	}
+	${body}
+}
+`,
+		{ mode: 0o755 },
+	);
+	setEnv({ PIREX_CLAUDE_BIN: bin });
+	const session = await Effect.runPromise(ClaudeSession.start("claude", { cwd, access: "full" }));
+	onTestFinished(() => Effect.runPromise(session.close()));
+	return session;
+}
+
+test("Claude: once Claude Code has exited, a message is refused instead of waiting forever", async () => {
+	const session = await scriptedClaude(`if (message.type === "user") process.exit(0);`);
+	let resent: Result.Result<void, unknown> | undefined;
+	session.on(event => {
+		if (event.type === "idle") resent ??= attempt(() => session.send("again, at once"));
+	});
+	const done = collect(session).idle();
+	session.send("go");
+	assert.equal((await within(done, "the exit")).status, "failed");
+	assert.ok(resent && Result.isFailure(resent));
+	assert.throws(() => session.send("again"), /Claude Code ended the session/);
+	assert.equal(session.busy, false);
+});
+
+test("Claude: a model change that is never answered fails", async () => {
+	const session = await scriptedClaude("");
+	const exit = await withinSeconds(31, () => Effect.runPromiseExit(session.setModel("sonnet")));
+	assert.ok(Exit.isFailure(exit) && Cause.isTimeoutError(Cause.squash(exit.cause)));
+	assert.equal(session.agent, "claude");
+});
+
+async function fakeOpenCodeSession() {
+	const cwd = fs.mkdtempSync(path.join(tmp, "opencode-"));
+	setEnv({ XDG_STATE_HOME: cwd });
+	const server = startFakeOpenCode();
+	onTestFinished(() => server.close());
+	const logs: string[] = [];
+	const session = await Effect.runPromise(
+		OpenCodeSession.start("opencode", { cwd, access: "full", log: line => logs.push(line) }),
+	);
+	onTestFinished(() => Effect.runPromise(session.close()));
+	return { server, session, logs, ...collect(session) };
+}
+
+const refusal = (status: number, _tag: string) => () => Response.json({ _tag, message: _tag }, { status });
+
+test("OpenCode: an approval or form it no longer wants, or fails to take, leaves the session open", async () => {
+	const { server, session, logs, events, idle } = await fakeOpenCodeSession();
+	const done = idle();
+	session.send("work");
+	server.emit("session.inbox.enqueued");
+	server.emit("session.execution.started");
+	const ask = (id: string) => server.emit("permission.asked", { id, action: "bash", resources: [] });
+	const form = (id: string) => server.emit("form.created", { form: { id, sessionID: server.sessionID } });
+	server.answer("POST permission/gone/reply", refusal(404, "PermissionNotFoundError"));
+	server.answer("DELETE form/gone", refusal(404, "FormNotFoundError"));
+	server.answer("DELETE form/settled", refusal(409, "FormAlreadySettledError"));
+	ask("gone");
+	form("gone");
+	form("settled");
+	await waitUntil(() => logs.length === 3);
+	assert.deepEqual(logs.toSorted(), ["FormAlreadySettledError", "FormNotFoundError", "PermissionNotFoundError"]);
+	const notices = () => events.filter(event => event.type === "notice");
+	assert.deepEqual(notices(), []);
+
+	server.answer("POST permission/broken/reply", () => new Response(null, { status: 500 }));
+	server.answer("DELETE form/broken", () => new Response(null, { status: 500 }));
+	ask("broken");
+	form("broken");
+	await waitUntil(() => notices().length === 2);
+	assert.ok(notices().every(notice => notice.level === "warn"));
+	server.emit("session.text.ended", { text: "still here" });
+	server.emit("session.execution.succeeded");
+	const outcome = await within(done, "the execution");
+	assert.equal(outcome.status, "completed", outcome.error);
+	assert.equal(outcome.text, "still here");
+});
+
+test("OpenCode: a refused steer is reported without ending the running work", async () => {
+	const { server, session, events, idle } = await fakeOpenCodeSession();
+	const done = idle();
+	session.send("work");
+	server.emit("session.inbox.enqueued");
+	server.emit("session.execution.started");
+	await waitUntil(() => events.some(event => event.type === "prompt-accepted"));
+	server.answer("POST prompt", refusal(400, "InvalidRequestError"));
+	session.send("steer");
+	await waitUntil(() => events.some(event => event.type === "notice" || event.type === "idle"));
+	const notice = events.find(event => event.type === "notice");
+	assert.equal(notice?.level, "error");
+	assert.match(notice.text, /InvalidRequestError/);
+	assert.equal(session.busy, true);
+	server.emit("session.text.ended", { text: "finished anyway" });
+	server.emit("session.execution.succeeded");
+	const outcome = await within(done, "the execution");
+	assert.equal(outcome.status, "completed", outcome.error);
+	assert.equal(outcome.text, "finished anyway");
+
+	// With nothing running, a refused prompt is the whole busy period.
+	const refused = idle();
+	session.send("more");
+	assert.equal((await within(refused, "the refusal")).status, "failed");
+});
+
+test("OpenCode: closing with a prompt still outstanding interrupts the server and reports no failure", async () => {
+	const { server, session, events } = await fakeOpenCodeSession();
+	server.answer("POST prompt", () => new Promise(() => {}));
+	session.send("work");
+	await waitUntil(() => server.requests.includes("POST prompt"));
+	await Effect.runPromise(session.close());
+	assert.deepEqual(server.requests, ["POST prompt", "POST interrupt"]);
+	assert.deepEqual(
+		events.map(event => event.type),
+		["busy"],
+	);
+});
+
+test("OpenCode: a model change that is never answered fails", async () => {
+	const { server, session } = await fakeOpenCodeSession();
+	server.answer("POST model", () => new Promise(() => {}));
+	const exit = await withinSeconds(31, () => Effect.runPromiseExit(session.setModel("fake/smart")));
+	assert.ok(Exit.isFailure(exit) && Cause.isTimeoutError(Cause.squash(exit.cause)));
+	assert.equal(session.model, "fake/fast");
 });
 
 async function waitUntil(condition: () => boolean, ms = 10_000): Promise<void> {

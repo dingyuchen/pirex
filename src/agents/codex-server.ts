@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Cause } from "effect";
 import { attempt, Effect, fromSync, Result } from "../effect.ts";
 import { findExecutable, readJson, writeJsonAtomic } from "../fsutil.ts";
 import { withStartupLock, identity, privateDirectory } from "../servers/manager.ts";
@@ -86,6 +87,16 @@ export function codexEndpoint(cwd: string): Effect.Effect<CodexEndpoint, unknown
 					fs.rmSync(`${config.dir}/server.json`, { force: true });
 			}),
 		);
+		// A server that never listened is stopped, or it would run on with nothing recording it. One whose socket
+		// appeared after all stays on record for the next caller.
+		const abandon = withStartupLock(
+			config.dir,
+			fromSync(() => {
+				if (current(config.dir)?.socketPath !== server.socketPath || fs.existsSync(server.socketPath)) return;
+				if (running(server)) process.kill(server.pid, "SIGTERM");
+				fs.rmSync(`${config.dir}/server.json`, { force: true });
+			}),
+		);
 		return yield* Effect.gen(function* () {
 			for (let i = 0; !fs.existsSync(server.socketPath); i++) {
 				if (i % 10 === 0 && !running(server))
@@ -95,7 +106,7 @@ export function codexEndpoint(cwd: string): Effect.Effect<CodexEndpoint, unknown
 			return { socketPath: server.socketPath, invalidate };
 		}).pipe(
 			Effect.timeout("15 seconds"),
-			Effect.tapError(() => invalidate),
+			Effect.tapError(error => (Cause.isTimeoutError(error) ? abandon : invalidate)),
 		);
 	});
 }

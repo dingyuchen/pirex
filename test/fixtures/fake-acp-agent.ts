@@ -78,6 +78,9 @@ const effortMovesModel = process.env["FAKE_ACP_EFFORT_MOVES_MODEL"];
 const modelResetsEffort = process.env["FAKE_ACP_MODEL_RESETS_EFFORT"] === "1";
 const antigravity = process.env["FAKE_ACP_ANTIGRAVITY"] === "1";
 const ignoreModel = process.env["FAKE_ACP_IGNORE_MODEL"] === "1";
+/** `all`: never answer a model or effort change. `effort`: stop answering them from the first effort change on. */
+let stalled = process.env["FAKE_ACP_STALL"] === "all";
+const stallFromEffort = process.env["FAKE_ACP_STALL"] === "effort";
 const hasEffort = Boolean(process.env["FAKE_ACP_EFFORT"]) || antigravity;
 const configOptions = (session: Session) =>
 	MODELS.length
@@ -236,7 +239,9 @@ const app = agent({ name: "fake-acp-agent" })
 		sessions.set(params.sessionId, session);
 		return { configOptions: configOptions(session), ...antigravityMeta(session) };
 	})
-	.onRequest(methods.agent.session.setConfigOption, ({ params }) => {
+	.onRequest(methods.agent.session.setConfigOption, async ({ params }) => {
+		if (stallFromEffort && params.configId === "thinking") stalled = true;
+		if (stalled) await new Promise(() => {});
 		const session = sessions.get(params.sessionId);
 		if (!session) throw new Error(`unknown session ${params.sessionId}`);
 		if (params.configId === "thinking") {
