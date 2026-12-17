@@ -1,5 +1,5 @@
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { type ScrollBoxRenderable, type TextRenderable } from "@opentui/core";
 import stringWidth from "string-width";
 import { Effect, fromPromise } from "../effect.ts";
@@ -10,12 +10,11 @@ export function fileHref(filePath: string): string {
 	return pathToFileURL(path.resolve(filePath)).href;
 }
 
-// Only verified image paths should be transferred to the Rex client, never arbitrary link targets.
-export function openImage(href: string): Effect.Effect<void, unknown> {
+/** Open an image's localhost link (see AttachmentServer) in the browser of the computer the person is at. */
+export function openImage(url: string): Effect.Effect<void, unknown> {
 	return Effect.suspend(() => {
 		const rex = process.env["REX_BLOCK"]?.trim() && Bun.which("rex");
-		if (!rex) return openLink(href);
-		return launch(() => [rex, "open", "--", fileURLToPath(href)], "image");
+		return rex ? launch(() => [rex, "open", "--", url], "image") : openLink(url);
 	});
 }
 

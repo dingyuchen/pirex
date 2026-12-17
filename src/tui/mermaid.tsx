@@ -6,14 +6,13 @@
 // Callers receive `{ status: "pending" }` until Pele + resvg are ready and can subscribe via
 // `onMermaidEngineReady` / `MermaidCache.onReady` to upgrade from the selectable raw code fallback to inline graphics.
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { type NativeImage, RGBA } from "@opentui/core";
 import { createMemo, Show } from "solid-js";
 import type { DiagramType } from "pele";
 import { displaySafe } from "../attachments.ts";
 import { attempt, Effect, fromPromise, Result } from "../effect.ts";
-import { errorMessage } from "../fsutil.ts";
+import { errorMessage, randomHex } from "../fsutil.ts";
 import { cellPixels, type TerminalGeometry } from "../images.ts";
 import {
 	createGraphic,
@@ -44,10 +43,7 @@ export const MERMAID_CACHE_MAX = 32;
 export const MAX_MERMAID_SOURCE_LENGTH = 32_768;
 const MAX_MERMAID_OUTPUT_BYTES = 512_000;
 const MAX_MERMAID_EDGES = 1000;
-const MERMAID_EXPORT_SCALE = 2;
 const MERMAID_EXPORT_PADDING = 24;
-const MAX_MERMAID_EXPORT_WIDTH_PX = 4096;
-const MAX_MERMAID_EXPORT_HEIGHT_PX = 4096;
 /** Resolved color palette injected into Pele's CSS variables before SVG rasterization. */
 export type MermaidTheme = {
 	readonly bg: string;
@@ -93,25 +89,17 @@ export type RenderedMermaid = DiagramSize & {
 	readonly image: NativeImage;
 };
 
-/** Options for exporting a Mermaid diagram as a full-resolution PNG for external viewing. */
-export type MermaidPngOptions = {
+/** Options for rendering a Mermaid diagram as a standalone SVG for a browser. */
+export type MermaidSvgOptions = {
 	/** Explicit theme or theme inputs; defaults to dark Pirex palette. */
 	readonly theme?: MermaidTheme | MermaidThemeInput;
-	/** HiDPI rasterization scale multiplier (defaults to 2×). */
-	readonly scale?: number;
-	/** Padding around the diagram in SVG pixels (defaults to 24). */
-	readonly padding?: number;
 };
-
-/** Full-resolution PNG output for a Mermaid diagram. */
-export type RenderedMermaidPng = DiagramSize & { readonly png: Uint8Array };
 
 type DiagramResult<T> =
 	| { readonly status: "ok"; readonly diagram: T }
 	| { readonly status: "pending" }
 	| { readonly status: "error"; readonly error: Error };
 
-export type MermaidPngResult = DiagramResult<RenderedMermaidPng>;
 export type MermaidRenderResult = DiagramResult<RenderedMermaid>;
 
 const loader = lazyEngine(() =>
@@ -411,12 +399,15 @@ function resvgFontOptions(fonts: LoadedFonts) {
 		: { loadSystemFonts: false };
 }
 
-function rasterizeMermaid(source: string, sizing: ResolvedMermaidSizing): MermaidRenderResult;
-function rasterizeMermaid(source: string, sizing: { export: MermaidPngOptions }): MermaidPngResult;
-function rasterizeMermaid(
+type MermaidEngine = NonNullable<ReturnType<typeof loader.current>>;
+
+/** Lay out a diagram and pass its themed SVG to `finish`, once the engine is ready. */
+function renderDiagram<T>(
 	source: string,
-	sizing: ResolvedMermaidSizing | { export: MermaidPngOptions },
-): DiagramResult<RenderedMermaid | RenderedMermaidPng> {
+	theme: MermaidTheme,
+	layout: { readonly padding: number; readonly maxWidth?: number | undefined },
+	finish: (svg: string, size: Pick<DiagramSize, "svgWidth" | "svgHeight" | "diagramType">, engine: MermaidEngine) => T,
+): DiagramResult<T> {
 	const engine = loader.current();
 	if (!engine) return loader.pending(loader.error() ?? getResvgInitError());
 
@@ -426,16 +417,6 @@ function rasterizeMermaid(
 		return { status: "error", error: new Error("Mermaid diagram exceeds length limit") };
 	}
 
-	const png = "export" in sizing;
-	const preview = png ? undefined : sizing;
-	const scale = png ? (sizing.export.scale ?? MERMAID_EXPORT_SCALE) : sizing.scale;
-	const padding = png ? (sizing.export.padding ?? MERMAID_EXPORT_PADDING) : 8;
-	if (!Number.isFinite(scale) || scale <= 0) return { status: "error", error: new Error("invalid export scale") };
-	if (!Number.isFinite(padding) || padding < 0) return { status: "error", error: new Error("invalid export padding") };
-
-	const theme = png ? resolveMermaidTheme(sizing.export.theme) : sizing.theme;
-	const capWidth = preview?.capWidth ?? MAX_MERMAID_EXPORT_WIDTH_PX;
-	const capHeight = preview?.capHeight ?? MAX_MERMAID_EXPORT_HEIGHT_PX;
 	const rendered = attempt(() => {
 		const {
 			width: svgWidth,
@@ -443,8 +424,8 @@ function rasterizeMermaid(
 			type: diagramType,
 			svg,
 		} = engine.pele.render(trimmed, {
-			...(preview?.layoutMaxWidth !== undefined ? { maxWidth: preview.layoutMaxWidth } : {}),
-			padding,
+			...(layout.maxWidth !== undefined ? { maxWidth: layout.maxWidth } : {}),
+			padding: layout.padding,
 			fontSize: 16,
 			limit: MAX_MERMAID_SOURCE_LENGTH,
 			outputLimit: MAX_MERMAID_OUTPUT_BYTES,
@@ -457,28 +438,30 @@ function rasterizeMermaid(
 			throw new Error("no system fonts available for Mermaid text rendering");
 		}
 		const themed = themeMermaidSvg(svg, theme, {
-			...(fonts.sansSerifFamily ? { sansSerif: fonts.sansSerifFamily } : {}),
-			...(fonts.monospaceFamily ? { monospace: fonts.monospaceFamily } : {}),
+			...(fonts.sansSerifFamily ? { sansSerif: `'${fonts.sansSerifFamily}', sans-serif` } : {}),
+			...(fonts.monospaceFamily ? { monospace: `'${fonts.monospaceFamily}', monospace` } : {}),
 		});
-		const result = rasterizeSvg(
-			engine.Resvg,
-			themed,
-			{
-				name: png ? "Mermaid PNG" : "Mermaid",
-				width: svgWidth,
-				height: svgHeight,
-				scale,
-				capWidth,
-				capHeight,
-				font: resvgFontOptions(fonts),
-			},
-			png ? theme.bg : undefined,
-		);
-		return { status: "ok" as const, diagram: { svgWidth, svgHeight, diagramType, ...result } };
+		return { status: "ok" as const, diagram: finish(themed, { svgWidth, svgHeight, diagramType }, engine) };
 	});
 	return Result.getOrElse(rendered, error => ({
 		status: "error" as const,
 		error: error instanceof Error ? error : new Error(errorMessage(error)),
+	}));
+}
+
+function rasterizeMermaid(source: string, sizing: ResolvedMermaidSizing): MermaidRenderResult {
+	const { theme, scale, capWidth, capHeight, layoutMaxWidth } = sizing;
+	return renderDiagram(source, theme, { padding: 8, maxWidth: layoutMaxWidth }, (svg, size, engine) => ({
+		...size,
+		...rasterizeSvg(engine.Resvg, svg, {
+			name: "Mermaid",
+			width: size.svgWidth,
+			height: size.svgHeight,
+			scale,
+			capWidth,
+			capHeight,
+			font: resvgFontOptions(engine.fonts),
+		}),
 	}));
 }
 
@@ -493,49 +476,30 @@ export function renderMermaid(source: string, options: MermaidRenderOptions = {}
 	return rasterizeMermaid(source, sizing);
 }
 
-/**
- * Synchronously render a Mermaid diagram as a full-resolution PNG (unconstrained layout, 2× HiDPI by default,
- * with solid theme background) suitable for opening in an external image viewer.
- */
-export function renderMermaidPng(source: string, options: MermaidPngOptions = {}): MermaidPngResult {
-	return rasterizeMermaid(source, { export: options });
+/** Render a Mermaid diagram as a standalone SVG: unconstrained layout on a solid theme background. */
+export function renderMermaidSvg(source: string, options: MermaidSvgOptions = {}): DiagramResult<string> {
+	const theme = resolveMermaidTheme(options.theme);
+	return renderDiagram(source, theme, { padding: MERMAID_EXPORT_PADDING }, svg =>
+		svg.replace(">", `><rect width="100%" height="100%" fill="${theme.bg}"/>`),
+	);
 }
 
-let mermaidExportDir: string | undefined;
-
-function getMermaidExportDir(): string {
-	if (mermaidExportDir && fs.existsSync(mermaidExportDir)) return mermaidExportDir;
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-mermaid-"));
-	// Links can outlive a renderable or cache entry, so retain their targets until exit.
-	process.once("exit", () => {
-		attempt(() => fs.rmSync(dir, { recursive: true, force: true }));
-	});
-	mermaidExportDir = dir;
-	return mermaidExportDir;
-}
+/** A diagram's file name follows its source alone, so each diagram has one file whatever the theme. */
+const mermaidFileName = (source: string): string =>
+	`mermaid-${Bun.hash(source.trim()).toString(16).padStart(16, "0")}.svg`;
 
 /**
- * Export a Mermaid diagram to a content-addressed, full-resolution PNG file in a private temp directory.
+ * Write a Mermaid diagram to `dir` as an SVG, replacing an earlier export of the same diagram.
  * Returns the file path on success, or `undefined` if the diagram cannot be rendered or written.
  */
-export function exportMermaidPng(source: string, options: MermaidPngOptions = {}): string | undefined {
-	const theme = resolveMermaidTheme(options.theme, false);
-	const scale = options.scale ?? MERMAID_EXPORT_SCALE;
-	const padding = options.padding ?? MERMAID_EXPORT_PADDING;
-	const hash = new Bun.CryptoHasher("sha256")
-		.update(`${themeFingerprint(theme)}\0${scale}\0${padding}\0${source.trim()}`)
-		.digest("hex")
-		.slice(0, 16);
-	const dir = Result.getOrUndefined(attempt(getMermaidExportDir));
-	if (!dir) return undefined;
-	const target = path.join(dir, `mermaid-${hash}.png`);
-	const cached = attempt(() => fs.statSync(target).size);
-	if (Result.isSuccess(cached) && cached.success > 0) return target;
-	const result = renderMermaidPng(source, { ...options, theme, scale, padding });
+export function exportMermaidSvg(source: string, dir: string, options: MermaidSvgOptions = {}): string | undefined {
+	const result = renderMermaidSvg(source, options);
 	if (result.status !== "ok") return undefined;
-	const tmpFile = path.join(dir, `.mermaid-${hash}-${process.pid}-${Date.now()}.tmp`);
+	const target = path.join(dir, mermaidFileName(source));
+	const tmpFile = `${target}.${process.pid}.${randomHex(4)}.tmp`;
 	const written = attempt(() => {
-		fs.writeFileSync(tmpFile, result.diagram.png, { mode: 0o600 });
+		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+		fs.writeFileSync(tmpFile, result.diagram, { mode: 0o600 });
 		fs.renameSync(tmpFile, target);
 	});
 	if (Result.isSuccess(written)) return target;
@@ -551,12 +515,31 @@ export function exportMermaidPng(source: string, options: MermaidPngOptions = {}
  */
 export class MermaidCache extends PreviewCache<MermaidRenderResult> {
 	#theme: MermaidTheme;
+	readonly #exportDir: string | undefined;
+	/** The theme each file was last exported with, by path. */
+	readonly #exported = new Map<string, string>();
 
-	constructor(max = MERMAID_CACHE_MAX, theme?: MermaidTheme | MermaidThemeInput) {
+	/** `exportDir` is where full-size SVGs are stored; without it, diagrams cannot be opened. */
+	constructor({
+		max = MERMAID_CACHE_MAX,
+		theme,
+		exportDir,
+	}: { max?: number; theme?: MermaidTheme | MermaidThemeInput; exportDir?: string } = {}) {
 		super(max, loader, result => {
 			if (result.status === "ok") result.diagram.image.dispose();
 		});
 		this.#theme = resolveMermaidTheme(theme);
+		this.#exportDir = exportDir;
+	}
+
+	/** The diagram's full-size SVG in the current theme, written when it is missing or the theme changed. */
+	exportSvg(source: string): string | undefined {
+		if (!this.#exportDir) return undefined;
+		const target = path.join(this.#exportDir, mermaidFileName(source));
+		if (this.#exported.get(target) === this.themeKey && fs.existsSync(target)) return target;
+		const exported = exportMermaidSvg(source, this.#exportDir, { theme: this.#theme });
+		if (exported) this.#exported.set(exported, this.themeKey);
+		return exported;
 	}
 
 	/** Current resolved theme used when `options.theme` is omitted (tracks live terminal theme). */
@@ -621,13 +604,13 @@ export function MarkdownMermaid(props: MarkdownMermaidOptions & { itemRef?: (ite
 	);
 	const exportTheme = createMemo(() => {
 		revision();
-		return props.cache?.theme;
+		return props.cache?.themeKey;
 	});
 	const canExport = createMemo(() => !!graphic());
 	const href = createMemo(() => {
 		if (!canExport()) return undefined;
-		const theme = exportTheme();
-		const exported = exportMermaidPng(props.source, theme ? { theme } : {});
+		exportTheme();
+		const exported = props.cache?.exportSvg(props.source);
 		return exported ? fileHref(exported) : undefined;
 	});
 	const label = () => {
@@ -649,8 +632,7 @@ export function MarkdownMermaid(props: MarkdownMermaidOptions & { itemRef?: (ite
 					source: props.source,
 					openImage: () => {
 						if (!props.openLink) return;
-						const theme = props.cache?.theme;
-						const exported = exportMermaidPng(props.source, theme ? { theme } : {});
+						const exported = props.cache?.exportSvg(props.source);
 						if (exported) props.openLink(fileHref(exported));
 					},
 				});

@@ -9,7 +9,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, jest, spyOn, test } from "bun:test";
 import {
-	imageInfo,
 	ImageRenderable,
 	NativeImage,
 	OptimizedBuffer,
@@ -118,6 +117,14 @@ function imageLinks(node: Renderable): string[] {
 			});
 	}
 	return node.getChildren().flatMap(imageLinks);
+}
+
+/** Check that an opened localhost link shows `file`. */
+async function assertServes(url: string | undefined, file: string): Promise<void> {
+	assert.match(url ?? "", /^http:\/\/localhost:\d+\/[0-9a-f]{32}\/[^/]+$/);
+	const response = await fetch(url!);
+	assert.equal(response.status, 200);
+	assert.deepEqual(Buffer.from(await response.arrayBuffer()), fs.readFileSync(file));
 }
 
 /** The pictures on screen: the bounding box of the half-block cells showing red or blue, within rows [from, to). */
@@ -617,15 +624,17 @@ test("display without Markdown stays inline on replay and supports folding, reus
 	for (let row = pic.y; row <= pic.y + pic.rows; row++) assert.match(focused[row]!, /^ ▌/);
 	assert.match(focused[pic.y + pic.rows]!, /↗ Open full resolution/);
 	assert.match(focused[pic.y + pic.rows + 1]!, /^ ▏.*After/);
+	const links = imageLinks(t.renderer.root);
 	t.mockInput.pressEnter();
 	await t.renderOnce();
-	assert.deepEqual(opened, imageLinks(t.renderer.root));
+	assert.equal(opened.length, 1);
+	await assertServes(opened[0], image.path);
 	t.mockInput.pressKey("z");
 	await frame(f => !picture(f) && text().includes("[▣ #1"), "explicitly folded display");
 	assert.deepEqual(imageLinks(t.renderer.root), []);
 	t.mockInput.pressKey("z");
 	await frame(f => !!picture(f) && !text().includes("plot.png"), "unfolded display");
-	assert.deepEqual(imageLinks(t.renderer.root), [opened[0]]);
+	assert.deepEqual(imageLinks(t.renderer.root), links);
 	t.mockInput.pressKey("a");
 	await frame(() => ui.pending[0]?.path === image.path, "reused display");
 
@@ -633,7 +642,7 @@ test("display without Markdown stays inline on replay and supports folding, reus
 	fs.unlinkSync(missing.path);
 	conversation.record({ kind: "media", display: true, attachments: [missing] });
 	await frame(() => /missing\.png.*no preview/.test(text()), "missing display fallback");
-	assert.deepEqual(imageLinks(t.renderer.root), [opened[0]]);
+	assert.deepEqual(imageLinks(t.renderer.root), links);
 });
 
 test("inline transcript images fit the group width and preserve their aspect ratio", async () => {
@@ -4145,16 +4154,18 @@ test("image surfaces ignore clicks while full-resolution links and Enter remain 
 
 	transcriptKey(t, "p");
 	await frame(() => text().includes("image selected"), "Markdown image selected");
+	const localLink = pathToFileURL(fs.realpathSync(localImg)).href;
 	t.mockInput.pressEnter();
 	await t.renderOnce();
-	assert.deepEqual(opened, imageLinks(t.renderer.root));
+	assert.equal(opened.length, 1);
+	await assertServes(opened[0], localImg);
 	t.mockInput.pressKey("z");
 	const foldedMd = await frame(f => !picture(f) && text().includes("[▣ Local"), "Markdown image folded");
 	assert.deepEqual(imageLinks(t.renderer.root), []);
 	const mdChip = cells(foldedMd).find(c => c.ch === "▸")!;
 	await t.mockMouse.click(mdChip.x, mdChip.y);
 	await frame(f => !!picture(f) && !text().includes("[▣ Local"), "Markdown image unfolded by clicking chip");
-	assert.deepEqual(imageLinks(t.renderer.root), [opened[0]]);
+	assert.deepEqual(imageLinks(t.renderer.root), [localLink]);
 
 	// 2. Markdown preview inside an opened child report.
 	conversation.send(await delivery("c-1", "Child ![Shot](child.png)"), "pirex", [], { from: "c-1", agent: "codex" });
@@ -4166,12 +4177,12 @@ test("image surfaces ignore clicks while full-resolution links and Enter remain 
 	await t.mockMouse.click(childPic.x, childPic.y);
 	await t.renderOnce();
 	assert.equal(opened.length, 1);
-	const links = [opened[0], pathToFileURL(fs.realpathSync(childImg)).href];
+	const links = [localLink, pathToFileURL(fs.realpathSync(childImg)).href];
 	assert.deepEqual(imageLinks(t.renderer.root), links);
 
 	t.mockInput.pressKey("ESCAPE");
 	await t.renderOnce();
-	// 3. Rendered Mermaid diagram opens a full-resolution PNG via openLink without folding.
+	// 3. Rendered Mermaid diagram opens a full-size SVG via openLink without folding.
 	const draw = spyOn(OptimizedBuffer.prototype, "drawImage");
 	try {
 		Object.defineProperty(t.renderer, "resolution", { configurable: true, value: { width: 640, height: 640 } });
@@ -4186,12 +4197,9 @@ test("image surfaces ignore clicks while full-resolution links and Enter remain 
 		await t.renderOnce();
 		assert.equal(opened.length, 1);
 		const diagram = imageLinks(t.renderer.root)[2]!;
-		assert.match(diagram, /^file:\/\/\/.*\.png$/);
+		assert.match(diagram, /^file:\/\/\/.*\.svg$/);
 		const exportedPath = Bun.fileURLToPath(diagram);
-		assert.ok(fs.existsSync(exportedPath));
-		const info = imageInfo(fs.readFileSync(exportedPath));
-		assert.equal(info.format, "png");
-		assert.ok(info.width > 640, `expected full-resolution Mermaid PNG (${info.width}px) wider than terminal (640px)`);
+		assert.equal(path.dirname(exportedPath), conversation.attachments);
 		assert.ok(!text().includes("[◇ flowchart"), "Mermaid diagram stays expanded on click");
 
 		// Keyboard fold still folds the Mermaid diagram to its chip + source.
@@ -4199,7 +4207,8 @@ test("image surfaces ignore clicks while full-resolution links and Enter remain 
 		await frame(() => text().includes("mermaid selected"), "Mermaid selected");
 		t.mockInput.pressEnter();
 		await t.renderOnce();
-		assert.deepEqual(opened, [links[0], diagram]);
+		assert.equal(opened.length, 2);
+		await assertServes(opened[1], exportedPath);
 		t.mockInput.pressKey("z");
 		await frame(() => text().includes("[◇ flowchart") && text().includes("Start Process"), "Mermaid folded");
 		assert.deepEqual(imageLinks(t.renderer.root), links);

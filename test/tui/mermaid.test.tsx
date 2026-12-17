@@ -1,14 +1,15 @@
 import { Effect } from "../../src/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { afterEach, beforeAll, describe, spyOn, test } from "bun:test";
-import { imageInfo, OptimizedBuffer } from "@opentui/core";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, beforeAll, describe, spyOn, test } from "bun:test";
+import { OptimizedBuffer } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { render } from "@opentui/solid";
 import { createSignal } from "solid-js";
 import { Markdown, type RenderedMarkdown } from "../../src/tui/markdown.tsx";
 import {
-	exportMermaidPng,
 	initMermaidEngine,
 	isMermaidEngineReady,
 	MarkdownMermaid,
@@ -17,13 +18,16 @@ import {
 	MAX_MERMAID_SOURCE_LENGTH,
 	MermaidCache,
 	renderMermaid,
-	renderMermaidPng,
+	renderMermaidSvg,
 	resolveMermaidTheme,
 	themeMermaidSvg,
 } from "../../src/tui/mermaid.tsx";
 import { COLORS } from "../../src/tui/style.ts";
 
 type TestSetup = Awaited<ReturnType<typeof createTestRenderer>>;
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-mermaid-test-"));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const setups: TestSetup[] = [];
 const caches: MermaidCache[] = [];
@@ -54,8 +58,8 @@ async function makeRenderer(
 	return setup;
 }
 
-function makeCache(max?: number): MermaidCache {
-	const cache = new MermaidCache(max);
+function makeCache(max?: number, exportDir?: string): MermaidCache {
+	const cache = new MermaidCache({ ...(max ? { max } : {}), ...(exportDir ? { exportDir } : {}) });
 	caches.push(cache);
 	return cache;
 }
@@ -162,39 +166,53 @@ describe("Mermaid Pele engine & SVG theming", () => {
 		assert.notEqual(lightA.diagram.image, a1.diagram.image);
 	});
 
-	test("renderMermaidPng and exportMermaidPng produce full-resolution PNGs larger than terminal previews", () => {
+	test("renderMermaidSvg gives a standalone SVG with the theme's background and no unresolved CSS", () => {
 		const wideDiagram =
 			"flowchart LR\n  A[Start Process] --> B[Validate Input] --> C[Transform Data] --> D[Write Output] --> E[Done]";
 		const terminal = renderMermaid(wideDiagram, { cell: { width: 8, height: 16 }, maxCols: 60 });
 		assert.equal(terminal.status, "ok");
-		const terminalWidth = terminal.diagram.width;
 		terminal.diagram.image.dispose();
 
-		const exported = renderMermaidPng(wideDiagram);
+		const theme = resolveMermaidTheme({ bg: "#fffafa", mode: "light" });
+		const exported = renderMermaidSvg(wideDiagram, { theme });
 		assert.equal(exported.status, "ok");
-		assert.equal(exported.diagram.diagramType, "flowchart");
-		// Valid PNG signature: 89 50 4E 47 0D 0A 1A 0A.
-		assert.deepEqual(Array.from(exported.diagram.png.subarray(0, 8)), [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-		const info = imageInfo(exported.diagram.png);
-		assert.equal(info.format, "png");
-		assert.equal(info.width, exported.diagram.width);
-		assert.equal(info.height, exported.diagram.height);
-		// Full-resolution 2x unconstrained layout must be substantially wider than the narrow terminal render.
-		assert.ok(
-			exported.diagram.width > terminalWidth * 2,
-			`expected full-res width ${exported.diagram.width} > 2x terminal width ${terminalWidth}`,
-		);
-		assert.ok(exported.diagram.width >= Math.round(exported.diagram.svgWidth * 1.9));
+		assert.match(exported.diagram, /^<svg [^>]*><rect width="100%" height="100%" fill="#fffafa"\/>/);
+		assert.match(exported.diagram, /<\/svg>\s*$/);
+		assert.doesNotMatch(exported.diagram, /var\(|color-mix\(|currentColor/);
+		assert.match(exported.diagram, /Validate Input/);
+		const width = Number(/ width="([0-9.]+)"/.exec(exported.diagram)?.[1]);
+		assert.ok(width > terminal.diagram.svgWidth, "the layout is not narrowed to the terminal");
+		assert.notEqual(renderMermaidSvg("not a diagram").status, "ok");
+	});
 
-		// Content-addressed file export reuses identical renders and separates theme changes.
-		const file1 = exportMermaidPng(wideDiagram, { theme: { mode: "dark" } });
-		const file2 = exportMermaidPng(wideDiagram, { theme: { mode: "dark" } });
-		const fileLight = exportMermaidPng(wideDiagram, { theme: { mode: "light" } });
-		assert.ok(file1 && fs.existsSync(file1));
-		assert.equal(file1, file2, "repeated exports reuse the same temp PNG");
-		assert.ok(fileLight && fs.existsSync(fileLight));
-		assert.notEqual(file1, fileLight, "theme change exports a distinct PNG");
-		assert.equal(imageInfo(fs.readFileSync(file1)).width, exported.diagram.width);
+	test("a diagram has one stored SVG, which follows the theme and is written again only when needed", () => {
+		const dir = path.join(tmp, "one-file");
+		const source = "flowchart LR\n  A --> B";
+		const cache = makeCache(undefined, dir);
+		cache.setTheme({ mode: "dark" });
+		const file = cache.exportSvg(source)!;
+		assert.equal(path.dirname(file), dir);
+		assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+		const dark = fs.readFileSync(file);
+		const written = fs.statSync(file).ino;
+		assert.equal(cache.exportSvg(`\n${source}\n`), file);
+		assert.equal(fs.statSync(file).ino, written, "an unchanged diagram is not written again");
+
+		cache.setTheme({ mode: "light" });
+		assert.equal(cache.exportSvg(source), file);
+		assert.notDeepEqual(fs.readFileSync(file), dark, "the SVG follows the theme");
+		// A reopened conversation starts with a new cache and may have another theme.
+		const reopened = makeCache(undefined, dir);
+		reopened.setTheme({ mode: "dark" });
+		assert.equal(reopened.exportSvg(source), file);
+		assert.deepEqual(fs.readFileSync(file), dark);
+		assert.deepEqual(fs.readdirSync(dir), [path.basename(file)]);
+
+		fs.unlinkSync(file);
+		assert.equal(reopened.exportSvg(source), file);
+		assert.ok(fs.existsSync(file), "a deleted SVG is written again");
+		assert.notEqual(reopened.exportSvg("flowchart LR\n  A --> C"), file);
+		assert.equal(makeCache().exportSvg(source), undefined);
 	});
 });
 
@@ -331,11 +349,11 @@ describe("MarkdownMermaid renderable & Markdown integration", () => {
 		}
 	});
 
-	test("failed PNG export keeps the diagram usable and retries on theme change", async () => {
+	test("failed SVG export keeps the diagram usable and retries on theme change", async () => {
 		const setup = await makeRenderer(80, 40, { width: 800, height: 800 });
-		const cache = makeCache();
+		const cache = makeCache(undefined, path.join(tmp, "retry"));
 		const write = spyOn(fs, "writeFileSync").mockImplementation(() => {
-			throw new Error("read-only temp directory");
+			throw new Error("read-only directory");
 		});
 		try {
 			const view = await mountMermaid(setup, {
@@ -400,7 +418,7 @@ describe("MarkdownMermaid renderable & Markdown integration", () => {
 
 	test("MarkdownMermaid ignores clicks on the graphic and retains explicit opening and folding", async () => {
 		const setup = await makeRenderer(80, 40, { width: 640, height: 640 });
-		const cache = makeCache();
+		const cache = makeCache(undefined, path.join(tmp, "opened"));
 		const opened: string[] = [];
 		const src = "flowchart LR\n  A[Start Process] --> B[Validate Input] --> C[Transform Data] --> D[Done]";
 		const view = await mountMermaid(setup, {
@@ -422,19 +440,15 @@ describe("MarkdownMermaid renderable & Markdown integration", () => {
 		assert.equal(opened.length, 0);
 		assert.equal(view.folded, false);
 
-		// Only explicit activation opens the full-resolution PNG.
+		// Only explicit activation opens the full-size SVG.
 		await setup.mockMouse.click(view.node.x + 1, view.node.y + 1);
 		assert.equal(opened.length, 0);
 		assert.equal(view.folded, false);
 		view.openImage?.();
 		assert.equal(opened.length, 1);
 		assert.equal(view.folded, false);
-		assert.match(opened[0]!, /^file:\/\/\/.*\.png$/);
-		const filePath = Bun.fileURLToPath(opened[0]!);
-		assert.ok(fs.existsSync(filePath));
-		const info = imageInfo(fs.readFileSync(filePath));
-		assert.equal(info.format, "png");
-		assert.ok(info.width > 50 * 8, `expected opened PNG width ${info.width} > terminal width ${50 * 8}`);
+		assert.match(opened[0]!, /^file:\/\/\/.*\.svg$/);
+		assert.match(fs.readFileSync(Bun.fileURLToPath(opened[0]!), "utf8"), /^<svg .*Validate Input/s);
 
 		// Folding via toggle() and unfolding by clicking the folded chip still work.
 		view.toggle();

@@ -38,6 +38,7 @@ import {
 } from "solid-js";
 import { approvalBadge } from "../approvals.ts";
 import type { Limit } from "../agents/limits.ts";
+import { AttachmentServer } from "../attachment-server.ts";
 import { displaySafe, LIMITS, pastedPaths, shellWords } from "../attachments.ts";
 import type { ApprovalRequest } from "../agents/types.ts";
 import { type Conversation, HANDOFF_CONTINUE_PROMPT, resumeLabel } from "../conversation.ts";
@@ -283,7 +284,8 @@ export class ChatUI {
 	#steers: QueuedSteer[] = [];
 	#thumbnails = new Thumbnails();
 	readonly #math = new MathCache();
-	readonly #mermaid = new MermaidCache();
+	readonly #mermaid: MermaidCache;
+	readonly #attachments: AttachmentServer;
 	/** Attachments waiting in the composer, sent with the next line. */
 	#pending: Attachment[] = [];
 	readonly #chips = new Map<Attachment, BoxRenderable>();
@@ -370,6 +372,8 @@ export class ChatUI {
 		configureSelection(renderer);
 		this.#ctx = renderer.root.ctx;
 		this.#options = options;
+		this.#mermaid = new MermaidCache({ exportDir: options.conversation.attachments });
+		this.#attachments = new AttachmentServer(options.conversation.attachments);
 		this.#left = createSignal(options.header.left);
 		this.#questions = new QuestionList();
 		this.#suggestions = new SuggestionList(index => this.#acceptSuggestion(index, "click"));
@@ -424,6 +428,7 @@ export class ChatUI {
 		});
 		renderer.once("destroy", () => {
 			this.#exitReason ??= "closed";
+			this.#attachments.stop();
 			Deferred.doneUnsafe(this.#leave, Effect.succeed(undefined));
 		});
 	}
@@ -445,7 +450,7 @@ export class ChatUI {
 				math: this.#math,
 				mermaid: this.#mermaid,
 				attach: a => this.#addPending(a),
-				openLink: href => this.#openHref(href, openImage),
+				openLink: href => this.#openImage(href),
 				onSelectionChange: () => this.refresh(),
 			}),
 		);
@@ -1338,7 +1343,13 @@ export class ChatUI {
 		if (changed) this.#renderTray();
 	}
 
-	/** Put an attachment in the composer's tray (and insert an inline pill for images). */
+	/** Open a local image through the attachment server. */
+	#openImage(href: string): void {
+		const url = attempt(() => this.#attachments.url(Bun.fileURLToPath(href)));
+		if (Result.isSuccess(url)) this.#openHref(url.success, openImage);
+		else this.note("Could not open image", "yellow");
+	}
+
 	#openHref(href: string, opener = openLink): void {
 		Effect.runFork(
 			(this.#options.openLink ?? opener)(href).pipe(
@@ -1351,6 +1362,7 @@ export class ChatUI {
 		);
 	}
 
+	/** Put an attachment in the composer's tray (and insert an inline pill for images). */
 	#addPending(attachment: Attachment): void {
 		if (this.#renderer.isDestroyed) return;
 		if (this.#pending.some(pending => pending.sha256 === attachment.sha256 && pending.name === attachment.name)) {

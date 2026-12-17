@@ -323,29 +323,15 @@ type RasterTarget = {
 };
 type RasterSize = { width: number; height: number };
 type Preview = RasterSize & { image: NativeImage };
-type Png = RasterSize & { png: Uint8Array };
 
-/** Fit before allocating pixels, then clamp any rounding overshoot. Only exports encode PNG. */
-export function rasterizeSvg(Resvg: ResvgConstructor, svg: string, target: RasterTarget): Preview;
-export function rasterizeSvg(
-	Resvg: ResvgConstructor,
-	svg: string,
-	target: RasterTarget,
-	background: string | undefined,
-): Preview | Png;
-export function rasterizeSvg(
-	Resvg: ResvgConstructor,
-	svg: string,
-	target: RasterTarget,
-	background?: string,
-): Preview | Png {
+/** Fit before allocating pixels, then clamp any rounding overshoot. */
+export function rasterizeSvg(Resvg: ResvgConstructor, svg: string, target: RasterTarget): Preview {
 	const { width: w, height: h, scale, capWidth, capHeight, font } = target;
 	if (![w * scale, h * scale].every(n => Number.isFinite(n) && n > 0)) {
 		throw new Error(`${target.name === "math" ? "LaTeX" : "Mermaid"} produced invalid SVG dimensions`);
 	}
-	const maxPixels = background === undefined ? 4_000_000 : 16_000_000;
+	const maxPixels = 4_000_000;
 	const renderer = new Resvg(svg, {
-		...(background === undefined ? {} : { background }),
 		fitTo: computeFitTarget(w, h, scale, capWidth, capHeight, maxPixels),
 		font,
 	});
@@ -356,7 +342,6 @@ export function rasterizeSvg(
 		if (width <= 0 || height <= 0 || width * height > maxPixels) {
 			throw new Error(`rasterized ${target.name} ${width}×${height} exceeds safe pixel limits`);
 		}
-		if (background !== undefined) return { width, height, png: rendered.asPng() };
 		const pixels = rendered.pixels;
 		unpremultiplyRgbaInPlace(pixels);
 		const image = fitImage(NativeImage.fromRgba(pixels, width, height), capWidth, capHeight);

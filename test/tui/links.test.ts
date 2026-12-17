@@ -2,12 +2,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { test } from "bun:test";
 
 // Run the real opener with an isolated PATH so no command can reach a user's client.
 test.skipIf(process.platform === "win32")(
-	"image opening hands a decoded path to Rex and keeps ordinary links local",
+	"image links open through Rex in a Rex pane, and everything else opens locally",
 	() => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-open-"));
 		try {
@@ -22,8 +21,7 @@ test.skipIf(process.platform === "win32")(
 					},
 				);
 			}
-			const image = path.join(dir, "-猫 #100% & ?.png");
-			const href = pathToFileURL(image).href;
+			const href = "http://localhost:1234/token/%E7%8C%AB%20%23100%25.png";
 			function run(block: string, opener = "openImage", status = 0, client = "") {
 				fs.writeFileSync(log, "");
 				const result = Bun.spawnSync(
@@ -44,11 +42,11 @@ test.skipIf(process.platform === "win32")(
 				} else assert.equal(result.exitCode, 0, error);
 				return fs.readFileSync(log, "utf8").split("\n").slice(0, -1);
 			}
-			const remoteArgs = [path.join(dir, "rex"), "open", "--", image];
+			const rexArgs = [path.join(dir, "rex"), "open", "--", href];
 			const localArgs = ["", path.join(dir, local), href];
-			assert.deepEqual(run("pane"), ["", ...remoteArgs]);
-			assert.deepEqual(run("pane", "openImage", 0, "iPhone"), ["iPhone", ...remoteArgs]);
-			assert.deepEqual(run("pane", "openImage", 1), ["", ...remoteArgs]);
+			assert.deepEqual(run("pane"), ["", ...rexArgs]);
+			assert.deepEqual(run("pane", "openImage", 0, "iPhone"), ["iPhone", ...rexArgs]);
+			assert.deepEqual(run("pane", "openImage", 1), ["", ...rexArgs]);
 			assert.deepEqual(run("pane", "openLink"), localArgs);
 			assert.deepEqual(run(""), localArgs);
 			assert.deepEqual(run("  "), localArgs);
