@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { test, onTestFinished } from "bun:test";
 import { Effect, Fiber } from "effect";
-import { fromPromise } from "../src/effect.ts";
-import { withStartupLock } from "../src/servers/manager.ts";
-import { ThreadOwner, ownsRoute, pruneRoutes } from "../src/servers/thread.ts";
+import { fromPromise } from "@/effect.ts";
+import { withStartupLock } from "@/servers/manager.ts";
+import { ThreadOwner, ownsRoute, pruneRoutes } from "@/servers/thread.ts";
 
 function fixture() {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-manager-"));

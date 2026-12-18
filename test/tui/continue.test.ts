@@ -1,20 +1,20 @@
 // /continue against real sessions of the fake ACP agent (registered as two providers), through /model's model source:
 // a usage wait carries on in the same session, or, with a switch to another provider queued during the wait, ends on
 // that provider, which gets the handoff of the conversation before the continue prompt.
-import { Effect } from "../../src/effect.ts";
+import { Effect } from "@/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { registerAgent, startAgent } from "../../src/agents/registry.ts";
-import { Conversation } from "../../src/conversation.ts";
-import { readTranscript } from "../../src/transcript.ts";
-import type { SessionRecord } from "../../src/domain.ts";
-import { writeJsonAtomic } from "../../src/fsutil.ts";
-import { paneModels } from "../../src/models.ts";
-import { ChatUI, HANDOFF_CONTINUE_PROMPT, chatTitle } from "../../src/tui/index.tsx";
+import { registerAgent, startAgent } from "@/agents/registry.ts";
+import { Conversation } from "@/conversation.ts";
+import { readTranscript } from "@/transcript.ts";
+import type { SessionRecord } from "@/domain.ts";
+import { writeJsonAtomic } from "@/fsutil.ts";
+import { paneModels } from "@/models.ts";
+import { ChatUI, HANDOFF_CONTINUE_PROMPT, chatTitle } from "@/tui/index.tsx";
 import { readPromptLog } from "../fixtures/prompt-log.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "../fixtures/fake-acp-agent.ts");

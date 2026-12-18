@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Service, fallback } from "@opencode/client/service";
-import { Effect, fromPromise, fromSync } from "../effect.ts";
-import { findExecutable } from "../fsutil.ts";
-import { PIREX_COMMAND } from "../pane.ts";
-import { withStartupLock, identity } from "../servers/manager.ts";
+import { Effect, fromPromise, fromSync } from "@/effect.ts";
+import { findExecutable } from "@/fsutil.ts";
+import { PIREX_COMMAND } from "@/pane.ts";
+import { withStartupLock, identity } from "@/servers/manager.ts";
 import { opencodeBin } from "./binaries.ts";
-import { pruneRoutes } from "../servers/thread.ts";
+import { pruneRoutes } from "@/servers/thread.ts";
 
 // Keep the Pirex MCP bridge and its lifecycle separate from native OpenCode.
 export function openCodeState() {

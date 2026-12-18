@@ -5,18 +5,18 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
 import { createTestRenderer } from "@opentui/core/testing";
-import { AcpSession } from "../src/agents/acp.ts";
+import { AcpSession } from "@/agents/acp.ts";
 import {
 	acpToolQuestions,
 	buildElicitationResponse,
 	isAskQuestionTool,
 	isQuestionTextDump,
 	parseElicitationForm,
-} from "../src/agents/acp/questions.ts";
-import type { AgentEvent } from "../src/agents/types.ts";
-import { Conversation } from "../src/conversation.ts";
-import { readTranscript } from "../src/transcript.ts";
-import { ChatUI, chatTitle } from "../src/tui/index.tsx";
+} from "@/agents/acp/questions.ts";
+import type { AgentEvent } from "@/agents/types.ts";
+import { Conversation } from "@/conversation.ts";
+import { readTranscript } from "@/transcript.ts";
+import { ChatUI, chatTitle } from "@/tui/index.tsx";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 const fakeAcp = { command: process.execPath, args: [FAKE_ACP], env: {} };

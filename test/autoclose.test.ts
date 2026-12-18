@@ -1,4 +1,4 @@
-import { Effect, fromPromise } from "../src/effect.ts";
+import { Effect, fromPromise } from "@/effect.ts";
 // Automatic closure of completed delegated subagents (autoclose.ts, worker.ts, pane.ts, tui.ts).
 //
 // Covers eligibility, pure safety predicates, real headless ChatUI composer draft/tray/picker guards, steering vs
@@ -10,30 +10,30 @@ import os from "node:os";
 import path from "node:path";
 import { createTestRenderer } from "@opentui/core/testing";
 import { afterAll, beforeAll, onTestFinished, spyOn, test } from "bun:test";
-import { registerAgent } from "../src/agents/registry.ts";
-import { SessionBase } from "../src/agents/types.ts";
+import { registerAgent } from "@/agents/registry.ts";
+import { SessionBase } from "@/agents/types.ts";
 import {
 	type AutoCloseCheckInput,
 	evaluateAutoClose,
 	isEligibleForAutoClose,
 	SubagentAutoCloser,
-} from "../src/autoclose.ts";
-import { hasPendingModelRequest, serveChildModels } from "../src/child-model.ts";
-import * as children from "../src/children.ts";
-import { Conversation } from "../src/conversation.ts";
-import { readTranscript } from "../src/transcript.ts";
-import { type ChildManifest, type ChildResult, Records, type RunManifest, type StoreOwner } from "../src/domain.ts";
-import { readRecord, requireRecord, sleep, writeJsonAtomic } from "../src/fsutil.ts";
-import { childPaths, inboxFiles, runPaths } from "../src/layout.ts";
-import { activateLineageNode, buildLineageNodes, OWNED_PANE_ENV, REX_SESSION_ENV } from "../src/lineage.ts";
-import { probeStoreLock } from "../src/lock.ts";
-import { PARENT, postMessage, readInbox } from "../src/messages.ts";
-import { PIREX_COMMAND, workerPaneArgv } from "../src/pane.ts";
-import { ChildSupervisor, interactiveParent } from "../src/parent.ts";
-import * as rex from "../src/rex.ts";
-import { superviseChild } from "../src/supervise.ts";
-import { ChatUI } from "../src/tui/index.tsx";
-import { EXIT_SUPERSEDED, runWorker } from "../src/worker.ts";
+} from "@/autoclose.ts";
+import { hasPendingModelRequest, serveChildModels } from "@/child-model.ts";
+import * as children from "@/children.ts";
+import { Conversation } from "@/conversation.ts";
+import { readTranscript } from "@/transcript.ts";
+import { type ChildManifest, type ChildResult, Records, type RunManifest, type StoreOwner } from "@/domain.ts";
+import { readRecord, requireRecord, sleep, writeJsonAtomic } from "@/fsutil.ts";
+import { childPaths, inboxFiles, runPaths } from "@/layout.ts";
+import { activateLineageNode, buildLineageNodes, OWNED_PANE_ENV, REX_SESSION_ENV } from "@/lineage.ts";
+import { probeStoreLock } from "@/lock.ts";
+import { PARENT, postMessage, readInbox } from "@/messages.ts";
+import { PIREX_COMMAND, workerPaneArgv } from "@/pane.ts";
+import { ChildSupervisor, interactiveParent } from "@/parent.ts";
+import * as rex from "@/rex.ts";
+import { superviseChild } from "@/supervise.ts";
+import { ChatUI } from "@/tui/index.tsx";
+import { EXIT_SUPERSEDED, runWorker } from "@/worker.ts";
 
 const FAKE_ACP = path.join(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";

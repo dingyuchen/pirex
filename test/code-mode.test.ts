@@ -6,12 +6,12 @@ import path from "node:path";
 import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { CODE_MODE_TOOL_NAME, createPirexCodeMode } from "../src/code-mode.ts";
-import { drainDisplays } from "../src/display.ts";
-import type { RunManifest, TranscriptEntry } from "../src/domain.ts";
-import { readEvents, writeJsonAtomic } from "../src/fsutil.ts";
-import { childPaths, runPaths } from "../src/layout.ts";
-import { paneMcpServer } from "../src/mcp.ts";
+import { CODE_MODE_TOOL_NAME, createPirexCodeMode } from "@/code-mode.ts";
+import { drainDisplays } from "@/display.ts";
+import type { RunManifest, TranscriptEntry } from "@/domain.ts";
+import { readEvents, writeJsonAtomic } from "@/fsutil.ts";
+import { childPaths, runPaths } from "@/layout.ts";
+import { paneMcpServer } from "@/mcp.ts";
 import { redOverBlue } from "./fixtures/png.ts";
 
 let tmp = "";

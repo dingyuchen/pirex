@@ -1,5 +1,5 @@
 // Unit and headless OpenTUI tests for the composer's `@` mention picker (project files and delegate models).
-import { Effect } from "../../src/effect.ts";
+import { Effect } from "@/effect.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -7,13 +7,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, spyOn, test } from "bun:test";
 import { createMockKeys, createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { SessionBase, type ModelChoice } from "../../src/agents/types.ts";
-import { Conversation } from "../../src/conversation.ts";
-import type { Attachment } from "../../src/domain.ts";
-import type { ModelSource } from "../../src/models.ts";
-import { complete, helpLines } from "../../src/tui/commands.tsx";
-import { ProjectFileIndex } from "../../src/tui/file-index.ts";
-import { ChatUI, chatTitle } from "../../src/tui/index.tsx";
+import { SessionBase, type ModelChoice } from "@/agents/types.ts";
+import { Conversation } from "@/conversation.ts";
+import type { Attachment } from "@/domain.ts";
+import type { ModelSource } from "@/models.ts";
+import { complete, helpLines } from "@/tui/commands.tsx";
+import { ProjectFileIndex } from "@/tui/file-index.ts";
+import { ChatUI, chatTitle } from "@/tui/index.tsx";
 import {
 	clearProjectFileCache,
 	findMention,
@@ -22,7 +22,7 @@ import {
 	MentionModelCache,
 	suggestMentions,
 	type DelegateMention,
-} from "../../src/tui/mentions.ts";
+} from "@/tui/mentions.ts";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";

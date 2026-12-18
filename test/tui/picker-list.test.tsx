@@ -4,15 +4,8 @@ import { TextAttributes, TextRenderable } from "@opentui/core";
 import type { TestRendererSetup } from "@opentui/core/testing";
 import { testRender } from "@opentui/solid";
 import stringWidth from "string-width";
-import {
-	ApprovalPicker,
-	PickerFooter,
-	PickerList,
-	PickerRows,
-	PickerTitle,
-	WhichKey,
-} from "../../src/tui/picker-list.tsx";
-import { COLORS } from "../../src/tui/style.ts";
+import { ApprovalPicker, PickerFooter, PickerList, PickerRows, PickerTitle, WhichKey } from "@/tui/picker-list.tsx";
+import { COLORS } from "@/tui/style.ts";
 
 let setup: TestRendererSetup | undefined;
 afterEach(async () => {

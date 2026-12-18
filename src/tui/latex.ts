@@ -7,9 +7,9 @@
 // `onMathEngineReady` / `MathCache.onReady` to upgrade from styled raw fallback to inline graphics.
 import mathraWasmPath from "@mathlabs/mathra/mathra.wasm" with { type: "file" };
 import { type NativeImage, RGBA } from "@opentui/core";
-import { attempt, Effect, fromPromise, Result } from "../effect.ts";
-import { errorMessage } from "../fsutil.ts";
-import { cellPixels, type TerminalGeometry } from "../images.ts";
+import { attempt, Effect, fromPromise, Result } from "@/effect.ts";
+import { errorMessage } from "@/fsutil.ts";
+import { cellPixels, type TerminalGeometry } from "@/images.ts";
 import {
 	initResvg,
 	unpremultiplyRgbaInPlace,

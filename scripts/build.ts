@@ -16,7 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { BunPlugin } from "bun";
 import solidPlugin from "@opentui/solid/bun-plugin";
-import { Effect, fromPromise, Result } from "../src/effect.ts";
+import { Effect, fromPromise, Result } from "@/effect.ts";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const DIST = path.join(ROOT, "dist");

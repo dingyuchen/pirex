@@ -2,7 +2,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { type ScrollBoxRenderable, type TextRenderable } from "@opentui/core";
 import stringWidth from "string-width";
-import { Effect, fromPromise } from "../effect.ts";
+import { Effect, fromPromise } from "@/effect.ts";
 import { isVisible } from "./style.ts";
 
 /** Convert a local filesystem path into a `file://` URL suitable for `openLink`. */

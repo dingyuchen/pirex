@@ -1,4 +1,4 @@
-import { attempt, Effect, fromPromise, runDetached } from "../effect.ts";
+import { attempt, Effect, fromPromise, runDetached } from "@/effect.ts";
 import type { MathCache } from "./latex.ts";
 import { InlineSpans, MarkdownMath, MathText, type MarkdownMathView, type MathTextRenderable } from "./math.tsx";
 import { MarkdownMermaid, type MarkdownMermaidView, type MermaidCache } from "./mermaid.tsx";

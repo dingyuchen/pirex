@@ -16,16 +16,16 @@ import {
 	describeChild,
 	describeChildUsage,
 	listChildren,
-} from "../src/children.ts";
-import { type ChildResult, Records, type RunManifest } from "../src/domain.ts";
-import { readEvents, requireRecord, writeJsonAtomic } from "../src/fsutil.ts";
-import { formatInspection, inspectRun } from "../src/inspect.ts";
-import { childPaths, runPaths } from "../src/layout.ts";
-import { paneMcpServer } from "../src/mcp.ts";
-import type { Conversation } from "../src/conversation.ts";
-import { ChildSupervisor } from "../src/parent.ts";
-import { PIREX_COMMAND } from "../src/pane.ts";
-import { superviseChild } from "../src/supervise.ts";
+} from "@/children.ts";
+import { type ChildResult, Records, type RunManifest } from "@/domain.ts";
+import { readEvents, requireRecord, writeJsonAtomic } from "@/fsutil.ts";
+import { formatInspection, inspectRun } from "@/inspect.ts";
+import { childPaths, runPaths } from "@/layout.ts";
+import { paneMcpServer } from "@/mcp.ts";
+import type { Conversation } from "@/conversation.ts";
+import { ChildSupervisor } from "@/parent.ts";
+import { PIREX_COMMAND } from "@/pane.ts";
+import { superviseChild } from "@/supervise.ts";
 
 const [pirex, ...pirexArgs] = PIREX_COMMAND;
 let tmp = "";

@@ -1,12 +1,12 @@
-import { Effect } from "../../src/effect.ts";
+import { Effect } from "@/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "bun:test";
-import { hunkExtensionSource } from "../../src/hunk/extension.ts";
-import { hunkDiffArgv, hunkDiffLauncher, hunkPosition } from "../../src/hunk/launch.ts";
-import * as rex from "../../src/rex.ts";
+import { hunkExtensionSource } from "@/hunk/extension.ts";
+import { hunkDiffArgv, hunkDiffLauncher, hunkPosition } from "@/hunk/launch.ts";
+import * as rex from "@/rex.ts";
 
 function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-hunk-launch-"));

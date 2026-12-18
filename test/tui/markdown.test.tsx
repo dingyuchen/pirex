@@ -1,12 +1,12 @@
-import { Effect } from "../../src/effect.ts";
+import { Effect } from "@/effect.ts";
 import assert from "node:assert/strict";
 import { afterEach, test } from "bun:test";
 import { CodeRenderable, MAX_LINK_URL_BYTES, NativeImage, TextAttributes, TextRenderable } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { render } from "@opentui/solid";
 import { createSignal } from "solid-js";
-import { FullResolutionLink } from "../../src/tui/attachments.tsx";
-import { TranscriptLink } from "../../src/tui/links.tsx";
+import { FullResolutionLink } from "@/tui/attachments.tsx";
+import { TranscriptLink } from "@/tui/links.tsx";
 import {
 	clean,
 	compactLinkLabel,
@@ -15,9 +15,9 @@ import {
 	type RenderedMarkdown,
 	type RenderMarkdownOptions,
 	safeLinkUrl,
-} from "../../src/tui/markdown.tsx";
-import { COLORS } from "../../src/tui/style.ts";
-import { ScrollableTable } from "../../src/tui/tables.tsx";
+} from "@/tui/markdown.tsx";
+import { COLORS } from "@/tui/style.ts";
+import { ScrollableTable } from "@/tui/tables.tsx";
 
 type TestSetup = Awaited<ReturnType<typeof createTestRenderer>>;
 
@@ -445,7 +445,7 @@ test("dimmed Markdown renders prose dimmed while preserving focusable links", as
 	assert.deepEqual(checking.fg.buffer, COLORS.dim.buffer);
 });
 
-import { MathCache } from "../../src/tui/latex.ts";
+import { MathCache } from "@/tui/latex.ts";
 
 test("math delimiters respect escapes, code, URLs and currency", async () => {
 	const math = new MathCache();

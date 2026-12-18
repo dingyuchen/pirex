@@ -1,4 +1,4 @@
-import { Effect, fromSync, fromPromise } from "../src/effect.ts";
+import { Effect, fromSync, fromPromise } from "@/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -7,14 +7,14 @@ import { PassThrough } from "node:stream";
 import { afterAll, beforeAll, onTestFinished, spyOn, test } from "bun:test";
 import { createCliRenderer } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
-import { registerAgent } from "../src/agents/registry.ts";
-import { SessionBase } from "../src/agents/types.ts";
-import { createChild } from "../src/children.ts";
-import { Conversation } from "../src/conversation.ts";
-import type { RunManifest } from "../src/domain.ts";
-import { writeJsonAtomic } from "../src/fsutil.ts";
-import { runPaths } from "../src/layout.ts";
-import { interactiveParent, parentInstructions } from "../src/parent.ts";
+import { registerAgent } from "@/agents/registry.ts";
+import { SessionBase } from "@/agents/types.ts";
+import { createChild } from "@/children.ts";
+import { Conversation } from "@/conversation.ts";
+import type { RunManifest } from "@/domain.ts";
+import { writeJsonAtomic } from "@/fsutil.ts";
+import { runPaths } from "@/layout.ts";
+import { interactiveParent, parentInstructions } from "@/parent.ts";
 import {
 	childTerminalTitle,
 	parentTerminalTitle,
@@ -23,9 +23,9 @@ import {
 	terminalTitleSequence,
 	withTerminalTitle,
 	writeTerminalTitle,
-} from "../src/title.ts";
-import { ChatUI, chatTitle } from "../src/tui/index.tsx";
-import { runWorker } from "../src/worker.ts";
+} from "@/title.ts";
+import { ChatUI, chatTitle } from "@/tui/index.tsx";
+import { runWorker } from "@/worker.ts";
 
 const FAKE_ACP = path.join(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";

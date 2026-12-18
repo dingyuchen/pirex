@@ -1,5 +1,5 @@
-import { asyncQuestions, type AsyncQuestion } from "../../domain.ts";
-import { type Obj, obj, str } from "../json.ts";
+import { asyncQuestions, type AsyncQuestion } from "@/domain.ts";
+import { type Obj, obj, str } from "@/agents/json.ts";
 
 const normalizeLabel = (text: string): string => text.replace(/\s+/g, " ").trim();
 

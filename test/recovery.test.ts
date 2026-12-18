@@ -7,11 +7,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, onTestFinished, spyOn, test } from "bun:test";
-import { registerAgent } from "../src/agents/registry.ts";
-import * as children from "../src/children.ts";
-import { Conversation } from "../src/conversation.ts";
-import { endsBusy, readTranscript } from "../src/transcript.ts";
-import { type ModelChoice, SessionBase } from "../src/agents/types.ts";
+import { registerAgent } from "@/agents/registry.ts";
+import * as children from "@/children.ts";
+import { Conversation } from "@/conversation.ts";
+import { endsBusy, readTranscript } from "@/transcript.ts";
+import { type ModelChoice, SessionBase } from "@/agents/types.ts";
 import {
 	type ChildManifest,
 	type ChildResult,
@@ -19,13 +19,13 @@ import {
 	type RunManifest,
 	type SessionRecord,
 	type UsageWait,
-} from "../src/domain.ts";
-import { appendJsonl, readEvents, readRecord, writeJsonAtomic } from "../src/fsutil.ts";
-import { childPaths, runPaths } from "../src/layout.ts";
-import { probeStoreLock } from "../src/lock.ts";
-import { paneModels } from "../src/models.ts";
-import { ChildSupervisor, driveParent, openParent } from "../src/parent.ts";
-import { runWorker } from "../src/worker.ts";
+} from "@/domain.ts";
+import { appendJsonl, readEvents, readRecord, writeJsonAtomic } from "@/fsutil.ts";
+import { childPaths, runPaths } from "@/layout.ts";
+import { probeStoreLock } from "@/lock.ts";
+import { paneModels } from "@/models.ts";
+import { ChildSupervisor, driveParent, openParent } from "@/parent.ts";
+import { runWorker } from "@/worker.ts";
 import { recoveryClock } from "./fixtures/recovery-clock.ts";
 import { readPromptLog } from "./fixtures/prompt-log.ts";
 

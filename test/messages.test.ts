@@ -1,4 +1,4 @@
-import { Effect } from "../src/effect.ts";
+import { Effect } from "@/effect.ts";
 // Messages between the agents of a run (messages.ts): addresses, the mailbox records, the inbox pump that delivers
 // them (steering a busy recipient, starting a turn in an idle one), automatic replies, the per-run limit, messages
 // that wait for a closed recipient, and children's results delivered through the parent's inbox.
@@ -10,16 +10,16 @@ import path from "node:path";
 import { afterAll, beforeAll, onTestFinished, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { registerAgent, unregisterAgent } from "../src/agents/registry.ts";
-import { SessionBase } from "../src/agents/types.ts";
-import { cancelChildren, createChild, listChildren } from "../src/children.ts";
-import { Conversation } from "../src/conversation.ts";
-import { readTranscript } from "../src/transcript.ts";
-import { type ChildManifest, type ChildResult, MESSAGE_LIMIT, Records, type RunManifest } from "../src/domain.ts";
-import { readEvents, readRecord, writeJsonAtomic } from "../src/fsutil.ts";
-import { childPaths, inboxFiles, runPaths } from "../src/layout.ts";
-import { acquireStoreLock } from "../src/lock.ts";
-import { paneMcpServer } from "../src/mcp.ts";
+import { registerAgent, unregisterAgent } from "@/agents/registry.ts";
+import { SessionBase } from "@/agents/types.ts";
+import { cancelChildren, createChild, listChildren } from "@/children.ts";
+import { Conversation } from "@/conversation.ts";
+import { readTranscript } from "@/transcript.ts";
+import { type ChildManifest, type ChildResult, MESSAGE_LIMIT, Records, type RunManifest } from "@/domain.ts";
+import { readEvents, readRecord, writeJsonAtomic } from "@/fsutil.ts";
+import { childPaths, inboxFiles, runPaths } from "@/layout.ts";
+import { acquireStoreLock } from "@/lock.ts";
+import { paneMcpServer } from "@/mcp.ts";
 import {
 	deliveryNote,
 	InboxPump,
@@ -31,10 +31,10 @@ import {
 	postMessage,
 	readInbox,
 	sendMessage,
-} from "../src/messages.ts";
-import { ChildSupervisor, openParent, parentOutstanding } from "../src/parent.ts";
-import { speakerOf } from "../src/tui/layout.ts";
-import { runWorker } from "../src/worker.ts";
+} from "@/messages.ts";
+import { ChildSupervisor, openParent, parentOutstanding } from "@/parent.ts";
+import { speakerOf } from "@/tui/layout.ts";
+import { runWorker } from "@/worker.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";

@@ -1,4 +1,4 @@
-import { Effect } from "../../src/effect.ts";
+import { Effect } from "@/effect.ts";
 import { describe, expect, test } from "bun:test";
 import { NativeImage, RGBA } from "@opentui/core";
 import {
@@ -11,8 +11,8 @@ import {
 	recolorMathSvg,
 	renderLatex,
 	unpremultiplyRgbaInPlace,
-} from "../../src/tui/latex.ts";
-import { COLORS } from "../../src/tui/style.ts";
+} from "@/tui/latex.ts";
+import { COLORS } from "@/tui/style.ts";
 
 describe("tui/latex", () => {
 	test("initializes WASM lazily and notifies ready subscribers once loaded", async () => {

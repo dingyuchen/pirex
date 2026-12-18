@@ -6,8 +6,8 @@ import { onTestFinished, test } from "bun:test";
 import { Effect } from "effect";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { claudeCodeServer } from "../src/agents/claude.ts";
-import { CodexSession } from "../src/agents/codex.ts";
+import { claudeCodeServer } from "@/agents/claude.ts";
+import { CodexSession } from "@/agents/codex.ts";
 import { scriptedServer } from "./fixtures/scripted-codex.ts";
 
 const codeMode = {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { attempt, Effect, fromPromise, Result } from "../src/effect.ts";
-import { commandOutput } from "../src/fsutil.ts";
+import { attempt, Effect, fromPromise, Result } from "@/effect.ts";
+import { commandOutput } from "@/fsutil.ts";
 
 test("attempt preserves the original filesystem error and code", () => {
 	const error = Object.assign(new Error("missing"), { code: "ENOENT" });

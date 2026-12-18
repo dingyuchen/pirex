@@ -15,7 +15,7 @@ import {
 	rank,
 	suggest,
 	usage,
-} from "../../src/tui/commands.tsx";
+} from "@/tui/commands.tsx";
 
 const names = (query: string): string[] => rank(query, COMMANDS, c => c.name).map(({ item }) => item.name);
 

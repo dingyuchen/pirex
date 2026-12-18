@@ -1,7 +1,7 @@
 // Pirex's OpenTUI interface with attachments, in OpenTUI's headless test renderer: the composer's chips with their
 // previews, what is sent, the pictures in the transcript (sent, and sent back by the agent), reopening a conversation,
 // and resizing. Pictures are checked cell by cell: half-block glyphs, their truecolor, and an aspect-correct size.
-import { Effect, fromPromise } from "../../src/effect.ts";
+import { Effect, fromPromise } from "@/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,16 +18,16 @@ import {
 	type Renderable,
 } from "@opentui/core";
 import { createMockKeys, createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { type IncomingMedia, type SendOptions, SessionBase } from "../../src/agents/types.ts";
-import { Conversation } from "../../src/conversation.ts";
-import { readTranscript } from "../../src/transcript.ts";
-import type { Attachment } from "../../src/domain.ts";
-import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "../../src/images.ts";
-import type { ModelSource } from "../../src/models.ts";
-import { MAX_MARKDOWN_IMAGES, markdownImageResolver } from "../../src/tui/attachments.tsx";
-import { ComposerInput } from "../../src/tui/composer.tsx";
-import { type ChatOptions, chatTitle, ChatUI, COLORS, taskResultLine } from "../../src/tui/index.tsx";
-import { initMermaidEngine } from "../../src/tui/mermaid.tsx";
+import { type IncomingMedia, type SendOptions, SessionBase } from "@/agents/types.ts";
+import { Conversation } from "@/conversation.ts";
+import { readTranscript } from "@/transcript.ts";
+import type { Attachment } from "@/domain.ts";
+import { cellAspect, fitCells, Thumbnails, thumbnailMax } from "@/images.ts";
+import type { ModelSource } from "@/models.ts";
+import { MAX_MARKDOWN_IMAGES, markdownImageResolver } from "@/tui/attachments.tsx";
+import { ComposerInput } from "@/tui/composer.tsx";
+import { type ChatOptions, chatTitle, ChatUI, COLORS, taskResultLine } from "@/tui/index.tsx";
+import { initMermaidEngine } from "@/tui/mermaid.tsx";
 import { encodePng, redOverBlue } from "../fixtures/png.ts";
 
 /** An agent that records what it is sent and does nothing until told. */
@@ -1195,7 +1195,7 @@ async function delivery(
 	answer: string,
 	more: { status?: "done" | "cancelled"; reason?: string; interrupted?: boolean; task?: string } = {},
 ): Promise<string> {
-	const { deliveryText } = await import("../../src/parent.ts");
+	const { deliveryText } = await import("@/parent.ts");
 	return await Effect.runPromise(
 		deliveryText(more.task ?? "check UI", "codex", childId, {
 			childId,

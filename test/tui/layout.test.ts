@@ -4,20 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "bun:test";
-import {
-	agentLabel,
-	attachmentKey,
-	clock,
-	foldedByDefault,
-	gutter,
-	originOf,
-	speakerOf,
-} from "../../src/tui/layout.ts";
-import { deliveryText, parseDelivery } from "../../src/parent.ts";
-import type { Attachment, ChildResult, TranscriptEntry } from "../../src/domain.ts";
-import { resumeCommand, resumeSequence } from "../../src/resume.ts";
-import { PIREX_COMMAND } from "../../src/pane.ts";
-import { COLORS } from "../../src/tui/style.ts";
+import { agentLabel, attachmentKey, clock, foldedByDefault, gutter, originOf, speakerOf } from "@/tui/layout.ts";
+import { deliveryText, parseDelivery } from "@/parent.ts";
+import type { Attachment, ChildResult, TranscriptEntry } from "@/domain.ts";
+import { resumeCommand, resumeSequence } from "@/resume.ts";
+import { PIREX_COMMAND } from "@/pane.ts";
+import { COLORS } from "@/tui/style.ts";
 
 const at = "2026-11-02T04:05:00Z";
 const child = {

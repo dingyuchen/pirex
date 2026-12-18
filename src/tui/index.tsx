@@ -37,22 +37,22 @@ import {
 	Show,
 	type Signal,
 } from "solid-js";
-import { approvalBadge } from "../approvals.ts";
-import type { Limit } from "../agents/limits.ts";
-import { AttachmentServer } from "../attachment-server.ts";
-import { displaySafe, LIMITS, pastedPaths, shellWords } from "../attachments.ts";
-import type { ApprovalRequest } from "../agents/types.ts";
-import { type Conversation, HANDOFF_CONTINUE_PROMPT, resumeLabel } from "../conversation.ts";
-import type { ApprovalOutcome, Attachment, TranscriptEntry } from "../domain.ts";
+import { approvalBadge } from "@/approvals.ts";
+import type { Limit } from "@/agents/limits.ts";
+import { AttachmentServer } from "@/attachment-server.ts";
+import { displaySafe, LIMITS, pastedPaths, shellWords } from "@/attachments.ts";
+import type { ApprovalRequest } from "@/agents/types.ts";
+import { type Conversation, HANDOFF_CONTINUE_PROMPT, resumeLabel } from "@/conversation.ts";
+import type { ApprovalOutcome, Attachment, TranscriptEntry } from "@/domain.ts";
 import { Cause, Deferred, Exit, Fiber } from "effect";
-import { attempt, Effect, fromPromise, fromSync, Result, runDetached } from "../effect.ts";
-import { errorMessage } from "../fsutil.ts";
-import type { HistoryThread, OpenedThread, ThreadHistory } from "../history.ts";
-import type { LineageSource } from "../lineage.ts";
-import { type ClipboardImage, readClipboardImage, Thumbnails } from "../images.ts";
-import { reportResume, type ResumeTarget } from "../resume.ts";
-import { shortWorkspace, terminalTitle } from "../title.ts";
-import type { ModelSource } from "../models.ts";
+import { attempt, Effect, fromPromise, fromSync, Result, runDetached } from "@/effect.ts";
+import { errorMessage } from "@/fsutil.ts";
+import type { HistoryThread, OpenedThread, ThreadHistory } from "@/history.ts";
+import type { LineageSource } from "@/lineage.ts";
+import { type ClipboardImage, readClipboardImage, Thumbnails } from "@/images.ts";
+import { reportResume, type ResumeTarget } from "@/resume.ts";
+import { shortWorkspace, terminalTitle } from "@/title.ts";
+import type { ModelSource } from "@/models.ts";
 import { configureSelection, copyText, includeCrossedRows } from "./selection.ts";
 import { shortcut } from "./keys.ts";
 
@@ -64,8 +64,8 @@ import { HistoryPicker } from "./history.tsx";
 import { Picker } from "./pick.tsx";
 import { LineagePicker } from "./lineage.tsx";
 import { UsagePicker } from "./usage.tsx";
-import { findEntries, gitReview } from "../review.ts";
-import type { DiffLauncher } from "../hunk/launch.ts";
+import { findEntries, gitReview } from "@/review.ts";
+import type { DiffLauncher } from "@/hunk/launch.ts";
 import { agentLabel, attachmentKey } from "./layout.ts";
 import { TrayItem, type TranscriptAttachmentView } from "./attachments.tsx";
 import { ScrollableTable, TABLE_PAN_STEP } from "./tables.tsx";

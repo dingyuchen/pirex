@@ -19,9 +19,9 @@ import {
 	safeName,
 	shellWords,
 	sniffMime,
-} from "../src/attachments.ts";
-import { createChild } from "../src/children.ts";
-import type { RunManifest } from "../src/domain.ts";
+} from "@/attachments.ts";
+import { createChild } from "@/children.ts";
+import type { RunManifest } from "@/domain.ts";
 import { redOverBlue } from "./fixtures/png.ts";
 
 let tmp = "";

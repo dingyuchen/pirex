@@ -5,8 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, test } from "bun:test";
-import { AcpSession, acpModelCatalog } from "../src/agents/acp.ts";
-import type { TurnOutcome } from "../src/agents/types.ts";
+import { AcpSession, acpModelCatalog } from "@/agents/acp.ts";
+import type { TurnOutcome } from "@/agents/types.ts";
 import { withinSeconds } from "./fixtures/recovery-clock.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");

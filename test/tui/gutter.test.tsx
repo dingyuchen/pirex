@@ -1,13 +1,13 @@
-import { Effect } from "../../src/effect.ts";
+import { Effect } from "@/effect.ts";
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { type ScrollBoxRenderable, TextAttributes } from "@opentui/core";
 import { testRender } from "@opentui/solid";
 import { type Accessor, createSignal, Show } from "solid-js";
-import { bindEphemeralImage, Thumbnails } from "../../src/images.ts";
-import { Transcript, TranscriptView } from "../../src/tui/groups.tsx";
-import { initMermaidEngine, MermaidCache } from "../../src/tui/mermaid.tsx";
-import { COLORS } from "../../src/tui/style.ts";
+import { bindEphemeralImage, Thumbnails } from "@/images.ts";
+import { Transcript, TranscriptView } from "@/tui/groups.tsx";
+import { initMermaidEngine, MermaidCache } from "@/tui/mermaid.tsx";
+import { COLORS } from "@/tui/style.ts";
 import { redOverBlue } from "../fixtures/png.ts";
 
 const at = "2026-01-01T12:00:00Z";

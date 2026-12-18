@@ -6,12 +6,12 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { listAgents, providerLabel } from "../agents/registry.ts";
-import type { ModelChoice } from "../agents/types.ts";
+import { listAgents, providerLabel } from "@/agents/registry.ts";
+import type { ModelChoice } from "@/agents/types.ts";
 import type { Fiber } from "effect";
-import { attempt, Effect, Result } from "../effect.ts";
-import { modelEffort } from "../model-choice.ts";
-import type { ModelSource } from "../models.ts";
+import { attempt, Effect, Result } from "@/effect.ts";
+import { modelEffort } from "@/model-choice.ts";
+import type { ModelSource } from "@/models.ts";
 import { fuzzyMatch, quotePath, type Suggestion, type Suggestions } from "./commands.tsx";
 
 export const MAX_PROJECT_FILES = 5000;

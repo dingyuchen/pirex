@@ -10,10 +10,10 @@ import path from "node:path";
 import { type NativeImage, RGBA } from "@opentui/core";
 import { createMemo, Show } from "solid-js";
 import type { DiagramType } from "pele";
-import { displaySafe } from "../attachments.ts";
-import { attempt, Effect, fromPromise, Result } from "../effect.ts";
-import { errorMessage, randomHex } from "../fsutil.ts";
-import { cellPixels, type TerminalGeometry } from "../images.ts";
+import { displaySafe } from "@/attachments.ts";
+import { attempt, Effect, fromPromise, Result } from "@/effect.ts";
+import { errorMessage, randomHex } from "@/fsutil.ts";
+import { cellPixels, type TerminalGeometry } from "@/images.ts";
 import {
 	createGraphic,
 	FoldedImage,

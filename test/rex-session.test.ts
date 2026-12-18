@@ -1,5 +1,5 @@
 import { Fiber } from "effect";
-import { Effect } from "../src/effect.ts";
+import { Effect } from "@/effect.ts";
 // Stale Rex session rebinding on /resume, attach, delegation, /lineage, /diff,
 // orphaned parent lock recovery when a previous pane did not exit properly, and parent /new creating a fresh run.
 import assert from "node:assert/strict";
@@ -7,20 +7,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
-import { registerAgent } from "../src/agents/registry.ts";
-import { type ChildManifest, Records, type RunManifest } from "../src/domain.ts";
-import { readRecord, writeJsonAtomic } from "../src/fsutil.ts";
-import { unavailable, workspaceThreads } from "../src/history.ts";
-import { hunkDiffLauncher } from "../src/hunk/launch.ts";
-import { childPaths, runPaths } from "../src/layout.ts";
-import { activateLineageNode, type LineageNode } from "../src/lineage.ts";
-import { probeStoreLock, StoreLockedError } from "../src/lock.ts";
-import { PIREX_COMMAND } from "../src/pane.ts";
-import { createRun, openParent, finishPane } from "../src/parent.ts";
-import { resumeSequence } from "../src/resume.ts";
-import { createSession, isTargetNotFound, RexError } from "../src/rex.ts";
-import { rebindDeadRexSession, reclaimOrphanedPaneLock } from "../src/rex-session.ts";
-import { superviseChild } from "../src/supervise.ts";
+import { registerAgent } from "@/agents/registry.ts";
+import { type ChildManifest, Records, type RunManifest } from "@/domain.ts";
+import { readRecord, writeJsonAtomic } from "@/fsutil.ts";
+import { unavailable, workspaceThreads } from "@/history.ts";
+import { hunkDiffLauncher } from "@/hunk/launch.ts";
+import { childPaths, runPaths } from "@/layout.ts";
+import { activateLineageNode, type LineageNode } from "@/lineage.ts";
+import { probeStoreLock, StoreLockedError } from "@/lock.ts";
+import { PIREX_COMMAND } from "@/pane.ts";
+import { createRun, openParent, finishPane } from "@/parent.ts";
+import { resumeSequence } from "@/resume.ts";
+import { createSession, isTargetNotFound, RexError } from "@/rex.ts";
+import { rebindDeadRexSession, reclaimOrphanedPaneLock } from "@/rex-session.ts";
+import { superviseChild } from "@/supervise.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";

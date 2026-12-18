@@ -5,8 +5,8 @@ import { createMutable } from "solid-js/store";
 import stringWidth from "string-width";
 import type { Fiber } from "effect";
 import type { Shortcut } from "./keys.ts";
-import { displaySafe } from "../attachments.ts";
-import { Effect } from "../effect.ts";
+import { displaySafe } from "@/attachments.ts";
+import { Effect } from "@/effect.ts";
 import { COLORS, type ColorName } from "./style.ts";
 
 type Candidate = {

@@ -1,4 +1,4 @@
-import { Effect } from "../../src/effect.ts";
+import { Effect } from "@/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -8,7 +8,7 @@ import { OptimizedBuffer } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { render } from "@opentui/solid";
 import { createSignal } from "solid-js";
-import { Markdown, type RenderedMarkdown } from "../../src/tui/markdown.tsx";
+import { Markdown, type RenderedMarkdown } from "@/tui/markdown.tsx";
 import {
 	initMermaidEngine,
 	isMermaidEngineReady,
@@ -21,8 +21,8 @@ import {
 	renderMermaidSvg,
 	resolveMermaidTheme,
 	themeMermaidSvg,
-} from "../../src/tui/mermaid.tsx";
-import { COLORS } from "../../src/tui/style.ts";
+} from "@/tui/mermaid.tsx";
+import { COLORS } from "@/tui/style.ts";
 
 type TestSetup = Awaited<ReturnType<typeof createTestRenderer>>;
 

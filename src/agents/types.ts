@@ -10,8 +10,8 @@
 // Input may carry attachments (attachments.ts): each runtime sends them in its own typed form (Codex `localImage`
 // items, Claude image and document blocks, ACP image and resource blocks) and says where Pirex keeps each one in the
 // text. Images the agent sends back arrive as `media` events; the conversation stores them.
-import { attempt, Effect } from "../effect.ts";
-import type { AsyncQuestion, Attachment } from "../domain.ts";
+import { attempt, Effect } from "@/effect.ts";
+import type { AsyncQuestion, Attachment } from "@/domain.ts";
 import { classifyFailure } from "./failures.ts";
 import type { Limit } from "./limits.ts";
 

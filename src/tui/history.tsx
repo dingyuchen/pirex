@@ -2,8 +2,8 @@
 // Enter (or a click) opens the highlighted thread in this pane, Esc closes. It only lists and draws; ChatUI decides
 // whether a switch may happen and carries it out.
 import { batch, createSignal } from "solid-js";
-import { displaySafe } from "../attachments.ts";
-import { ago, filterThreads, type HistoryThread, unavailable } from "../history.ts";
+import { displaySafe } from "@/attachments.ts";
+import { ago, filterThreads, type HistoryThread, unavailable } from "@/history.ts";
 import type { Shortcut } from "./keys.ts";
 import {
 	BrowserPicker,

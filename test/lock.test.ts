@@ -5,8 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
-import { createJsonExclusive, readJson } from "../src/fsutil.ts";
-import { acquireStoreLock, probeStoreLock, StoreLockedError } from "../src/lock.ts";
+import { createJsonExclusive, readJson } from "@/fsutil.ts";
+import { acquireStoreLock, probeStoreLock, StoreLockedError } from "@/lock.ts";
 
 const LOCK_MODULE = path.resolve(import.meta.dir, "../src/lock.ts");
 let tmp = "";

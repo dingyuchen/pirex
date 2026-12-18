@@ -10,7 +10,7 @@
 // Only the newest text block is looked at for it. Claude Code is run with CLAUDE_CODE_MAX_RETRIES=0 (`env`), so it does
 // not retry them itself.
 
-import { attempt, Result } from "../../src/effect.ts";
+import { attempt, Result } from "@/effect.ts";
 
 export type MessagesRequest = { url: string; body: unknown };
 

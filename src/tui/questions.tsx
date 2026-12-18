@@ -1,8 +1,8 @@
 import { useTerminalDimensions } from "@opentui/solid";
 import { batch, Index, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
-import { displaySafe } from "../attachments.ts";
-import type { AsyncQuestion } from "../domain.ts";
+import { displaySafe } from "@/attachments.ts";
+import type { AsyncQuestion } from "@/domain.ts";
 import { firstVisible, type PickerViewProps } from "./picker-list.tsx";
 import { COLORS } from "./style.ts";
 

@@ -2,8 +2,8 @@
 // events and the answers to its requests in the test's hands.
 import fs from "node:fs";
 import path from "node:path";
-import { openCodeState } from "../../src/agents/opencode-server.ts";
-import { randomHex, writeJsonAtomic } from "../../src/fsutil.ts";
+import { openCodeState } from "@/agents/opencode-server.ts";
+import { randomHex, writeJsonAtomic } from "@/fsutil.ts";
 
 /** Answers a request the session made; undefined gives the usual success. */
 export type Answer = () => Response | undefined | Promise<Response | undefined>;

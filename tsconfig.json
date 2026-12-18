@@ -11,6 +11,8 @@
     "jsxImportSource": "@opentui/solid",
     "noEmit": true,
     "allowImportingTsExtensions": true,
+    // `@/x.ts` is `src/x.ts`. Bun reads this mapping too, at run time and in `bun build --compile`.
+    "paths": { "@/*": ["./src/*"] },
 
     "strict": true,
     "noUncheckedIndexedAccess": true,

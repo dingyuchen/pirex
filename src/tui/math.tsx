@@ -11,9 +11,9 @@ import {
 import { extend, useRenderer } from "@opentui/solid";
 import { createEffect, createMemo, Index, onCleanup, Show, splitProps, untrack } from "solid-js";
 import stringWidth from "string-width";
-import { displaySafe } from "../attachments.ts";
-import { attempt, Result } from "../effect.ts";
-import { cellPixels } from "../images.ts";
+import { displaySafe } from "@/attachments.ts";
+import { attempt, Result } from "@/effect.ts";
+import { cellPixels } from "@/images.ts";
 import {
 	createGraphic,
 	FoldedImage,

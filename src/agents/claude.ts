@@ -8,7 +8,7 @@
 // 5 MB, the API's limit), a PDF or small text file as a `document` block, anything else by the path in the attachment
 // note. Image blocks in Claude's replies and in tool results (the Read tool on an image) come back as media.
 import { Stream } from "effect";
-import { attempt, Result, Effect, fromSync, fromPromise, runDetached } from "../effect.ts";
+import { attempt, Result, Effect, fromSync, fromPromise, runDetached } from "@/effect.ts";
 import { classifyFailure } from "./failures.ts";
 import { accountLimits } from "./limits.ts";
 import {
@@ -23,9 +23,9 @@ import {
 	type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.ts";
-import type { Attachment } from "../domain.ts";
-import { errorMessage } from "../fsutil.ts";
+import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "@/attachments.ts";
+import type { Attachment } from "@/domain.ts";
+import { errorMessage } from "@/fsutil.ts";
 import { claudeBin, claudeUnavailable } from "./binaries.ts";
 export { claudeBin, claudeUnavailable };
 import {

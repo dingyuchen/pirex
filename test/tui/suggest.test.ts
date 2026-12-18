@@ -1,16 +1,16 @@
 // Enter with the suggestion list open on a command's optional argument, in OpenTUI's headless test renderer: with
 // nothing typed or chosen for the argument, the line runs as typed.
-import { Effect } from "../../src/effect.ts";
+import { Effect } from "@/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { SessionBase } from "../../src/agents/types.ts";
-import { Conversation } from "../../src/conversation.ts";
-import type { Attachment } from "../../src/domain.ts";
-import { ChatUI, chatTitle } from "../../src/tui/index.tsx";
+import { SessionBase } from "@/agents/types.ts";
+import { Conversation } from "@/conversation.ts";
+import type { Attachment } from "@/domain.ts";
+import { ChatUI, chatTitle } from "@/tui/index.tsx";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";

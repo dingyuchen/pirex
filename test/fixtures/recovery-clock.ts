@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { jest } from "bun:test";
-import type { Conversation } from "../../src/conversation.ts";
+import type { Conversation } from "@/conversation.ts";
 
 /** Freeze the caller's clock only. Agent processes and their I/O still run normally. */
 export function recoveryClock() {

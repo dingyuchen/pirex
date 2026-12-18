@@ -8,15 +8,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, spyOn, test } from "bun:test";
-import { AcpSession } from "../src/agents/acp.ts";
-import { registerAgent, startAgent, unregisterAgent } from "../src/agents/registry.ts";
-import { Conversation } from "../src/conversation.ts";
-import { fromPromise, Result } from "../src/effect.ts";
-import { readTranscript } from "../src/transcript.ts";
-import { Records, type RunManifest, type SessionRecord, type TranscriptEntry } from "../src/domain.ts";
-import { runPaths } from "../src/layout.ts";
-import { openParent } from "../src/parent.ts";
-import { readRecord, writeJsonAtomic } from "../src/fsutil.ts";
+import { AcpSession } from "@/agents/acp.ts";
+import { registerAgent, startAgent, unregisterAgent } from "@/agents/registry.ts";
+import { Conversation } from "@/conversation.ts";
+import { fromPromise, Result } from "@/effect.ts";
+import { readTranscript } from "@/transcript.ts";
+import { Records, type RunManifest, type SessionRecord, type TranscriptEntry } from "@/domain.ts";
+import { runPaths } from "@/layout.ts";
+import { openParent } from "@/parent.ts";
+import { readRecord, writeJsonAtomic } from "@/fsutil.ts";
 import {
 	buildHandoff,
 	capOutput,
@@ -26,8 +26,8 @@ import {
 	priorityOrder,
 	transitionPolicy,
 	withHandoff,
-} from "../src/handoff.ts";
-import { paneModels } from "../src/models.ts";
+} from "@/handoff.ts";
+import { paneModels } from "@/models.ts";
 import { readPromptLog } from "./fixtures/prompt-log.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");

@@ -1,12 +1,12 @@
-import { Effect } from "../src/effect.ts";
+import { Effect } from "@/effect.ts";
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findEntries, gitReview } from "../src/review.ts";
-import { clock } from "../src/tui/layout.ts";
-import type { TranscriptEntry } from "../src/domain.ts";
+import { findEntries, gitReview } from "@/review.ts";
+import { clock } from "@/tui/layout.ts";
+import type { TranscriptEntry } from "@/domain.ts";
 
 test("gitReview separates staged and unstaged diffs and reports /changes", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pirex-review-"));

@@ -2,9 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Cause } from "effect";
-import { attempt, Effect, fromSync, Result } from "../effect.ts";
-import { findExecutable, readJson, writeJsonAtomic } from "../fsutil.ts";
-import { withStartupLock, identity, privateDirectory } from "../servers/manager.ts";
+import { attempt, Effect, fromSync, Result } from "@/effect.ts";
+import { findExecutable, readJson, writeJsonAtomic } from "@/fsutil.ts";
+import { withStartupLock, identity, privateDirectory } from "@/servers/manager.ts";
 import { codexBin } from "./binaries.ts";
 import { obj, str } from "./json.ts";
 

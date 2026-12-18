@@ -1,4 +1,4 @@
-import { Effect } from "../src/effect.ts";
+import { Effect } from "@/effect.ts";
 import { executePirex } from "./fixtures/execute.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,12 +7,12 @@ import path from "node:path";
 import { onTestFinished, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { SessionBase } from "../src/agents/types.ts";
-import { Conversation } from "../src/conversation.ts";
-import { readTranscript } from "../src/transcript.ts";
-import type { RunManifest } from "../src/domain.ts";
-import { childPaths, runPaths } from "../src/layout.ts";
-import { paneMcpServer } from "../src/mcp.ts";
+import { SessionBase } from "@/agents/types.ts";
+import { Conversation } from "@/conversation.ts";
+import { readTranscript } from "@/transcript.ts";
+import type { RunManifest } from "@/domain.ts";
+import { childPaths, runPaths } from "@/layout.ts";
+import { paneMcpServer } from "@/mcp.ts";
 import { redOverBlue } from "./fixtures/png.ts";
 
 class Session extends SessionBase {

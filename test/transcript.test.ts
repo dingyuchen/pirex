@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "bun:test";
-import { mediaSince, readTranscript } from "../src/transcript.ts";
-import type { Attachment, TranscriptEntry } from "../src/domain.ts";
+import { mediaSince, readTranscript } from "@/transcript.ts";
+import type { Attachment, TranscriptEntry } from "@/domain.ts";
 
 test("strict transcript reads tolerate missing files and damaged lines but report I/O errors", () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-transcript-"));

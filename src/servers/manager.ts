@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { Fiber } from "effect";
-import { Effect, fromSync } from "../effect.ts";
-import { acquireStoreLock, StoreLockedError } from "../lock.ts";
+import { Effect, fromSync } from "@/effect.ts";
+import { acquireStoreLock, StoreLockedError } from "@/lock.ts";
 
 export function identity(parts: readonly string[]) {
 	return new Bun.CryptoHasher("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 24);

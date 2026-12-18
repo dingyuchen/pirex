@@ -3,10 +3,10 @@
 // Rex pane or reopens a closed instance via `pirex attach`, Esc closes.
 import { batch, createSignal } from "solid-js";
 import stringWidth from "string-width";
-import { displaySafe } from "../attachments.ts";
-import { Effect, Result } from "../effect.ts";
-import { errorMessage } from "../fsutil.ts";
-import type { LineageActionResult, LineageNode, LineageSource } from "../lineage.ts";
+import { displaySafe } from "@/attachments.ts";
+import { Effect, Result } from "@/effect.ts";
+import { errorMessage } from "@/fsutil.ts";
+import type { LineageActionResult, LineageNode, LineageSource } from "@/lineage.ts";
 import type { Shortcut } from "./keys.ts";
 import {
 	BrowserPicker,

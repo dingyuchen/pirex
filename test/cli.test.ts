@@ -5,9 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
 import { arr, obj } from "@earendil-works/pi-schema";
-import { LoggedEventSchema, parseRecord, recordKind, type RunManifest } from "../src/domain.ts";
-import { writeJsonAtomic } from "../src/fsutil.ts";
-import { PIREX_COMMAND } from "../src/pane.ts";
+import { LoggedEventSchema, parseRecord, recordKind, type RunManifest } from "@/domain.ts";
+import { writeJsonAtomic } from "@/fsutil.ts";
+import { PIREX_COMMAND } from "@/pane.ts";
 
 const [pirex, ...pirexArgs] = PIREX_COMMAND;
 /** The part of `inspect --json` this test reads. */
@@ -379,7 +379,7 @@ test("`pirex doctor` fails only for the default agent's sign-in, and warns about
 });
 
 test("the version Pirex reports to agents is package.json's", async () => {
-	const { VERSION } = await import("../src/version.ts");
+	const { VERSION } = await import("@/version.ts");
 	const pkg: unknown = await Bun.file(path.resolve(import.meta.dir, "../package.json")).json();
 	assert.equal(VERSION, typeof pkg === "object" && pkg !== null && "version" in pkg ? pkg.version : undefined);
 });

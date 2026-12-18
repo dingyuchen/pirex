@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, test } from "bun:test";
-import { AttachmentServer } from "../src/attachment-server.ts";
+import { AttachmentServer } from "@/attachment-server.ts";
 import { redOverBlue } from "./fixtures/png.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-attachment-server-"));

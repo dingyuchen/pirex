@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import type { KeyEvent } from "@opentui/core";
 import { testRender } from "@opentui/solid";
-import type { TranscriptView } from "../../src/tui/groups.tsx";
-import type { PickEntry } from "../../src/tui/pick-types.ts";
-import { Picker } from "../../src/tui/pick.tsx";
-import { COLORS } from "../../src/tui/style.ts";
+import type { TranscriptView } from "@/tui/groups.tsx";
+import type { PickEntry } from "@/tui/pick-types.ts";
+import { Picker } from "@/tui/pick.tsx";
+import { COLORS } from "@/tui/style.ts";
 
 function open(entries: PickEntry[]) {
 	const previews: (PickEntry | undefined)[] = [];

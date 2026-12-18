@@ -8,7 +8,7 @@ import {
 	type Selection,
 	TextAttributes,
 } from "@opentui/core";
-import { Effect, fromPromise, fromSync } from "../effect.ts";
+import { Effect, fromPromise, fromSync } from "@/effect.ts";
 
 /** A Rex session can gain attached clients after startup. Forward to them even after a native copy. */
 export function copyText(

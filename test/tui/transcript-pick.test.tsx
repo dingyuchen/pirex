@@ -4,11 +4,11 @@ import type { ScrollBoxRenderable } from "@opentui/core";
 import { testRender } from "@opentui/solid";
 import { type Accessor, createSignal, Show } from "solid-js";
 import { redOverBlue } from "../fixtures/png.ts";
-import { bindEphemeralImage, Thumbnails } from "../../src/images.ts";
-import { Transcript, TranscriptView } from "../../src/tui/groups.tsx";
-import { ScrollableTable } from "../../src/tui/tables.tsx";
-import { ToolGroup } from "../../src/tui/tools.tsx";
-import { WorkGroup } from "../../src/tui/work.tsx";
+import { bindEphemeralImage, Thumbnails } from "@/images.ts";
+import { Transcript, TranscriptView } from "@/tui/groups.tsx";
+import { ScrollableTable } from "@/tui/tables.tsx";
+import { ToolGroup } from "@/tui/tools.tsx";
+import { WorkGroup } from "@/tui/work.tsx";
 
 const at = "2026-01-01T12:00:00Z";
 

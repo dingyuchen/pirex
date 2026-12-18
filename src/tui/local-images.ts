@@ -14,11 +14,11 @@ import {
 	safeName,
 	sniffMime,
 	type ImageMime,
-} from "../attachments.ts";
-import type { Attachment } from "../domain.ts";
-import { attempt, Result } from "../effect.ts";
-import { errorCode, leavesDir } from "../fsutil.ts";
-import { bindEphemeralImage } from "../images.ts";
+} from "@/attachments.ts";
+import type { Attachment } from "@/domain.ts";
+import { attempt, Result } from "@/effect.ts";
+import { errorCode, leavesDir } from "@/fsutil.ts";
+import { bindEphemeralImage } from "@/images.ts";
 
 const URI_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const WIN_DRIVE = /^[a-zA-Z]:[\\/]/;

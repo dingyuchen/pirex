@@ -3,8 +3,8 @@
 import { Fiber, Stream } from "effect";
 // Bun replaces the bare "ws" import with a client that lacks ws+unix support.
 import WebSocket from "pirex-ws";
-import { attempt, Result, Effect, fromSync, fromPromise, runDetached } from "../effect.ts";
-import { errorMessage, settleWithin } from "../fsutil.ts";
+import { attempt, Result, Effect, fromSync, fromPromise, runDetached } from "@/effect.ts";
+import { errorMessage, settleWithin } from "@/fsutil.ts";
 
 export type JsonRpcHandlers = {
 	/** A notification from the server. */

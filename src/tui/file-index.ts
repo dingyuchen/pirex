@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { Fiber } from "effect";
-import { attempt, Effect, fromPromise, fromSync, Result, runDetached } from "../effect.ts";
+import { attempt, Effect, fromPromise, fromSync, Result, runDetached } from "@/effect.ts";
 import { fuzzyMatch } from "./commands.tsx";
 import { type FileHit, listProjectFiles, MAX_PROJECT_FILES, rankFiles, walkProjectFiles } from "./mentions.ts";
 

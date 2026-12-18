@@ -5,8 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, spyOn, test } from "bun:test";
-import { ProjectFileIndex } from "../../src/tui/file-index.ts";
-import { clearProjectFileCache, type DelegateMention, suggestMentions } from "../../src/tui/mentions.ts";
+import { ProjectFileIndex } from "@/tui/file-index.ts";
+import { clearProjectFileCache, type DelegateMention, suggestMentions } from "@/tui/mentions.ts";
 
 let tmp = "";
 let index: ProjectFileIndex | undefined;

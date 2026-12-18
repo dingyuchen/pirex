@@ -8,8 +8,8 @@ import path from "node:path";
 import { useTerminalDimensions } from "@opentui/solid";
 import { type Accessor, batch, createMemo, createSignal, Index, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
-import { displaySafe } from "../attachments.ts";
-import { attempt, Result } from "../effect.ts";
+import { displaySafe } from "@/attachments.ts";
+import { attempt, Result } from "@/effect.ts";
 import { PickerLine, PickerList, type PickerViewProps } from "./picker-list.tsx";
 import { COLORS } from "./style.ts";
 

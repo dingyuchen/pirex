@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import type { Attachment, TranscriptEntry } from "../domain.ts";
+import type { Attachment, TranscriptEntry } from "@/domain.ts";
 
 export const gutter = (width: number) => (width >= 100 ? 12 : width >= 60 ? 6 : 2);
 export const agentLabel = (ref: string) => ref.split(":")[0]!;

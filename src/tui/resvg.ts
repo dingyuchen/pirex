@@ -7,9 +7,9 @@ import { NativeImage } from "@opentui/core";
 import type { ResvgRenderOptions } from "@resvg/resvg-wasm";
 import resvgWasmPath from "@resvg/resvg-wasm/index_bg.wasm" with { type: "file" };
 import { Fiber } from "effect";
-import { attempt, Effect, fromPromise } from "../effect.ts";
-import { errorMessage } from "../fsutil.ts";
-import { fitImage, ImageCache } from "../images.ts";
+import { attempt, Effect, fromPromise } from "@/effect.ts";
+import { errorMessage } from "@/fsutil.ts";
+import { fitImage, ImageCache } from "@/images.ts";
 
 export type ResvgModule = typeof import("@resvg/resvg-wasm");
 export type ResvgConstructor = ResvgModule["Resvg"];

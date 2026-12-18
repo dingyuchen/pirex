@@ -3,13 +3,13 @@ import { batch, createMemo, createSignal, For, onCleanup, Show, type Signal } fr
 import { createMutable } from "solid-js/store";
 import stringWidth from "string-width";
 import { pickerNavigation, type Shortcut } from "./keys.ts";
-import type { ModelChoice } from "../agents/types.ts";
-import { displaySafe } from "../attachments.ts";
+import type { ModelChoice } from "@/agents/types.ts";
+import { displaySafe } from "@/attachments.ts";
 import { Cause, type Fiber } from "effect";
-import { attempt, Effect, fromSync, Result, runDetached } from "../effect.ts";
-import { errorMessage } from "../fsutil.ts";
-import { directModel, modelEffort } from "../model-choice.ts";
-import type { Catalog, ModelSource } from "../models.ts";
+import { attempt, Effect, fromSync, Result, runDetached } from "@/effect.ts";
+import { errorMessage } from "@/fsutil.ts";
+import { directModel, modelEffort } from "@/model-choice.ts";
+import type { Catalog, ModelSource } from "@/models.ts";
 import {
 	movePicker,
 	PickerFooter,

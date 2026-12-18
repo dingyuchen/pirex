@@ -12,11 +12,11 @@ import {
 	type OpenCodeClient,
 	type OpenCodeEvent,
 } from "@opencode/client";
-import { decodeBase64, isImageMime, textWithNotes } from "../attachments.ts";
-import type { Attachment } from "../domain.ts";
-import { attempt, Result, Effect, fromSync, fromPromise, runDetached } from "../effect.ts";
-import { errorMessage, writeJsonAtomic } from "../fsutil.ts";
-import { ThreadOwner } from "../servers/thread.ts";
+import { decodeBase64, isImageMime, textWithNotes } from "@/attachments.ts";
+import type { Attachment } from "@/domain.ts";
+import { attempt, Result, Effect, fromSync, fromPromise, runDetached } from "@/effect.ts";
+import { errorMessage, writeJsonAtomic } from "@/fsutil.ts";
+import { ThreadOwner } from "@/servers/thread.ts";
 import { classifyFailure } from "./failures.ts";
 import { oneLine, SessionBase, type ModelChoice, type SendOptions, type StartOptions } from "./types.ts";
 

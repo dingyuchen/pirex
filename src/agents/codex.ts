@@ -6,16 +6,16 @@
 // a small text file as a text item holding its content, anything else by the path in the attachment note. Images the
 // agent looks at (`imageView` items) or generates (`imageGeneration`) come back as media.
 import { Cause, Fiber, Semaphore } from "effect";
-import { Result, Effect, fromSync, runDetached } from "../effect.ts";
-import { errorMessage } from "../fsutil.ts";
+import { Result, Effect, fromSync, runDetached } from "@/effect.ts";
+import { errorMessage } from "@/fsutil.ts";
 import { type Obj, list, obj, str } from "./json.ts";
 import { classifyFailure, type FailureSignals } from "./failures.ts";
 import { codexLimits, exhaustedReset } from "./limits.ts";
-import { decodeBase64, inlineText, textWithNotes } from "../attachments.ts";
-import { asyncQuestions, type Attachment } from "../domain.ts";
+import { decodeBase64, inlineText, textWithNotes } from "@/attachments.ts";
+import { asyncQuestions, type Attachment } from "@/domain.ts";
 import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.ts";
 import { codexEndpoint, type CodexEndpoint } from "./codex-server.ts";
-import { ThreadOwner } from "../servers/thread.ts";
+import { ThreadOwner } from "@/servers/thread.ts";
 import {
 	type CodeModeSpec,
 	type Failure,
@@ -28,7 +28,7 @@ import {
 } from "./types.ts";
 import { codexBin } from "./binaries.ts";
 export { codexBin };
-import { VERSION } from "../version.ts";
+import { VERSION } from "@/version.ts";
 
 const CLIENT = { name: "pirex", title: "Pirex", version: VERSION };
 const RATE_LIMIT_READ_TIMEOUT_MS = 5_000;

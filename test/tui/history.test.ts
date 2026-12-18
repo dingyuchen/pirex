@@ -1,7 +1,7 @@
 // /continue and /resume in the pane, in OpenTUI's headless test renderer: /continue carries on a usage wait (or hands
 // off to a provider queued with /model); /resume lists saved threads, filters, refuses what cannot be opened, opens the
 // chosen one beside the current thread and leaves for it, and backs out safely on failure, Esc or new work.
-import { Effect, fromPromise } from "../../src/effect.ts";
+import { Effect, fromPromise } from "@/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,12 +9,12 @@ import path from "node:path";
 import { afterAll, afterEach, test } from "bun:test";
 import type { CapturedFrame } from "@opentui/core";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { SessionBase } from "../../src/agents/types.ts";
-import { Conversation } from "../../src/conversation.ts";
-import type { Attachment } from "../../src/domain.ts";
-import type { HistoryThread, OpenedThread, ThreadHistory } from "../../src/history.ts";
-import type { ModelSource } from "../../src/models.ts";
-import { ChatUI, HANDOFF_CONTINUE_PROMPT, chatTitle } from "../../src/tui/index.tsx";
+import { SessionBase } from "@/agents/types.ts";
+import { Conversation } from "@/conversation.ts";
+import type { Attachment } from "@/domain.ts";
+import type { HistoryThread, OpenedThread, ThreadHistory } from "@/history.ts";
+import type { ModelSource } from "@/models.ts";
+import { ChatUI, HANDOFF_CONTINUE_PROMPT, chatTitle } from "@/tui/index.tsx";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";

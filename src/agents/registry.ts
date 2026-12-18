@@ -6,12 +6,12 @@
 //
 // at $PIREX_AGENTS_FILE, else $XDG_CONFIG_HOME/pirex/agents.json, else ~/.config/pirex/agents.json.
 // `pirex agents add NAME -- COMMAND [ARGS...]` writes it.
-import { attempt, Result, Effect, fromSync, fromPromise } from "../effect.ts";
+import { attempt, Result, Effect, fromSync, fromPromise } from "@/effect.ts";
 import os from "node:os";
 import path from "node:path";
 import { arr, map, opt, str } from "@earendil-works/pi-schema";
-import { openObject, recordKind } from "../domain.ts";
-import { findExecutable, readRecord, writeJsonAtomic } from "../fsutil.ts";
+import { openObject, recordKind } from "@/domain.ts";
+import { findExecutable, readRecord, writeJsonAtomic } from "@/fsutil.ts";
 import type { AcpCommand } from "./acp.ts";
 import { claudeBin, claudeUnavailable, codexBin, opencodeBin } from "./binaries.ts";
 import type { AgentSession, StartOptions } from "./types.ts";

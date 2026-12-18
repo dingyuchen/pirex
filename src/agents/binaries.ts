@@ -1,5 +1,5 @@
-import { findExecutable } from "../fsutil.ts";
-import { COMPILED } from "../pane.ts";
+import { findExecutable } from "@/fsutil.ts";
+import { COMPILED } from "@/pane.ts";
 
 /** The binary Pirex runs as Codex: `$PIREX_CODEX_BIN`, else `codex` on PATH. */
 export const codexBin = (): string => process.env["PIREX_CODEX_BIN"] || "codex";

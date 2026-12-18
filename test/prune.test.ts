@@ -5,12 +5,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
-import type { ChildManifest, ChildResult, ParentResult, RunManifest } from "../src/domain.ts";
-import { appendLog, writeJsonAtomic } from "../src/fsutil.ts";
-import { excludeStateDir } from "../src/git-exclude.ts";
-import { childPaths, runPaths } from "../src/layout.ts";
-import { parseAge, pruneRuns } from "../src/prune.ts";
-import { PIREX_COMMAND } from "../src/pane.ts";
+import type { ChildManifest, ChildResult, ParentResult, RunManifest } from "@/domain.ts";
+import { appendLog, writeJsonAtomic } from "@/fsutil.ts";
+import { excludeStateDir } from "@/git-exclude.ts";
+import { childPaths, runPaths } from "@/layout.ts";
+import { parseAge, pruneRuns } from "@/prune.ts";
+import { PIREX_COMMAND } from "@/pane.ts";
 
 const [pirex, ...pirexArgs] = PIREX_COMMAND;
 const DAY = 86_400_000;

@@ -8,18 +8,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, onTestFinished, test } from "bun:test";
-import { attempt, Result } from "../src/effect.ts";
-import { paneMcpServer } from "../src/mcp.ts";
-import { AcpSession } from "../src/agents/acp.ts";
-import { ClaudeSession, claudeBin } from "../src/agents/claude.ts";
-import { CodexSession, codexErrorInfo } from "../src/agents/codex.ts";
-import { codexEndpoint } from "../src/agents/codex-server.ts";
-import { OpenCodeSession } from "../src/agents/opencode.ts";
-import { acpFailure } from "../src/agents/acp.ts";
-import { classifyFailure } from "../src/agents/failures.ts";
-import { JsonRpcError, JsonRpcProcess } from "../src/agents/jsonrpc.ts";
-import { exhaustedReset } from "../src/agents/limits.ts";
-import { deliveryText, parseDelivery } from "../src/parent.ts";
+import { attempt, Result } from "@/effect.ts";
+import { paneMcpServer } from "@/mcp.ts";
+import { AcpSession } from "@/agents/acp.ts";
+import { ClaudeSession, claudeBin } from "@/agents/claude.ts";
+import { CodexSession, codexErrorInfo } from "@/agents/codex.ts";
+import { codexEndpoint } from "@/agents/codex-server.ts";
+import { OpenCodeSession } from "@/agents/opencode.ts";
+import { acpFailure } from "@/agents/acp.ts";
+import { classifyFailure } from "@/agents/failures.ts";
+import { JsonRpcError, JsonRpcProcess } from "@/agents/jsonrpc.ts";
+import { exhaustedReset } from "@/agents/limits.ts";
+import { deliveryText, parseDelivery } from "@/parent.ts";
 import {
 	defaultModel,
 	parseAgentRef,
@@ -28,16 +28,16 @@ import {
 	resolveAgentRef,
 	startAgent,
 	unregisterAgent,
-} from "../src/agents/registry.ts";
-import type { AgentEvent, AgentSession, TurnOutcome } from "../src/agents/types.ts";
-import { importFile } from "../src/attachments.ts";
-import { Conversation, RECOVERY, type RecoveryEvent, USAGE_RESUME_PROMPT } from "../src/conversation.ts";
-import { endsBusy, readTranscript } from "../src/transcript.ts";
-import type { Attachment, SessionRecord, TranscriptEntry } from "../src/domain.ts";
+} from "@/agents/registry.ts";
+import type { AgentEvent, AgentSession, TurnOutcome } from "@/agents/types.ts";
+import { importFile } from "@/attachments.ts";
+import { Conversation, RECOVERY, type RecoveryEvent, USAGE_RESUME_PROMPT } from "@/conversation.ts";
+import { endsBusy, readTranscript } from "@/transcript.ts";
+import type { Attachment, SessionRecord, TranscriptEntry } from "@/domain.ts";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { parseRecord, recordKind, Records } from "../src/domain.ts";
-import { readRecord, writeJsonAtomic } from "../src/fsutil.ts";
-import { paneModels } from "../src/models.ts";
+import { parseRecord, recordKind, Records } from "@/domain.ts";
+import { readRecord, writeJsonAtomic } from "@/fsutil.ts";
+import { paneModels } from "@/models.ts";
 import { lastUserBlocks, startFakeMessagesServer } from "./fixtures/fake-messages-server.ts";
 import { readPromptLog } from "./fixtures/prompt-log.ts";
 import { startFakeResponsesServer } from "./fixtures/fake-responses-server.ts";
@@ -227,7 +227,7 @@ test.skipIf(!Bun.which(process.env["PIREX_OPENCODE_BIN"] || "opencode"))(
 		});
 		const { Service } = await import("@opencode/client/service");
 		const { OpenCode } = await import("@opencode/client");
-		const { openCodeState } = await import("../src/agents/opencode-server.ts");
+		const { openCodeState } = await import("@/agents/opencode-server.ts");
 		const state = openCodeState();
 		const file = path.join(state, "opencode", "service.json");
 		onTestFinished(() => Service.stop({ file }));

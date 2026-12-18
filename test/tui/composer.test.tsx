@@ -2,7 +2,7 @@
 // auto-grow, Shift+Enter newlines, plain Enter submit without soft-wrap breaks, overflow scrolling,
 // resizing, shrinking on clear/send/edit, history recall vs intra-composer navigation, paste,
 // suggestions, attachments, async questions, approvals, and shortcuts.
-import { Effect } from "../../src/effect.ts";
+import { Effect } from "@/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,11 +10,11 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
 import { render } from "@opentui/solid";
 import { createMockKeys, createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { SessionBase } from "../../src/agents/types.ts";
-import { Conversation } from "../../src/conversation.ts";
-import type { Attachment } from "../../src/domain.ts";
-import { ChatUI, chatTitle } from "../../src/tui/index.tsx";
-import { type ComposerInput, composerMaxLines } from "../../src/tui/composer.tsx";
+import { SessionBase } from "@/agents/types.ts";
+import { Conversation } from "@/conversation.ts";
+import type { Attachment } from "@/domain.ts";
+import { ChatUI, chatTitle } from "@/tui/index.tsx";
+import { type ComposerInput, composerMaxLines } from "@/tui/composer.tsx";
 import { redOverBlue } from "../fixtures/png.ts";
 
 class FakeSession extends SessionBase {

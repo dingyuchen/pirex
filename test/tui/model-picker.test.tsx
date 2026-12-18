@@ -1,11 +1,11 @@
-import { Effect, fromPromise } from "../../src/effect.ts";
+import { Effect, fromPromise } from "@/effect.ts";
 import assert from "node:assert/strict";
 import type { TestRendererSetup } from "@opentui/core/testing";
 import { testRender } from "@opentui/solid";
 import { afterEach, test } from "bun:test";
-import type { ModelChoice } from "../../src/agents/types.ts";
-import type { Catalog } from "../../src/models.ts";
-import { ModelPicker } from "../../src/tui/models.tsx";
+import type { ModelChoice } from "@/agents/types.ts";
+import type { Catalog } from "@/models.ts";
+import { ModelPicker } from "@/tui/models.tsx";
 
 let setup: TestRendererSetup | undefined;
 afterEach(async () => {

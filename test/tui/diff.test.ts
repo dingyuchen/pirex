@@ -1,18 +1,18 @@
 // Focused ChatUI tests for `/diff` Hunk integration, Git fallback, review routing, queueing while busy,
 // composer preservation, UI exit cleanup, and `/resume` isolation.
-import { Effect } from "../../src/effect.ts";
+import { Effect } from "@/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { SessionBase } from "../../src/agents/types.ts";
-import { Conversation } from "../../src/conversation.ts";
-import type { Attachment } from "../../src/domain.ts";
-import type { ThreadHistory } from "../../src/history.ts";
-import type { DiffLauncher } from "../../src/hunk/launch.ts";
-import { ChatUI, chatTitle } from "../../src/tui/index.tsx";
+import { SessionBase } from "@/agents/types.ts";
+import { Conversation } from "@/conversation.ts";
+import type { Attachment } from "@/domain.ts";
+import type { ThreadHistory } from "@/history.ts";
+import type { DiffLauncher } from "@/hunk/launch.ts";
+import { ChatUI, chatTitle } from "@/tui/index.tsx";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";

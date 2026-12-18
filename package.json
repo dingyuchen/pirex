@@ -53,6 +53,7 @@
     "bin/",
     "src/",
     "bunfig.toml",
+    "tsconfig.json",
     "LICENSE",
     "README.md",
     "docs/reference.md"

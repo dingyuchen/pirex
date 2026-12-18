@@ -1,6 +1,24 @@
 // Project lint rules. Most of them come from an audit of how Pirex uses Effect: each rule names the defect it guards
 // against, so a new instance of a fixed bug fails `bun run lint` instead of waiting for the next audit.
 
+import fs from "node:fs";
+import path from "node:path";
+
+/** The `src` directory of the project holding `file`: the nearest ancestor directory with a `src` child. */
+function sourceRoot(file) {
+	for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+		const src = path.join(dir, "src");
+		if (fs.statSync(src, { throwIfNoEntry: false })?.isDirectory()) return src;
+		if (path.dirname(dir) === dir) return undefined;
+	}
+}
+
+/** Whether `child` is `parent` or inside it. */
+function within(parent, child) {
+	const relative = path.relative(parent, child);
+	return !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
 /** Whether `node` is `Effect.<name>` for one of `names` (`Effect.runFork`, say). */
 function effectMember(node, names) {
 	return (
@@ -79,6 +97,34 @@ function discarded(node) {
 export default {
 	meta: { name: "pirex" },
 	rules: {
+		// `@/x.ts` names `src/x.ts` from anywhere. A relative path may only reach down, to a sibling or a file below it.
+		"no-relative-src-import": {
+			meta: { fixable: "code" },
+			create(context) {
+				const file = path.resolve(context.filename);
+				const src = sourceRoot(file);
+				function check(source) {
+					if (source?.type !== "Literal" || typeof source.value !== "string" || !source.value.startsWith(".")) return;
+					const target = path.resolve(path.dirname(file), source.value);
+					if (!src || !within(src, target)) return;
+					// Inside src, `./x.ts` and `./dir/x.ts` stay; anything climbing with `..` goes through the alias.
+					if (within(src, file) && !source.value.split("/").includes("..")) return;
+					const alias = `@/${path.relative(src, target).split(path.sep).join("/")}`;
+					context.report({
+						node: source,
+						message: `Import ${JSON.stringify(alias)} instead of reaching into src with a relative path.`,
+						fix: fixer => fixer.replaceText(source, JSON.stringify(alias)),
+					});
+				}
+				return {
+					ImportDeclaration: node => check(node.source),
+					ExportNamedDeclaration: node => check(node.source),
+					ExportAllDeclaration: node => check(node.source),
+					ImportExpression: node => check(node.source),
+				};
+			},
+		},
+
 		"no-catch": {
 			create(context) {
 				return {

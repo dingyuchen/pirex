@@ -7,7 +7,7 @@
 // rate-limit headers showing the window used up), 401 a refused key, any other status a server error.
 import fs from "node:fs";
 import path from "node:path";
-import { attempt, Result } from "../../src/effect.ts";
+import { attempt, Result } from "@/effect.ts";
 
 /** A content part of a user message: its type, and its text or image URL. */
 export type FakePart = { type: string; text?: string; imageUrl?: string };

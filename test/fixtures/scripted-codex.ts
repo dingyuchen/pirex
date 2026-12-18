@@ -1,7 +1,7 @@
 import { onTestFinished } from "bun:test";
 import os from "node:os";
-import { identity } from "../../src/servers/manager.ts";
-import { findExecutable } from "../../src/fsutil.ts";
+import { identity } from "@/servers/manager.ts";
+import { findExecutable } from "@/fsutil.ts";
 import fs from "node:fs";
 import path from "node:path";
 

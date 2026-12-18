@@ -7,15 +7,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
-import { approvalBadge, pendingApprovals, readApprovalState, trackApprovals } from "../src/approvals.ts";
-import { type ApprovalRequest, SessionBase } from "../src/agents/types.ts";
-import { Conversation } from "../src/conversation.ts";
-import { type ChildManifest, Records, type RunManifest } from "../src/domain.ts";
-import { readEvents, readRecord, sleep, writeJsonAtomic } from "../src/fsutil.ts";
-import { formatInspection, inspectRun } from "../src/inspect.ts";
-import { childPaths, runPaths } from "../src/layout.ts";
-import { acquireStoreLock } from "../src/lock.ts";
-import { superviseChild } from "../src/supervise.ts";
+import { approvalBadge, pendingApprovals, readApprovalState, trackApprovals } from "@/approvals.ts";
+import { type ApprovalRequest, SessionBase } from "@/agents/types.ts";
+import { Conversation } from "@/conversation.ts";
+import { type ChildManifest, Records, type RunManifest } from "@/domain.ts";
+import { readEvents, readRecord, sleep, writeJsonAtomic } from "@/fsutil.ts";
+import { formatInspection, inspectRun } from "@/inspect.ts";
+import { childPaths, runPaths } from "@/layout.ts";
+import { acquireStoreLock } from "@/lock.ts";
+import { superviseChild } from "@/supervise.ts";
 
 /** An agent that asks for approval when told, and records the answers it gets. */
 class AskingSession extends SessionBase {

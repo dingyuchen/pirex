@@ -5,6 +5,7 @@
   },
   "jsPlugins": ["./scripts/oxlint-plugin.js"],
   "rules": {
+    "pirex/no-relative-src-import": "error",
     "pirex/no-catch": "error",
     "pirex/no-run-sync": "error",
     "pirex/no-abort-signal": "error",

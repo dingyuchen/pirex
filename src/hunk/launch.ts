@@ -4,11 +4,11 @@
 // can display the local Git diff instead.
 import fs from "node:fs";
 import path from "node:path";
-import { attempt, Effect, Result } from "../effect.ts";
-import { errorMessage, findExecutable } from "../fsutil.ts";
+import { attempt, Effect, Result } from "@/effect.ts";
+import { errorMessage, findExecutable } from "@/fsutil.ts";
 import { hunkExtensionSource } from "./extension.ts";
 import { createReviewInbox, reviewPrompt } from "./inbox.ts";
-import * as rex from "../rex.ts";
+import * as rex from "@/rex.ts";
 
 /** Readability targets for each pane, allowing one cell for the divider. */
 export function hunkPosition(columns: number, rows: number) {

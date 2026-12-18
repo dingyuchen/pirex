@@ -1,9 +1,9 @@
 #!/usr/bin/env -S BUN_OPTIONS="--no-env-file\_--config=/dev/null" bun
 // The options keep Bun from reading the workspace's `.env` and `bunfig.toml`. They are in the environment because Rex
 // recognises `bun <path>/pirex` as `pirex`, and so trusts its resume command, only without flags before the path.
-import { cli } from "../src/cli.ts";
-import { Effect } from "../src/effect.ts";
-import { takeResumeToken } from "../src/resume.ts";
+import { cli } from "@/cli.ts";
+import { Effect } from "@/effect.ts";
+import { takeResumeToken } from "@/resume.ts";
 
 /** Resolve once everything written to `stream` has reached the OS (or the stream can take no more). */
 function drained(stream: NodeJS.WriteStream): Effect.Effect<void> {

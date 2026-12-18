@@ -1,7 +1,7 @@
 // The pieces of `pirex doctor` that need no processes: version ranges and the text report.
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { compareVersions, formatReport, outsideRange, parseVersion, TESTED_VERSIONS } from "../src/doctor.ts";
+import { compareVersions, formatReport, outsideRange, parseVersion, TESTED_VERSIONS } from "@/doctor.ts";
 
 test("versions are compared numerically and placed against a tested range", () => {
 	assert.equal(parseVersion("codex-cli 0.177.1"), "0.177.1");

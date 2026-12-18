@@ -1,14 +1,14 @@
-import { Effect } from "../../src/effect.ts";
+import { Effect } from "@/effect.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, jest, spyOn, test } from "bun:test";
 import { createMockKeys, createTestRenderer } from "@opentui/core/testing";
-import { SessionBase } from "../../src/agents/types.ts";
-import { Conversation } from "../../src/conversation.ts";
-import { ChatUI, chatTitle } from "../../src/tui/index.tsx";
-import { Picker } from "../../src/tui/pick.tsx";
+import { SessionBase } from "@/agents/types.ts";
+import { Conversation } from "@/conversation.ts";
+import { ChatUI, chatTitle } from "@/tui/index.tsx";
+import { Picker } from "@/tui/pick.tsx";
 
 class Session extends SessionBase {
 	readonly agent = "fake";

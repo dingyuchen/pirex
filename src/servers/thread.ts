@@ -1,6 +1,6 @@
 import fs from "node:fs";
-import { attempt, Result } from "../effect.ts";
-import { acquireStoreLock, probeStoreLock, type StoreLock, StoreLockedError } from "../lock.ts";
+import { attempt, Result } from "@/effect.ts";
+import { acquireStoreLock, probeStoreLock, type StoreLock, StoreLockedError } from "@/lock.ts";
 import { identity, privateDirectory } from "./manager.ts";
 
 function store(provider: string, id: string) {

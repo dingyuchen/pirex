@@ -23,10 +23,10 @@ import {
 	Show,
 	untrack,
 } from "solid-js";
-import { displaySafe, formatBytes } from "../attachments.ts";
-import type { Attachment } from "../domain.ts";
-import { attempt, Effect, Result } from "../effect.ts";
-import { cellAspect, cellPixels, fitCells, imageProtocol, type TerminalGeometry, type Thumbnails } from "../images.ts";
+import { displaySafe, formatBytes } from "@/attachments.ts";
+import type { Attachment } from "@/domain.ts";
+import { attempt, Effect, Result } from "@/effect.ts";
+import { cellAspect, cellPixels, fitCells, imageProtocol, type TerminalGeometry, type Thumbnails } from "@/images.ts";
 import { fileHref } from "./links.tsx";
 import { loadLocalImage } from "./local-images.ts";
 import { COLORS, isVisible, type Selectable } from "./style.ts";

@@ -10,6 +10,22 @@ type Case = { rule: string; bad: string[]; good: string[] };
 
 const cases: Case[] = [
 	{
+		rule: "no-relative-src-import",
+		bad: [
+			'import { a } from "../src/a.ts";',
+			'export { a } from "../src/agents/a.ts";',
+			'export * from "../src/a.ts";',
+			'const m = await import("../src/a.ts");',
+		],
+		good: [
+			'import { a } from "./a.ts";',
+			'import { a } from "./agents/a.ts";',
+			'import { a } from "@/agents/a.ts";',
+			'const m = await import("./a.ts");',
+			'import pkg from "../package.json";',
+		],
+	},
+	{
 		rule: "no-run-sync",
 		bad: ["Effect.runSync(Effect.succeed(1));", "Effect.runSyncExit(Effect.succeed(1));"],
 		good: ["attempt(() => 1);"],

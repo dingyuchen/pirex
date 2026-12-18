@@ -17,10 +17,10 @@ import type { JSX } from "@opentui/solid";
 import { createMutable } from "solid-js/store";
 import { createSignal, For, Show } from "solid-js";
 import stringWidth from "string-width";
-import type { Attachment, TranscriptEntry } from "../domain.ts";
+import type { Attachment, TranscriptEntry } from "@/domain.ts";
 import type { MathCache } from "./latex.ts";
 import type { MermaidCache } from "./mermaid.tsx";
-import type { Thumbnails } from "../images.ts";
+import type { Thumbnails } from "@/images.ts";
 import type { FoldTarget } from "./commands.tsx";
 import {
 	MarkdownEntry,
@@ -44,8 +44,8 @@ import {
 	parseDelivery,
 	speakerOf,
 } from "./layout.ts";
-import { handoffSummary } from "../handoff.ts";
-import { messageBody } from "../messages.ts";
+import { handoffSummary } from "@/handoff.ts";
+import { messageBody } from "@/messages.ts";
 import { COLORS, type ColorName, type Selectable } from "./style.ts";
 
 export type { Selectable };

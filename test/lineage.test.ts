@@ -1,5 +1,5 @@
-import { RexError } from "../src/rex.ts";
-import { Effect, fromPromise } from "../src/effect.ts";
+import { RexError } from "@/rex.ts";
+import { Effect, fromPromise } from "@/effect.ts";
 // `/lineage` filetree picker, focus/reopen resolution, and explicit-exit descendant teardown.
 // All Rex interactions are mocked via injectable dependencies; real Rex sessions are never touched.
 import assert from "node:assert/strict";
@@ -9,13 +9,13 @@ import path from "node:path";
 import { afterAll, afterEach, test } from "bun:test";
 import type { CapturedFrame } from "@opentui/core";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
-import { SessionBase } from "../src/agents/types.ts";
-import { createChild } from "../src/children.ts";
-import { Conversation } from "../src/conversation.ts";
-import { type Attachment, type ChildResult, Records, type RunManifest } from "../src/domain.ts";
-import { requireRecord, writeJsonAtomic } from "../src/fsutil.ts";
-import type { HistoryThread, OpenedThread, ThreadHistory } from "../src/history.ts";
-import { childPaths, runPaths } from "../src/layout.ts";
+import { SessionBase } from "@/agents/types.ts";
+import { createChild } from "@/children.ts";
+import { Conversation } from "@/conversation.ts";
+import { type Attachment, type ChildResult, Records, type RunManifest } from "@/domain.ts";
+import { requireRecord, writeJsonAtomic } from "@/fsutil.ts";
+import type { HistoryThread, OpenedThread, ThreadHistory } from "@/history.ts";
+import { childPaths, runPaths } from "@/layout.ts";
 import {
 	activateLineageNode,
 	buildLineageNodes,
@@ -27,13 +27,13 @@ import {
 	REX_SESSION_ENV,
 	runLineage,
 	stopDescendants,
-} from "../src/lineage.ts";
-import { acquireStoreLock, probeStoreLock, type StoreLock } from "../src/lock.ts";
-import { PARENT } from "../src/messages.ts";
-import { ChildSupervisor } from "../src/parent.ts";
-import { ChatUI, chatTitle } from "../src/tui/index.tsx";
-import { flattenLineage } from "../src/tui/lineage.tsx";
-import { EXIT_SUPERSEDED, runWorker } from "../src/worker.ts";
+} from "@/lineage.ts";
+import { acquireStoreLock, probeStoreLock, type StoreLock } from "@/lock.ts";
+import { PARENT } from "@/messages.ts";
+import { ChildSupervisor } from "@/parent.ts";
+import { ChatUI, chatTitle } from "@/tui/index.tsx";
+import { flattenLineage } from "@/tui/lineage.tsx";
+import { EXIT_SUPERSEDED, runWorker } from "@/worker.ts";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";

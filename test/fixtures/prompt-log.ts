@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { arr, num, obj, opt, type Static, str } from "@earendil-works/pi-schema";
-import { parseRecord, recordKind } from "../../src/domain.ts";
+import { parseRecord, recordKind } from "@/domain.ts";
 
 const open = { open: true } as const;
 

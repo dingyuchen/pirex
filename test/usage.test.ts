@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { antigravityPlan, claudePlan, codexPlan } from "../src/usage.ts";
+import { antigravityPlan, claudePlan, codexPlan } from "@/usage.ts";
 
 test("live usage separates account windows, model scopes and reset credits", () => {
 	const iso = "2026-12-12T08:00:00Z";
