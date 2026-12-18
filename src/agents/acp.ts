@@ -9,7 +9,7 @@
 // file an embedded `resource` (text, or a base64 blob) when it accepts embedded context, and otherwise a
 // `resource_link` to Pirex's stored copy, which every ACP agent must accept. Image blocks the agent sends back, in its
 // messages or in tool call content, come back as media.
-import { attempt, Result, Effect, fromSync } from "../effect.ts";
+import { attempt, Result, Effect, fromSync, runDetached } from "../effect.ts";
 import type { ContentBlock } from "@agentclientprotocol/sdk";
 import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "../attachments.ts";
 import {
@@ -23,6 +23,7 @@ import {
 import type { AsyncQuestion, Attachment } from "../domain.ts";
 import { type Obj, list, obj, str } from "./json.ts";
 import { classifyFailure } from "./failures.ts";
+import { errorMessage } from "../fsutil.ts";
 import { JsonRpcError, JsonRpcProcess } from "./jsonrpc.ts";
 import { type Failure, type ModelChoice, oneLine, type SendOptions, SessionBase, type StartOptions } from "./types.ts";
 import { VERSION } from "../version.ts";
@@ -475,7 +476,7 @@ export class AcpSession extends SessionBase {
 		this.#interrupted = false;
 		this.#redirecting = false;
 		this.begin();
-		Effect.runFork(this.#prompt(prompt));
+		runDetached(this.#prompt(prompt), error => this.#log(`acp prompt failed: ${errorMessage(error)}`));
 	}
 
 	#prompt(blocks: ContentBlock[]): Effect.Effect<void, unknown> {

@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Cause, Fiber } from "effect";
-import { attempt, Effect, fromSync, Result } from "./effect.ts";
+import { attempt, Effect, fromSync, Result, runDetached } from "./effect.ts";
 import { canonicalProvider } from "./agents/registry.ts";
 import { Records, type StoreOwner } from "./domain.ts";
 import { errorCode, errorMessage, readJson, readRecordLenient, requireRecord, writeJsonAtomic } from "./fsutil.ts";
@@ -144,7 +144,7 @@ export function serveChildModels(dir: string, owner: StoreOwner, models: ModelSo
 			);
 			cancel = () => opening.interruptUnsafe();
 			const catalog = yield* Fiber.join(opening);
-			cancel = () => Effect.runFork(catalog.close);
+			cancel = () => runDetached(catalog.close);
 			const { choice, effort } = yield* fromSync(() => {
 				// Without a model, keep the current one. Guess only for another provider; on the active one, an effort-only
 				// request must never switch models.
@@ -202,7 +202,7 @@ export function serveChildModels(dir: string, owner: StoreOwner, models: ModelSo
 	const wake = () => {
 		if (draining) return;
 		draining = true;
-		Effect.runFork(
+		runDetached(
 			drain.pipe(
 				Effect.catch(error => Effect.sync(() => report(error))),
 				Effect.ensuring(

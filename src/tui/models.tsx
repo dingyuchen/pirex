@@ -6,7 +6,7 @@ import { pickerNavigation, type Shortcut } from "./keys.ts";
 import type { ModelChoice } from "../agents/types.ts";
 import { displaySafe } from "../attachments.ts";
 import { Cause, type Fiber } from "effect";
-import { attempt, Effect, fromSync, Result } from "../effect.ts";
+import { attempt, Effect, fromSync, Result, runDetached } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import { directModel, modelEffort } from "../model-choice.ts";
 import type { Catalog, ModelSource } from "../models.ts";
@@ -161,10 +161,10 @@ export class ModelPicker {
 					Cause.isTimeoutError(error) ? new Error(lookup.provider + " model lookup timed out") : error,
 				),
 			);
-			lookup.cancel = () => Effect.runFork(catalog.close);
+			lookup.cancel = () => runDetached(catalog.close);
 			if (direct) {
 				const row = yield* fromSync(() => directModel(catalog, direct));
-				Effect.runFork(this.#pick(catalog, row));
+				runDetached(this.#pick(catalog, row));
 				return;
 			}
 			// Preserve the highlighted model when a slower provider inserts rows above it.
@@ -249,7 +249,7 @@ export class ModelPicker {
 		if (name === "escape" || (key.ctrl && name === "c")) return this.close();
 		if (name === "return" || name === "enter" || name === "kpenter") {
 			const entry = this.#matches()[this.#state.index];
-			if (entry) Effect.runFork(this.#pick(entry.catalog, entry.choice));
+			if (entry) runDetached(this.#pick(entry.catalog, entry.choice));
 			return;
 		}
 		const direction = pickerNavigation(key);
@@ -344,7 +344,7 @@ export class ModelPicker {
 						)}
 						onPick={index => {
 							const entry = rows()[index]!;
-							Effect.runFork(this.#pick(entry.catalog, entry.choice));
+							runDetached(this.#pick(entry.catalog, entry.choice));
 						}}
 					/>
 					<Show when={choice() && !effort()}>

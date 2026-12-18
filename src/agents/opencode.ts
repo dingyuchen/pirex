@@ -14,7 +14,7 @@ import {
 } from "@opencode/client";
 import { decodeBase64, isImageMime, textWithNotes } from "../attachments.ts";
 import type { Attachment } from "../domain.ts";
-import { attempt, Result, Effect, fromSync, fromPromise } from "../effect.ts";
+import { attempt, Result, Effect, fromSync, fromPromise, runDetached } from "../effect.ts";
 import { errorMessage, writeJsonAtomic } from "../fsutil.ts";
 import { ThreadOwner } from "../servers/thread.ts";
 import { classifyFailure } from "./failures.ts";
@@ -269,7 +269,7 @@ export class OpenCodeSession extends SessionBase {
 					this.options.access === "full"
 						? Effect.succeed(true)
 						: this.requestApproval({ title: message ?? action, tool: action, detail: resources.join("\n") });
-				Effect.runFork(
+				runDetached(
 					allowed.pipe(
 						Effect.flatMap(allow =>
 							fromPromise(() =>
@@ -363,7 +363,7 @@ export class OpenCodeSession extends SessionBase {
 		if (this.closed) return;
 		this.emit({ type: "notice", level: "error", text: reason });
 		this.finish("failed", reason);
-		Effect.runFork(this.close());
+		runDetached(this.close(), error => this.options.log?.(`close failed: ${errorMessage(error)}`));
 	}
 
 	close(): Effect.Effect<void> {

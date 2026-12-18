@@ -7,7 +7,7 @@
 // goes inline with the next prompt and is marked injected on the provider's acknowledgement.
 // `/model PROVIDER --fresh` switches without one.
 import { Fiber } from "effect";
-import { attempt, Effect, fromSync, Result } from "./effect.ts";
+import { attempt, Effect, fromSync, Result, runDetached } from "./effect.ts";
 import fs from "node:fs";
 import { saveModelPreference, listAgents, parseAgentRef, providerLabel, startAgent } from "./agents/registry.ts";
 import type { ModelChoice, StartOptions } from "./agents/types.ts";
@@ -247,7 +247,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 			return;
 		}
 		queued = undefined;
-		Effect.runFork(
+		runDetached(
 			change(next.apply).pipe(
 				Effect.catch(error =>
 					Effect.map(next.discard, () => {
@@ -261,7 +261,9 @@ export function paneModels(pane: PaneOptions): ModelSource {
 	conversation.on(event => {
 		if (event.type === "closed") {
 			closed = true;
-			Effect.runFork(dropQueued);
+			runDetached(dropQueued, error =>
+				notice(`Could not drop the queued model switch: ${errorMessage(error)}`, "warn"),
+			);
 			return;
 		}
 		if (event.type !== "entry") return;

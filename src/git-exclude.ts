@@ -8,6 +8,8 @@ import { leavesDir } from "./fsutil.ts";
 
 const git = (cwd: string, args: readonly string[]): { status: number | null; stdout: string } => {
 	const command = attempt(() => {
+		// Two quick queries (rev-parse, check-ignore), bounded to 5 s each, once when a run is created.
+		// oxlint-disable-next-line pirex/no-spawn-sync
 		const result = Bun.spawnSync(["git", "-C", cwd, ...args], {
 			stdin: "ignore",
 			stdout: "pipe",

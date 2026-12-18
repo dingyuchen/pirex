@@ -10,7 +10,7 @@
 // agents of the run send it. The run's answer is the parent's last message once the parent is idle, every child's
 // result has been delivered, its inbox is empty, and no open child is still answering one of its messages.
 import { Cause, Fiber } from "effect";
-import { attempt, Effect, fromPromise, Result } from "./effect.ts";
+import { attempt, Effect, fromPromise, Result, runDetached } from "./effect.ts";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -802,7 +802,9 @@ export function driveParent(
 		const parent = yield* openParent(runDir, { log, supervisorOptions });
 		const shutdown = (signal: NodeJS.Signals): void => {
 			log(`${signal}: stopping; children keep working. Carry on with: pirex resume ${runDir}`);
-			Effect.runFork(parent.close().pipe(Effect.ensuring(Effect.sync(() => process.exit(130)))));
+			runDetached(parent.close().pipe(Effect.ensuring(Effect.sync(() => process.exit(130)))), error =>
+				log(`stopping failed: ${errorMessage(error)}`),
+			);
 		};
 		for (const signal of shutdownSignals) process.once(signal, shutdown);
 		parent.conversation.on(event => {

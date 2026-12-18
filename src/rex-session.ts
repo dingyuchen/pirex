@@ -148,6 +148,8 @@ function holdsFile(pid: number, lockBase: string): boolean {
 				});
 			}
 			if (process.platform === "darwin") {
+				// macOS only, bounded to 1.5 s, and only while reclaiming the lock of a pane that is already gone.
+				// oxlint-disable-next-line pirex/no-spawn-sync
 				const result = Bun.spawnSync(["/usr/sbin/lsof", "-nP", "-a", "-p", String(pid), "-Fp", file], {
 					timeout: 1500,
 				});
@@ -167,6 +169,8 @@ function terminalGone(pid: number): boolean {
 			if (process.platform === "linux")
 				return /^\/dev\/pts\/\d+ \(deleted\)$/.test(fs.readlinkSync(`/proc/${pid}/fd/0`));
 			if (process.platform === "darwin") {
+				// macOS only, bounded to 1.5 s, and only while reclaiming the lock of a pane that is already gone.
+				// oxlint-disable-next-line pirex/no-spawn-sync
 				const result = Bun.spawnSync(["/usr/sbin/lsof", "-nP", "-a", "-p", String(pid), "-d", "0", "-Ftn"], {
 					timeout: 1500,
 				});
@@ -225,6 +229,8 @@ export function reclaimOrphanedPaneLock(
 	}: {
 		log?: (line: string) => void;
 		rex?: RexSessionDeps;
+		// Passed down from supervision, which stops cooperatively: see `sleep` in fsutil.ts.
+		// oxlint-disable-next-line pirex/no-abort-signal
 		signal?: AbortSignal | undefined;
 		role?: "parent" | "worker";
 		termWaitMs?: number;

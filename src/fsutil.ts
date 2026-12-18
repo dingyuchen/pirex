@@ -136,6 +136,9 @@ export function readJsonl<T>(file: string, kind: RecordKind<T>): T[] {
 /** A run's event log. */
 export const readEvents = (file: string): LoggedEvent[] => readJsonl(file, Records.event);
 
+// Supervision stops cooperatively, between steps, rather than being interrupted in the middle of launching or
+// adopting a worker. The signal is only read at those points (and wakes a poll early).
+// oxlint-disable-next-line pirex/no-abort-signal
 export const sleep = (ms: number, signal?: AbortSignal): Effect.Effect<void> => {
 	if (!signal) return Effect.sleep(ms);
 	return Effect.callback<void>(resume => {

@@ -127,6 +127,9 @@ export function clearProjectFileCache(cwd?: string): void {
 function gitLsFiles(root: string, maxFiles: number): string[] | undefined {
 	return Result.getOrUndefined(
 		attempt(() => {
+			// Bounded to 2 s, and cached. The TUI lists files asynchronously through FileIndex; this synchronous listing is its
+			// fallback when that scan failed, and the default for callers that pass no file list.
+			// oxlint-disable-next-line pirex/no-spawn-sync
 			const raw = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
 				cwd: root,
 				encoding: "utf8",

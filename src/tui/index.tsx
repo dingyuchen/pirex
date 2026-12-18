@@ -45,7 +45,7 @@ import type { ApprovalRequest } from "../agents/types.ts";
 import { type Conversation, HANDOFF_CONTINUE_PROMPT, resumeLabel } from "../conversation.ts";
 import type { ApprovalOutcome, Attachment, TranscriptEntry } from "../domain.ts";
 import { Cause, Deferred, Exit, Fiber } from "effect";
-import { attempt, Effect, fromPromise, fromSync, Result } from "../effect.ts";
+import { attempt, Effect, fromPromise, fromSync, Result, runDetached } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import type { HistoryThread, OpenedThread, ThreadHistory } from "../history.ts";
 import type { LineageSource } from "../lineage.ts";
@@ -238,7 +238,7 @@ export type ChatOptions = {
 	/** Why leaving is refused, if it is. */
 	canExit?: () => string | undefined;
 	/** Runs before the work is interrupted by /cancel. */
-	onCancel?: () => void | Effect.Effect<void, unknown>;
+	onCancel?: () => void;
 	/** May take a typed line (and its attachments) instead of sending it (returns true when it did). */
 	intercept?: (text: string, attachments: readonly Attachment[]) => boolean;
 	/** Where relative attachment paths start (default: the current directory). */
@@ -719,7 +719,7 @@ export class ChatUI {
 		renderer.on("theme_mode", theme);
 		renderer.on("palette", applyPalette);
 		applyPalette();
-		Effect.runFork(
+		this.#fork(
 			Effect.ignore(
 				Effect.map(
 					fromPromise(() => renderer.getPalette()),
@@ -727,7 +727,7 @@ export class ChatUI {
 				),
 			),
 		);
-		Effect.runFork(Effect.ignore(Effect.map(initMathEngine(), refitMath)));
+		this.#fork(Effect.ignore(Effect.map(initMathEngine(), refitMath)));
 		onCleanup(() => {
 			renderer.off("resize", resize);
 			renderer.off("capabilities", capabilities);
@@ -753,7 +753,7 @@ export class ChatUI {
 			this.#thumbnails.dispose();
 			this.#math.dispose();
 			this.#mermaid.dispose();
-			Effect.runFork(destroyMarkdownResources(this.#ctx));
+			runDetached(destroyMarkdownResources(this.#ctx));
 		});
 	}
 
@@ -1299,13 +1299,9 @@ export class ChatUI {
 
 	/** Run what an event handler starts, and show a defect, which `runFork` alone would drop. */
 	#fork(effect: Effect.Effect<void>): void {
-		Effect.runFork(
-			Effect.catchDefect(effect, defect =>
-				Effect.sync(() => {
-					if (!this.#renderer.isDestroyed) this.note(displaySafe(errorMessage(defect), 300), "red");
-				}),
-			),
-		);
+		runDetached(effect, error => {
+			if (!this.#renderer.isDestroyed) this.note(displaySafe(errorMessage(error), 300), "red");
+		});
 	}
 
 	/** Print a line in the transcript. */
@@ -1407,7 +1403,7 @@ export class ChatUI {
 	}
 
 	#openHref(href: string, opener = openLink): void {
-		Effect.runFork(
+		this.#fork(
 			(this.#options.openLink ?? opener)(href).pipe(
 				Effect.catch(() =>
 					Effect.sync(() => {
@@ -2086,8 +2082,7 @@ ${remove}`;
 					);
 					const cancelled = yield* Effect.result(
 						Effect.gen(function* () {
-							const cancel = yield* fromSync(() => o.onCancel?.());
-							if (cancel) yield* cancel;
+							yield* fromSync(() => o.onCancel?.());
 							yield* o.conversation.interrupt();
 						}),
 					);

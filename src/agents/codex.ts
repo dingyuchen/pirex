@@ -6,7 +6,7 @@
 // a small text file as a text item holding its content, anything else by the path in the attachment note. Images the
 // agent looks at (`imageView` items) or generates (`imageGeneration`) come back as media.
 import { Cause, Fiber, Semaphore } from "effect";
-import { Result, Effect, fromSync } from "../effect.ts";
+import { Result, Effect, fromSync, runDetached } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import { type Obj, list, obj, str } from "./json.ts";
 import { classifyFailure, type FailureSignals } from "./failures.ts";
@@ -393,10 +393,12 @@ export class CodexSession extends SessionBase {
 				return;
 			}
 			this.#redirecting = true;
-			Effect.runFork(this.#interruptTurn(++this.#redirectGen));
+			runDetached(this.#interruptTurn(++this.#redirectGen), error =>
+				this.#options.log?.(`codex: interrupt for steering failed: ${errorMessage(error)}`),
+			);
 		} else if (this.#turnId !== undefined) {
 			const turnId = this.#turnId;
-			Effect.runFork(
+			runDetached(
 				this.#rpc.request("turn/steer", { threadId: this.#threadId, input: items, expectedTurnId: turnId }).pipe(
 					Effect.catch(() =>
 						Effect.sync(() => {
@@ -506,7 +508,9 @@ export class CodexSession extends SessionBase {
 			this.#idle = setTimeout(() => {
 				if (!this.busy && !this.closed) {
 					this.#unloaded = true;
-					Effect.runFork(this.#rpc.close());
+					// The session's own close() closes this connection again and waits for it.
+					// oxlint-disable-next-line pirex/no-detached-close
+					runDetached(this.#rpc.close());
 				}
 			}, 5 * 60_000).unref();
 	}

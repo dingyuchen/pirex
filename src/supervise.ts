@@ -82,6 +82,8 @@ export function superviseChild({
 	run: RunManifest;
 	runDir: string;
 	childId: string;
+	// Cooperative stop between supervision steps: see `sleep` in fsutil.ts.
+	// oxlint-disable-next-line pirex/no-abort-signal
 	signal?: AbortSignal | undefined;
 	log?: (line: string) => void;
 	options?: SupervisorOptions | undefined;

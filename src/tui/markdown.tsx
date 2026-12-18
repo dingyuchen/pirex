@@ -1,4 +1,4 @@
-import { attempt, Effect, fromPromise } from "../effect.ts";
+import { attempt, Effect, fromPromise, runDetached } from "../effect.ts";
 import type { MathCache } from "./latex.ts";
 import { InlineSpans, MarkdownMath, MathText, type MarkdownMathView, type MathTextRenderable } from "./math.tsx";
 import { MarkdownMermaid, type MarkdownMermaidView, type MermaidCache } from "./mermaid.tsx";
@@ -244,7 +244,7 @@ export function getMarkdownResources(ctx: RenderContext): MarkdownResources {
 		});
 
 	ctx.once("destroy", () => {
-		Effect.runFork(dispose());
+		runDetached(dispose());
 	});
 
 	const resources: MarkdownResources = {

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import { NativeImage } from "@opentui/core";
 import type { ResvgRenderOptions } from "@resvg/resvg-wasm";
 import resvgWasmPath from "@resvg/resvg-wasm/index_bg.wasm" with { type: "file" };
+import { Fiber } from "effect";
 import { attempt, Effect, fromPromise } from "../effect.ts";
 import { errorMessage } from "../fsutil.ts";
 import { fitImage, ImageCache } from "../images.ts";
@@ -103,7 +104,7 @@ let cachedFonts: LoadedFonts | undefined;
 export function lazyEngine<T>(load: () => Effect.Effect<T, unknown>) {
 	let value: T | undefined;
 	let failure: Error | undefined;
-	let cached: Effect.Effect<T, Error> | undefined;
+	let loading: Fiber.Fiber<T, Error> | undefined;
 	const listeners = new Set<() => void>();
 	const start = Effect.suspend(load).pipe(
 		Effect.mapError(error => {
@@ -119,13 +120,11 @@ export function lazyEngine<T>(load: () => Effect.Effect<T, unknown>) {
 			for (const listener of subscribers) attempt(listener);
 			return loaded;
 		}),
-		Effect.uninterruptible,
 	);
-	const init = () =>
-		Effect.gen(function* () {
-			cached ??= yield* Effect.cached(start);
-			return yield* cached;
-		});
+	// The load is shared, so a caller that stops waiting must not cancel it for the others: it runs in a fiber of its
+	// own, and callers only join it.
+	const begin = () => (loading ??= Effect.runFork(start));
+	const init = () => Effect.suspend(() => Fiber.join(begin()));
 	const ensure = () => Effect.asVoid(init());
 	return {
 		init,
@@ -139,7 +138,7 @@ export function lazyEngine<T>(load: () => Effect.Effect<T, unknown>) {
 		},
 		pending(error = failure) {
 			if (error) return { status: "error", error } as const;
-			if (!cached) Effect.runFork(Effect.ignore(init()));
+			begin();
 			return { status: "pending" } as const;
 		},
 	};

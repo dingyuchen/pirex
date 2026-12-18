@@ -6,7 +6,8 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { attempt, Effect, fromPromise, fromSync, Result } from "../effect.ts";
+import type { Fiber } from "effect";
+import { attempt, Effect, fromPromise, fromSync, Result, runDetached } from "../effect.ts";
 import { fuzzyMatch } from "./commands.tsx";
 import { type FileHit, listProjectFiles, MAX_PROJECT_FILES, rankFiles, walkProjectFiles } from "./mentions.ts";
 
@@ -74,7 +75,8 @@ export class ProjectFileIndex {
 	#listed = "";
 	#refreshedAt = -Infinity;
 	#refreshing = false;
-	#abort = new AbortController();
+	#closed = false;
+	#scan: Fiber.Fiber<void> | undefined;
 
 	constructor(cwd: string) {
 		this.#root = path.resolve(cwd);
@@ -82,11 +84,11 @@ export class ProjectFileIndex {
 
 	/** Index the files, or rescan an index older than a few seconds, in the background. `onUpdate` runs when results may have changed. */
 	refresh(onUpdate: () => void): void {
-		if (this.#abort.signal.aborted || this.#refreshing || this.#unavailable) return;
+		if (this.#closed || this.#refreshing || this.#unavailable) return;
 		if (performance.now() - this.#refreshedAt < RESCAN_AFTER_MS) return;
 		this.#refreshing = true;
-		Effect.runFork(
-			this.#scan(onUpdate).pipe(
+		this.#scan = runDetached(
+			this.#scanFiles(onUpdate).pipe(
 				Effect.catch(() =>
 					Effect.sync(() => {
 						this.#unavailable = true;
@@ -96,15 +98,14 @@ export class ProjectFileIndex {
 					Effect.sync(() => {
 						this.#refreshing = false;
 						this.#refreshedAt = performance.now();
-						if (!this.#abort.signal.aborted) onUpdate();
+						if (!this.#closed) onUpdate();
 					}),
 				),
 			),
-			{ signal: this.#abort.signal },
 		);
 	}
 
-	#scan(onUpdate: () => void): Effect.Effect<void, unknown> {
+	#scanFiles(onUpdate: () => void): Effect.Effect<void, unknown> {
 		return Effect.gen({ self: this }, function* () {
 			if (this.#finder) this.#finder.scanFiles();
 			else {
@@ -174,7 +175,8 @@ export class ProjectFileIndex {
 
 	/** Stop any scan and free the native index. Idempotent. */
 	close(): void {
-		this.#abort.abort();
+		this.#closed = true;
+		this.#scan?.interruptUnsafe();
 		this.#finder?.destroy();
 		this.#finder = undefined;
 	}

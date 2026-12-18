@@ -6,6 +6,29 @@
   "jsPlugins": ["./scripts/oxlint-plugin.js"],
   "rules": {
     "pirex/no-catch": "error",
+    "pirex/no-run-sync": "error",
+    "pirex/no-abort-signal": "error",
+    "pirex/no-uninterruptible": "error",
+    "pirex/no-waiting-acquire": "error",
+    "pirex/no-pipe-text": "error",
+    "pirex/no-spawn-sync": "error",
+    "pirex/no-unobserved-fork": "error",
+    "pirex/no-maybe-effect": "error",
+    "pirex/infallible-close": "error",
+    "pirex/no-detached-close": "error",
+    "pirex/run-promise-signal": "error",
     "eslint/no-control-regex": "off"
-  }
+  },
+  "overrides": [
+    {
+      "files": ["test/**", "scripts/**"],
+      "rules": {
+        "pirex/no-abort-signal": "off",
+        "pirex/no-uninterruptible": "off",
+        "pirex/no-pipe-text": "off",
+        "pirex/no-spawn-sync": "off",
+        "pirex/no-unobserved-fork": "off"
+      }
+    }
+  ]
 }

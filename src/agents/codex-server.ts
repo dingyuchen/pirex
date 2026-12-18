@@ -22,6 +22,8 @@ function current(dir: string): Server | undefined {
 // A PID alone could belong to an unrelated process after a crash. Check the
 // unique listen argument before reuse.
 function running(server: Server) {
+	// `ps` for one PID returns in milliseconds, and runs under the startup lock where only this pane waits.
+	// oxlint-disable-next-line pirex/no-spawn-sync
 	const ps = Bun.spawnSync(["/bin/ps", "-ww", "-p", String(server.pid), "-o", "command="]);
 	return ps.success && ps.stdout.toString().includes(`unix://${server.socketPath}`);
 }

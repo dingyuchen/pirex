@@ -14,7 +14,7 @@
 // it steers) goes back to the sender as a `reply`, and `<id>.answered` records that the turn ended. A `reply` or a
 // `result` never gets a reply, so two agents cannot answer each other forever, and `send_message` refuses more than
 // MESSAGE_LIMIT messages per run.
-import { attempt, Effect, Result } from "./effect.ts";
+import { attempt, Effect, Result, runDetached } from "./effect.ts";
 import fs from "node:fs";
 import { attachmentsDir, checkToolPath, importFile, LIMITS } from "./attachments.ts";
 import type { TurnOutcome } from "./agents/types.ts";
@@ -320,7 +320,10 @@ export class InboxPump {
 		for (const item of readInbox(this.#inbox)) {
 			if (item.message.kind === "message" && item.delivered && !item.answered) this.#answered(item.message);
 		}
-		this.#timer = setInterval(() => Effect.runFork(this.pass()), this.#options.pollMs ?? 300);
+		this.#timer = setInterval(
+			() => runDetached(this.pass(), error => this.#options.log?.(`inbox: ${errorMessage(error)}`)),
+			this.#options.pollMs ?? 300,
+		);
 	}
 
 	stop(): void {

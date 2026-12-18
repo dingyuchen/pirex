@@ -12,7 +12,7 @@
 // The worker also supervises its direct children and pumps its inbox. Only explicit messages get automatic replies.
 // When the task delegates, its final answer includes the turn that handles the last outstanding result.
 import { Cause, Deferred, Exit, Fiber } from "effect";
-import { attempt, Effect, fromPromise, Result } from "./effect.ts";
+import { attempt, Effect, fromPromise, Result, runDetached } from "./effect.ts";
 import fs from "node:fs";
 import type { TurnOutcome } from "./agents/types.ts";
 import { approvalSummary, trackApprovals } from "./approvals.ts";
@@ -455,7 +455,7 @@ function runWorkerSession(
 		});
 
 		const stopTimer = setInterval(() => {
-			if (stopRequested()) Effect.runFork(handleStop);
+			if (stopRequested()) runDetached(handleStop, error => log(`stopping failed: ${errorMessage(error)}`));
 		}, 150);
 		stopTimer.unref();
 		yield* Effect.addFinalizer(() =>
@@ -544,19 +544,17 @@ function runWorkerSession(
 						cancelDelegated();
 					}
 					interrupting = true;
-					Effect.runFork(
+					runDetached(
 						conversation.interrupt().pipe(
-							Effect.matchCause({
-								onSuccess: () => clearInterval(cancelTimer),
-								// The next tick tries again: the agent is still working.
-								onFailure: cause => log(`could not stop the agent: ${errorMessage(Cause.squash(cause))}`),
-							}),
+							Effect.tap(() => Effect.sync(() => clearInterval(cancelTimer))),
 							Effect.ensuring(
 								Effect.sync(() => {
 									interrupting = false;
 								}),
 							),
 						),
+						// The next tick tries again: the agent is still working.
+						error => log(`could not stop the agent: ${errorMessage(error)}`),
 					);
 				}, 300);
 				cancelTimer.unref();

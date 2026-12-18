@@ -8,7 +8,7 @@
 // 5 MB, the API's limit), a PDF or small text file as a `document` block, anything else by the path in the attachment
 // note. Image blocks in Claude's replies and in tool results (the Read tool on an image) come back as media.
 import { Stream } from "effect";
-import { attempt, Result, Effect, fromSync, fromPromise } from "../effect.ts";
+import { attempt, Result, Effect, fromSync, fromPromise, runDetached } from "../effect.ts";
 import { classifyFailure } from "./failures.ts";
 import { accountLimits } from "./limits.ts";
 import {
@@ -44,6 +44,8 @@ export function claudeCodeServer(name: string, mode: CodeModeSpec) {
 		tools: [
 			tool("pirex_execute", mode.description, { code: z.string() }, async ({ code }, extra) => {
 				// The SDK leaves `extra` untyped: it is the MCP request's, with the signal that cancels the call.
+				// The MCP SDK cancels a tool call through this signal; it is handed straight to runPromise.
+				// oxlint-disable-next-line pirex/no-abort-signal
 				const { signal } = extra as { signal?: AbortSignal };
 				const { text, isError } = await Effect.runPromise(mode.execute(code), { signal });
 				return { content: [{ type: "text", text }], isError };
@@ -209,7 +211,7 @@ export class ClaudeSession extends SessionBase {
 					}),
 		};
 		this.#query = query({ prompt: this.#queue.prompt, options: sdkOptions });
-		Effect.runFork(this.#consume());
+		runDetached(this.#consume(), error => this.#log(`stream reader failed: ${errorMessage(error)}`));
 	}
 
 	get model(): string | undefined {
@@ -292,7 +294,11 @@ export class ClaudeSession extends SessionBase {
 			// immediate steering interrupts the active turn so this message starts right away.
 			...(steer && !immediate ? { priority: "next" as const } : {}),
 		});
-		if (immediate) Effect.runFork(Effect.ignore(fromPromise(() => this.#query.interrupt())));
+		if (immediate)
+			runDetached(
+				fromPromise(() => this.#query.interrupt()),
+				error => this.#log(`interrupt for steering failed: ${errorMessage(error)}`),
+			);
 	}
 
 	#consume(): Effect.Effect<void, unknown> {

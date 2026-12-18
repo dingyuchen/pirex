@@ -3,7 +3,7 @@
 import { Fiber, Stream } from "effect";
 // Bun replaces the bare "ws" import with a client that lacks ws+unix support.
 import WebSocket from "pirex-ws";
-import { attempt, Result, Effect, fromSync, fromPromise } from "../effect.ts";
+import { attempt, Result, Effect, fromSync, fromPromise, runDetached } from "../effect.ts";
 import { errorMessage, settleWithin } from "../fsutil.ts";
 
 export type JsonRpcHandlers = {
@@ -177,7 +177,9 @@ export class JsonRpcProcess {
 		const method = message["method"];
 		const hasId = typeof id === "number" || typeof id === "string";
 		if (typeof method === "string" && hasId) {
-			Effect.runFork(this.#serve(id, method, message["params"]));
+			runDetached(this.#serve(id, method, message["params"]), error =>
+				this.#handlers.log?.(`answering ${method} failed: ${errorMessage(error)}`),
+			);
 		} else if (typeof method === "string") {
 			this.#handlers.notification?.(method, message["params"]);
 		} else if (hasId) {
