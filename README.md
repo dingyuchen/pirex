@@ -164,4 +164,4 @@ See the [reference](docs/reference.md) for access policies, agent configuration,
 
 ## Acknowledgments
 
-Thanks to the teams behind [T3 Code](https://github.com/pingdotgg/t3code), [OpenTUI](https://github.com/anomalyco/opentui), [fff](https://github.com/dmtrKovalenko/fff), and [Pi Durable](https://github.com/earendil-works/website/blob/main/posts/pi-durable.md).
+Thanks to the teams behind [T3 Code](https://github.com/pingdotgg/t3code), [OpenTUI](https://github.com/anomalyco/opentui), and [fff](https://github.com/dmtrKovalenko/fff).
