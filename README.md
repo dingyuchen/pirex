@@ -12,8 +12,22 @@ Ask Claude Code to implement a feature while Codex writes the tests. Each agent 
 
 - **Rex** — start the server and put `rex` on your `PATH`.
 - **One signed-in coding CLI** — install `codex`, `claude`, `agy` or `opencode` v2, or [register an ACP agent](docs/reference.md#agents). Install each CLI you want to switch between.
-- **[Bun](https://bun.sh) 1.4.5 or later** — build and run Pirex from source.
+- **[Bun](https://bun.sh) 1.4.5 or later** — only to build and run Pirex from source.
 - **For interactive diff review:** install [Hunk](https://github.com/modem-dev/hunk). Without it, `/diff` shows the Git diff.
+
+### Install with Homebrew
+
+On macOS or Linux, install the prebuilt binary:
+
+```sh
+brew install --cask rex-app   # Rex (macOS 15 or later)
+brew install hunk             # optional, for /diff review
+brew tap dingyuchen/pirex https://github.com/dingyuchen/pirex
+brew install dingyuchen/pirex/pirex
+pirex doctor
+```
+
+`brew upgrade pirex` picks up new releases.
 
 ### Install from source
 

@@ -17,7 +17,7 @@ Pirex automatically detects `codex`, `claude`, `agy` and `opencode`. One is enou
 
 ## Setup
 
-The release binary needs no setup: put `pirex` on your `PATH`. From source:
+The release binary needs no setup: install it with Homebrew (see the [README](../README.md#install-with-homebrew)) or put it on your `PATH`. From source:
 
 ```sh
 git clone https://github.com/dingyuchen/pirex.git
@@ -42,7 +42,7 @@ Pirex is written in strict TypeScript, which Bun runs directly: edits take effec
 | `bun run build` | Compiles `dist/pirex` for this machine with `bun build --compile` (`scripts/build.ts`) |
 | `bun run build:all` | Compiles `dist/pirex-<os>-<arch>` for darwin-arm64, darwin-x64, linux-x64 and linux-arm64. Native packages for another platform are downloaded and checked against `bun.lock` |
 
-CI (`.github/workflows/ci.yml`) checks linting, formatting and types, runs the unit tests on Linux and macOS, and builds the binary on every push and pull request. A `v*` tag also builds every target and publishes them as a GitHub release. The acceptance tests need Rex, so `.github/workflows/acceptance.yml` runs them only when started by hand, on a runner with a Rex server.
+CI (`.github/workflows/ci.yml`) checks linting, formatting and types, runs the unit tests on Linux and macOS, and builds the binary on every push and pull request. A `v*` tag also builds every target, publishes them as a GitHub release, and commits the updated Homebrew formula (`Formula/pirex.rb`, written by `scripts/homebrew-formula.ts`) to `main`. To release, bump `version` in `package.json` and `src/version.ts`, then push the matching tag: `git tag v0.2.0 && git push origin v0.2.0`. The release fails if the tag and `package.json` disagree. The acceptance tests need Rex, so `.github/workflows/acceptance.yml` runs them only when started by hand, on a runner with a Rex server.
 
 ## Run options
 

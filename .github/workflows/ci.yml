@@ -1,5 +1,6 @@
 # Lint, check formatting and types, run unit tests on Bun, and verify the binary builds.
-# On a `v*` tag, build the binaries for every release target and attach them to a GitHub release.
+# On a `v*` tag, build the binaries for every release target, attach them to a GitHub release, and update the
+# Homebrew formula (Formula/pirex.rb) on main.
 # The acceptance tests need a Rex server and run separately (acceptance.yml).
 name: CI
 
@@ -57,6 +58,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Check the tag matches package.json
+        run: |
+          version="$(jq -r .version package.json)"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
       - run: bun install --frozen-lockfile
       - run: bun run build:all
       - name: Check the native binary runs
@@ -80,3 +88,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" release/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+
+  homebrew:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Write the formula from the release checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --dir "$RUNNER_TEMP"
+          bun scripts/homebrew-formula.ts "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/SHA256SUMS"
+      - name: Commit the formula to main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/pirex.rb
+          if git diff --cached --quiet; then
+            echo "Formula already up to date"
+            exit 0
+          fi
+          git commit -m "Update the Homebrew formula to $GITHUB_REF_NAME"
+          git push origin HEAD:main
