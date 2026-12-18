@@ -1,0 +1,15 @@
+#!/bin/sh
+# Strip AI attribution from commit messages: Co-Authored-By trailers for
+# Anthropic's noreply address and "Generated with Claude Code" lines.
+# Enable with: git config core.hooksPath .githooks
+msg="$1"
+tmp="$msg.tmp.$$"
+awk '
+	tolower($0) ~ /^[[:space:]]*co-authored-by:.*noreply@anthropic\.com/ { next }
+	tolower($0) ~ /generated with \[?claude code\]?/ { next }
+	{ lines[++n] = $0 }
+	END {
+		while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
+		for (i = 1; i <= n; i++) print lines[i]
+	}
+' "$msg" > "$tmp" && mv "$tmp" "$msg"
