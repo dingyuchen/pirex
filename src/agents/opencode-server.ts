@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Service, fallback } from "@opencode/client/service";
 import { Effect, fromPromise, fromSync } from "@/effect.ts";
-import { findExecutable } from "@/fsutil.ts";
+import { commandArgv, findExecutable } from "@/fsutil.ts";
 import { PIREX_COMMAND } from "@/pane.ts";
 import { withStartupLock, identity } from "@/servers/manager.ts";
 import { opencodeBin } from "./binaries.ts";
@@ -29,6 +29,11 @@ export function openCodeEndpoint() {
 		const routes = path.join(state, "routes");
 		yield* fromSync(() => fs.mkdirSync(routes, { recursive: true, mode: 0o700 }));
 		const file = path.join(state, "opencode", "service.json");
+		const serve = commandArgv(opencodeBin(), ["serve", "--service", "--hostname", "127.0.0.1", "--port", "0"]);
+		// The client starts the server as a detached process, which Rex on Windows would still end with this pane. And
+		// Windows would not let the server's working directory, here the workspace, be deleted or renamed.
+		const command =
+			process.platform === "win32" ? [...PIREX_COMMAND, "windows-background", state, "--", ...serve] : serve;
 		const config = yield* fromSync(() => JSON.parse(process.env["OPENCODE_CONFIG_CONTENT"] || "{}"));
 		const servers = {
 			...config.mcp?.servers,
@@ -44,7 +49,7 @@ export function openCodeEndpoint() {
 				pruneRoutes(routes);
 				const endpoint = await Service.ensure({
 					file,
-					command: [opencodeBin(), "serve", "--service", "--hostname", "127.0.0.1", "--port", "0"],
+					command,
 					env: {
 						XDG_STATE_HOME: state,
 						OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, mcp: { ...config.mcp, servers } }),

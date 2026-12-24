@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
 import type { ChildManifest, ChildResult, ParentResult, RunManifest } from "@/domain.ts";
-import { appendLog, writeJsonAtomic } from "@/fsutil.ts";
+import { appendLog, realPath, writeJsonAtomic } from "@/fsutil.ts";
 import { excludeStateDir } from "@/git-exclude.ts";
 import { childPaths, runPaths } from "@/layout.ts";
 import { parseAge, pruneRuns } from "@/prune.ts";
@@ -16,7 +16,7 @@ const [pirex, ...pirexArgs] = PIREX_COMMAND;
 const DAY = 86_400_000;
 let tmp = "";
 beforeAll(() => {
-	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pirex-prune-")));
+	tmp = realPath(fs.mkdtempSync(path.join(os.tmpdir(), "pirex-prune-")));
 });
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -174,11 +174,14 @@ test("activity between the first look and taking the locks keeps the run: the cu
 	assert.ok(fs.existsSync(path.join(runDir, "run.json")));
 });
 
-const find = (...args: string[]): string => {
-	const result = Bun.spawnSync(["find", ...args], { stdout: "pipe", stderr: "pipe" });
-	if (result.exitCode !== 0) throw new Error(`find ${args.join(" ")} failed: ${result.stderr.toString()}`);
-	return result.stdout.toString();
-};
+/** Everything under `dir`, or only the files. */
+const find = (dir: string, filesOnly = false): string =>
+	fs
+		.readdirSync(dir, { recursive: true, withFileTypes: true })
+		.filter(entry => !filesOnly || entry.isFile())
+		.map(entry => path.join(entry.parentPath, entry.name))
+		.sort()
+		.join("\n");
 
 test("--dry-run reports what it would delete and deletes nothing", async () => {
 	const state = fresh("state");
@@ -230,7 +233,7 @@ test("prune never touches a run whose parent or worker lock is held", async () =
 			out += decoder.decode(value, { stream: true });
 		}
 		reader.releaseLock();
-		const snapshot = find(state, "-type", "f");
+		const snapshot = find(state, true);
 		for (const dryRun of [true, false]) {
 			const report = await Effect.runPromise(pruneRuns(state, { olderThan: "30d", dryRun }));
 			assert.equal(report.deleted.length, 0);
@@ -240,7 +243,7 @@ test("prune never touches a run whose parent or worker lock is held", async () =
 			assert.equal(kept["r-worker"]?.reason, "locked");
 			assert.match(kept["r-worker"]?.detail ?? "", /child c-r-worker-1's worker lock is held by worker pid/);
 		}
-		assert.equal(find(state, "-type", "f"), snapshot);
+		assert.equal(find(state, true), snapshot);
 	} finally {
 		holder.kill("SIGKILL");
 		await holder.exited;

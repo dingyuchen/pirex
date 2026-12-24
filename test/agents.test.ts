@@ -41,10 +41,11 @@ import { paneModels } from "@/models.ts";
 import { lastUserBlocks, startFakeMessagesServer } from "./fixtures/fake-messages-server.ts";
 import { readPromptLog } from "./fixtures/prompt-log.ts";
 import { startFakeResponsesServer } from "./fixtures/fake-responses-server.ts";
-import { cleanupTestCodex, scriptedServer } from "./fixtures/scripted-codex.ts";
+import { cleanupTestCodex, scriptedServer, serverExited } from "./fixtures/scripted-codex.ts";
 import { encodePng, redOverBlue } from "./fixtures/png.ts";
 import { startFakeOpenCode } from "./fixtures/fake-opencode.ts";
 import { recoveryClock, withinSeconds } from "./fixtures/recovery-clock.ts";
+import { removeDir, WINDOWS, writeScript } from "./fixtures/platform.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 const fakeAcp = { command: process.execPath, args: [FAKE_ACP], env: {} };
@@ -52,7 +53,7 @@ let tmp = "";
 beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-agents-"));
 });
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => removeDir(tmp));
 beforeEach(() => setEnv({ PIREX_CODEX_SOCKET: undefined }));
 
 const sha = (data: Uint8Array): string => new Bun.CryptoHasher("sha256").update(data).digest("hex");
@@ -103,13 +104,12 @@ test("startup prefers Codex, Claude, agy, then OpenCode before bundled Claude", 
 		PIREX_OPENCODE_BIN: undefined,
 	});
 	for (const name of ["opencode", "agy", "claude", "codex"]) {
-		const file = path.join(cwd, name);
-		fs.writeFileSync(file, "#!/bin/sh\n", { mode: 0o755 });
+		const file = writeScript(path.join(cwd, name), "#!/bin/sh\n");
 		assert.equal(defaultModel().agent, name);
 		fs.unlinkSync(file);
 	}
 	for (const name of ["opencode", "agy", "claude", "codex"]) {
-		fs.writeFileSync(path.join(cwd, name), "#!/bin/sh\n", { mode: 0o755 });
+		writeScript(path.join(cwd, name), "#!/bin/sh\n");
 		assert.equal(defaultModel().agent, name);
 	}
 });
@@ -466,11 +466,11 @@ test("claudeBin skips a directory named claude on PATH for the executable after 
 	const root = fs.mkdtempSync(path.join(tmp, "claude-path-"));
 	const first = path.join(root, "first");
 	const second = path.join(root, "second");
-	fs.mkdirSync(path.join(first, "claude"), { recursive: true, mode: 0o755 });
+	fs.mkdirSync(path.join(first, WINDOWS ? "claude.cmd" : "claude"), { recursive: true, mode: 0o755 });
 	fs.mkdirSync(second);
-	fs.writeFileSync(path.join(second, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+	const claude = writeScript(path.join(second, "claude"), "#!/bin/sh\n");
 	setEnv({ PATH: [first, second].join(path.delimiter), PIREX_CLAUDE_BIN: undefined });
-	assert.equal(claudeBin(), path.join(second, "claude"));
+	assert.equal(claudeBin(), claude);
 });
 
 test("JSON-RPC: closing a process that could not start returns at once", async () => {
@@ -868,6 +868,7 @@ test("Codex recovers the same thread on the next send after a shared server cras
 		const failed = idle();
 		session.send("first");
 		assert.equal((await failed).status, "failed");
+		await serverExited(bin, cwd);
 		const next = idle();
 		session.send("continue");
 		assert.equal((await next).text, "original");
@@ -2375,14 +2376,12 @@ test("Codex: immediate steering interrupts the active turn and starts the steeri
 
 test("Codex: a server that never listens is stopped when its startup times out", async () => {
 	const cwd = fs.mkdtempSync(path.join(tmp, "codex-mute-"));
-	const bin = path.join(cwd, "codex");
-	fs.writeFileSync(
-		bin,
+	const bin = writeScript(
+		path.join(cwd, "codex"),
 		`#!${process.execPath}
-require("node:fs").writeFileSync("started", String(process.pid));
+require("node:fs").writeFileSync(${JSON.stringify(path.join(cwd, "started"))}, String(process.pid));
 setInterval(() => {}, 1000);
 `,
-		{ mode: 0o755 },
 	);
 	cleanupTestCodex(bin, path.join(cwd, "home"));
 	setEnv({ PIREX_CODEX_BIN: bin, CODEX_HOME: path.join(cwd, "home") });
@@ -2401,7 +2400,8 @@ setInterval(() => {}, 1000);
 /** Claude Code as the SDK drives it, on a script: `body` handles each `message` after the handshake. */
 async function scriptedClaude(body: string): Promise<ClaudeSession> {
 	const cwd = fs.mkdtempSync(path.join(tmp, "claude-scripted-"));
-	const bin = path.join(cwd, "claude");
+	// The SDK runs a script itself, but cannot start a `.cmd`.
+	const bin = path.join(cwd, WINDOWS ? "claude.ts" : "claude");
 	fs.writeFileSync(
 		bin,
 		`#!${process.execPath}

@@ -17,7 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { attempt, Result } from "./effect.ts";
-import { isWithin, randomHex } from "./fsutil.ts";
+import { isWithin, randomHex, renameOver } from "./fsutil.ts";
 import type { Attachment, RunManifest } from "./domain.ts";
 
 export const attachmentsDir = (transcript: string): string => path.join(path.dirname(transcript), "attachments");
@@ -170,6 +170,9 @@ export function imageSize(bytes: Uint8Array, mime: ImageMime): { width: number; 
 
 // ── importing ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** On Windows a backslash separates directories, so it never escapes the character after it. */
+const WINDOWS = process.platform === "win32";
+
 /**
  * The file a person or agent named: surrounding quotes removed, `file://` URLs and `~/` expanded, shell-escaped spaces
  * (as terminals paste dragged files) unescaped when the escaped form does not exist, relative to `cwd`.
@@ -179,9 +182,9 @@ export function resolveAttachmentPath(spec: string, cwd: string): string {
 	if (p.length >= 2 && ((p.startsWith("'") && p.endsWith("'")) || (p.startsWith('"') && p.endsWith('"'))))
 		p = p.slice(1, -1);
 	if (p.startsWith("file://")) p = Bun.fileURLToPath(p);
-	if (p === "~" || p.startsWith("~/")) p = path.join(os.homedir(), p.slice(1));
+	if (p === "~" || p.startsWith("~/") || (WINDOWS && p.startsWith("~\\"))) p = path.join(os.homedir(), p.slice(1));
 	const resolved = path.resolve(cwd, p);
-	if (!fs.existsSync(resolved) && /\\./.test(p)) return path.resolve(cwd, p.replace(/\\(.)/g, "$1"));
+	if (!WINDOWS && !fs.existsSync(resolved) && /\\./.test(p)) return path.resolve(cwd, p.replace(/\\(.)/g, "$1"));
 	return resolved;
 }
 
@@ -257,7 +260,7 @@ export function importBytes(
 		fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
 		const tmp = `${file}.${process.pid}.${randomHex(4)}.tmp`;
 		fs.writeFileSync(tmp, bytes, { mode: 0o600 });
-		fs.renameSync(tmp, file);
+		renameOver(tmp, file);
 	}
 	return {
 		kind: image ? "image" : "file",
@@ -327,7 +330,10 @@ export function attachmentNotes(attachments: readonly Attachment[]): string {
 export const textWithNotes = (text: string, attachments: readonly Attachment[]): string =>
 	attachments.length ? [text.trim(), attachmentNotes(attachments)].filter(Boolean).join("\n\n") : text;
 
-/** Words split as a shell would: whitespace separates, quotes group, a backslash escapes. Undefined when a quote is open. */
+/**
+ * Words split as a shell would: whitespace separates, quotes group, a backslash escapes. Undefined when a quote is open.
+ * On Windows a backslash is an ordinary character, and a quote inside a word (`C:\Users\O'Neil`) is too.
+ */
 export function shellWords(text: string): string[] | undefined {
 	const words: string[] = [];
 	let current: string | undefined;
@@ -342,15 +348,19 @@ export function shellWords(text: string): string[] | undefined {
 			if (current !== undefined) words.push(current);
 			current = undefined;
 		} else {
+			const opens = !WINDOWS || current === undefined;
 			current ??= "";
-			if (ch === "'" || ch === '"') quote = ch;
-			else current += ch === "\\" && i + 1 < text.length ? text[++i] : ch;
+			if (opens && (ch === "'" || ch === '"')) quote = ch;
+			else current += !WINDOWS && ch === "\\" && i + 1 < text.length ? text[++i] : ch;
 		}
 	}
 	if (quote) return undefined;
 	if (current !== undefined) words.push(current);
 	return words;
 }
+
+/** How a pasted path starts. A Windows network path is left as text: looking at it would contact the server it names. */
+const PATH_START = WINDOWS ? /^(file:\/\/\/|~[\\/]|[a-z]:[\\/]|\.{1,2}[\\/])/i : /^(file:\/\/|~\/|\/|\.{1,2}\/)/;
 
 /**
  * The files a paste names, when it is nothing but paths to existing regular files (one per line, or separated by
@@ -363,7 +373,7 @@ export function pastedPaths(text: string, cwd: string): string[] | undefined {
 	if (!tokens?.length || tokens.length > LIMITS.maxPerMessage) return undefined;
 	const files: string[] = [];
 	for (const token of tokens) {
-		if (!/^(file:\/\/|~\/|\/|\.{1,2}\/)/.test(token)) return undefined;
+		if (!PATH_START.test(token)) return undefined;
 		const resolved = attempt(() => resolveAttachmentPath(token, cwd));
 		if (Result.isFailure(resolved)) return undefined;
 		const file = resolved.success;

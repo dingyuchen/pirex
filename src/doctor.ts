@@ -24,7 +24,7 @@ import {
 	parseAgentRef,
 	registeredAgents,
 } from "./agents/registry.ts";
-import { commandOutput, errorCode, errorMessage, leavesDir, realish } from "./fsutil.ts";
+import { commandArgv, commandOutput, errorCode, errorMessage, leavesDir, realish } from "./fsutil.ts";
 import { COMPILED } from "./pane.ts";
 import { REX_BIN } from "./rex.ts";
 import { VERSION } from "./version.ts";
@@ -103,7 +103,7 @@ type Ran = {
 const run = Effect.fnUntraced(
 	function* (command: string, args: readonly string[], timeoutMs: number): Effect.fn.Return<Ran, unknown> {
 		const proc = yield* fromSync(() =>
-			Bun.spawn([command, ...args], {
+			Bun.spawn(commandArgv(command, args), {
 				stdin: "ignore",
 				stdout: "pipe",
 				stderr: "pipe",

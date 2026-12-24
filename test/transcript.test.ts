@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "bun:test";
 import { mediaSince, readTranscript } from "@/transcript.ts";
 import type { Attachment, TranscriptEntry } from "@/domain.ts";
+import { WINDOWS } from "./fixtures/platform.ts";
 
 test("strict transcript reads tolerate missing files and damaged lines but report I/O errors", () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-transcript-"));
@@ -15,9 +16,10 @@ test("strict transcript reads tolerate missing files and damaged lines but repor
 		const idle = { ...busy, kind: "idle" };
 		fs.writeFileSync(file, [JSON.stringify(busy), "{", "{}", "", JSON.stringify(idle)].join("\n"));
 		assert.deepEqual(readTranscript(file, { strict: true }), [busy, idle]);
-		const invalid = path.join(file, "child");
+		// Windows reports a path below a file as missing.
+		const invalid = WINDOWS ? dir : path.join(file, "child");
 		assert.deepEqual(readTranscript(invalid), []);
-		assert.throws(() => readTranscript(invalid, { strict: true }), { code: "ENOTDIR" });
+		assert.throws(() => readTranscript(invalid, { strict: true }), { code: WINDOWS ? /^E/ : "ENOTDIR" });
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

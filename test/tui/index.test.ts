@@ -29,6 +29,8 @@ import { ComposerInput } from "@/tui/composer.tsx";
 import { type ChatOptions, chatTitle, ChatUI, COLORS, taskResultLine } from "@/tui/index.tsx";
 import { initMermaidEngine } from "@/tui/mermaid.tsx";
 import { encodePng, redOverBlue } from "../fixtures/png.ts";
+import { linkFile, WINDOWS } from "../fixtures/platform.ts";
+import { realPath } from "@/fsutil.ts";
 
 /** An agent that records what it is sent and does nothing until told. */
 class FakeSession extends SessionBase {
@@ -525,8 +527,8 @@ test("composer: Ctrl-V attaches the clipboard's screenshot; a pasted path attach
 	await frame(() => ui.pending.length === 1, "the clipboard chip");
 	assert.match(ui.pending[0]?.name ?? "", /^screenshot-\d{8}-\d{6}\.png$/);
 	assert.equal(ui.pending[0]?.source, "clipboard");
-	// A terminal pastes a dragged file as its path, spaces escaped.
-	t.renderer.keyInput.processPaste(new TextEncoder().encode(dropped.replace(/ /g, "\\ ")));
+	// A terminal pastes a dragged file as its path, with spaces escaped or, on Windows, the path quoted.
+	t.renderer.keyInput.processPaste(new TextEncoder().encode(WINDOWS ? `"${dropped}"` : dropped.replace(/ /g, "\\ ")));
 	await frame(() => ui.pending.length === 2, "the dropped file's chip");
 	assert.equal(ui.pending[1]?.name, "dropped file.png");
 	// Ordinary text is typed as usual.
@@ -3677,7 +3679,7 @@ test("rejected, missing, remote, invalid, display-caption, code and user-prompt 
 	fs.writeFileSync(path.join(dir, "real.png"), png);
 	fs.writeFileSync(path.join(dir, "corrupt.png"), "not a valid png");
 	fs.writeFileSync(path.join(parentDir, "outside.png"), png);
-	fs.symlinkSync(path.join(parentDir, "outside.png"), path.join(dir, "escape.png"));
+	linkFile(path.join(parentDir, "outside.png"), path.join(dir, "escape.png"));
 
 	const { t, conversation, frame, type, text } = await open(dir, { width: 90, height: 40 });
 	await type("![prompt](real.png)");
@@ -4325,12 +4327,12 @@ test("image surfaces ignore clicks while full-resolution links and Enter remain 
 	await t.mockMouse.click(mdPic.x, mdPic.y);
 	await t.renderOnce();
 	assert.deepEqual(opened, []);
-	assert.deepEqual(imageLinks(t.renderer.root), [pathToFileURL(fs.realpathSync(localImg)).href]);
+	assert.deepEqual(imageLinks(t.renderer.root), [pathToFileURL(realPath(localImg)).href]);
 	assert.ok(picture(t.captureSpans()), "Markdown image stays expanded on click");
 
 	transcriptKey(t, "p");
 	await frame(() => text().includes("image selected"), "Markdown image selected");
-	const localLink = pathToFileURL(fs.realpathSync(localImg)).href;
+	const localLink = pathToFileURL(realPath(localImg)).href;
 	t.mockInput.pressEnter();
 	await t.renderOnce();
 	assert.equal(opened.length, 1);
@@ -4353,7 +4355,7 @@ test("image surfaces ignore clicks while full-resolution links and Enter remain 
 	await t.mockMouse.click(childPic.x, childPic.y);
 	await t.renderOnce();
 	assert.equal(opened.length, 1);
-	const links = [localLink, pathToFileURL(fs.realpathSync(childImg)).href];
+	const links = [localLink, pathToFileURL(realPath(childImg)).href];
 	assert.deepEqual(imageLinks(t.renderer.root), links);
 
 	t.mockInput.pressKey("ESCAPE");

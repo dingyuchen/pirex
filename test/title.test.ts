@@ -26,6 +26,7 @@ import {
 } from "@/title.ts";
 import { ChatUI, chatTitle } from "@/tui/index.tsx";
 import { runWorker } from "@/worker.ts";
+import { removeDir } from "./fixtures/platform.ts";
 
 const FAKE_ACP = path.join(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";
@@ -38,10 +39,10 @@ beforeAll(() => {
 	registerAgent("fake", { command: process.execPath, args: [FAKE_ACP], env: {} });
 });
 
-afterAll(() => {
+afterAll(async () => {
 	if (savedAgentsFile === undefined) delete process.env["PIREX_AGENTS_FILE"];
 	else process.env["PIREX_AGENTS_FILE"] = savedAgentsFile;
-	fs.rmSync(tmp, { recursive: true, force: true });
+	await removeDir(tmp);
 });
 
 class FakeSession extends SessionBase {
@@ -63,10 +64,10 @@ class FakeSession extends SessionBase {
 test("title helpers format parent and child titles and strip unsafe control characters", () => {
 	const home = os.homedir();
 	assert.equal(shortWorkspace(home), "~");
-	assert.equal(shortWorkspace(path.join(home, "pirex")), "~/pirex");
+	assert.equal(shortWorkspace(path.join(home, "pirex")), `~${path.sep}pirex`);
 	assert.equal(shortWorkspace("/tmp/demo"), "/tmp/demo");
 
-	assert.equal(parentTerminalTitle(path.join(home, "pirex")), "pirex ~/pirex");
+	assert.equal(parentTerminalTitle(path.join(home, "pirex")), `pirex ~${path.sep}pirex`);
 	assert.equal(parentTerminalTitle("/tmp/demo"), "pirex /tmp/demo");
 
 	assert.equal(childTerminalTitle("c-1234567890", "Login tests"), "Login tests");

@@ -29,7 +29,24 @@ pirex doctor
 
 `brew upgrade pirex` picks up new releases.
 
+### Install on Windows
+
+Pirex runs natively on Windows x64, in panes of a Rex server on the same computer. Install [Git for Windows](https://git-scm.com/download/win) and [Bun](https://bun.sh), then in PowerShell:
+
+```powershell
+git clone https://github.com/dingyuchen/pirex.git
+cd pirex
+bun install
+bun run link:windows
+pirex doctor
+```
+
+`bun run link:windows` writes `pirex.cmd` to Bun's `bin` directory, because the launcher `bun link` makes doesn't work for Pirex on Windows. Run it again if you move Bun or the checkout. `bun run build` compiles a standalone `dist\pirex.exe` you can put on your `PATH` instead.
+
 ### Install from source
+
+On macOS or Linux:
+
 
 ```sh
 git clone https://github.com/dingyuchen/pirex.git
@@ -102,7 +119,7 @@ rex.set("resume.trust.pirex", {
 })
 ```
 
-Use the exact command prefix through `"attach"` from the pane’s record. Pirex reports the absolute path of the `pirex` on your `PATH` when it is the running installation, such as `~/.bun/bin/pirex` expanded. Otherwise it reports the full command. For a source install, that is the absolute Bun path, Bun flags and `bin/pirex.ts` path. Set `dir` to the reported `cwd` and the matcher to the trusted runs directory (`<state-dir>/runs` with `--state-dir`). A child needs a separate rule with `"--child"` and its exact child ID after the matcher. Only trust commands and run files you control. Run `rex config check`, then `rex config reload` and verify the record again.
+Use the exact command prefix through `"attach"` from the pane’s record. Pirex reports the absolute path of the `pirex` on your `PATH` when it is the running installation, such as `~/.bun/bin/pirex` expanded. Otherwise it reports the full command. For a source install, that is the absolute Bun path, Bun flags and `bin/pirex.ts` path. On Windows, a source install always reports the full command. Set `dir` to the reported `cwd` and the matcher to the trusted runs directory (`<state-dir>/runs` with `--state-dir`). A child needs a separate rule with `"--child"` and its exact child ID after the matcher. Only trust commands and run files you control. Run `rex config check`, then `rex config reload` and verify the record again.
 
 </details>
 

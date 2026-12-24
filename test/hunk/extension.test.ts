@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "bun:test";
 import { hunkExtensionSource } from "@/hunk/extension.ts";
+import { linkDir, writeScript } from "../fixtures/platform.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UUID_JSON_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/i;
@@ -37,10 +38,6 @@ async function loadExtensionFrom(dir: string): Promise<{
 		},
 	});
 	return { commands, extPath };
-}
-
-function writeExecutable(filePath: string, body: string): void {
-	fs.writeFileSync(filePath, body, { encoding: "utf8", mode: 0o755 });
 }
 
 async function withEnv(overrides: Record<string, string | undefined>, fn: () => Promise<void>): Promise<void> {
@@ -87,7 +84,7 @@ test("hunkExtensionSource registers Ctrl+Enter command and publishes {sessionId}
 		const expectedSessionId = "11111111-2222-4333-8444-555555555555";
 		const otherSessionId = "99999999-8888-4777-8666-555555555555";
 		const argsLog = path.join(root, "args.log");
-		writeExecutable(
+		writeScript(
 			path.join(binDir, "hunk"),
 			[
 				"#!/bin/sh",
@@ -110,7 +107,7 @@ test("hunkExtensionSource registers Ctrl+Enter command and publishes {sessionId}
 			{
 				PIREX_REVIEW_DIR: reviewDir,
 				PIREX_HUNK_BIN: undefined,
-				PATH: `${binDir}:${process.env["PATH"] ?? ""}`,
+				PATH: `${binDir}${path.delimiter}${process.env["PATH"] ?? ""}`,
 			},
 			async () => {
 				await commands[0]!.handler(ctx);
@@ -155,11 +152,11 @@ test("hunkExtensionSource validates PIREX_REVIEW_DIR and never recreates missing
 		fs.mkdirSync(scriptDir, { mode: 0o700 });
 		fs.mkdirSync(binDir, { mode: 0o700 });
 		fs.mkdirSync(symlinkTarget, { mode: 0o700 });
-		fs.symlinkSync(symlinkTarget, symlinkDir);
+		linkDir(symlinkTarget, symlinkDir);
 		fs.mkdirSync(raceDir, { mode: 0o700 });
 
 		const sessionId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-		writeExecutable(
+		writeScript(
 			path.join(binDir, "hunk"),
 			[
 				"#!/bin/sh",
@@ -210,7 +207,7 @@ test("hunkExtensionSource validates PIREX_REVIEW_DIR and never recreates missing
 				PIREX_REVIEW_DIR: raceDir,
 				PIREX_HUNK_BIN: undefined,
 				DELETE_DIR_DURING_LIST: raceDir,
-				PATH: `${binDir}:${process.env["PATH"] ?? ""}`,
+				PATH: `${binDir}${path.delimiter}${process.env["PATH"] ?? ""}`,
 			},
 			async () => {
 				await handler({ notify: (message, type) => raceNotices.push({ message, type }) });
@@ -234,11 +231,11 @@ test("hunkExtensionSource handles daemon/list errors and deduplicates overlappin
 		const { commands } = await loadExtensionFrom(reviewDir);
 		const handler = commands[0]!.handler;
 
-		const fakeHunk = path.join(binDir, "hunk");
+		const hunkScript = path.join(binDir, "hunk");
 
 		// No matching PID
-		writeExecutable(
-			fakeHunk,
+		const fakeHunk = writeScript(
+			hunkScript,
 			'#!/bin/sh\nprintf \'{"sessions":[{"pid":99999999,"sessionId":"11111111-1111-4111-8111-111111111111"}]}\\n\'\n',
 		);
 		const noMatchNotices: Notification[] = [];
@@ -252,7 +249,7 @@ test("hunkExtensionSource handles daemon/list errors and deduplicates overlappin
 		);
 
 		// Malformed JSON
-		writeExecutable(fakeHunk, "#!/bin/sh\nprintf 'not-json\\n'\n");
+		writeScript(hunkScript, "#!/bin/sh\nprintf 'not-json\\n'\n");
 		const badJsonNotices: Notification[] = [];
 		await withEnv({ PIREX_REVIEW_DIR: reviewDir, PIREX_HUNK_BIN: fakeHunk }, async () => {
 			await handler({ notify: (message, type) => badJsonNotices.push({ message, type }) });
@@ -264,7 +261,7 @@ test("hunkExtensionSource handles daemon/list errors and deduplicates overlappin
 		);
 
 		// Non-zero exit
-		writeExecutable(fakeHunk, "#!/bin/sh\necho daemon down >&2\nexit 1\n");
+		writeScript(hunkScript, "#!/bin/sh\necho daemon down >&2\nexit 1\n");
 		const failNotices: Notification[] = [];
 		await withEnv({ PIREX_REVIEW_DIR: reviewDir, PIREX_HUNK_BIN: fakeHunk }, async () => {
 			await handler({ notify: (message, type) => failNotices.push({ message, type }) });
@@ -277,8 +274,8 @@ test("hunkExtensionSource handles daemon/list errors and deduplicates overlappin
 
 		// Overlapping invocations deduplicate while in-flight
 		const sessionId = "22222222-3333-4444-8555-666666666666";
-		writeExecutable(
-			fakeHunk,
+		writeScript(
+			hunkScript,
 			`#!/bin/sh\nsleep 0.2\nprintf '{"sessions":[{"pid":${process.pid},"sessionId":"${sessionId}"}]}\\n'\n`,
 		);
 		const overlapNotices: Notification[] = [];
@@ -331,7 +328,7 @@ test("real Hunk 0.25.0 loads extension and triggers Ctrl+Enter on modifyOtherKey
 
 		const expectedSessionId = "33333333-4444-4555-8666-777777777777";
 		const pidLog = path.join(root, "ppid.log");
-		writeExecutable(
+		writeScript(
 			path.join(binDir, "hunk"),
 			[
 				"#!/bin/sh",
@@ -347,7 +344,7 @@ test("real Hunk 0.25.0 loads extension and triggers Ctrl+Enter on modifyOtherKey
 
 		const env: Record<string, string> = {
 			...(process.env as Record<string, string>),
-			PATH: `${binDir}:${process.env["PATH"] ?? ""}`,
+			PATH: `${binDir}${path.delimiter}${process.env["PATH"] ?? ""}`,
 			HOME: homeDir,
 			XDG_CONFIG_HOME: path.join(homeDir, ".config"),
 			XDG_STATE_HOME: path.join(homeDir, ".local", "state"),

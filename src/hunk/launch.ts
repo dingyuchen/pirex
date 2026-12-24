@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { attempt, Effect, Result } from "@/effect.ts";
-import { errorMessage, findExecutable } from "@/fsutil.ts";
+import { commandArgv, errorMessage, findExecutable } from "@/fsutil.ts";
 import { hunkExtensionSource } from "./extension.ts";
 import { createReviewInbox, reviewPrompt } from "./inbox.ts";
 import * as rex from "@/rex.ts";
@@ -22,7 +22,7 @@ export const HUNK_BIN = (): string => process.env["PIREX_HUNK_BIN"] || "hunk";
 
 /** Build the `hunk diff` argv for a launch. */
 export function hunkDiffArgv(hunkBin: string, extensionPath: string, staged: boolean): string[] {
-	return [hunkBin, "diff", "--watch", ...(staged ? ["--staged"] : []), "--extension", extensionPath];
+	return commandArgv(hunkBin, ["diff", "--watch", ...(staged ? ["--staged"] : []), "--extension", extensionPath]);
 }
 
 export type DiffLaunchCallbacks = {

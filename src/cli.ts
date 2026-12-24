@@ -366,6 +366,10 @@ const main = Effect.fnUntraced(function* (argv: string[]): Effect.fn.Return<numb
 			const { serveMcp } = yield* fromPromise(() => import("./mcp.ts"));
 			return yield* serveMcp(values["run-dir"], values.child, values["fresh-parent"], values.shared);
 		}
+		case process.platform === "win32" ? "windows-background" : undefined: {
+			const { runInBackground } = yield* fromPromise(() => import("./windows.ts"));
+			return yield* runInBackground(rest.slice(2), rest[0]!, process.env);
+		}
 		default:
 			// Plain `pirex`, with run options or a task but no command.
 			if (command === undefined && !isTerminal()) return usage();

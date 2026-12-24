@@ -8,6 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { claudeCodeServer } from "@/agents/claude.ts";
 import { CodexSession } from "@/agents/codex.ts";
+import { removeDir } from "./fixtures/platform.ts";
 import { scriptedServer } from "./fixtures/scripted-codex.ts";
 
 const codeMode = {
@@ -58,6 +59,8 @@ test("Codex registers one dynamic tool on start and serves it on start and resum
 	}
 `,
 	);
+	onTestFinished(() => removeDir(cwd));
+
 	const socket = process.env["PIREX_CODEX_SOCKET"];
 	delete process.env["PIREX_CODEX_SOCKET"];
 	const saved = process.env["PIREX_CODEX_BIN"];
@@ -99,7 +102,6 @@ test("Codex registers one dynamic tool on start and serves it on start and resum
 		if (socket) process.env["PIREX_CODEX_SOCKET"] = socket;
 		if (saved === undefined) delete process.env["PIREX_CODEX_BIN"];
 		else process.env["PIREX_CODEX_BIN"] = saved;
-		fs.rmSync(cwd, { recursive: true, force: true });
 	}
 });
 

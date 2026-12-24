@@ -4,6 +4,7 @@ import path from "node:path";
 import { Fiber } from "effect";
 import { attempt, Effect, fromPromise, Result } from "./effect.ts";
 import { type LoggedEvent, parseRecord, type RecordKind, Records, type RunEvent } from "./domain.ts";
+import { moveIfAbsent, unwrapShim } from "./windows.ts";
 
 /** `bytes` cryptographically random bytes as lowercase hex. */
 export const randomHex = (bytes: number): string =>
@@ -39,13 +40,37 @@ function stageJson(file: string, value: unknown, sync: boolean): string {
 	return tmp;
 }
 
+/**
+ * Rename `from` over `to`. On Windows, an indexer or virus scanner that has just opened either file makes this fail for
+ * a moment, so it is tried again for up to some two seconds.
+ */
+export function renameOver(from: string, to: string): void {
+	for (let tries = 0; ; tries++) {
+		const renamed = attempt(() => fs.renameSync(from, to));
+		if (Result.isSuccess(renamed)) return;
+		const busy = process.platform === "win32" && /^(?:EPERM|EACCES|EBUSY)$/.test(errorCode(renamed.failure) ?? "");
+		if (!busy || tries >= 100 || fs.statSync(to, { throwIfNoEntry: false })?.isDirectory()) throw renamed.failure;
+		Bun.sleepSync(20);
+	}
+}
+
 /** Write `value` as JSON to `file` atomically: a temp file in the same directory, fsync, then rename. */
 export function writeJsonAtomic(file: string, value: unknown): void {
 	const tmp = stageJson(file, value, true);
-	const renamed = attempt(() => fs.renameSync(tmp, file));
+	const renamed = attempt(() => renameOver(tmp, file));
 	if (Result.isFailure(renamed)) {
 		fs.rmSync(tmp, { force: true });
 		throw renamed.failure;
+	}
+}
+
+/** `moveIfAbsent`, tried again like `renameOver`. */
+function moveNew(from: string, to: string): boolean {
+	for (let tries = 0; ; tries++) {
+		if (moveIfAbsent(from, to)) return true;
+		if (fs.existsSync(to)) return false;
+		if (tries >= 100) throw new Error(`could not create ${to}`);
+		Bun.sleepSync(20);
 	}
 }
 
@@ -53,6 +78,8 @@ export function writeJsonAtomic(file: string, value: unknown): void {
 export function createJsonExclusive(file: string, value: unknown): boolean {
 	const tmp = stageJson(file, value, false);
 	try {
+		// Windows can refuse to replace a file for many seconds after it was made as a hard link.
+		if (process.platform === "win32") return moveNew(tmp, file);
 		const linked = attempt(() => fs.linkSync(tmp, file)); // atomic create-if-absent
 		if (Result.isSuccess(linked)) return true;
 		const error = linked.failure;
@@ -224,13 +251,26 @@ export function findExecutable(command: string): string | undefined {
 	return found ? path.resolve(found) : undefined;
 }
 
+/** The argv that runs `command`. On Windows it goes past the `.cmd` shims npm installs (see `unwrapShim`). */
+export function commandArgv(command: string, args: readonly string[]): string[] {
+	if (process.platform !== "win32") return [command, ...args];
+	return [...unwrapShim(findExecutable(command) ?? command, findExecutable), ...args];
+}
+
+/**
+ * `file` without symlinks. On Windows also without the short names (`RUNNER~1`) that `%TEMP%` can have for a long user
+ * name, since Git and other programs answer with the long ones.
+ */
+export const realPath = (file: string): string =>
+	process.platform === "win32" ? fs.realpathSync.native(file) : fs.realpathSync(file);
+
 /** `p` with its longest existing ancestor resolved through symlinks (so /tmp and /private/tmp compare equal). */
 export function realish(p: string): string {
 	const abs = path.resolve(p);
 	let base = abs;
 	const rest: string[] = [];
 	for (;;) {
-		const resolved = attempt(() => path.join(fs.realpathSync(base), ...rest));
+		const resolved = attempt(() => path.join(realPath(base), ...rest));
 		if (Result.isSuccess(resolved)) return resolved.success;
 		const parent = path.dirname(base);
 		if (parent === base) return abs;

@@ -7,13 +7,14 @@ import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
 import { createJsonExclusive, readJson } from "@/fsutil.ts";
 import { acquireStoreLock, probeStoreLock, StoreLockedError } from "@/lock.ts";
+import { removeDir } from "./fixtures/platform.ts";
 
 const LOCK_MODULE = path.resolve(import.meta.dir, "../src/lock.ts");
 let tmp = "";
 beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-lock-"));
 });
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => removeDir(tmp));
 
 /**
  * Another process that takes the lock of `store`, says "held", and keeps it until killed or `releaseAfterMs`. Without

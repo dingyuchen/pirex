@@ -29,6 +29,7 @@ import {
 } from "@/handoff.ts";
 import { paneModels } from "@/models.ts";
 import { readPromptLog } from "./fixtures/prompt-log.ts";
+import { removeDir } from "./fixtures/platform.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";
@@ -39,9 +40,9 @@ beforeAll(() => {
 	registerAgent("fake", { command: process.execPath, args: [FAKE_ACP], env: {} });
 	registerAgent("other", { command: process.execPath, args: [FAKE_ACP], env: {} });
 });
-afterAll(() => {
+afterAll(async () => {
 	process.env = savedEnv;
-	fs.rmSync(tmp, { recursive: true, force: true });
+	await removeDir(tmp);
 });
 
 let clock = Date.parse("2026-12-12T10:00:00Z");
@@ -455,6 +456,7 @@ test("a queued switch that comes due during another selection applies once that 
 		assert.equal(p.conversation.session.agent.split(":")[0], "fake", "the other selection is still in progress");
 		gate.reject(new Error("no such model"));
 		assert.ok(Result.isFailure(await selecting));
+		await Effect.runPromise(second.close);
 		assert.equal(p.conversation.session.agent.split(":")[0], "other");
 	} finally {
 		unregisterAgent("third");
@@ -616,7 +618,7 @@ test("/new leaves the original session usable when persistence fails", async () 
 		const before = p.saved();
 		fs.renameSync(p.sessionFile, p.sessionFile + ".saved");
 		fs.mkdirSync(p.sessionFile);
-		await assert.rejects(Effect.runPromise(p.models.newSession!()), /EISDIR|ENOTDIR|directory/i);
+		await assert.rejects(Effect.runPromise(p.models.newSession!()), /EISDIR|ENOTDIR|EPERM|directory/i);
 		assert.equal(p.conversation.session, active);
 		assert.deepEqual(p.record, before);
 		fs.rmdirSync(p.sessionFile);
