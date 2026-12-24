@@ -34,6 +34,7 @@ import { ChildSupervisor } from "@/parent.ts";
 import { ChatUI, chatTitle } from "@/tui/index.tsx";
 import { flattenLineage } from "@/tui/lineage.tsx";
 import { EXIT_SUPERSEDED, runWorker } from "@/worker.ts";
+import { removeDir } from "./fixtures/platform.ts";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";
@@ -77,7 +78,7 @@ afterEach(async () => {
 	while (locks.length) locks.pop()?.release();
 	await resetUi();
 });
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => removeDir(tmp));
 
 function makeRun(name: string, rexSessionId = "session:test-run"): { runDir: string; run: RunManifest } {
 	const runDir = path.join(tmp, name);

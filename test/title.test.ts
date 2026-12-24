@@ -26,6 +26,7 @@ import {
 } from "@/title.ts";
 import { ChatUI, chatTitle } from "@/tui/index.tsx";
 import { runWorker } from "@/worker.ts";
+import { removeDir } from "./fixtures/platform.ts";
 
 const FAKE_ACP = path.join(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";
@@ -38,10 +39,10 @@ beforeAll(() => {
 	registerAgent("fake", { command: process.execPath, args: [FAKE_ACP], env: {} });
 });
 
-afterAll(() => {
+afterAll(async () => {
 	if (savedAgentsFile === undefined) delete process.env["PIREX_AGENTS_FILE"];
 	else process.env["PIREX_AGENTS_FILE"] = savedAgentsFile;
-	fs.rmSync(tmp, { recursive: true, force: true });
+	await removeDir(tmp);
 });
 
 class FakeSession extends SessionBase {

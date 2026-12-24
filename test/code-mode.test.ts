@@ -13,13 +13,13 @@ import { readEvents, writeJsonAtomic } from "@/fsutil.ts";
 import { childPaths, runPaths } from "@/layout.ts";
 import { paneMcpServer } from "@/mcp.ts";
 import { redOverBlue } from "./fixtures/png.ts";
-import { linkFile } from "./fixtures/platform.ts";
+import { linkFile, removeDir } from "./fixtures/platform.ts";
 
 let tmp = "";
 beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-codemode-"));
 });
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => removeDir(tmp));
 
 function makeRun(name: string, access: RunManifest["access"] = "full"): { runDir: string; workspace: string } {
 	const workspace = path.join(tmp, name, "ws");

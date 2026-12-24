@@ -35,6 +35,7 @@ import {
 import { ChildSupervisor, openParent, parentOutstanding } from "@/parent.ts";
 import { speakerOf } from "@/tui/layout.ts";
 import { runWorker } from "@/worker.ts";
+import { removeDir } from "./fixtures/platform.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";
@@ -43,9 +44,9 @@ beforeAll(() => {
 	process.env["PIREX_AGENTS_FILE"] = path.join(tmp, "agents.json");
 	registerAgent("fake", { command: process.execPath, args: [FAKE_ACP], env: {} });
 });
-afterAll(() => {
+afterAll(async () => {
 	delete process.env["PIREX_AGENTS_FILE"];
-	fs.rmSync(tmp, { recursive: true, force: true });
+	await removeDir(tmp);
 });
 
 const CHILD = "c-0123456789";

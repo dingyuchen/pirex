@@ -45,7 +45,7 @@ import { cleanupTestCodex, scriptedServer, serverExited } from "./fixtures/scrip
 import { encodePng, redOverBlue } from "./fixtures/png.ts";
 import { startFakeOpenCode } from "./fixtures/fake-opencode.ts";
 import { recoveryClock, withinSeconds } from "./fixtures/recovery-clock.ts";
-import { WINDOWS, writeScript } from "./fixtures/platform.ts";
+import { removeDir, WINDOWS, writeScript } from "./fixtures/platform.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 const fakeAcp = { command: process.execPath, args: [FAKE_ACP], env: {} };
@@ -53,7 +53,7 @@ let tmp = "";
 beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-agents-"));
 });
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => removeDir(tmp));
 beforeEach(() => setEnv({ PIREX_CODEX_SOCKET: undefined }));
 
 const sha = (data: Uint8Array): string => new Bun.CryptoHasher("sha256").update(data).digest("hex");

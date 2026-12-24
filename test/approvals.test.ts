@@ -16,6 +16,7 @@ import { formatInspection, inspectRun } from "@/inspect.ts";
 import { childPaths, runPaths } from "@/layout.ts";
 import { acquireStoreLock } from "@/lock.ts";
 import { superviseChild } from "@/supervise.ts";
+import { removeDir } from "./fixtures/platform.ts";
 
 /** An agent that asks for approval when told, and records the answers it gets. */
 class AskingSession extends SessionBase {
@@ -50,7 +51,7 @@ let tmp = "";
 beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-approvals-"));
 });
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => removeDir(tmp));
 
 let runs = 0;
 /** A run with one child on disk, as `createRun` and `delegate` would leave them. */

@@ -8,7 +8,7 @@ import { arr, obj } from "@earendil-works/pi-schema";
 import { LoggedEventSchema, parseRecord, recordKind, type RunManifest } from "@/domain.ts";
 import { writeJsonAtomic } from "@/fsutil.ts";
 import { PIREX_COMMAND } from "@/pane.ts";
-import { writeScript } from "./fixtures/platform.ts";
+import { removeDir, writeScript } from "./fixtures/platform.ts";
 
 const [pirex, ...pirexArgs] = PIREX_COMMAND;
 /** The part of `inspect --json` this test reads. */
@@ -17,7 +17,7 @@ let tmp = "";
 beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-cli-"));
 });
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => removeDir(tmp));
 
 test("a multi-megabyte `inspect --json` reaches a slow reader whole, and the exit code is kept", async () => {
 	const runDir = path.join(tmp, "big-run");
