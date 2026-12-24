@@ -1,4 +1,4 @@
-import { findExecutable } from "@/fsutil.ts";
+import { commandArgv, findExecutable } from "@/fsutil.ts";
 import { COMPILED } from "@/pane.ts";
 
 /** The binary Pirex runs as Codex: `$PIREX_CODEX_BIN`, else `codex` on PATH. */
@@ -11,6 +11,12 @@ export const opencodeBin = (): string => process.env["PIREX_OPENCODE_BIN"] || "o
  */
 export function claudeBin(): string | undefined {
 	return process.env["PIREX_CLAUDE_BIN"] || findExecutable("claude");
+}
+
+/** What the Agent SDK should run: `claudeBin()`, or on Windows the program behind npm's `claude.cmd`. */
+export function claudeExecutable(): string | undefined {
+	const bin = claudeBin();
+	return bin && commandArgv(bin, []).at(-1);
 }
 
 /**

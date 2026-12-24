@@ -1,13 +1,17 @@
 import fs from "node:fs";
+import path from "node:path";
 import { Fiber } from "effect";
 import { Effect, fromSync } from "@/effect.ts";
 import { acquireStoreLock, StoreLockedError } from "@/lock.ts";
+import { localAppData, privateWindowsDirectory } from "@/windows.ts";
 
 export function identity(parts: readonly string[]) {
 	return new Bun.CryptoHasher("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 24);
 }
 
+/** A directory of this name that only the current user can use. */
 export function privateDirectory(name: string) {
+	if (process.platform === "win32") return privateWindowsDirectory(path.join(localAppData(), "pirex", name));
 	const uid = process.getuid!();
 	const dir = `/tmp/pirex-${name}-${uid}`;
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

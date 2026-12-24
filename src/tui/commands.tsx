@@ -281,6 +281,9 @@ export type SuggestionSources = {
 	tray?: () => readonly { number: number; name: string }[];
 };
 
+/** On Windows a backslash separates directories, and quotes only count at the start of a word (see `shellWords`). */
+const WINDOWS = process.platform === "win32";
+
 /** Where the last word of `text` starts (outside quotes), and that word unquoted. */
 export function lastWord(text: string): { start: number; raw: string; word: string; before: number } {
 	let start = 0;
@@ -291,13 +294,13 @@ export function lastWord(text: string): { start: number; raw: string; word: stri
 		const ch = text[i]!;
 		if (quote) {
 			if (ch === quote) quote = undefined;
-		} else if (ch === "'" || ch === '"') {
+		} else if ((ch === "'" || ch === '"') && !(WINDOWS && inWord)) {
 			quote = ch;
 			if (!inWord) {
 				start = i;
 				inWord = true;
 			}
-		} else if (ch === "\\") {
+		} else if (ch === "\\" && !WINDOWS) {
 			if (!inWord) {
 				start = i;
 				inWord = true;
@@ -313,7 +316,7 @@ export function lastWord(text: string): { start: number; raw: string; word: stri
 		}
 	}
 	const raw = text.slice(start);
-	const word = raw.replace(/\\(.)|["']/g, "$1");
+	const word = WINDOWS ? raw.replace(/^(["'])(.*?)\1?$/, "$2") : raw.replace(/\\(.)|["']/g, "$1");
 	return { start, raw, word, before: words };
 }
 
@@ -322,6 +325,7 @@ export function lastWord(text: string): { start: number; raw: string; word: stri
  * the path has a double quote itself. `open` leaves the quote open, so a directory can be completed further.
  */
 export function quotePath(text: string, open = false): string {
+	if (WINDOWS) return /[\s"']/.test(text) ? `"${text}${open ? "" : '"'}` : text;
 	if (!/[\s"'\\]/.test(text)) return text;
 	if (text.includes('"') || text.includes("\\")) return text.replace(/([\s"'\\])/g, "\\$1");
 	return '"' + text + (open ? "" : '"');
@@ -331,10 +335,11 @@ const MAX_ENTRIES = 2000;
 
 /** File and directory names under the directory part of `word`, as completions of `word`. */
 function pathSuggestions(word: string, cwd: string): Suggestion[] {
-	const slash = word.lastIndexOf("/");
+	const slash = Math.max(word.lastIndexOf("/"), WINDOWS ? word.lastIndexOf("\\") : -1);
 	const dirPart = slash >= 0 ? word.slice(0, slash + 1) : "";
 	const base = word.slice(slash + 1);
-	const expanded = dirPart === "~/" || dirPart.startsWith("~/") ? path.join(os.homedir(), dirPart.slice(2)) : dirPart;
+	const expanded =
+		/^~[\\/]/.test(dirPart) && (WINDOWS || dirPart[1] === "/") ? path.join(os.homedir(), dirPart.slice(2)) : dirPart;
 	const dirPath = path.resolve(cwd, expanded || ".");
 	const listing = attempt(() => {
 		const dir = fs.opendirSync(dirPath);

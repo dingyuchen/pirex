@@ -22,6 +22,8 @@ import { bindEphemeralImage } from "@/images.ts";
 
 const URI_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const WIN_DRIVE = /^[a-zA-Z]:[\\/]/;
+/** A network location. On Windows even looking one up contacts the server it names, with the user's credentials. */
+const NETWORK_PATH = process.platform === "win32" ? /^[\\/]{2}/ : /^\/\//;
 const CONTROL = /[\x00-\x1f\x7f]/;
 const READ_CHUNK_BYTES = 64 * 1024;
 
@@ -64,7 +66,7 @@ type Candidate = { readonly path: string; readonly isRelative: boolean };
 function candidatePaths(href: string, cwdReal: string): Candidate[] | undefined {
 	if (CONTROL.test(href)) return undefined;
 	const raw = href.trim();
-	if (!raw || raw.startsWith("//")) return undefined;
+	if (!raw || NETWORK_PATH.test(raw)) return undefined;
 
 	const isWinDrive = process.platform === "win32" && WIN_DRIVE.test(raw);
 	if (!isWinDrive && URI_SCHEME.test(raw)) {
@@ -82,7 +84,7 @@ function candidatePaths(href: string, cwdReal: string): Candidate[] | undefined 
 		// Malformed percent-encoding leaves only the literal path.
 		attempt(() => {
 			const decoded = decodeURIComponent(raw);
-			if (decoded !== raw && !CONTROL.test(decoded) && !decoded.startsWith("//")) {
+			if (decoded !== raw && !CONTROL.test(decoded) && !NETWORK_PATH.test(decoded)) {
 				const decodedWinDrive = process.platform === "win32" && WIN_DRIVE.test(decoded);
 				if (decodedWinDrive || !URI_SCHEME.test(decoded)) {
 					candidates.push(toCandidate(decoded));

@@ -34,6 +34,7 @@ import * as rex from "@/rex.ts";
 import { superviseChild } from "@/supervise.ts";
 import { ChatUI } from "@/tui/index.tsx";
 import { EXIT_SUPERSEDED, runWorker } from "@/worker.ts";
+import { WINDOWS } from "./fixtures/platform.ts";
 
 const FAKE_ACP = path.join(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";
@@ -671,7 +672,8 @@ test("worker records a startup error before propagating it", async () => {
 });
 
 for (const stop of ["parent", "SIGTERM"] as const) {
-	test(`headless worker records its exit when stopped by ${stop}`, async () => {
+	// Windows has no SIGTERM: `kill` ends the process at once, and the supervisor reports the missing exit record.
+	test.skipIf(WINDOWS && stop === "SIGTERM")(`headless worker records its exit when stopped by ${stop}`, async () => {
 		const { runDir, run } = makeRun("headless-stop");
 		const { childId } = addPlacedLaunch(
 			runDir,

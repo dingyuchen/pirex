@@ -23,6 +23,7 @@ import {
 	themeMermaidSvg,
 } from "@/tui/mermaid.tsx";
 import { COLORS } from "@/tui/style.ts";
+import { permissions } from "../fixtures/platform.ts";
 
 type TestSetup = Awaited<ReturnType<typeof createTestRenderer>>;
 
@@ -192,7 +193,7 @@ describe("Mermaid Pele engine & SVG theming", () => {
 		cache.setTheme({ mode: "dark" });
 		const file = cache.exportSvg(source)!;
 		assert.equal(path.dirname(file), dir);
-		assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+		assert.equal(permissions(file, 0o600), 0o600);
 		const dark = fs.readFileSync(file);
 		const written = fs.statSync(file).ino;
 		assert.equal(cache.exportSvg(`\n${source}\n`), file);

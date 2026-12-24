@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, spyOn, test } from "bun:test";
 import { ProjectFileIndex } from "@/tui/file-index.ts";
 import { clearProjectFileCache, type DelegateMention, suggestMentions } from "@/tui/mentions.ts";
+import { linkFile } from "../fixtures/platform.ts";
 
 let tmp = "";
 let index: ProjectFileIndex | undefined;
@@ -82,20 +83,28 @@ test("lists what Git lists: no ignored files, but symlinks and tracked files tha
 	]);
 	fs.writeFileSync(path.join(dir, ".gitignore"), "*.log\nbuild/\n");
 	fs.writeFileSync(path.join(dir, ".git", "info", "exclude"), "secret.env\n");
-	fs.symlinkSync("AGENTS.md", path.join(dir, "CLAUDE.md"));
-	fs.symlinkSync("missing", path.join(dir, "broken"));
-	fs.symlinkSync("src", path.join(dir, "linked"));
+	const linked = linkFile("AGENTS.md", path.join(dir, "CLAUDE.md"));
+	linkFile("missing", path.join(dir, "broken"));
+	// Git sees a junction as a directory of its own, so Windows needs a real symlink here too.
+	if (linked) fs.symlinkSync("src", path.join(dir, "linked"), "dir");
 	execFileSync("git", ["add", "-f", "forced.log"], { cwd: dir });
 	const files = await open(dir);
-	const expected = [".env.example", ".gitignore", "AGENTS.md", "CLAUDE.md", "forced.log", "src/app.ts"];
+	const expected = [".env.example", ".gitignore", "AGENTS.md", "CLAUDE.md", "forced.log", "src/app.ts"].filter(
+		name => linked || name !== "CLAUDE.md",
+	);
 	assert.deepEqual(paths(files, "").sort(), expected);
-	assert.equal(paths(files, "claude")[0], "CLAUDE.md");
+	if (linked) assert.equal(paths(files, "claude")[0], "CLAUDE.md");
 	assert.deepEqual(paths(files, "forced"), ["forced.log"]);
 });
 
 test("a query shows the 80 best files, counting the ones fff leaves out", async () => {
 	const dir = project(Array.from({ length: 120 }, (_, i) => `pkg/widget-${i}.ts`));
-	fs.symlinkSync("pkg/widget-0.ts", path.join(dir, "widget"));
+	// Without the right to make symlinks, a tracked file that is also ignored is what fff leaves out.
+	if (!linkFile("pkg/widget-0.ts", path.join(dir, "widget"))) {
+		fs.writeFileSync(path.join(dir, "widget"), "");
+		execFileSync("git", ["add", "widget"], { cwd: dir });
+		fs.writeFileSync(path.join(dir, ".git", "info", "exclude"), "widget\n");
+	}
 	const files = await open(dir);
 	assert.equal(paths(files, "").length, 121, "a bare @ still lists everything");
 	for (const query of ["w", "widget"]) {

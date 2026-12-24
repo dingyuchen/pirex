@@ -16,6 +16,7 @@ import {
 	suggest,
 	usage,
 } from "@/tui/commands.tsx";
+import { WINDOWS } from "../fixtures/platform.ts";
 
 const names = (query: string): string[] => rank(query, COMMANDS, c => c.name).map(({ item }) => item.name);
 
@@ -162,9 +163,12 @@ test("the last word and path quoting follow the /attach parser", () => {
 	assert.deepEqual(lastWord(" a b"), { start: 3, raw: "b", word: "b", before: 1 });
 	assert.deepEqual(lastWord(" a "), { start: 3, raw: "", word: "", before: 1 });
 	assert.deepEqual(lastWord(' "a b'), { start: 1, raw: '"a b', word: "a b", before: 0 });
-	assert.deepEqual(lastWord(" a\\ b"), { start: 1, raw: "a\\ b", word: "a b", before: 0 });
+	if (WINDOWS) {
+		assert.deepEqual(lastWord(" C:\\a\\b"), { start: 1, raw: "C:\\a\\b", word: "C:\\a\\b", before: 0 });
+		assert.equal(quotePath("C:\\a b\\", true), '"C:\\a b\\');
+	} else assert.deepEqual(lastWord(" a\\ b"), { start: 1, raw: "a\\ b", word: "a b", before: 0 });
 	assert.equal(quotePath("plain.png"), "plain.png");
 	assert.equal(quotePath("a b.png"), '"a b.png"');
 	assert.equal(quotePath("a b/", true), '"a b/');
-	assert.equal(quotePath('say "hi".png'), 'say\\ \\"hi\\".png');
+	if (!WINDOWS) assert.equal(quotePath('say "hi".png'), 'say\\ \\"hi\\".png');
 });

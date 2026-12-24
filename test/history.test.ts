@@ -10,6 +10,7 @@ import { writeJsonAtomic } from "@/fsutil.ts";
 import { ago, filterThreads, unavailable, workspaceThreads } from "@/history.ts";
 import { runPaths } from "@/layout.ts";
 import { acquireStoreLock } from "@/lock.ts";
+import { linkDir } from "./fixtures/platform.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-history-"));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -173,7 +174,7 @@ test("ago reads as a short relative time", () => {
 test("threads: paths compare as the files they name, so a symlinked workspace or current run still matches", () => {
 	const workspace = fs.mkdtempSync(path.join(tmp, "ws-"));
 	const link = path.join(tmp, `link-${path.basename(workspace)}`);
-	fs.symlinkSync(workspace, link);
+	linkDir(workspace, link);
 	const state = path.join(workspace, ".pirex");
 	writeRun(state, "linked", { workspace: link });
 	writeRun(state, "real", { workspace: fs.realpathSync(workspace) });

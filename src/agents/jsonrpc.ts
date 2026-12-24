@@ -1,10 +1,11 @@
 // A small JSON-RPC peer over a child process's stdio or a shared server's Unix WebSocket:
 // requests and responses in both directions, plus notifications.
+import net from "node:net";
 import { Fiber, Stream } from "effect";
 // Bun replaces the bare "ws" import with a client that lacks ws+unix support.
 import WebSocket from "pirex-ws";
 import { attempt, Result, Effect, fromSync, fromPromise, runDetached } from "@/effect.ts";
-import { errorMessage, settleWithin } from "@/fsutil.ts";
+import { commandArgv, errorMessage, settleWithin } from "@/fsutil.ts";
 
 export type JsonRpcHandlers = {
 	/** A notification from the server. */
@@ -72,7 +73,15 @@ export class JsonRpcProcess {
 		this.#handlers = handlers;
 		this.#version = jsonrpc2 ? { jsonrpc: "2.0" } : {};
 		if (typeof command !== "string") {
-			const socket = new WebSocket(`ws+unix://${command.socketPath}:/`, { handshakeTimeout: 5000 });
+			const { socketPath } = command;
+			// A Windows path cannot be part of a ws+unix URL: its drive letter reads as the start of the request path.
+			const socket =
+				process.platform === "win32"
+					? new WebSocket("ws://localhost/", {
+							handshakeTimeout: 5000,
+							createConnection: () => net.connect(socketPath),
+						})
+					: new WebSocket(`ws+unix://${socketPath}:/`, { handshakeTimeout: 5000 });
 			this.#socket = socket;
 			socket.on("message", data => this.#line(data.toString()));
 			socket.on("error", error => this.#exit(error.message));
@@ -80,7 +89,7 @@ export class JsonRpcProcess {
 			return;
 		}
 		const spawned = attempt(() =>
-			Bun.spawn([command, ...args], {
+			Bun.spawn(commandArgv(command, args), {
 				cwd,
 				env: env ?? process.env,
 				stdin: "pipe",

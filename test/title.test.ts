@@ -63,10 +63,10 @@ class FakeSession extends SessionBase {
 test("title helpers format parent and child titles and strip unsafe control characters", () => {
 	const home = os.homedir();
 	assert.equal(shortWorkspace(home), "~");
-	assert.equal(shortWorkspace(path.join(home, "pirex")), "~/pirex");
+	assert.equal(shortWorkspace(path.join(home, "pirex")), `~${path.sep}pirex`);
 	assert.equal(shortWorkspace("/tmp/demo"), "/tmp/demo");
 
-	assert.equal(parentTerminalTitle(path.join(home, "pirex")), "pirex ~/pirex");
+	assert.equal(parentTerminalTitle(path.join(home, "pirex")), `pirex ~${path.sep}pirex`);
 	assert.equal(parentTerminalTitle("/tmp/demo"), "pirex /tmp/demo");
 
 	assert.equal(childTerminalTitle("c-1234567890", "Login tests"), "Login tests");

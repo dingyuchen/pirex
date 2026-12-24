@@ -24,10 +24,11 @@ import { ChildSupervisor, deliveryText, parseDelivery } from "@/parent.ts";
 import { pruneRuns } from "@/prune.ts";
 import { createWorktree, inspectWorktree, removeWorktree } from "@/worktree.ts";
 import { redOverBlue } from "./fixtures/png.ts";
+import { linkFile, removeDir, SHELL_PID } from "./fixtures/platform.ts";
 
 function temporary() {
 	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pirex-worktree-")));
-	onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+	onTestFinished(() => removeDir(dir));
 	return dir;
 }
 
@@ -121,7 +122,7 @@ test("subdirectory workspaces survive checkout and manual removal is recoverable
 	fs.rmSync(dir, { recursive: true });
 	await Effect.runPromise(removeWorktree(worktree, { deleteBranchIfMerged: true }));
 	assert.equal(git(repo, "branch", "--list", "topic"), "");
-	assert.ok(!git(repo, "worktree", "list").includes(dir));
+	assert.ok(!path.normalize(git(repo, "worktree", "list")).includes(dir));
 });
 
 test("nested children share the caller's workspace or branch from its HEAD and import its files", async () => {
@@ -204,8 +205,8 @@ test("supervised displays and messages use the caller's workspace and reject sym
 	const png = redOverBlue(8, 4);
 	fs.writeFileSync(path.join(workspace, "plot.png"), png);
 	fs.writeFileSync(path.join(root, "outside"), "private");
-	fs.symlinkSync(path.join(root, "outside"), path.join(workspace, "escape"));
-	assert.throws(() => checkToolPath("escape", runDir, run, workspace), /outside the workspace/);
+	const linked = linkFile(path.join(root, "outside"), path.join(workspace, "escape"));
+	if (linked) assert.throws(() => checkToolPath("escape", runDir, run, workspace), /outside the workspace/);
 	checkToolPath(path.join(repo, "packages/app/file"), runDir, run, workspace);
 	postDisplay(transcript, runDir, run, { path: "plot.png" }, workspace);
 	const files: string[] = [];
@@ -244,9 +245,9 @@ test("prune removes nested checkouts under the run, retaining only unmerged bran
 	});
 	const now = Date.now() + 60 * 86400000;
 	assert.equal((await Effect.runPromise(pruneRuns(stateDir, { dryRun: true, now }))).deleted.length, 1);
-	assert.ok(git(repo, "worktree", "list").includes(nested.workspace));
+	assert.ok(path.normalize(git(repo, "worktree", "list")).includes(nested.workspace));
 	assert.equal((await Effect.runPromise(pruneRuns(stateDir, { now }))).deleted.length, 1);
-	assert.ok(!git(repo, "worktree", "list").includes(runDir));
+	assert.ok(!path.normalize(git(repo, "worktree", "list")).includes(runDir));
 	assert.equal(git(repo, "branch", "--list", "pirex/*"), nested.worktree!.branch);
 	assert.equal(git(repo, "rev-parse", nested.worktree!.branch), tip);
 });
@@ -265,7 +266,9 @@ test("MCP validates worktree requests and reports a newly isolated child", async
 	assert.equal(result.isError, false);
 	const { worktree } = listChildren(runDir)[0]!.child;
 	assert.ok(worktree);
-	assert.ok(JSON.stringify(result.content).includes(worktree.path));
+	// The path is within JSON text here, and JSON escapes Windows' separator.
+	const escaped = (text: string) => JSON.stringify(text).slice(1, -1);
+	assert.ok(JSON.stringify(result.content).includes(escaped(escaped(worktree.path))));
 	assert.ok(JSON.stringify(result.content).includes(worktree.branch));
 });
 
@@ -331,7 +334,7 @@ function checkoutHook(root: string, repo: string, script: string) {
 	const hooks = path.join(root, "hooks");
 	const pidFile = path.join(root, "hook.pid");
 	fs.mkdirSync(hooks, { recursive: true });
-	fs.writeFileSync(path.join(hooks, "post-checkout"), `#!/bin/sh\necho $$ > "${pidFile}"\n${script}\n`, {
+	fs.writeFileSync(path.join(hooks, "post-checkout"), `#!/bin/sh\necho ${SHELL_PID} > "${pidFile}"\n${script}\n`, {
 		mode: 0o755,
 	});
 	git(repo, "config", "core.hooksPath", hooks);
@@ -367,7 +370,7 @@ for (const stage of ["checkout", "post-checkout hook"] as const) {
 		if (stage === "checkout") {
 			fs.mkdirSync(path.join(repo, ".git", "info"), { recursive: true });
 			fs.writeFileSync(path.join(repo, ".git", "info", "attributes"), "file filter=slow\n");
-			git(repo, "config", "filter.slow.smudge", `echo $$ > '${pidFile}'; sleep 30; cat`);
+			git(repo, "config", "filter.slow.smudge", `echo ${SHELL_PID} > '${pidFile}'; sleep 30; cat`);
 		} else pidFile = checkoutHook(root, repo, "sleep 30");
 		const creating = Effect.runFork(createChild(runDir, run, { task: "edit", worktree: true }));
 		await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").endsWith("\n"), stage);
@@ -405,7 +408,7 @@ test("a result is posted once however often the supervisor scans while Git reads
 	const calls = path.join(root, "status");
 	const monitor = path.join(root, "fsmonitor");
 	fs.writeFileSync(monitor, `#!/bin/sh\necho x >> "${calls}"\nsleep 0.4\nexit 1\n`, { mode: 0o755 });
-	git(child.workspace, "config", "core.fsmonitor", monitor);
+	git(child.workspace, "config", "core.fsmonitor", monitor.replaceAll("\\", "/"));
 	writeJsonAtomic(childPaths(runDir, child.childId).result, {
 		childId: child.childId,
 		agent: child.agent,

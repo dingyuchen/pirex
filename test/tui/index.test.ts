@@ -29,6 +29,7 @@ import { ComposerInput } from "@/tui/composer.tsx";
 import { type ChatOptions, chatTitle, ChatUI, COLORS, taskResultLine } from "@/tui/index.tsx";
 import { initMermaidEngine } from "@/tui/mermaid.tsx";
 import { encodePng, redOverBlue } from "../fixtures/png.ts";
+import { linkFile, WINDOWS } from "../fixtures/platform.ts";
 
 /** An agent that records what it is sent and does nothing until told. */
 class FakeSession extends SessionBase {
@@ -525,8 +526,8 @@ test("composer: Ctrl-V attaches the clipboard's screenshot; a pasted path attach
 	await frame(() => ui.pending.length === 1, "the clipboard chip");
 	assert.match(ui.pending[0]?.name ?? "", /^screenshot-\d{8}-\d{6}\.png$/);
 	assert.equal(ui.pending[0]?.source, "clipboard");
-	// A terminal pastes a dragged file as its path, spaces escaped.
-	t.renderer.keyInput.processPaste(new TextEncoder().encode(dropped.replace(/ /g, "\\ ")));
+	// A terminal pastes a dragged file as its path, with spaces escaped or, on Windows, the path quoted.
+	t.renderer.keyInput.processPaste(new TextEncoder().encode(WINDOWS ? `"${dropped}"` : dropped.replace(/ /g, "\\ ")));
 	await frame(() => ui.pending.length === 2, "the dropped file's chip");
 	assert.equal(ui.pending[1]?.name, "dropped file.png");
 	// Ordinary text is typed as usual.
@@ -3677,7 +3678,7 @@ test("rejected, missing, remote, invalid, display-caption, code and user-prompt 
 	fs.writeFileSync(path.join(dir, "real.png"), png);
 	fs.writeFileSync(path.join(dir, "corrupt.png"), "not a valid png");
 	fs.writeFileSync(path.join(parentDir, "outside.png"), png);
-	fs.symlinkSync(path.join(parentDir, "outside.png"), path.join(dir, "escape.png"));
+	linkFile(path.join(parentDir, "outside.png"), path.join(dir, "escape.png"));
 
 	const { t, conversation, frame, type, text } = await open(dir, { width: 90, height: 40 });
 	await type("![prompt](real.png)");

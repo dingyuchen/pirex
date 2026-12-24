@@ -23,6 +23,7 @@ import { childPaths, runPaths } from "@/layout.ts";
 import { PIREX_COMMAND } from "@/pane.ts";
 import * as rex from "@/rex.ts";
 import { encodePng, redOverBlue } from "./fixtures/png.ts";
+import { removeDir } from "./fixtures/platform.ts";
 import { readPromptLog } from "./fixtures/prompt-log.ts";
 
 /** How each scenario starts Pirex: `$PIREX_ACCEPTANCE_BIN` (a compiled binary), else Bun running the sources. */
@@ -167,11 +168,16 @@ function workspace(): string {
 	fs.mkdirSync(dir, { recursive: true });
 	return dir;
 }
-const runDirOf = (ws: string): string => {
+/** The run in `ws`, once Pirex has created it. */
+const startedRun = (ws: string): string | undefined => {
 	const runs = path.join(ws, ".pirex", "runs");
-	const [id] = fs.readdirSync(runs);
-	if (!id) throw new Error(`no run in ${ws}`);
-	return path.join(runs, id);
+	const id = fs.existsSync(runs) ? fs.readdirSync(runs)[0] : undefined;
+	return id && path.join(runs, id);
+};
+const runDirOf = (ws: string): string => {
+	const dir = startedRun(ws);
+	if (!dir) throw new Error(`no run in ${ws}`);
+	return dir;
 };
 const children = (runDir: string): string[] =>
 	fs.existsSync(path.join(runDir, "children")) ? fs.readdirSync(path.join(runDir, "children")) : [];
@@ -195,7 +201,7 @@ describe.serial("Rex acceptance", () => {
 	afterAll(async () => {
 		if (keep) return;
 		if (session) await Effect.runPromise(rex.killSession(session));
-		fs.rmSync(tmp, { recursive: true, force: true });
+		await removeDir(tmp);
 	});
 
 	const waitStatus = (block: string, state: "idle" | "working" | "done") =>
@@ -318,7 +324,7 @@ describe.serial("Rex acceptance", () => {
 	test("2. a line typed into a working child's pane steers it, and the parent gets the steered outcome", async () => {
 		const ws = workspace();
 		const running = run(ws, "delegate: build the parser [slow:4000]");
-		const runDir = await until("the run", () => fs.existsSync(path.join(ws, ".pirex", "runs")) && runDirOf(ws));
+		const runDir = await until("the run", () => startedRun(ws));
 		const id = await until("the child", () => children(runDir)[0]);
 		const block = await until("the child's pane", () => blockOf(runDir, id));
 		await until("the task to start", () => fs.existsSync(childPaths(runDir, id).started));
@@ -351,7 +357,7 @@ describe.serial("Rex acceptance", () => {
 	test("3. a worker killed mid-task is relaunched, reopens its session, and finishes the task", async () => {
 		const ws = workspace();
 		const running = run(ws, "delegate: migrate the schema [slow:5000]");
-		const runDir = await until("the run", () => fs.existsSync(path.join(ws, ".pirex", "runs")) && runDirOf(ws));
+		const runDir = await until("the run", () => startedRun(ws));
 		const id = await until("the child", () => children(runDir)[0]);
 		await until("the task to start", () => fs.existsSync(childPaths(runDir, id).started));
 		const owner = await until("the worker's lock", () =>
@@ -390,7 +396,7 @@ describe.serial("Rex acceptance", () => {
 	test("4. cancellation, and /exit refused while the parent waits", async () => {
 		const ws = workspace();
 		const running = run(ws, "delegate: run forever [slow:60000]");
-		const runDir = await until("the run", () => fs.existsSync(path.join(ws, ".pirex", "runs")) && runDirOf(ws));
+		const runDir = await until("the run", () => startedRun(ws));
 		const id = await until("the child", () => children(runDir)[0]);
 		const block = await until("the child's pane", () => blockOf(runDir, id));
 		await until("the task to start", () => fs.existsSync(childPaths(runDir, id).started));
@@ -421,7 +427,7 @@ describe.serial("Rex acceptance", () => {
 	test("5. a parent killed while a child works: `resume` delivers the result without relaunching", async () => {
 		const ws = workspace();
 		const running = run(ws, "delegate: write docs [slow:3000]");
-		const runDir = await until("the run", () => fs.existsSync(path.join(ws, ".pirex", "runs")) && runDirOf(ws));
+		const runDir = await until("the run", () => startedRun(ws));
 		const id = await until("the child", () => children(runDir)[0]);
 		await until("the task to start", () => fs.existsSync(childPaths(runDir, id).started));
 		if (running.pid) process.kill(running.pid, "SIGKILL");
@@ -458,22 +464,11 @@ describe.serial("Rex acceptance", () => {
 	test("7. interactive `pirex` in a pane: the first line is the task, children report back into it", async () => {
 		const ws = workspace();
 		const placed = await Effect.runPromise(
-			rex.runInSession(
-				session,
-				[
-					"/usr/bin/env",
-					...Object.entries(env).map(([k, v]) => `${k}=${v}`),
-					...PIREX,
-					"--agent",
-					"fake",
-					"--rex-session",
-					session,
-				],
-				{
-					cwd: ws,
-					label: "pirex parent",
-				},
-			),
+			rex.runInSession(session, [...PIREX, "--agent", "fake", "--rex-session", session], {
+				env,
+				cwd: ws,
+				label: "pirex parent",
+			}),
 		);
 		const block = placed.blockId;
 		assert.ok(block);
@@ -516,14 +511,9 @@ describe.serial("Rex acceptance", () => {
 			encodePng(32, 16, () => [0, 255, 0, 255]),
 		);
 		const paneEnv = { ...env, PIREX_TEST_HOOKS: JSON.stringify({ clipboardImage: clip }) };
-		const command = (...args: string[]) => [
-			"/usr/bin/env",
-			...Object.entries(paneEnv).map(([k, v]) => `${k}=${v}`),
-			...PIREX,
-			...args,
-		];
 		const placed = await Effect.runPromise(
-			rex.runInSession(session, command("--agent", "fake", "--rex-session", session), {
+			rex.runInSession(session, [...PIREX, "--agent", "fake", "--rex-session", session], {
+				env: paneEnv,
 				cwd: ws,
 				label: "pirex parent (attachments)",
 			}),
@@ -678,7 +668,8 @@ describe.serial("Rex acceptance", () => {
 		await Effect.runPromise(rex.sendKey(session, block, "enter"));
 		await parentLeft(session, block);
 		const reopened = await Effect.runPromise(
-			rex.runInSession(session, command("attach", runDir), {
+			rex.runInSession(session, [...PIREX, "attach", runDir], {
+				env: paneEnv,
 				cwd: ws,
 				label: "pirex attach (attachments)",
 			}),
@@ -778,11 +769,7 @@ describe.serial("Rex acceptance", () => {
 		assert.equal(added.code, 0, added.stderr);
 		const open = async (...args: string[]) => {
 			const pane = await Effect.runPromise(
-				rex.runInSession(
-					session,
-					["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...PIREX, ...args],
-					{ cwd: ws, label: "models" },
-				),
+				rex.runInSession(session, [...PIREX, ...args], { env, cwd: ws, label: "models" }),
 			);
 			assert.ok(pane.blockId);
 			return pane.blockId;
@@ -870,24 +857,11 @@ describe.serial("Rex acceptance", () => {
 	test("11. supervised: a child's approval request shows in the parent's header and /status until the child's pane answers it", async () => {
 		const ws = workspace();
 		const placed = await Effect.runPromise(
-			rex.runInSession(
-				session,
-				[
-					"/usr/bin/env",
-					...Object.entries(env).map(([k, v]) => `${k}=${v}`),
-					...PIREX,
-					"--agent",
-					"fake",
-					"--access",
-					"supervised",
-					"--rex-session",
-					session,
-				],
-				{
-					cwd: ws,
-					label: "pirex parent (supervised)",
-				},
-			),
+			rex.runInSession(session, [...PIREX, "--agent", "fake", "--access", "supervised", "--rex-session", session], {
+				env,
+				cwd: ws,
+				label: "pirex parent (supervised)",
+			}),
 		);
 		const block = placed.blockId;
 		assert.ok(block);
@@ -978,22 +952,11 @@ describe.serial("Rex acceptance", () => {
 	test("12. usage limits: a waiting child is visible in both panes and /continue continues on its session", async () => {
 		const ws = workspace();
 		const placed = await Effect.runPromise(
-			rex.runInSession(
-				session,
-				[
-					"/usr/bin/env",
-					...Object.entries(env).map(([k, v]) => `${k}=${v}`),
-					...PIREX,
-					"--agent",
-					"fake",
-					"--rex-session",
-					session,
-				],
-				{
-					cwd: ws,
-					label: "pirex parent (usage wait)",
-				},
-			),
+			rex.runInSession(session, [...PIREX, "--agent", "fake", "--rex-session", session], {
+				env,
+				cwd: ws,
+				label: "pirex parent (usage wait)",
+			}),
 		);
 		const parent = placed.blockId;
 		assert.ok(parent);
@@ -1049,7 +1012,7 @@ describe.serial("Rex acceptance", () => {
 	test("13. /lineage focuses live panes or reopens closed ones; parent /exit stops active and idle subagents and closes their panes", async () => {
 		const ws = workspace();
 		const unrelated = await Effect.runPromise(
-			rex.runInSession(session, ["/bin/sh", "-c", "sleep 300"], {
+			rex.runInSession(session, [process.execPath, "-e", "await Bun.sleep(300_000)"], {
 				cwd: ws,
 				label: "unrelated shell",
 				focus: false,
@@ -1058,22 +1021,11 @@ describe.serial("Rex acceptance", () => {
 		const unrelatedBlock = unrelated.blockId;
 		assert.ok(unrelatedBlock);
 		const placed = await Effect.runPromise(
-			rex.runInSession(
-				session,
-				[
-					"/usr/bin/env",
-					...Object.entries(env).map(([k, v]) => `${k}=${v}`),
-					...PIREX,
-					"--agent",
-					"fake",
-					"--rex-session",
-					session,
-				],
-				{
-					cwd: ws,
-					label: "pirex parent (lineage)",
-				},
-			),
+			rex.runInSession(session, [...PIREX, "--agent", "fake", "--rex-session", session], {
+				env,
+				cwd: ws,
+				label: "pirex parent (lineage)",
+			}),
 		);
 		const parent = placed.blockId;
 		assert.ok(parent);

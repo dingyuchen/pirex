@@ -8,6 +8,7 @@ import { arr, obj } from "@earendil-works/pi-schema";
 import { LoggedEventSchema, parseRecord, recordKind, type RunManifest } from "@/domain.ts";
 import { writeJsonAtomic } from "@/fsutil.ts";
 import { PIREX_COMMAND } from "@/pane.ts";
+import { writeScript } from "./fixtures/platform.ts";
 
 const [pirex, ...pirexArgs] = PIREX_COMMAND;
 /** The part of `inspect --json` this test reads. */
@@ -191,12 +192,10 @@ type DoctorCheck = { name: string; status: "ok" | "warn" | "fail"; detail: strin
 
 /** A stand-in CLI: a shell script that prints what each first argument asks for. */
 function fakeCli(dir: string, name: string, cases: Record<string, string>): string {
-	const file = path.join(dir, name);
 	const arms = Object.entries(cases)
 		.map(([arg, body]) => `  ${arg}) ${body} ;;`)
 		.join("\n");
-	fs.writeFileSync(file, `#!/bin/sh\ncase "$1" in\n${arms}\n  *) exit 64 ;;\nesac\n`, { mode: 0o755 });
-	return file;
+	return writeScript(path.join(dir, name), `#!/bin/sh\ncase "$1" in\n${arms}\n  *) exit 64 ;;\nesac\n`);
 }
 
 /** Fakes for Rex, Codex and Claude Code that pass, and an empty agents file, in a fresh directory. */

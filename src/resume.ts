@@ -15,6 +15,7 @@ export function takeResumeToken(): void {
 /**
  * The `pirex` on PATH when it is this installation, so the command stays the same when Bun or the checkout moves.
  * Bun resolves the link before Pirex starts, so it is looked up again here. Otherwise, the full command.
+ * That includes a source install on Windows: its `pirex` is a `.cmd`, which Rex cannot start when a path has a space.
  */
 export function resumeCommand(): readonly string[] {
 	const link = findExecutable("pirex");

@@ -11,6 +11,7 @@ import { AttachmentSchema } from "@/domain.ts";
 import { CACHE_MAX, Thumbnails } from "@/images.ts";
 import { loadLocalImage } from "@/tui/local-images.ts";
 import { encodePng, redOverBlue } from "../fixtures/png.ts";
+import { linkDir, linkFile, makeFifo, WINDOWS } from "../fixtures/platform.ts";
 
 const attachmentValidator = compile(AttachmentSchema);
 
@@ -59,15 +60,16 @@ test("loads relative, absolute and local file URLs inside cwd across PNG, JPEG, 
 	const dotdotName = write(cwd, "..notes.png", png40x20);
 	const spaced = write(cwd, "dir with space/my shot.png", png40x20);
 	const literalPct = write(cwd, "100%20real.png", png40x20);
-	const colonName = write(cwd, "12:30.png", png40x20);
-	const subColon = write(cwd, "sub/a:b.png", png40x20);
+	// A colon in a Windows file name names a stream of the file before it.
+	const colonName = write(cwd, WINDOWS ? "12-30.png" : "12:30.png", png40x20);
+	const subColon = write(cwd, WINDOWS ? "sub/a-b.png" : "sub/a:b.png", png40x20);
 	const noExt = write(cwd, "raw-image", png40x20);
 	const wrongExt = write(cwd, "disguised.data", png40x20);
 	const jpg = write(cwd, "pic.jpg", VALID_JPEG);
 	const gif = write(cwd, "pic.gif", VALID_GIF);
 	const webp = write(cwd, "pic.webp", VALID_WEBP);
 	const inWorkspaceLink = path.join(cwd, "latest.png");
-	fs.symlinkSync(nested, inWorkspaceLink);
+	const linked = linkFile(nested, inWorkspaceLink);
 
 	const realShot = fs.realpathSync(shot);
 	const expectedSha = new Bun.CryptoHasher("sha256").update(png40x20).digest("hex");
@@ -80,9 +82,9 @@ test("loads relative, absolute and local file URLs inside cwd across PNG, JPEG, 
 		realShot,
 		Bun.pathToFileURL(shot).href,
 		Bun.pathToFileURL(realShot).href,
-		`file://localhost${realShot}`,
-		`file://LOCALHOST${realShot}`,
-		`FILE://${realShot}`,
+		Bun.pathToFileURL(realShot).href.replace("file://", "file://localhost"),
+		Bun.pathToFileURL(realShot).href.replace("file://", "file://LOCALHOST"),
+		Bun.pathToFileURL(realShot).href.replace("file://", "FILE://"),
 		`${Bun.pathToFileURL(realShot).href}#dark`,
 		`${Bun.pathToFileURL(realShot).href}?v=1`,
 	]) {
@@ -101,7 +103,7 @@ test("loads relative, absolute and local file URLs inside cwd across PNG, JPEG, 
 
 	// Symlinked cwd alias: cwd passed as symlink, href passed as real path (and vice versa).
 	const cwdLink = path.join(root, "ws-link");
-	fs.symlinkSync(cwd, cwdLink);
+	linkDir(cwd, cwdLink);
 	assert.equal(loadLocalImage(realShot, cwdLink)?.path, realShot);
 	assert.equal(loadLocalImage(path.join(cwdLink, "shot.png"), fs.realpathSync(cwd))?.path, realShot);
 
@@ -114,9 +116,9 @@ test("loads relative, absolute and local file URLs inside cwd across PNG, JPEG, 
 	assert.equal(loadLocalImage("dir%20with%20space/my%20shot.png", cwd)?.path, fs.realpathSync(spaced));
 	assert.equal(loadLocalImage(Bun.pathToFileURL(spaced).href, cwd)?.path, fs.realpathSync(spaced));
 	assert.equal(loadLocalImage("100%20real.png", cwd)?.path, fs.realpathSync(literalPct));
-	assert.equal(loadLocalImage("12:30.png", cwd)?.path, fs.realpathSync(colonName));
-	assert.equal(loadLocalImage("sub/a:b.png", cwd)?.path, fs.realpathSync(subColon));
-	assert.equal(loadLocalImage("latest.png", cwd)?.path, fs.realpathSync(nested));
+	assert.equal(loadLocalImage(path.basename(colonName), cwd)?.path, fs.realpathSync(colonName));
+	assert.equal(loadLocalImage(`sub/${path.basename(subColon)}`, cwd)?.path, fs.realpathSync(subColon));
+	if (linked) assert.equal(loadLocalImage("latest.png", cwd)?.path, fs.realpathSync(nested));
 
 	// Content sniffing regardless of filename extension; missing extension gets filled in.
 	assert.equal(loadLocalImage("raw-image", cwd)?.name, "raw-image.png");
@@ -187,12 +189,12 @@ test("rejects traversal outside cwd, sibling prefix collisions and symlink escap
 	const siblingImg = write(sibling, "secret.png", png40x20);
 
 	// File symlink escaping cwd, directory symlink escaping cwd, chained symlinks, broken link, loop.
-	fs.symlinkSync(outsideImg, path.join(cwd, "escape-file.png"));
-	fs.symlinkSync(outside, path.join(cwd, "escape-dir"));
-	fs.symlinkSync(path.join(cwd, "escape-file.png"), path.join(cwd, "escape-chain.png"));
-	fs.symlinkSync(path.join(cwd, "missing-target.png"), path.join(cwd, "dangling.png"));
-	fs.symlinkSync(path.join(cwd, "loop-b.png"), path.join(cwd, "loop-a.png"));
-	fs.symlinkSync(path.join(cwd, "loop-a.png"), path.join(cwd, "loop-b.png"));
+	linkFile(outsideImg, path.join(cwd, "escape-file.png"));
+	linkDir(outside, path.join(cwd, "escape-dir"));
+	linkFile(path.join(cwd, "escape-file.png"), path.join(cwd, "escape-chain.png"));
+	linkFile(path.join(cwd, "missing-target.png"), path.join(cwd, "dangling.png"));
+	linkFile(path.join(cwd, "loop-b.png"), path.join(cwd, "loop-a.png"));
+	linkFile(path.join(cwd, "loop-a.png"), path.join(cwd, "loop-b.png"));
 
 	for (const href of [
 		"../outside/secret.png",
@@ -204,6 +206,7 @@ test("rejects traversal outside cwd, sibling prefix collisions and symlink escap
 		Bun.pathToFileURL(outsideImg).href,
 		Bun.pathToFileURL(siblingImg).href,
 		`file://${fs.realpathSync(cwd)}/../outside/secret.png`,
+		"\\\\server\\share\\secret.png",
 		"escape-file.png",
 		"escape-dir/secret.png",
 		"escape-chain.png",
@@ -221,9 +224,9 @@ test("rejects private .pirex run data directly, by case variation, nested or via
 	const dotPirexFile = write(cwd, ".pirex.png", png40x20);
 	const dotPirexSiblingDir = write(cwd, ".pirex-assets/ok.png", png40x20);
 
-	fs.symlinkSync(privateImg, path.join(cwd, "leak-file.png"));
-	fs.symlinkSync(path.join(cwd, ".pirex"), path.join(cwd, "leak-dir"));
-	fs.symlinkSync(normalImg, path.join(cwd, ".pirex/out-link.png"));
+	linkFile(privateImg, path.join(cwd, "leak-file.png"));
+	linkDir(path.join(cwd, ".pirex"), path.join(cwd, "leak-dir"));
+	linkFile(normalImg, path.join(cwd, ".pirex/out-link.png"));
 
 	for (const href of [
 		".pirex/runs/r1/attachments/secret.png",
@@ -249,8 +252,7 @@ test("rejects private .pirex run data directly, by case variation, nested or via
 test("rejects non-regular files (directories, FIFOs) without blocking", () => {
 	fs.mkdirSync(path.join(cwd, "folder.png"), { recursive: true });
 	const fifo = path.join(cwd, "pipe.png");
-	const mkfifo = Bun.spawnSync(["mkfifo", fifo]);
-	assert.equal(mkfifo.exitCode, 0, mkfifo.stderr.toString());
+	makeFifo(fifo);
 
 	assert.equal(loadLocalImage(".", cwd), undefined);
 	assert.equal(loadLocalImage(cwd, cwd), undefined);
@@ -346,7 +348,7 @@ test("performs no disk writes (works on read-only workspace) and decodes safely 
 	const raceAtt = loadLocalImage("race.png", cwd);
 	assert.ok(raceAtt);
 	fs.rmSync(raceFile);
-	fs.symlinkSync(write(outside, "poison.png", redOverBlue(99, 77)), raceFile);
+	linkFile(write(outside, "poison.png", redOverBlue(99, 77)), raceFile);
 
 	const raceThumbs = new Thumbnails();
 	try {

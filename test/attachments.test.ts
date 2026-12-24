@@ -23,6 +23,7 @@ import {
 import { createChild } from "@/children.ts";
 import type { RunManifest } from "@/domain.ts";
 import { redOverBlue } from "./fixtures/png.ts";
+import { linkDir, linkFile, makeFifo, permissions, WINDOWS } from "./fixtures/platform.ts";
 
 let tmp = "";
 let store = "";
@@ -53,7 +54,7 @@ test("an image is sniffed from its content, sized from its header, and stored by
 	assert.equal(path.dirname(attachment.path), store);
 	assert.ok(path.basename(attachment.path).startsWith(attachment.sha256.slice(0, 16)));
 	assert.deepEqual(fs.readFileSync(attachment.path), png, "Pirex keeps its own copy");
-	assert.equal((fs.statSync(attachment.path).mode & 0o777).toString(8), "600");
+	assert.equal(permissions(attachment.path, 0o600), 0o600);
 	// The same content again is the same stored file.
 	assert.equal(importFile(write("again.png", png), store).sha256, attachment.sha256);
 	// The original may go; the copy stays.
@@ -104,13 +105,12 @@ test("boundaries: size, non-regular files, missing files, empty files", () => {
 	assert.throws(() => importFile(path.join(tmp, "nope.png"), store), /no such file/);
 	assert.throws(() => importFile(write("empty.txt", ""), store), /is empty/);
 	const fifo = path.join(tmp, "fifo");
-	const mkfifo = Bun.spawnSync(["mkfifo", fifo]);
-	assert.equal(mkfifo.exitCode, 0, mkfifo.stderr.toString());
-	assert.throws(() => importFile(fifo, store), /not a regular file/, "a FIFO is refused without blocking");
+	if (makeFifo(fifo))
+		assert.throws(() => importFile(fifo, store), /not a regular file/, "a FIFO is refused without blocking");
 	// A symlink to a regular file is followed; to a directory, refused.
-	fs.symlinkSync(write("target.txt", "target"), path.join(tmp, "link.txt"));
-	assert.equal(importFile(path.join(tmp, "link.txt"), store).mime, "text/plain");
-	fs.symlinkSync(tmp, path.join(tmp, "dirlink"));
+	if (linkFile(write("target.txt", "target"), path.join(tmp, "link.txt")))
+		assert.equal(importFile(path.join(tmp, "link.txt"), store).mime, "text/plain");
+	linkDir(tmp, path.join(tmp, "dirlink"));
 	assert.throws(() => importFile(path.join(tmp, "dirlink"), store), /not a regular file/);
 	assert.throws(() => importBytes(new Uint8Array(LIMITS.maxBytes + 1), store, { name: "big" }), /up to/);
 	assert.equal(
@@ -132,7 +132,7 @@ test("names are reduced to safe base names; display text has no control or bidi 
 	assert.doesNotMatch(attachmentNotes([attachment]), /\u001b/);
 	assert.match(
 		attachmentNotes([attachment]),
-		/^\[Attachment 1: image "\[2Jevil\.png" \(image\/png, 4x4, \d+ B\) saved at \//,
+		/^\[Attachment 1: image "\[2Jevil\.png" \(image\/png, 4x4, \d+ B\) saved at (?:\/|[A-Z]:\\)/,
 	);
 });
 
@@ -140,15 +140,21 @@ test("paths as people give them: quotes, file:// URLs, ~, escaped spaces; pastes
 	const spaced = write("dir with space/a b.png", redOverBlue(2, 2));
 	assert.equal(resolveAttachmentPath(`'${spaced}'`, "/"), spaced);
 	assert.equal(resolveAttachmentPath(Bun.pathToFileURL(spaced).href, "/"), spaced);
-	assert.equal(resolveAttachmentPath(spaced.replace(/ /g, "\\ "), "/"), spaced);
+	// Windows terminals quote a path with spaces; elsewhere they may escape them.
+	const pasted = WINDOWS ? `"${spaced}"` : spaced.replace(/ /g, "\\ ");
+	assert.equal(resolveAttachmentPath(pasted, "/"), spaced);
 	assert.equal(resolveAttachmentPath("~/x", "/"), path.join(os.homedir(), "x"));
-	assert.equal(resolveAttachmentPath("rel/x", "/base"), "/base/rel/x");
-	assert.deepEqual(shellWords(`a "b c" d\\ e 'f'`), ["a", "b c", "d e", "f"]);
+	assert.equal(resolveAttachmentPath("rel/x", "/base"), path.resolve("/base/rel/x"));
+	if (WINDOWS) {
+		assert.deepEqual(shellWords(`a "b c" C:\\d 'f' O'Neil`), ["a", "b c", "C:\\d", "f", "O'Neil"]);
+		assert.equal(resolveAttachmentPath("~\\x", "/"), path.join(os.homedir(), "x"));
+		assert.equal(pastedPaths("\\\\server\\share\\x.png", tmp), undefined, "a network path is never looked up");
+	} else assert.deepEqual(shellWords(`a "b c" d\\ e 'f'`), ["a", "b c", "d e", "f"]);
 	assert.equal(shellWords(`"open`), undefined);
 
 	const other = write("other.txt", "x");
 	// As terminals paste dragged files: escaped spaces, several separated by spaces.
-	assert.deepEqual(pastedPaths(`${spaced.replace(/ /g, "\\ ")} ${other}`, tmp), [spaced, other]);
+	assert.deepEqual(pastedPaths(`${pasted} ${other}`, tmp), [spaced, other]);
 	assert.deepEqual(pastedPaths(`'${spaced}'\n`, tmp), [spaced]);
 	assert.deepEqual(pastedPaths("./other.txt", tmp), [other]);
 	assert.equal(pastedPaths("fix the bug in other.txt", tmp), undefined, "ordinary text is typed, not attached");
@@ -173,7 +179,7 @@ test("delegate: files are copied into the child; under supervised access only wo
 	});
 	fs.writeFileSync(path.join(workspace, "inside.png"), redOverBlue(4, 4));
 	const outside = write("secret.txt", "not for the child");
-	fs.symlinkSync(outside, path.join(workspace, "sneaky.txt"));
+	const linked = linkFile(outside, path.join(workspace, "sneaky.txt"));
 	const stored = importFile("inside.png", path.join(runDir, "attachments"), { cwd: workspace });
 
 	const child = await Effect.runPromise(
@@ -191,11 +197,12 @@ test("delegate: files are copied into the child; under supervised access only wo
 		() => Effect.runPromise(createChild(runDir, run("supervised"), { task: "x", attachments: [outside] })),
 		/outside the workspace/,
 	);
-	await assert.rejects(
-		() => Effect.runPromise(createChild(runDir, run("supervised"), { task: "x", attachments: ["sneaky.txt"] })),
-		/outside the workspace/,
-		"symlinks are resolved first",
-	);
+	if (linked)
+		await assert.rejects(
+			() => Effect.runPromise(createChild(runDir, run("supervised"), { task: "x", attachments: ["sneaky.txt"] })),
+			/outside the workspace/,
+			"symlinks are resolved first",
+		);
 	await assert.rejects(
 		() => Effect.runPromise(createChild(runDir, run("full"), { task: "x", attachments: ["missing.png"] })),
 		/no such file/,

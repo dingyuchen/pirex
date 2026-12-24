@@ -9,6 +9,7 @@ import { writeJsonAtomic } from "@/fsutil.ts";
 import { createReviewInbox, reviewPrompt } from "@/hunk/inbox.ts";
 import { runPaths } from "@/layout.ts";
 import { PARENT, postMessage, readInbox } from "@/messages.ts";
+import { linkFile } from "../fixtures/platform.ts";
 
 let tmp = "";
 beforeAll(() => {
@@ -164,12 +165,14 @@ test("rejects invalid records, non-UUID IDs, non-UUID filenames, symlinks, direc
 	// Symlink named <uuid>.json pointing outside dir must be rejected without touching target.
 	const outsideTarget = path.join(tmp, `target-${crypto.randomUUID()}.json`);
 	writeJsonAtomic(outsideTarget, { sessionId: crypto.randomUUID() });
-	fs.symlinkSync(outsideTarget, path.join(review.dir, `${crypto.randomUUID()}.json`));
+	let links = Number(linkFile(outsideTarget, path.join(review.dir, `${crypto.randomUUID()}.json`)));
 
 	// Broken symlink named <uuid>.json
-	fs.symlinkSync(
-		path.join(tmp, `missing-${crypto.randomUUID()}.json`),
-		path.join(review.dir, `${crypto.randomUUID()}.json`),
+	links += Number(
+		linkFile(
+			path.join(tmp, `missing-${crypto.randomUUID()}.json`),
+			path.join(review.dir, `${crypto.randomUUID()}.json`),
+		),
 	);
 
 	// Directory named <uuid>.json
@@ -182,8 +185,9 @@ test("rejects invalid records, non-UUID IDs, non-UUID filenames, symlinks, direc
 		"utf8",
 	);
 
-	// 12 invalid <uuid>.json records total.
-	waitFor(() => errors.length === 12);
+	// 10 invalid <uuid>.json records besides the links.
+	const invalid = 10 + links;
+	waitFor(() => errors.length === invalid);
 	assert.equal(received.length, 0);
 	assert.ok(fs.existsSync(outsideTarget), "symlink target outside dir must not be deleted");
 	assert.ok(fs.existsSync(ignoredName), "non-UUID filename must not be consumed");
@@ -193,7 +197,7 @@ test("rejects invalid records, non-UUID IDs, non-UUID filenames, symlinks, direc
 	publishSubmission(review.dir, { sessionId: validSession });
 	waitFor(() => received.length === 1);
 	assert.deepEqual(received, [validSession]);
-	assert.equal(errors.length, 12);
+	assert.equal(errors.length, invalid);
 });
 
 test("delivers repeated submissions for the same session, handles bursts, ignores duplicate file IDs, and survives callback errors", () => {

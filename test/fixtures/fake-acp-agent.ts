@@ -599,13 +599,14 @@ const app = agent({ name: "fake-acp-agent" })
 		}
 		const firstLine = text.split("\n").find(line => line.trim() && !line.startsWith("Pirex restarted")) ?? text;
 		const slow = Number(/\[slow:(\d+)\]/.exec(text)?.[1] ?? 0);
-		const file = path.join(session.cwd, "pirex-fixture", `${slug(firstLine)}.txt`);
+		const name = `pirex-fixture/${slug(firstLine)}.txt`;
+		const file = path.join(session.cwd, name);
 		await client.notify(methods.client.session.update, {
 			sessionId: params.sessionId,
 			update: {
 				sessionUpdate: "tool_call",
 				toolCallId: "write",
-				title: `write ${path.relative(session.cwd, file)}`,
+				title: `write ${name}`,
 				kind: "edit",
 				status: "in_progress",
 			},
@@ -613,7 +614,7 @@ const app = agent({ name: "fake-acp-agent" })
 		if (text.includes("[ask]")) {
 			const answer = await client.request(methods.client.session.requestPermission, {
 				sessionId: params.sessionId,
-				toolCall: { toolCallId: "write", title: `write ${path.relative(session.cwd, file)}`, kind: "edit" },
+				toolCall: { toolCallId: "write", title: `write ${name}`, kind: "edit" },
 				options: [
 					{ optionId: "allow", name: "Allow", kind: "allow_once" },
 					{ optionId: "reject", name: "Reject", kind: "reject_once" },

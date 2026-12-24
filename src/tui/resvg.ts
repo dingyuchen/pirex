@@ -20,6 +20,8 @@ export type LoadedFonts = {
 	readonly monospaceFamily: string | undefined;
 };
 
+const windowsFont = (file: string): string => `${process.env["SystemRoot"] || "C:\\Windows"}\\Fonts\\${file}`;
+
 const SANS_CANDIDATES: readonly { readonly family: string; readonly files: readonly string[] }[] = [
 	{
 		family: "Arial",
@@ -28,6 +30,7 @@ const SANS_CANDIDATES: readonly { readonly family: string; readonly files: reado
 			"/System/Library/Fonts/Supplemental/Arial Bold.ttf",
 			"/System/Library/Fonts/Supplemental/Arial Italic.ttf",
 			"/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf",
+			...["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"].map(windowsFont),
 		],
 	},
 	{
@@ -77,6 +80,7 @@ const MONO_CANDIDATES: readonly { readonly family: string; readonly files: reado
 		files: [
 			"/System/Library/Fonts/Supplemental/Courier New.ttf",
 			"/System/Library/Fonts/Supplemental/Courier New Bold.ttf",
+			...["cour.ttf", "courbd.ttf"].map(windowsFont),
 		],
 	},
 	{

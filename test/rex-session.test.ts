@@ -1,3 +1,4 @@
+import { removeDir, writeScript } from "./fixtures/platform.ts";
 import { Fiber } from "effect";
 import { Effect } from "@/effect.ts";
 // Stale Rex session rebinding on /resume, attach, delegation, /lineage, /diff,
@@ -29,9 +30,9 @@ beforeAll(() => {
 	process.env["PIREX_AGENTS_FILE"] = path.join(tmp, "agents.json");
 	registerAgent("fake", { command: process.execPath, args: [FAKE_ACP], env: {} });
 });
-afterAll(() => {
+afterAll(async () => {
 	delete process.env["PIREX_AGENTS_FILE"];
-	fs.rmSync(tmp, { recursive: true, force: true });
+	await removeDir(tmp);
 });
 
 function withEnv<T>(patch: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
@@ -69,9 +70,7 @@ function makeRun(rexSessionId = "session:dead-old"): { runDir: string; workspace
 }
 
 function writeFakeRex(dir: string, script: string): string {
-	const bin = path.join(dir, "fake-rex");
-	fs.writeFileSync(bin, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-	return bin;
+	return writeScript(path.join(dir, "fake-rex"), `#!/bin/sh\n${script}\n`);
 }
 
 test("isTargetNotFound matches Rex missing-target errors and ignores ENOENT / server errors", () => {
@@ -310,18 +309,16 @@ test("hunkDiffLauncher retries on a rebound session when the saved Rex session i
 	assert.equal(run.rex.sessionId, "session:hunk-rebound");
 });
 
-test.skipIf(process.platform === "win32")(
-	"openParent refuses a live Rex lock holder, and reclaims an orphaned lock holder whose Rex pane is gone",
-	async () => {
-		const { runDir, workspace } = makeRun("session:dead-old");
-		const lockBase = runPaths(runDir).lock;
-		const lockModule = path.resolve(import.meta.dir, "../src/lock.ts");
-		// Hold parent.lock from a separate process mimicking an interactive Rex pane that did not exit cleanly.
-		const holder = Bun.spawn(
-			[
-				process.execPath,
-				"-e",
-				`import fs from "node:fs";
+test("openParent refuses a live Rex lock holder, and reclaims an orphaned lock holder whose Rex pane is gone", async () => {
+	const { runDir, workspace } = makeRun("session:dead-old");
+	const lockBase = runPaths(runDir).lock;
+	const lockModule = path.resolve(import.meta.dir, "../src/lock.ts");
+	// Hold parent.lock from a separate process mimicking an interactive Rex pane that did not exit cleanly.
+	const holder = Bun.spawn(
+		[
+			process.execPath,
+			"-e",
+			`import fs from "node:fs";
 import { acquireStoreLock } from ${JSON.stringify(lockModule)};
 const lock = acquireStoreLock(${JSON.stringify(lockBase)}, {
   role: "parent",
@@ -334,25 +331,25 @@ process.on("SIGTERM", () => {
   setTimeout(() => { lock.release(); process.exit(0); }, 200);
 });
 setInterval(() => {}, 1000);`,
-			],
-			{ stdout: "pipe", stderr: "pipe" },
-		);
-		const reader = holder.stdout.getReader();
-		try {
-			const chunk = await reader.read();
-			assert.match(Buffer.from(chunk.value ?? []).toString(), /LOCKED/);
+		],
+		{ stdout: "pipe", stderr: "pipe" },
+	);
+	const reader = holder.stdout.getReader();
+	try {
+		const chunk = await reader.read();
+		assert.match(Buffer.from(chunk.value ?? []).toString(), /LOCKED/);
 
-			// workspaceThreads marks it locked + reclaimable so /resume can verify liveness instead of dead-ending.
-			const threads = workspaceThreads(path.join(workspace, ".pirex"), workspace);
-			assert.equal(threads.length, 1);
-			assert.equal(threads[0]?.locked, true);
-			assert.equal(threads[0]?.reclaimable, true);
-			assert.equal(unavailable(threads[0]!), undefined);
+		// workspaceThreads marks it locked + reclaimable so /resume can verify liveness instead of dead-ending.
+		const threads = workspaceThreads(path.join(workspace, ".pirex"), workspace);
+		assert.equal(threads.length, 1);
+		assert.equal(threads[0]?.locked, true);
+		assert.equal(threads[0]?.reclaimable, true);
+		assert.equal(unavailable(threads[0]!), undefined);
 
-			// Case 1: Rex says the block is still running -> refuse and keep holder alive!
-			const liveRex = writeFakeRex(
-				workspace,
-				`if [ "$1" = "session" ] && [ "$2" = "inspect" ] && [ "$3" = "block:orphan-1" ]; then
+		// Case 1: Rex says the block is still running -> refuse and keep holder alive!
+		const liveRex = writeFakeRex(
+			workspace,
+			`if [ "$1" = "session" ] && [ "$2" = "inspect" ] && [ "$3" = "block:orphan-1" ]; then
   echo '{"session_id":"session:still-alive"}'
   exit 0
 fi
@@ -361,19 +358,19 @@ if [ "$1" = "block" ] && [ "$2" = "call" ]; then
   exit 0
 fi
 exit 1`,
+		);
+		await withEnv({ PIREX_REX_BIN: liveRex, REX_BLOCK: undefined }, async () => {
+			await assert.rejects(
+				Effect.runPromise(openParent(runDir, { log: () => {}, interactive: true })),
+				StoreLockedError,
 			);
-			await withEnv({ PIREX_REX_BIN: liveRex, REX_BLOCK: undefined }, async () => {
-				await assert.rejects(
-					Effect.runPromise(openParent(runDir, { log: () => {}, interactive: true })),
-					StoreLockedError,
-				);
-			});
-			assert.equal(holder.exitCode, null, "live Rex pane holder must not be killed");
+		});
+		assert.equal(holder.exitCode, null, "live Rex pane holder must not be killed");
 
-			// Case 2: Rex says block:orphan-1 is gone -> reclaim orphaned lock and rebind to current Rex session!
-			const goneRex = writeFakeRex(
-				workspace,
-				`if [ "$1" = "session" ] && [ "$2" = "inspect" ] && [ "$3" = "block:live-new" ]; then
+		// Case 2: Rex says block:orphan-1 is gone -> reclaim orphaned lock and rebind to current Rex session!
+		const goneRex = writeFakeRex(
+			workspace,
+			`if [ "$1" = "session" ] && [ "$2" = "inspect" ] && [ "$3" = "block:live-new" ]; then
   echo '{"session_id":"session:live-new"}'
   exit 0
 fi
@@ -382,40 +379,36 @@ if [ "$1" = "session" ] && [ "$2" = "inspect" ] && [ "$3" = "block:orphan-1" ]; 
   exit 1
 fi
 exit 1`,
-			);
-			await withEnv({ PIREX_REX_BIN: goneRex, REX_BLOCK: "block:live-new" }, async () => {
-				const opened = await Effect.runPromise(openParent(runDir, { log: () => {}, interactive: true }));
-				try {
-					opened.start();
-					assert.equal(opened.run.rex.sessionId, "session:live-new");
-					assert.equal(readRecord(Records.run, runPaths(runDir).manifest)?.rex.sessionId, "session:live-new");
-				} finally {
-					await Effect.runPromise(opened.close());
-				}
-			});
-			await holder.exited;
-			assert.equal(probeStoreLock(lockBase).held, false);
-		} finally {
-			reader.releaseLock();
-			if (holder.exitCode === null) holder.kill("SIGKILL");
-			await holder.exited;
-		}
-	},
-);
+		);
+		await withEnv({ PIREX_REX_BIN: goneRex, REX_BLOCK: "block:live-new" }, async () => {
+			const opened = await Effect.runPromise(openParent(runDir, { log: () => {}, interactive: true }));
+			try {
+				opened.start();
+				assert.equal(opened.run.rex.sessionId, "session:live-new");
+				assert.equal(readRecord(Records.run, runPaths(runDir).manifest)?.rex.sessionId, "session:live-new");
+			} finally {
+				await Effect.runPromise(opened.close());
+			}
+		});
+		await holder.exited;
+		assert.equal(probeStoreLock(lockBase).held, false);
+	} finally {
+		reader.releaseLock();
+		if (holder.exitCode === null) holder.kill("SIGKILL");
+		await holder.exited;
+	}
+});
 
-test.skipIf(process.platform === "win32")(
-	"interactive parent /new creates a fresh run with the live Rex session and preserves the old run",
-	async () => {
-		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-new-run-"));
-		const token = "n".repeat(22);
-		const agents = path.join(cwd, "agents.json");
-		const rex = path.join(cwd, "rex");
-		const runsDir = path.join(cwd, ".pirex", "runs");
-		const firstDir = path.join(runsDir, "first");
-		try {
-			fs.writeFileSync(
-				rex,
-				`#!/bin/sh
+test("interactive parent /new creates a fresh run with the live Rex session and preserves the old run", async () => {
+	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-new-run-"));
+	const token = "n".repeat(22);
+	const agents = path.join(cwd, "agents.json");
+	const runsDir = path.join(cwd, ".pirex", "runs");
+	const firstDir = path.join(runsDir, "first");
+	try {
+		const rex = writeScript(
+			path.join(cwd, "rex"),
+			`#!/bin/sh
 if [ "$1" = "session" ] && [ "$2" = "inspect" ] && [ "$3" = "block:current" ]; then
   echo '{"session_id":"session:live-current"}'
   exit 0
@@ -426,102 +419,100 @@ if [ "$1" = "new" ]; then
 fi
 exit 1
 `,
-				{ mode: 0o755 },
-			);
-			fs.writeFileSync(
-				agents,
-				JSON.stringify({
-					agents: {
-						fake: {
-							command: process.execPath,
-							args: [FAKE_ACP],
-							env: {},
-						},
-					},
-				}),
-			);
-			writeJsonAtomic(path.join(firstDir, "run.json"), {
-				runId: "first",
-				createdAt: new Date().toISOString(),
-				workspace: cwd,
-				task: "older conversation",
-				agent: "fake",
-				childAgent: null,
-				access: "full",
-				rex: { sessionId: "session:stale-old", created: false },
-				maxWorkerLaunches: 2,
-				keepWorkerPanes: true,
-			});
-
-			let output = "";
-			const child = Bun.spawn([...PIREX_COMMAND, "attach", firstDir], {
-				cwd,
-				env: {
-					...process.env,
-					OSC7577_TOKEN: token,
-					PIREX_AGENTS_FILE: agents,
-					PIREX_REX_BIN: rex,
-					REX_BLOCK: "block:current",
-					TERM: "xterm-256color",
-				},
-				terminal: {
-					cols: 100,
-					rows: 30,
-					data(_, data) {
-						output += Buffer.from(data).toString();
+		);
+		fs.writeFileSync(
+			agents,
+			JSON.stringify({
+				agents: {
+					fake: {
+						command: process.execPath,
+						args: [FAKE_ACP],
+						env: {},
 					},
 				},
-			});
-			const wait = async (condition: () => boolean) => {
-				for (let i = 0; i < 600 && !condition() && child.exitCode === null; i++) await Bun.sleep(10);
-				assert.ok(condition(), output.slice(-1500));
-			};
-			try {
-				await wait(() => output.includes("done: older conversation") && output.includes("◇ idle"));
-				const tty = child.terminal!;
-				// Even an attached run without a saved title cannot use the fresh-parent tool.
-				tty.write("[title] Reopened\r");
-				await wait(() => output.includes("Title reply:"));
-				assert.equal(fs.existsSync(runPaths(firstDir).title), false);
-				tty.write("/new\r");
-				await wait(() => output.includes("new session · fresh context"));
-				const createdIds = fs.readdirSync(runsDir).filter(id => id !== "first");
-				assert.equal(createdIds.length, 1, "a single fresh run directory was created");
-				const freshDir = path.join(runsDir, createdIds[0]!);
-				const freshManifest = readRecord(Records.run, runPaths(freshDir).manifest);
-				assert.equal(freshManifest?.task, null);
-				assert.deepEqual(freshManifest?.rex, { sessionId: "session:live-current", created: false });
+			}),
+		);
+		writeJsonAtomic(path.join(firstDir, "run.json"), {
+			runId: "first",
+			createdAt: new Date().toISOString(),
+			workspace: cwd,
+			task: "older conversation",
+			agent: "fake",
+			childAgent: null,
+			access: "full",
+			rex: { sessionId: "session:stale-old", created: false },
+			maxWorkerLaunches: 2,
+			keepWorkerPanes: true,
+		});
 
-				// OSC 7577 switched to the fresh run directory.
-				const matches = Array.from(output.matchAll(/\x1b\]7577;pid=\d+:time=(\d+):[^\x1b]+\x1b\\/g));
-				assert.ok(
-					matches.some(
-						([seq, time]) => seq === resumeSequence(token, child.pid, Number(time), { runDir: freshDir, cwd }),
-					),
-					"OSC 7577 updated to the fresh run",
-				);
+		let output = "";
+		const child = Bun.spawn([...PIREX_COMMAND, "attach", firstDir], {
+			cwd,
+			env: {
+				...process.env,
+				OSC7577_TOKEN: token,
+				PIREX_AGENTS_FILE: agents,
+				PIREX_REX_BIN: rex,
+				REX_BLOCK: "block:current",
+				TERM: "xterm-256color",
+			},
+			terminal: {
+				cols: 100,
+				rows: 30,
+				data(_, data) {
+					output += Buffer.from(data).toString();
+				},
+			},
+		});
+		const wait = async (condition: () => boolean) => {
+			for (let i = 0; i < 600 && !condition() && child.exitCode === null; i++) await Bun.sleep(10);
+			assert.ok(condition(), output.slice(-1500));
+		};
+		try {
+			await wait(() => output.includes("done: older conversation") && output.includes("◇ idle"));
+			const tty = child.terminal!;
+			// Even an attached run without a saved title cannot use the fresh-parent tool.
+			tty.write("[title] Reopened\r");
+			await wait(() => output.includes("Title reply:"));
+			assert.equal(fs.existsSync(runPaths(firstDir).title), false);
+			tty.write("/new\r");
+			await wait(() => output.includes("new session · fresh context"));
+			const createdIds = fs.readdirSync(runsDir).filter(id => id !== "first");
+			assert.equal(createdIds.length, 1, "a single fresh run directory was created");
+			const freshDir = path.join(runsDir, createdIds[0]!);
+			const freshManifest = readRecord(Records.run, runPaths(freshDir).manifest);
+			assert.equal(freshManifest?.task, null);
+			assert.deepEqual(freshManifest?.rex, { sessionId: "session:live-current", created: false });
 
-				tty.write("[title] Check login\r");
-				await wait(() => output.includes("\x1b]0;Check login\x07") && output.includes("Terminal title set."));
-				assert.equal(JSON.parse(fs.readFileSync(runPaths(freshDir).title, "utf8")), "Check login");
+			// OSC 7577 switched to the fresh run directory.
+			const matches = Array.from(output.matchAll(/\x1b\]7577;pid=\d+:time=(\d+):[^\x1b]+\x1b\\/g));
+			assert.ok(
+				matches.some(
+					([seq, time]) => seq === resumeSequence(token, child.pid, Number(time), { runDir: freshDir, cwd }),
+				),
+				"OSC 7577 updated to the fresh run",
+			);
 
-				// Old run remained intact and unlocked.
-				assert.equal(readRecord(Records.run, runPaths(firstDir).manifest)?.task, "older conversation");
-				assert.equal(probeStoreLock(runPaths(firstDir).lock).held, false);
+			tty.write("[title] Check login\r");
+			await wait(() => output.includes("\x1b]0;Check login\x07") && output.includes("Terminal title set."));
+			assert.equal(JSON.parse(fs.readFileSync(runPaths(freshDir).title, "utf8")), "Check login");
 
-				tty.write("\x04");
-				await wait(() => child.exitCode !== null);
-				await child.exited;
-			} finally {
-				if (child.exitCode === null) child.kill();
-				child.terminal?.close();
-				await child.exited;
-			}
+			// Old run remained intact and unlocked.
+			assert.equal(readRecord(Records.run, runPaths(firstDir).manifest)?.task, "older conversation");
+			assert.equal(probeStoreLock(runPaths(firstDir).lock).held, false);
+
+			tty.write("\x04");
+			await wait(() => child.exitCode !== null);
+			await child.exited;
 		} finally {
-			fs.rmSync(cwd, { recursive: true, force: true });
+			if (child.exitCode === null) child.kill();
+			child.terminal?.close();
+			await child.exited;
 		}
-	},
-);
+	} finally {
+		await removeDir(cwd);
+	}
+});
 
 test("concurrent replacement launches share a Rex session and preserve newer manifest fields", async () => {
 	const { runDir, run } = makeRun();
@@ -580,54 +571,51 @@ test("bounded shutdown finishes even if a provider never closes", async () => {
 	);
 });
 
-test.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
-	"verify the holder, refuse an unconfirmed terminal, and release an orphaned worker",
-	async () => {
-		const { runDir } = makeRun();
-		const base = runPaths(runDir).lock;
-		const lockModule = path.resolve(import.meta.dir, "../src/lock.ts");
-		const child = Bun.spawn(
-			[
-				process.execPath,
-				"-e",
-				`
+test("verify the holder, refuse an unconfirmed terminal, and release an orphaned worker", async () => {
+	const { runDir } = makeRun();
+	const base = runPaths(runDir).lock;
+	const lockModule = path.resolve(import.meta.dir, "../src/lock.ts");
+	const child = Bun.spawn(
+		[
+			process.execPath,
+			"-e",
+			`
  import {acquireStoreLock} from ${JSON.stringify(lockModule)};
  acquireStoreLock(${JSON.stringify(base)},{role:"worker",info:{interactive:true,blockId:"block:missing"}});
  console.log("ready");
  setInterval(()=>{},1000);
  `,
-			],
-			{ stdout: "pipe", stdin: "ignore" },
-		);
-		const other = Bun.spawn([process.execPath, "-e", "setInterval(()=>{},1000)"]);
-		const ownerFile = base + ".owner.json";
-		try {
-			await child.stdout.getReader().read();
-			const owner = readRecord(Records.owner, ownerFile)!;
-			const rex = {
-				resolveSession: () =>
-					Effect.fail(new RexError("gone", { code: 1, stderr: 'Error: session target "block:missing" not found' })),
-			};
-			const stale = { ...owner, pid: other.pid };
-			writeJsonAtomic(ownerFile, stale);
-			assert.equal(await Effect.runPromise(reclaimOrphanedPaneLock(base, stale, { role: "worker", rex })), false);
-			assert.equal(other.exitCode, null);
-			const noPane = { ...owner };
-			delete noPane.blockId;
-			writeJsonAtomic(ownerFile, noPane);
-			assert.equal(await Effect.runPromise(reclaimOrphanedPaneLock(base, noPane, { role: "worker", rex })), false);
-			assert.equal(child.exitCode, null);
-			writeJsonAtomic(ownerFile, owner);
-			assert.equal(await Effect.runPromise(reclaimOrphanedPaneLock(base, owner, { role: "worker", rex })), true);
-			assert.equal(probeStoreLock(base).held, false);
-		} finally {
-			for (const proc of [child, other]) {
-				if (proc.exitCode === null) proc.kill("SIGKILL");
-				await proc.exited;
-			}
+		],
+		{ stdout: "pipe", stdin: "ignore" },
+	);
+	const other = Bun.spawn([process.execPath, "-e", "setInterval(()=>{},1000)"]);
+	const ownerFile = base + ".owner.json";
+	try {
+		await child.stdout.getReader().read();
+		const owner = readRecord(Records.owner, ownerFile)!;
+		const rex = {
+			resolveSession: () =>
+				Effect.fail(new RexError("gone", { code: 1, stderr: 'Error: session target "block:missing" not found' })),
+		};
+		const stale = { ...owner, pid: other.pid };
+		writeJsonAtomic(ownerFile, stale);
+		assert.equal(await Effect.runPromise(reclaimOrphanedPaneLock(base, stale, { role: "worker", rex })), false);
+		assert.equal(other.exitCode, null);
+		const noPane = { ...owner };
+		delete noPane.blockId;
+		writeJsonAtomic(ownerFile, noPane);
+		assert.equal(await Effect.runPromise(reclaimOrphanedPaneLock(base, noPane, { role: "worker", rex })), false);
+		assert.equal(child.exitCode, null);
+		writeJsonAtomic(ownerFile, owner);
+		assert.equal(await Effect.runPromise(reclaimOrphanedPaneLock(base, owner, { role: "worker", rex })), true);
+		assert.equal(probeStoreLock(base).held, false);
+	} finally {
+		for (const proc of [child, other]) {
+			if (proc.exitCode === null) proc.kill("SIGKILL");
+			await proc.exited;
 		}
-	},
-);
+	}
+});
 
 test("a run that is not created leaves no directory, whether Rex fails or creation is interrupted", async () => {
 	const { workspace } = makeRun();

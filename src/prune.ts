@@ -199,6 +199,9 @@ const pruneRun = Effect.fnUntraced(function* (
 			const repoRoot = workspace && !fs.existsSync(worktree.repoRoot) ? workspace : worktree.repoRoot;
 			yield* removeWorktree({ ...worktree, repoRoot }, { deleteBranchIfMerged: true });
 		}
+		// Windows cannot move a directory while a file in it is open, not even a lock Pirex holds itself. That also keeps
+		// the move safe without the locks: it fails if anyone opens one first.
+		if (process.platform === "win32") locks.dispose();
 		fs.renameSync(runDir, moved);
 		fs.rmSync(moved, { recursive: true, force: true });
 		return { ...run, bytes };
