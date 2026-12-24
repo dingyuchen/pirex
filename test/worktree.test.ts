@@ -408,7 +408,7 @@ test("a result is posted once however often the supervisor scans while Git reads
 	const calls = path.join(root, "status");
 	const monitor = path.join(root, "fsmonitor");
 	fs.writeFileSync(monitor, `#!/bin/sh\necho x >> "${calls}"\nsleep 0.4\nexit 1\n`, { mode: 0o755 });
-	git(child.workspace, "config", "core.fsmonitor", monitor.replaceAll("\\", "/"));
+	git(child.workspace, "config", "core.fsmonitor", `"${monitor.replaceAll("\\", "/")}"`);
 	writeJsonAtomic(childPaths(runDir, child.childId).result, {
 		childId: child.childId,
 		agent: child.agent,
