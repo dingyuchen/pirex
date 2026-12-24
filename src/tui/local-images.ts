@@ -17,7 +17,7 @@ import {
 } from "@/attachments.ts";
 import type { Attachment } from "@/domain.ts";
 import { attempt, Result } from "@/effect.ts";
-import { errorCode, leavesDir } from "@/fsutil.ts";
+import { errorCode, leavesDir, realPath } from "@/fsutil.ts";
 import { bindEphemeralImage } from "@/images.ts";
 
 const URI_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -139,7 +139,7 @@ function loadCandidate(candidate: Candidate, cwdAbs: string, cwdReal: string): L
 		if (!leavesDir(relFromReal) && hasPrivatePirexSegment(relFromReal)) return { kind: "rejected" };
 	}
 
-	const resolved = attempt(() => fs.realpathSync(candidate.path));
+	const resolved = attempt(() => realPath(candidate.path));
 	if (Result.isFailure(resolved)) return { kind: errorCode(resolved.failure) === "ENOENT" ? "not-found" : "rejected" };
 	const targetReal = resolved.success;
 
@@ -162,8 +162,8 @@ function loadCandidate(candidate: Candidate, cwdAbs: string, cwdReal: string): L
 
 				// Narrow intermediate-directory rename races: re-verify cwd and targetReal still resolve identically and match
 				// the opened descriptor's device/inode.
-				if (fs.realpathSync(cwdAbs) !== cwdReal) return undefined;
-				const verifiedReal = fs.realpathSync(targetReal);
+				if (realPath(cwdAbs) !== cwdReal) return undefined;
+				const verifiedReal = realPath(targetReal);
 				if (verifiedReal !== targetReal || !isAllowedTarget(verifiedReal, cwdReal)) return undefined;
 				const lstat = fs.lstatSync(targetReal, { bigint: true });
 				if (!lstat.isFile() || lstat.dev !== stat.dev || lstat.ino !== stat.ino) return undefined;
@@ -226,7 +226,7 @@ export function loadLocalImage(href: string, cwd: string): Attachment | undefine
 	const cwdAbs = path.resolve(cwd);
 	const cwdReal = Result.getOrUndefined(
 		attempt(() => {
-			const real = fs.realpathSync(cwdAbs);
+			const real = realPath(cwdAbs);
 			return fs.statSync(real).isDirectory() ? real : undefined;
 		}),
 	);

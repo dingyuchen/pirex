@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, test } from "bun:test";
 import type { RunManifest } from "@/domain.ts";
-import { writeJsonAtomic } from "@/fsutil.ts";
+import { realPath, writeJsonAtomic } from "@/fsutil.ts";
 import { ago, filterThreads, unavailable, workspaceThreads } from "@/history.ts";
 import { runPaths } from "@/layout.ts";
 import { acquireStoreLock } from "@/lock.ts";
@@ -177,11 +177,11 @@ test("threads: paths compare as the files they name, so a symlinked workspace or
 	linkDir(workspace, link);
 	const state = path.join(workspace, ".pirex");
 	writeRun(state, "linked", { workspace: link });
-	writeRun(state, "real", { workspace: fs.realpathSync(workspace) });
+	writeRun(state, "real", { workspace: realPath(workspace) });
 	const current = path.join(link, ".pirex", "runs", "linked");
 	for (const [here, from] of [
 		[workspace, current],
-		[link, path.join(fs.realpathSync(workspace), ".pirex", "runs", "linked")],
+		[link, path.join(realPath(workspace), ".pirex", "runs", "linked")],
 	] as const) {
 		const threads = workspaceThreads(state, here, { current: from, probe: () => false });
 		assert.deepEqual(threads.map(t => t.runId).sort(), ["linked", "real"]);

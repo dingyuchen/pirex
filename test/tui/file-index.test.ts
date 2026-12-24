@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, spyOn, test } from "bun:test";
 import { ProjectFileIndex } from "@/tui/file-index.ts";
 import { clearProjectFileCache, type DelegateMention, suggestMentions } from "@/tui/mentions.ts";
 import { linkFile } from "../fixtures/platform.ts";
+import { realPath } from "@/fsutil.ts";
 
 let tmp = "";
 let index: ProjectFileIndex | undefined;
@@ -143,7 +144,7 @@ test("rescans when used again later, without an empty list meanwhile", async () 
 
 test("falls back to the built-in search in a directory fff refuses to index, and closes mid-scan", async () => {
 	const home = project(["notes.md"], false);
-	const real = fs.realpathSync(home);
+	const real = realPath(home);
 	const opened = new ProjectFileIndex(path.join(real, "gone"));
 	index = opened;
 	let updated = false;

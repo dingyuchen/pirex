@@ -18,6 +18,7 @@ import {
 	windowsLauncher,
 } from "@/windows.ts";
 import { removeDir, WINDOWS } from "./fixtures/platform.ts";
+import { realPath } from "@/fsutil.ts";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex windows-"));
 afterAll(() => removeDir(dir));
@@ -148,7 +149,7 @@ describe.skipIf(!WINDOWS)("Win32 (only Windows has these calls)", () => {
 		await until(() => fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0, "started");
 		const [argv, cwd, mark] = JSON.parse(fs.readFileSync(out, "utf8"));
 		assert.deepEqual(argv, args);
-		assert.equal(fs.realpathSync(cwd), fs.realpathSync(dir));
+		assert.equal(realPath(cwd), realPath(dir));
 		assert.equal(mark, "\u732b=1");
 		const grandchild = Number(fs.readFileSync(pidFile, "utf8"));
 		killTree(pid);

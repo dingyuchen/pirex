@@ -2,7 +2,7 @@ import { attempt, Effect, fromSync, Result } from "./effect.ts";
 import fs from "node:fs";
 import path from "node:path";
 import type { ChildWorktree } from "./domain.ts";
-import { commandOutput, sleep } from "./fsutil.ts";
+import { commandOutput, realPath, sleep } from "./fsutil.ts";
 import { trackProcessTree } from "./windows.ts";
 
 /** Checking out a large repository, or a slow hook, can take minutes. */
@@ -66,7 +66,7 @@ export const createWorktree = Effect.fnUntraced(function* (
 	}).pipe(
 		Effect.mapError(cause => new Error("worktree requires a Git repository with at least one commit", { cause })),
 	);
-	const relative = path.relative(repoRoot, yield* fromSync(() => fs.realpathSync(parentWorkspace)));
+	const relative = path.relative(repoRoot, yield* fromSync(() => realPath(parentWorkspace)));
 	const worktree = { path: worktreeDir, branch, baseCommit, repoRoot };
 	const workspace = path.join(worktreeDir, relative);
 	const existed = fs.existsSync(worktreeDir);

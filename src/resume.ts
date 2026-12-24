@@ -1,9 +1,9 @@
 // Program Resume Protocol (OSC 7577). Only the interactive pane registers a command.
 // Keep the pane token out of child processes and never embed user prompts or shell code.
 import { attempt, Result } from "./effect.ts";
-import { realpathSync, writeSync } from "node:fs";
+import { writeSync } from "node:fs";
 import path from "node:path";
-import { findExecutable } from "./fsutil.ts";
+import { findExecutable, realPath } from "./fsutil.ts";
 import { PIREX_COMMAND } from "./pane.ts";
 
 let token: string | undefined;
@@ -21,7 +21,7 @@ export function resumeCommand(): readonly string[] {
 	const link = findExecutable("pirex");
 	const own = PIREX_COMMAND.at(-1);
 	if (!link || !own) return PIREX_COMMAND;
-	const same = attempt(() => realpathSync(link) === realpathSync(own));
+	const same = attempt(() => realPath(link) === realPath(own));
 	return Result.isSuccess(same) && same.success ? [link] : PIREX_COMMAND;
 }
 

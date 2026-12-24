@@ -30,6 +30,7 @@ import { type ChatOptions, chatTitle, ChatUI, COLORS, taskResultLine } from "@/t
 import { initMermaidEngine } from "@/tui/mermaid.tsx";
 import { encodePng, redOverBlue } from "../fixtures/png.ts";
 import { linkFile, WINDOWS } from "../fixtures/platform.ts";
+import { realPath } from "@/fsutil.ts";
 
 /** An agent that records what it is sent and does nothing until told. */
 class FakeSession extends SessionBase {
@@ -4326,12 +4327,12 @@ test("image surfaces ignore clicks while full-resolution links and Enter remain 
 	await t.mockMouse.click(mdPic.x, mdPic.y);
 	await t.renderOnce();
 	assert.deepEqual(opened, []);
-	assert.deepEqual(imageLinks(t.renderer.root), [pathToFileURL(fs.realpathSync(localImg)).href]);
+	assert.deepEqual(imageLinks(t.renderer.root), [pathToFileURL(realPath(localImg)).href]);
 	assert.ok(picture(t.captureSpans()), "Markdown image stays expanded on click");
 
 	transcriptKey(t, "p");
 	await frame(() => text().includes("image selected"), "Markdown image selected");
-	const localLink = pathToFileURL(fs.realpathSync(localImg)).href;
+	const localLink = pathToFileURL(realPath(localImg)).href;
 	t.mockInput.pressEnter();
 	await t.renderOnce();
 	assert.equal(opened.length, 1);
@@ -4354,7 +4355,7 @@ test("image surfaces ignore clicks while full-resolution links and Enter remain 
 	await t.mockMouse.click(childPic.x, childPic.y);
 	await t.renderOnce();
 	assert.equal(opened.length, 1);
-	const links = [localLink, pathToFileURL(fs.realpathSync(childImg)).href];
+	const links = [localLink, pathToFileURL(realPath(childImg)).href];
 	assert.deepEqual(imageLinks(t.renderer.root), links);
 
 	t.mockInput.pressKey("ESCAPE");

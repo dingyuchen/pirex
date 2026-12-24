@@ -257,13 +257,20 @@ export function commandArgv(command: string, args: readonly string[]): string[] 
 	return [...unwrapShim(findExecutable(command) ?? command, findExecutable), ...args];
 }
 
+/**
+ * `file` without symlinks. On Windows also without the short names (`RUNNER~1`) that `%TEMP%` can have for a long user
+ * name, since Git and other programs answer with the long ones.
+ */
+export const realPath = (file: string): string =>
+	process.platform === "win32" ? fs.realpathSync.native(file) : fs.realpathSync(file);
+
 /** `p` with its longest existing ancestor resolved through symlinks (so /tmp and /private/tmp compare equal). */
 export function realish(p: string): string {
 	const abs = path.resolve(p);
 	let base = abs;
 	const rest: string[] = [];
 	for (;;) {
-		const resolved = attempt(() => path.join(fs.realpathSync(base), ...rest));
+		const resolved = attempt(() => path.join(realPath(base), ...rest));
 		if (Result.isSuccess(resolved)) return resolved.success;
 		const parent = path.dirname(base);
 		if (parent === base) return abs;

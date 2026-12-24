@@ -13,7 +13,7 @@ import type { Conversation } from "@/conversation.ts";
 import { drainDisplays, postDisplay } from "@/display.ts";
 import type { RunManifest } from "@/domain.ts";
 import { attempt, Result } from "@/effect.ts";
-import { writeJsonAtomic } from "@/fsutil.ts";
+import { realPath, writeJsonAtomic } from "@/fsutil.ts";
 import { excludeStateDir } from "@/git-exclude.ts";
 import { formatInspection, inspectRun } from "@/inspect.ts";
 import { childPaths, runPaths } from "@/layout.ts";
@@ -27,7 +27,7 @@ import { redOverBlue } from "./fixtures/png.ts";
 import { linkFile, removeDir, SHELL_PID } from "./fixtures/platform.ts";
 
 function temporary() {
-	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pirex-worktree-")));
+	const dir = realPath(fs.mkdtempSync(path.join(os.tmpdir(), "pirex-worktree-")));
 	onTestFinished(() => removeDir(dir));
 	return dir;
 }

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, test } from "bun:test";
 import type { ChildManifest, ChildResult, ParentResult, RunManifest } from "@/domain.ts";
-import { appendLog, writeJsonAtomic } from "@/fsutil.ts";
+import { appendLog, realPath, writeJsonAtomic } from "@/fsutil.ts";
 import { excludeStateDir } from "@/git-exclude.ts";
 import { childPaths, runPaths } from "@/layout.ts";
 import { parseAge, pruneRuns } from "@/prune.ts";
@@ -16,7 +16,7 @@ const [pirex, ...pirexArgs] = PIREX_COMMAND;
 const DAY = 86_400_000;
 let tmp = "";
 beforeAll(() => {
-	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pirex-prune-")));
+	tmp = realPath(fs.mkdtempSync(path.join(os.tmpdir(), "pirex-prune-")));
 });
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
