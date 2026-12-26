@@ -10,11 +10,11 @@ import { afterAll, afterEach, test } from "bun:test";
 import type { CapturedFrame } from "@opentui/core";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 import { SessionBase } from "@/agents/types.ts";
-import { Conversation } from "@/conversation.ts";
+import { CONTINUE_PROMPT, Conversation } from "@/conversation.ts";
 import type { Attachment } from "@/domain.ts";
 import type { HistoryThread, OpenedThread, ThreadHistory } from "@/history.ts";
 import type { ModelSource } from "@/models.ts";
-import { ChatUI, HANDOFF_CONTINUE_PROMPT, chatTitle } from "@/tui/index.tsx";
+import { ChatUI, chatTitle } from "@/tui/index.tsx";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";
@@ -161,7 +161,7 @@ test("/continue carries on a usage wait on the same session; nothing waiting say
 	await type("/continue");
 	await settle();
 	assert.equal(conversation.usageWait, undefined);
-	assert.match(session.sent.at(-1) ?? "", /usage limit[\s\S]*try again now/);
+	assert.equal(session.sent.at(-1), CONTINUE_PROMPT);
 	assert.equal(session.busy, true, "carried on in the same session");
 });
 
@@ -184,7 +184,7 @@ test("/continue during a usage wait hands off to the provider queued with /model
 	await settle();
 	assert.equal(conversation.usageWait, undefined);
 	assert.equal(prompts, 2, "the prompt goes through the queued switch, unlike a recovery");
-	assert.equal(session.sent.at(-1), HANDOFF_CONTINUE_PROMPT);
+	assert.equal(session.sent.at(-1), CONTINUE_PROMPT);
 });
 
 test("/resume lists threads recent first, filters, refuses what it cannot open, and Esc closes", async () => {

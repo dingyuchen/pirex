@@ -9,7 +9,7 @@ import path from "node:path";
 import { afterAll, beforeAll, onTestFinished, spyOn, test } from "bun:test";
 import { registerAgent } from "@/agents/registry.ts";
 import * as children from "@/children.ts";
-import { Conversation } from "@/conversation.ts";
+import { CONTINUE_PROMPT, Conversation } from "@/conversation.ts";
 import { endsBusy, readTranscript } from "@/transcript.ts";
 import { type ModelChoice, SessionBase } from "@/agents/types.ts";
 import {
@@ -227,8 +227,9 @@ test("worker: a relaunched worker picks up the recorded wait instead of sending 
 	const prompts = readPromptLog(workspace);
 	assert.equal(prompts.length, 1, "only the resume was sent");
 	assert.equal(prompts[0]?.sessionId, "s-earlier", "on the reopened session");
-	assert.match(prompts[0]?.blocks[0]?.text ?? "", /paused because the account hit its usage limit/);
+	assert.equal(prompts[0]?.blocks[0]?.text ?? "", CONTINUE_PROMPT);
 	assert.equal(readTranscript(paths.transcript).filter(entry => entry.kind === "task").length, 1);
+	assert.equal(readTranscript(paths.transcript).filter(entry => entry.kind === "pirex").length, 0);
 });
 
 test("worker: with --no-auto-resume a usage limit fails the child, and its result says so", async () => {
@@ -286,7 +287,8 @@ test("parent: resume preserves a recorded usage wait even with --continue and an
 	const [prompt, ...extra] = readPromptLog(workspace);
 	assert.equal(extra.length, 0);
 	assert.equal(prompt?.sessionId, "s-earlier");
-	assert.match(prompt?.blocks[0]?.text ?? "", /paused because the account hit its usage limit/);
+	assert.equal(prompt?.blocks[0]?.text ?? "", CONTINUE_PROMPT);
+	assert.equal(readTranscript(paths.transcript).filter(entry => entry.kind === "pirex").length, 0);
 	const ended = readEvents(paths.events).find(event => event.type === "usage_wait_ended");
 	assert.equal(ended?.["reason"], "reset");
 	assert.ok(Date.parse(ended?.at ?? "") >= reset);
@@ -958,7 +960,105 @@ test("conversation: a retry sends a prompt the agent never took again, and only 
 		session.accept();
 		session.end("transient");
 		conversation.resumeNow();
-		assert.match(session.sent[2]!.text, /Continue where you left off/);
+		assert.equal(session.sent[2]!.text, CONTINUE_PROMPT);
+		assert.equal(
+			conversation.recorded.some(entry => entry.kind === "pirex"),
+			false,
+			"hidden from transcript",
+		);
+	} finally {
+		await Effect.runPromise(conversation.close());
+	}
+});
+
+test("conversation: uses session.continueTurn when available, falling back when unaccepted or handing off", async () => {
+	class ContinuableSession extends ManualSession {
+		continued = 0;
+		continueTurn(): void {
+			this.continued++;
+			this.begin();
+		}
+	}
+	const session = new ContinuableSession();
+	const dir = fs.mkdtempSync(path.join(tmp, "continue-turn-"));
+	const waitFile = path.join(dir, "usage-wait.json");
+	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), {
+		waitFile,
+		backoffMs: 60_000,
+		jitterMs: 0,
+	});
+	try {
+		// Unaccepted prompt: resends the original prompt instead of continueTurn.
+		conversation.send("ORIGINAL TASK", "task");
+		session.end("usage_limit");
+		conversation.resumeNow("reset");
+		assert.equal(session.continued, 0);
+		assert.equal(session.sent.at(-1)?.text, "ORIGINAL TASK");
+
+		// Accepted prompt + usage limit: calls continueTurn directly without sending any prompt.
+		session.accept();
+		session.end("usage_limit");
+		conversation.resumeNow("reset");
+		assert.equal(session.continued, 1);
+		assert.equal(session.sent.length, 2);
+
+		// Accepted prompt + transient failure: calls continueTurn directly.
+		session.end("transient");
+		conversation.resumeNow();
+		assert.equal(session.continued, 2);
+		assert.equal(session.sent.length, 2);
+
+		// With a pending handoff prelude: sends CONTINUE_PROMPT carrying the handoff instead of continueTurn.
+		let handoffAccepted = false;
+		conversation.prelude = () =>
+			handoffAccepted
+				? undefined
+				: {
+						context: "[Pirex handoff]\ncontext\n[End of handoff history]",
+						entry: { agent: "manual" },
+						accept: () => {
+							handoffAccepted = true;
+						},
+					};
+		session.end("usage_limit");
+		conversation.resumeNow("resumed");
+		assert.equal(session.continued, 2);
+		assert.equal(session.sent.length, 3);
+		assert.ok(session.sent.at(-1)?.text.endsWith(`User message:\n${CONTINUE_PROMPT}`));
+		session.accept();
+		assert.equal(handoffAccepted, true);
+		session.end();
+
+		assert.equal(
+			conversation.recorded.some(entry => entry.kind === "pirex"),
+			false,
+			"no extra pirex recovery entries recorded",
+		);
+	} finally {
+		await Effect.runPromise(conversation.close());
+	}
+});
+
+test("conversation: a failed synthetic Continue does not become an unaccepted user prompt", async () => {
+	const session = new ManualSession();
+	const dir = fs.mkdtempSync(path.join(tmp, "continue-unaccepted-"));
+	const waitFile = path.join(dir, "usage-wait.json");
+	const conversation = new Conversation(session, path.join(dir, "transcript.jsonl"), { waitFile, jitterMs: 0 });
+	try {
+		conversation.send("ORIGINAL TASK", "task");
+		session.accept();
+		session.end("usage_limit");
+		// First resume sends CONTINUE_PROMPT and hits another usage limit before prompt-accepted.
+		conversation.resumeNow("reset");
+		assert.equal(session.sent.at(-1)?.text, CONTINUE_PROMPT);
+		session.end("usage_limit");
+		const saved = readRecord(Records.usageWait, waitFile);
+		assert.equal(saved?.unaccepted, undefined, "synthetic Continue is not stored as unaccepted");
+		// A user message sent during the second wait is sent verbatim, without CONTINUE_PROMPT prepended.
+		conversation.send("do something else", "user");
+		assert.equal(session.sent.at(-1)?.text, "do something else");
+		session.accept();
+		session.end();
 	} finally {
 		await Effect.runPromise(conversation.close());
 	}

@@ -42,7 +42,7 @@ import type { Limit } from "@/agents/limits.ts";
 import { AttachmentServer } from "@/attachment-server.ts";
 import { displaySafe, LIMITS, pastedPaths, shellWords } from "@/attachments.ts";
 import type { ApprovalRequest } from "@/agents/types.ts";
-import { type Conversation, HANDOFF_CONTINUE_PROMPT, resumeLabel } from "@/conversation.ts";
+import { type Conversation, resumeLabel } from "@/conversation.ts";
 import type { ApprovalOutcome, Attachment, TranscriptEntry } from "@/domain.ts";
 import { Cause, Deferred, Exit, Fiber } from "effect";
 import { attempt, Effect, fromPromise, fromSync, Result, runDetached } from "@/effect.ts";
@@ -161,8 +161,6 @@ function headerParts(summary: HeaderSummary, limits: readonly Limit[], width: nu
 }
 
 const messagePlaceholder = "type a message, /help for commands";
-
-export { HANDOFF_CONTINUE_PROMPT };
 
 type ComposerRole = "message" | "approval" | "question";
 const pickerOrder = ["model", "resume", "lineage", "usage"] as const;
@@ -2162,20 +2160,16 @@ ${remove}`;
 	}
 
 	/**
-	 * End a usage wait or retry delay now. A retry, and a wait with no switch queued, carry on where they stopped
-	 * (`resumeNow`). A wait with a switch to another provider queued (/model while waiting) carries on there instead:
-	 * the prompt applies the switch first and goes with the handoff.
+	 * End a usage wait or retry delay now. A retry, and a wait with no switch queued, carry on where they stopped.
+	 * A wait with a switch to another provider queued (/model while waiting) applies that switch first and carries on
+	 * there with the handoff.
 	 */
 	#continue(): void {
 		const conversation = this.#options.conversation;
-		if (conversation.usageWait && !conversation.retrying && this.#options.models?.hasQueuedProvider?.()) {
-			const sent = attempt(() => conversation.send(HANDOFF_CONTINUE_PROMPT, "pirex"));
-			if (Result.isFailure(sent)) {
-				this.note(`could not continue: ${displaySafe(errorMessage(sent.failure), 300)}`, "red");
-			}
-			return;
-		}
-		if (!conversation.resumeNow())
+		const applyQueued = Boolean(
+			conversation.usageWait && !conversation.retrying && this.#options.models?.hasQueuedProvider?.(),
+		);
+		if (!conversation.resumeNow("resumed", { applyQueued }))
 			this.note("nothing is waiting: /continue carries on during a usage wait or a retry delay");
 	}
 

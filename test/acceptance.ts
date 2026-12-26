@@ -1026,9 +1026,7 @@ describe.serial("Rex acceptance", () => {
 		check("/continue continues in the same session and delivers the result", () => {
 			assert.equal(result.status, "done");
 			assert.equal(fs.existsSync(paths.usageWait), false);
-			const prompt = readPromptLog(ws).find(entry =>
-				entry.blocks.some(block => block.text?.includes("The user asked to try again now")),
-			);
+			const prompt = readPromptLog(ws).find(entry => entry.blocks.some(block => block.text === "Continue"));
 			assert.equal(prompt?.sessionId, wait.sessionId);
 		});
 		const reopened = await reopen(dir, id);

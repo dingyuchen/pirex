@@ -31,7 +31,7 @@ import {
 } from "@/agents/registry.ts";
 import type { AgentEvent, AgentSession, TurnOutcome } from "@/agents/types.ts";
 import { importFile } from "@/attachments.ts";
-import { Conversation, RECOVERY, type RecoveryEvent, USAGE_RESUME_PROMPT } from "@/conversation.ts";
+import { CONTINUE_PROMPT, Conversation, type RecoveryEvent } from "@/conversation.ts";
 import { endsBusy, readTranscript } from "@/transcript.ts";
 import type { Attachment, SessionRecord, TranscriptEntry } from "@/domain.ts";
 import { obj, opt, str } from "@earendil-works/pi-schema";
@@ -2071,9 +2071,11 @@ test("recovery: a transient failure is retried on the same session, with backoff
 			["busy", "idle"],
 			"one busy period",
 		);
-		assert.match(
-			entries.find(entry => entry.name === RECOVERY)?.text ?? "",
-			/^\[Pirex\] Your last turn stopped on a temporary provider error/,
+		assert.equal(prompts(cwd).at(-1)?.blocks[0]?.text, CONTINUE_PROMPT);
+		assert.equal(
+			entries.some(entry => entry.kind === "pirex"),
+			false,
+			"continuation hidden from transcript",
 		);
 	} finally {
 		await Effect.runPromise(conversation.close());
@@ -2131,8 +2133,13 @@ test("recovery: a usage limit with a near reset waits, then resumes on the same 
 		);
 		assert.deepEqual(promptSessions(cwd), [session.sessionId, session.sessionId]);
 		const last = prompts(cwd).at(-1)?.blocks[0]?.text ?? "";
-		assert.equal(last, USAGE_RESUME_PROMPT);
+		assert.equal(last, CONTINUE_PROMPT);
 		const entries = readTranscript(conversation.transcript);
+		assert.equal(
+			entries.some(entry => entry.kind === "pirex"),
+			false,
+			"continuation hidden from transcript",
+		);
 		assert.ok(
 			entries.some(
 				entry => entry.kind === "notice" && /waiting for usage reset · resumes \d\d:\d\d/.test(entry.text ?? ""),
@@ -2263,7 +2270,7 @@ test.skipIf(!hasCodex)(
 			clock.reset(conversation);
 			const outcome = await done;
 			assert.equal(outcome.status, "completed", outcome.error);
-			assert.match(outcome.text, /handled: \[Pirex\] Your work was paused because the account hit its usage limit/);
+			assert.match(outcome.text, /handled: Continue/);
 			assert.equal(conversation.session.sessionId, threadId);
 			assert.equal(upstream.requests.length, 2);
 		} finally {

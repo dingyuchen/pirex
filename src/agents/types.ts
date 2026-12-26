@@ -164,6 +164,11 @@ export interface AgentSession {
 	readonly steering: "native" | "queued";
 	/** Start work, or steer the work in progress, with any attachments (stored copies; see attachments.ts). */
 	send(text: string, attachments?: readonly Attachment[], options?: SendOptions): void;
+	/**
+	 * Continue an unfinished turn without adding a new user message, when the runtime supports it.
+	 * Harnesses that require non-empty input omit this method and receive a minimal continuation cue via `send`.
+	 */
+	continueTurn?(): void;
 	/** Stop the work in progress; queued input is dropped. Resolves once the runtime has been told. */
 	interrupt(): Effect.Effect<void, unknown>;
 	/** End the session and its process. Never fails: there is nothing left to do about a session that is going away. */
