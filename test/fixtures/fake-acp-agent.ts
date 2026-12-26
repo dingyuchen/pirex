@@ -25,6 +25,8 @@
 //   - `[fail:usage_limit:SECONDS]`, `[fail:auth]`, `[fail:overloaded]` in a task: fail `session/prompt` with a usage
 //     limit that resets in SECONDS (HTTP status 429 and `resetsAt` in the error data), ACP's "authentication
 //     required", or an overloaded provider (status 529).
+//   - `[warn: TEXT]` in a task: like Antigravity, say `⚠ TEXT` after some work and end the turn normally.
+//     `[warn-refused: TEXT]` says only that, on the session's first prompt; `[warn-passing: TEXT]` then does the task.
 //   - Models: sessions offer a `model` config option with `fake-fast` (current at start) and `fake-smart`, set with
 //     `session/set_config_option`; answers end ` [model: ID]` once a model was changed. FAKE_ACP_NO_MODELS=1 offers none.
 //     Misbehaviour for rollback tests: FAKE_ACP_EXTRA_MODEL=1 also offers `fake-tiny`; FAKE_ACP_SUBSTITUTE=REQ=ACTUAL
@@ -224,6 +226,7 @@ const app = agent({ name: "fake-acp-agent" })
 			agentCapabilities: {
 				loadSession: process.env["FAKE_ACP_NO_LOAD"] !== "1",
 				promptCapabilities: { image: !plain, embeddedContext: !plain },
+				...(antigravity ? { _meta: { antigravity: { turnUsage: true } } } : {}),
 			},
 			agentInfo: { name: "fake-acp-agent", version: "1.0.0" },
 		};
@@ -592,6 +595,12 @@ const app = agent({ name: "fake-acp-agent" })
 				status: 429,
 				resetsAt: Math.floor(Date.now() / 1000) + Number(fail?.[2] ?? 60),
 			});
+		}
+		const warn = /\[warn(-refused|-passing)?: ([^\]]+)\]/.exec(text);
+		if (warn && (warn[1] !== "-refused" || session.prompts === 1)) {
+			if (warn[1] !== "-refused") await say("Starting work");
+			await say(`⚠ ${warn[2]}`);
+			if (warn[1] !== "-passing") return { stopReason: "end_turn" };
 		}
 		if (fail) {
 			await say("Starting work");

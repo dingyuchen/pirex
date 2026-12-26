@@ -15,7 +15,7 @@ import { ClaudeSession, claudeBin } from "@/agents/claude.ts";
 import { CodexSession, codexErrorInfo } from "@/agents/codex.ts";
 import { codexEndpoint } from "@/agents/codex-server.ts";
 import { OpenCodeSession } from "@/agents/opencode.ts";
-import { acpFailure } from "@/agents/acp.ts";
+import { acpFailure, antigravityFailure } from "@/agents/acp.ts";
 import { classifyFailure } from "@/agents/failures.ts";
 import { JsonRpcError, JsonRpcProcess } from "@/agents/jsonrpc.ts";
 import { exhaustedReset } from "@/agents/limits.ts";
@@ -2149,6 +2149,90 @@ test("recovery: a usage limit with a near reset waits, then resumes on the same 
 	} finally {
 		await Effect.runPromise(conversation.close());
 	}
+});
+
+test("failures: only Antigravity's own warnings count, with their reset and kind", () => {
+	const quota =
+		"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 121h40m6s.";
+	const before = Date.now();
+	const failure = antigravityFailure(`⚠ ${quota}\n`);
+	assert.equal(failure?.kind, "usage_limit");
+	assert.equal(failure.message, quota);
+	const wait = Date.parse(failure.resetsAt ?? "") - before;
+	assert.ok(Math.abs(wait - (121 * 3600 + 40 * 60 + 6) * 1000) < 5_000, `reset: ${failure.resetsAt}`);
+	for (const [text, kind] of [
+		["⚠ Third-party quota reached. Please switch to Gemini models. Resets in 92h1m20s.", "usage_limit"],
+		["⚠ NOT_FOUND (code 404): Requested entity was not found.", "transient"],
+		["⚠ UNAVAILABLE (code 503): The service is currently unavailable.", "transient"],
+		["⚠ UNAUTHENTICATED (code 401): Request had invalid credentials.", "auth"],
+		["⚠ INVALID_ARGUMENT (code 400): Bad request.", "other"],
+		["⚠ Two tests still fail.", undefined],
+		["⚠ When the quota is gone, agy says quota reached. Pirex then waits.", undefined],
+		["⚠ Individual quota reached. Resets in 2h.\n\nThat is the message agy shows.", undefined],
+		["Individual quota reached. Resets in 2h.", undefined],
+	] as const)
+		assert.equal(antigravityFailure(text)?.kind, kind, text);
+});
+
+test("recovery: an Antigravity warning that ends the turn waits or retries, then continues", async () => {
+	const env = { ...fakeAcp.env, FAKE_ACP_ANTIGRAVITY: "1" };
+	const quota = "Individual quota reached. Please upgrade your subscription. Resets in 2s.";
+	const missing = "NOT_FOUND (code 404): Requested entity was not found.";
+	const run = async (task: string, agentEnv: Record<string, string> = env) => {
+		const cwd = fs.mkdtempSync(path.join(tmp, "agy-warning-"));
+		const session = await Effect.runPromise(
+			AcpSession.start("fake", { ...fakeAcp, env: agentEnv }, { cwd, access: "full", instructions: "Keep notes" }),
+		);
+		const events: RecoveryEvent[] = [];
+		const conversation = new Conversation(session, path.join(cwd, "convo", "transcript.jsonl"), {
+			waitFile: path.join(cwd, "convo", "usage-wait.json"),
+			jitterMs: 0,
+			backoffMs: 50,
+			event: event => events.push(event),
+		});
+		try {
+			const done = Effect.runPromise(conversation.nextIdle());
+			using clock = recoveryClock();
+			conversation.send(task, "user");
+			await clock.until(conversation, () => !conversation.busy || conversation.retrying || !!conversation.usageWait);
+			if (conversation.usageWait) clock.reset(conversation);
+			else if (conversation.retrying) clock.advance(50);
+			const outcome = await within(done, task);
+			assert.equal(outcome.status, "completed", outcome.error);
+			return {
+				events: events.map(event => event.type),
+				sent: prompts(cwd).map(prompt => prompt.blocks[0]?.text),
+				entries: readTranscript(conversation.transcript),
+			};
+		} finally {
+			await Effect.runPromise(conversation.close());
+		}
+	};
+
+	const waited = await run(`work [warn: ${quota}]`);
+	assert.deepEqual(waited.events, ["usage_wait_started", "usage_wait_ended"]);
+	assert.equal(waited.sent.length, 2);
+	assert.equal(waited.sent[1], CONTINUE_PROMPT);
+	assert.ok(waited.entries.some(entry => entry.kind === "notice" && entry.level === "error" && entry.text === quota));
+	assert.ok(waited.entries.some(entry => entry.kind === "message" && entry.text === "Starting work"));
+	assert.ok(!waited.entries.some(entry => entry.kind === "message" && entry.text?.includes("⚠")));
+
+	const retried = await run(`work [warn: ${missing}]`);
+	assert.deepEqual(retried.events, ["turn_retried"]);
+	assert.equal(retried.sent[1], CONTINUE_PROMPT);
+
+	const refused = await run(`work [warn-refused: ${quota}]`);
+	assert.deepEqual(refused.events, ["usage_wait_started", "usage_wait_ended"]);
+	assert.equal(refused.sent.length, 2);
+	assert.equal(refused.sent[1], refused.sent[0], "a refused prompt goes again, with its instructions");
+	assert.match(refused.sent[0] ?? "", /Keep notes/);
+
+	const passing = await run(`work [warn-passing: ${missing}]`);
+	assert.deepEqual(passing.events, [], "the agent carried on by itself");
+	assert.equal(passing.sent.length, 1);
+
+	const other = await run(`work [warn: ${quota}]`, fakeAcp.env);
+	assert.deepEqual(other.events, [], "other agents' text is only text");
 });
 
 test("recovery: ACP retries unacknowledged input with its attachments and instructions at reset", async () => {

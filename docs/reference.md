@@ -375,10 +375,12 @@ When an agent's work fails, Pirex classifies why from what the runtime reports, 
 
 | Kind | Meaning | Recognized from |
 | --- | --- | --- |
-| `usage_limit` | The account hit its usage limit. `resetsAt` says when it resets, when known | HTTP 429; Codex `usageLimitExceeded`; Claude `rate_limit`; ACP error data with status 429 |
+| `usage_limit` | The account hit its usage limit. `resetsAt` says when it resets, when known | HTTP 429; Codex `usageLimitExceeded`; Claude `rate_limit`; ACP error data with status 429; Antigravity `quota reached` warning |
 | `auth` | Not signed in, or the credentials were refused | HTTP 401/403; Codex `unauthorized`; Claude `authentication_failed` and similar; ACP "authentication required" (-32000) |
-| `transient` | Overloaded, a 5xx, or the network | HTTP 408, 425, 5xx (529 included); Codex `serverOverloaded`, connection and stream failures |
+| `transient` | Overloaded, a 5xx, or the network | HTTP 408, 425, 5xx (529 included); Codex `serverOverloaded`, connection and stream failures; Antigravity `NOT_FOUND` warning |
 | `other` | Anything else (refusal, context window, bad request, ...) | |
+
+Antigravity (`agy`) reports provider errors as a `⚠ ...` message and ends the turn normally. Pirex treats such a warning as a failure when it ends the turn, and as ordinary text when the agent carries on after it.
 
 Without a structured code or status, the error message decides. A usage limit's reset comes from the error when it carries one (ACP error data `resetsAt`, Claude's `usage limit reached|<epoch>` text, a rejecting Claude rate-limit event), else from the account limits the runtime last reported (`/usage`), taking the latest reset of the windows at 100%.
 
