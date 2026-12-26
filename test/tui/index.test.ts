@@ -397,6 +397,31 @@ test("transcript: dragging confirms the copy and Cmd-C does not copy again", asy
 	assert.deepEqual(copied, ["copy this"]);
 });
 
+test("transcript: c copies the contents of the selected text block or quote", async () => {
+	const copied: string[] = [];
+	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "block-copy-")), { copied });
+	conversation.record({
+		kind: "message",
+		text: "Draft:\n\n```text\nHi **team**,\n\n\tdone > late\n```\n\n> Quoted *words*\n> - and a list\n\nBye",
+	});
+	await frame(() => text().includes("Bye"), "the reply");
+	transcriptKey(t, "p");
+	await frame(() => text().includes("quote selected · j/k move · c copy"), "the quote");
+	t.mockInput.pressKey("c");
+	await frame(() => text().includes("Copied to clipboard"), "copy confirmation");
+	assert.deepEqual(copied, ["Quoted *words*\n- and a list"]);
+	t.mockInput.pressKey("k");
+	await frame(() => text().includes("text selected"), "still selecting: k moves to the text block");
+	t.mockInput.pressKey("c");
+	await frame(() => copied.length === 2, "the second copy");
+	assert.equal(copied[1], "Hi **team**,\n\n\tdone > late");
+	t.mockInput.pressEscape();
+	await frame(() => text().includes("Alt-n/p select"), "back to the composer");
+	t.mockInput.pressKey("c");
+	await t.renderOnce();
+	assert.equal(copied.length, 2, "c is typed in the composer");
+});
+
 test("transcript: dragging inside a right-aligned user prompt highlights and copies just those words", async () => {
 	const copied: string[] = [];
 	const { t, conversation, frame, text } = await open(fs.mkdtempSync(path.join(tmp, "prompt-copy-")), { copied });
@@ -3712,7 +3737,9 @@ test("rejected, missing, remote, invalid, display-caption, code and user-prompt 
 	assert.match(text(), /\[image: esc\] \(escape\.png\)/);
 	assert.match(text(), /\[image: bad\] \(corrupt\.png\)/);
 
-	// Remote and missing absolute image fallbacks remain selectable links with Alt-n.
+	// Remote and missing absolute image fallbacks remain selectable links with Alt-n, after the code block.
+	transcriptKey(t, "n");
+	await frame(() => text().includes("code selected"), "code block");
 	transcriptKey(t, "n");
 	await frame(() => text().includes("https://example.org/pic.png") && text().includes("link selected"), "remote link");
 	transcriptKey(t, "n");

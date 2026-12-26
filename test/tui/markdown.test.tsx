@@ -6,6 +6,7 @@ import { createTestRenderer } from "@opentui/core/testing";
 import { render } from "@opentui/solid";
 import { createSignal } from "solid-js";
 import { FullResolutionLink } from "@/tui/attachments.tsx";
+import { CopyableBlock } from "@/tui/copyable.ts";
 import { TranscriptLink } from "@/tui/links.tsx";
 import {
 	clean,
@@ -102,6 +103,29 @@ test("Markdown formats headings, nested styles, lists, blockquotes and literal c
 	assert.ok((find("light").attributes & TextAttributes.ITALIC) !== 0);
 	assert.ok((find("old").attributes & TextAttributes.STRIKETHROUGH) !== 0);
 	assert.deepEqual(find("**literal**").fg.buffer, COLORS.cyan.buffer);
+});
+
+test("Markdown code, text and quote blocks keep their source to copy, at any depth", async () => {
+	const { setup, rendered } = await renderOne(
+		"> a **b**\n> ```js\n> > x\n> ```\n>\n> > n1\n> > n2\n> lazy\n\n- item\n\n  > l1\n  > l2\n\n```\nplain\n  text\n```\n\n```\n```",
+	);
+	const blocks = rendered.items.filter(item => item instanceof CopyableBlock);
+	assert.deepEqual(
+		blocks.filter(block => block.canSelect()).map(block => [block.kind, block.content]),
+		[
+			["quote", "a **b**\n```js\n> x\n```\n\n> n1\n> n2\nlazy"],
+			["code", "> x"],
+			["quote", "n1\nn2\nlazy"],
+			["quote", "l1\nl2"],
+			["text", "plain\n  text"],
+		],
+		"an empty block has nothing to copy",
+	);
+	const edge = () => setup.captureSpans().lines[0]!.spans[0]!.fg;
+	assert.deepEqual(edge().buffer, COLORS.faint.buffer);
+	blocks[0]!.setSelected(true);
+	await setup.renderOnce();
+	assert.deepEqual(edge().buffer, COLORS.blue.buffer);
 });
 
 test("Markdown measures tables in cells, strips control codes and keeps image references inert", async () => {
@@ -317,7 +341,7 @@ test("Markdown splits resolved inline images in order and keeps unresolved, code
 		);
 		assert.equal(rendered.tables.length, 1);
 
-		// Verify transcript item order: first image -> fallback link -> second image -> quote image -> list image -> badge link -> table.
+		// Verify transcript item order: first image -> fallback link -> second image -> quote -> its image -> list image -> badge link -> code -> table.
 		const itemKinds = rendered.items.map(item =>
 			item.kind === "image"
 				? "image"
@@ -325,15 +349,17 @@ test("Markdown splits resolved inline images in order and keeps unresolved, code
 					? "table"
 					: "href" in item
 						? `link:${item.href}`
-						: "math",
+						: item.kind,
 		);
 		assert.deepEqual(itemKinds, [
 			"image",
 			"link:file:///tmp/nope.png",
 			"image",
+			"quote",
 			"image",
 			"image",
 			"link:https://example.org/",
+			"code",
 			"table",
 		]);
 
@@ -491,7 +517,10 @@ test("math in nested quotes and lists retains indentation and raw fallback", asy
 			rendered.math.map(ref => ref.indent),
 			[4, 4, 0],
 		);
-		assert.equal(rendered.items.length, 2);
+		assert.deepEqual(
+			rendered.items.map(item => item.kind),
+			["quote", "math", "math"],
+		);
 	} finally {
 		math.dispose();
 	}
