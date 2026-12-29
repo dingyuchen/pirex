@@ -107,6 +107,12 @@ function describe(item: PickItem): PickEntry {
 			return entry(item.label, item.href, "link " + item.raw);
 		case "table":
 			return entry("Table", item.header);
+		case "code":
+			return entry("Code", item.content);
+		case "text":
+			return entry("Text", item.content);
+		case "quote":
+			return entry("Quote", item.content);
 		case "math":
 			return entry("Math", item.latex, "latex");
 		case "mermaid":

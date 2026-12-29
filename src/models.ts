@@ -12,7 +12,7 @@ import fs from "node:fs";
 import { saveModelPreference, listAgents, parseAgentRef, providerLabel, startAgent } from "./agents/registry.ts";
 import type { ModelChoice, StartOptions } from "./agents/types.ts";
 import { ThreadBusyError } from "./servers/thread.ts";
-import { type Conversation, HANDOFF_CONTINUE_PROMPT } from "./conversation.ts";
+import type { Conversation } from "./conversation.ts";
 import { readTranscript } from "./transcript.ts";
 import {
 	Records,
@@ -484,8 +484,7 @@ export function paneModels(pane: PaneOptions): ModelSource {
 								}
 								yield* dropQueued;
 								yield* apply().pipe(Effect.onError(() => release));
-								if (wait && conversation.usageWait === wait && !closed)
-									conversation.resumeNow("resumed", candidate !== active ? HANDOFF_CONTINUE_PROMPT : undefined);
+								if (wait && conversation.usageWait === wait && !closed) conversation.resumeNow("resumed");
 								return "applied" as const;
 							}),
 						),

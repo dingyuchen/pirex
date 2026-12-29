@@ -156,6 +156,21 @@ export function acpFailure(error: unknown): Failure {
 	return classifyFailure({ message, status, code, resetsAt: reset });
 }
 
+/**
+ * The failure in a warning that ended an Antigravity turn. It reports provider errors as ordinary message text and
+ * still answers `end_turn`: `⚠ Individual quota reached. ... Resets in 121h40m6s.` or `⚠ NAME (code 503): ...`.
+ */
+export function antigravityFailure(text: string): Failure | undefined {
+	const warning = /^\s*⚠ (.+)$/.exec(text.trimEnd())?.[1];
+	if (!warning) return undefined;
+	if (/^(?:[\w-]+ ){0,3}quota reached\..*\.$/i.test(warning)) return classifyFailure({ message: warning });
+	const [, code, status] = /^([A-Z][A-Z_]*) \(code (\d+)\): /.exec(warning) ?? [];
+	if (!code) return undefined;
+	// Seen in the middle of working sessions, which could then carry on: worth the bounded retries.
+	if (code === "NOT_FOUND") return { kind: "transient", message: warning };
+	return classifyFailure({ message: warning, code, status: Number(status) });
+}
+
 export class AcpSession extends SessionBase {
 	/** The agent ref; becomes `provider:model` after `setModel`. */
 	agent: string;
@@ -177,6 +192,9 @@ export class AcpSession extends SessionBase {
 	/** Cancelling the in-flight prompt to run an immediate steering message next, without ending the busy period. */
 	#redirecting = false;
 	#text = "";
+	#antigravity = false;
+	/** Where in `#text` a chunk started that may be an Antigravity warning (see `antigravityFailure`). */
+	#warningAt: number | undefined;
 	#instructionsPending: boolean;
 	#loading = false;
 	#tools = new Map<string, { shown: number; changedPaths?: Set<string> }>();
@@ -242,6 +260,7 @@ export class AcpSession extends SessionBase {
 				}),
 			);
 			const capabilities = obj(init["agentCapabilities"]);
+			this.#antigravity = Boolean(obj(capabilities["_meta"])["antigravity"]);
 			const prompt = obj(capabilities["promptCapabilities"]);
 			this.#capabilities = { image: prompt["image"] === true, embeddedContext: prompt["embeddedContext"] === true };
 			const mcpServers = (o.mcpServers ?? []).map(server => ({
@@ -485,6 +504,7 @@ export class AcpSession extends SessionBase {
 			// Each prompt settles on its own outcome: a queued prompt that succeeds after a failed one ends the work well.
 			let errorText: string | undefined;
 			let failure: Failure | undefined;
+			let warned: string | undefined;
 			this.#promptAccepted = false;
 			let prompt = blocks;
 			const [first, ...rest] = blocks;
@@ -498,13 +518,20 @@ export class AcpSession extends SessionBase {
 			const outcome = yield* Effect.result(this.#rpc.request("session/prompt", { sessionId: this.#sessionId, prompt }));
 			if (Result.isSuccess(outcome)) {
 				const response = obj(outcome.success);
-				this.#acceptPrompt();
 				const stop = str(response["stopReason"]);
+				if (!stop || stop === "end_turn") failure = this.#takeWarning();
+				// A warning as the only answer means the prompt was refused before any work.
+				if (!failure) this.#acceptPrompt();
+				else if (!this.#promptAccepted && prompt !== blocks) this.#instructionsPending = true;
 				if (stop && stop !== "end_turn") this.#log(`acp session/prompt stopReason=${stop}`);
 				if (stop === "cancelled" && !this.#redirecting) this.#interrupted = true;
 				else if (stop === "refusal") errorText = "the agent refused";
 				else if (stop === "max_tokens" || stop === "max_turn_requests") errorText = `stopped: ${stop}`;
 				if (errorText) failure = { kind: "other", message: errorText };
+				else if (failure) {
+					errorText = warned = failure.message;
+					this.#log(`acp turn ended with a warning (${failure.kind}): ${errorText}`);
+				}
 			} else {
 				const error = outcome.failure;
 				errorText = error instanceof Error ? error.message : String(error);
@@ -518,6 +545,7 @@ export class AcpSession extends SessionBase {
 			this.#cancelElicitations();
 			this.#flushFallbackQuestions();
 			this.#flushText();
+			if (warned) this.emit({ type: "notice", level: "error", text: warned });
 			this.#prompting = false;
 			if (this.closed) return;
 			this.#redirecting = false;
@@ -551,6 +579,15 @@ export class AcpSession extends SessionBase {
 	#flushText(): void {
 		this.message(this.#text);
 		this.#text = "";
+		this.#warningAt = undefined;
+	}
+
+	/** Take the warning that ended the turn, if one did, out of the pending text. */
+	#takeWarning(): Failure | undefined {
+		const at = this.#warningAt;
+		const failure = at === undefined ? undefined : antigravityFailure(this.#text.slice(at));
+		if (failure) this.#text = this.#text.slice(0, at);
+		return failure;
 	}
 
 	#acceptPrompt(): void {
@@ -562,8 +599,13 @@ export class AcpSession extends SessionBase {
 	#update(params: Obj): void {
 		if (this.#loading || str(params["sessionId"]) !== this.#sessionId) return;
 		const update = obj(params["update"]);
+		const kind = str(update["sessionUpdate"]) ?? "";
+		if (this.#antigravity && kind === "agent_message_chunk" && /^\s*⚠/.test(contentText(update["content"])))
+			this.#warningAt = this.#text.length;
+		// Text from a possible warning on does not accept the prompt: the end of the turn tells what it was.
 		if (
-			["agent_message_chunk", "agent_thought_chunk", "tool_call", "plan"].includes(str(update["sessionUpdate"]) ?? "")
+			["agent_thought_chunk", "tool_call", "plan"].includes(kind) ||
+			(kind === "agent_message_chunk" && this.#warningAt === undefined)
 		)
 			this.#acceptPrompt();
 		switch (update["sessionUpdate"]) {

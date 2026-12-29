@@ -5,7 +5,7 @@ import { movementAliases } from "./keys.ts";
 
 export type KeyContext = {
 	overlay: boolean;
-	selected: "table" | "image" | "link" | "item" | undefined;
+	selected: "table" | "image" | "link" | "block" | "item" | undefined;
 	suggestions: boolean;
 	question: boolean;
 	answering: boolean;
@@ -67,6 +67,7 @@ const history = [
 const table = movement(shifted(["left", "right", "home", "end"]), "table.pan", "Pan table");
 const image = bind(enter, "image.open", "Open image");
 const link = bind(shifted(["return", "enter", "z", "space"]), "link.open", "Open link");
+const block = bind(shifted(["c"]), "block.copy", "Copy block");
 const transcript = [
 	...bind(["j", "k"], "transcript.move", "Move selection"),
 	...movement(shifted(arrows), "transcript.move", "Move selection"),
@@ -111,6 +112,7 @@ const layers = [
 	[60, table, c => c.selected === "table"],
 	[60, image, c => c.selected === "image"],
 	[60, link, c => c.selected === "link"],
+	[60, block, c => c.selected === "block"],
 	[50, transcript, c => !!c.selected],
 	[40, suggestions, c => !c.selected && c.suggestions],
 	[30, question, c => !c.selected && c.question && !c.approval],

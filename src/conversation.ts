@@ -12,11 +12,11 @@
 // the transcript refers to Pirex's own copy), and images an agent sends back are stored there as they arrive.
 //
 // Recovery: a busy period that fails on a transient error (overloaded, 5xx, network) is carried on with bounded
-// exponential backoff: Pirex asks the agent, on the same session, to continue. One that fails on a usage limit whose
-// reset is known *waits* instead of ending: the conversation stays busy, `usage-wait.json` records the wait (so a
-// reopened conversation picks it up), and at the reset plus a small jitter Pirex tells the agent it was paused and to
-// continue. `/continue` ends the wait early, `/cancel` disables automatic resume before a second stops the work, and a
-// message sent meanwhile goes at once. Only the outcome after recovery ends the busy period for listeners.
+// exponential backoff: Pirex continues the turn on the same session without adding extra prompts to the transcript.
+// One that fails on a usage limit whose reset is known *waits* instead of ending: the conversation stays busy,
+// `usage-wait.json` records the wait (so a reopened conversation picks it up), and at the reset plus a small jitter
+// Pirex continues the turn. `/continue` ends the wait early, `/cancel` disables automatic resume before a second stops
+// the work, and a message sent meanwhile goes at once. Only the outcome after recovery ends the busy period for listeners.
 import fs from "node:fs";
 import { Deferred, Fiber } from "effect";
 import { attempt, Effect, fromSync, Result } from "./effect.ts";
@@ -86,18 +86,13 @@ export type RecoveryOptions = {
 	readonly event?: ((event: RecoveryEvent) => void) | undefined;
 };
 
-/** What the agent is told when its usage limit has reset. */
-export const USAGE_RESUME_PROMPT =
-	"[Pirex] Your work was paused because the account hit its usage limit. The limit has reset: continue the unfinished request now from where you stopped, without waiting for another user message.";
+/**
+ * Minimal continuation cue for harnesses without native promptless turn continuation (`session.continueTurn`).
+ * Sent only when continuing an already-accepted turn (or carrying a provider handoff), and omitted from the transcript.
+ */
+export const CONTINUE_PROMPT = "Continue";
 
-const EARLY_USAGE_RESUME_PROMPT =
-	"[Pirex] Your work was paused because the account hit its usage limit. The user asked to try again now: continue where you left off.";
-
-/** What the agent is told after a transient failure. */
-export const retryPrompt = (message: string): string =>
-	`[Pirex] Your last turn stopped on a temporary provider error (${message.replace(/\s+/g, " ").slice(0, 300)}). Continue where you left off.`;
-
-/** Entries Pirex records for its own recovery messages carry this `name`. */
+/** Entries Pirex recorded for its own recovery messages (kept for reading older transcripts). */
 export const RECOVERY = "recovery";
 
 /** A time to show: `14:05` today, else `Dec 14 14:05`. */
@@ -113,9 +108,6 @@ export function resumeLabel(iso: string, now = new Date()): string {
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 type Held = { readonly text: string; readonly attachments: readonly Attachment[] };
-export const HANDOFF_CONTINUE_PROMPT =
-	"[Pirex] The previous agent's work was paused because its account hit a usage limit, and the user switched this " +
-	"conversation to you. Continue where it left off.";
 
 type Wait = {
 	readonly record: UsageWait;
@@ -422,22 +414,65 @@ export class Conversation {
 		clearTimeout(retry.timer);
 		this.#retry = undefined;
 		this.#emit({ type: "state" });
-		const { outcome, prompt } = retry;
-		this.#carryOn(
-			prompt?.text ?? retryPrompt(outcome.failure?.message ?? outcome.error ?? "error"),
-			prompt?.attachments ?? [],
-			outcome,
-		);
+		this.#carryOn(retry.prompt, retry.outcome);
 	}
 
 	/**
-	 * Send a retry or a resume (often from a timer). When it cannot be sent (the session closed, an attachment is gone),
-	 * the busy period ends with the failure it was recovering from.
+	 * Continue a paused turn (retry, usage-limit reset, `/continue`, or `/model` during a wait). When it cannot be
+	 * continued (the session closed, an attachment is gone), the busy period ends with the failure it was recovering from.
 	 */
-	#carryOn(text: string, attachments: readonly Attachment[], outcome: TurnOutcome): void {
+	#carryOn(prompt: Held | undefined, outcome: TurnOutcome, applyQueued = false): void {
 		const failed = (error: unknown): void => this.#giveUp(outcome, error);
-		const sent = attempt(() => this.#sendNow(text, "pirex", attachments, { name: RECOVERY }, failed));
+		const sent = attempt(() => this.#continueNow(prompt, failed, applyQueued));
 		if (Result.isFailure(sent)) failed(sent.failure);
+	}
+
+	/**
+	 * Resume an unfinished turn without recording a transcript entry: calls `session.continueTurn()` when available and
+	 * nothing needs to be sent (no unaccepted prompt or pending handoff), otherwise resends the unaccepted prompt or
+	 * sends `CONTINUE_PROMPT`.
+	 */
+	#continueNow(prompt: Held | undefined, failed: (error: unknown) => void, applyQueued: boolean): void {
+		const busy = this.session.busy;
+		if (!busy && applyQueued) this.beforePrompt?.();
+		if (this.#held && !this.session.busy) {
+			this.#deferred.push({
+				kind: "pirex",
+				send: () => {
+					const sent = attempt(() => this.#continueNow(prompt, failed, false));
+					if (Result.isFailure(sent)) failed(sent.failure);
+				},
+				drop: (error, closing) => {
+					// A closing conversation records nothing more; its usage wait, if any, stays for whoever reopens it.
+					if (!closing) failed(error);
+				},
+			});
+			this.#emit({ type: "state" });
+			return;
+		}
+		const prelude = busy ? undefined : this.prelude?.();
+		if (!busy && !prompt && !prelude && this.session.continueTurn) {
+			this.#pendingPrelude = undefined;
+			this.#unaccepted = undefined;
+			this.session.continueTurn();
+			return;
+		}
+		const text = prompt ? prompt.text : CONTINUE_PROMPT;
+		const attachments = prompt ? prompt.attachments : [];
+		if (!busy) {
+			this.#pendingPrelude = prelude;
+			this.#unaccepted = prompt;
+		}
+		const sent = attempt(() => {
+			this.session.send(prelude ? withHandoff(prelude.context, text) : text, attachments);
+		});
+		if (Result.isFailure(sent)) {
+			if (!busy) {
+				this.#pendingPrelude = undefined;
+				this.#unaccepted = undefined;
+			}
+			throw sent.failure;
+		}
 	}
 
 	/** Recovering from `outcome` failed with `error`: unless other work has started meanwhile, the busy period ends. */
@@ -555,10 +590,11 @@ export class Conversation {
 	}
 
 	/**
-	 * Carry on now: end the usage wait (or skip the retry delay) and tell the agent to continue. `reason` is `reset`
-	 * when the wait ran its course. Returns false when nothing was waiting.
+	 * Carry on now: end the usage wait (or skip the retry delay) and continue the unfinished turn. `reason` is `reset`
+	 * when the wait ran its course. Set `applyQueued` to apply a queued provider switch before continuing. Returns false
+	 * when nothing was waiting.
 	 */
-	resumeNow(reason: "reset" | "resumed" = "resumed", promptOverride?: string): boolean {
+	resumeNow(reason: "reset" | "resumed" = "resumed", { applyQueued = false } = {}): boolean {
 		if (this.#retry) {
 			this.#retryNow();
 			return true;
@@ -569,8 +605,7 @@ export class Conversation {
 			"info",
 			reason === "reset" ? "the usage limit has reset; continuing" : "resuming before the usage reset",
 		);
-		const prompt = promptOverride ?? (reason === "reset" ? USAGE_RESUME_PROMPT : EARLY_USAGE_RESUME_PROMPT);
-		this.#carryOn(wait.prompt?.text ?? prompt, wait.prompt?.attachments ?? [], wait.outcome);
+		this.#carryOn(wait.prompt, wait.outcome, applyQueued);
 		return true;
 	}
 
@@ -757,8 +792,7 @@ export class Conversation {
 		owed?: Held,
 	): void {
 		const busy = this.session.busy;
-		// A retry or resume belongs to the original provider, even with a switch queued.
-		if (!busy && meta?.name !== RECOVERY) this.beforePrompt?.();
+		if (!busy) this.beforePrompt?.();
 		if (this.#held && !this.session.busy) {
 			this.#deferred.push({
 				kind,

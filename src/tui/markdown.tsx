@@ -25,6 +25,7 @@ import { useRenderer, type JSX } from "@opentui/solid";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import stringWidth from "string-width";
 import { MarkdownImage, type MarkdownImageView, type ResolvedMarkdownImage } from "./attachments.tsx";
+import { CopyableBlock, quoteSource } from "./copyable.ts";
 import { type ChunkLink, linksInChunks, type TranscriptLink } from "./links.tsx";
 import { COLORS } from "./style.ts";
 import { MarkdownTable, type ScrollableTable } from "./tables.tsx";
@@ -66,6 +67,7 @@ type MarkdownImageResolver = (image: {
 
 export type MarkdownItem =
 	| TranscriptLink
+	| CopyableBlock
 	| ScrollableTable
 	| MarkdownImageView
 	| MarkdownMathView
@@ -713,7 +715,8 @@ type DocumentBlock =
 	| { readonly kind: "code"; readonly text: string; readonly lang: string }
 	| { readonly kind: "image"; readonly image: ResolvedMarkdownImage }
 	| { readonly kind: "table"; readonly table: MarkdownTableBlock; readonly text: string }
-	| { readonly kind: "quote" | "imageParagraph"; readonly children: readonly DocumentBlock[] }
+	| { readonly kind: "quote"; readonly source: string; readonly children: readonly DocumentBlock[] }
+	| { readonly kind: "imageParagraph"; readonly children: readonly DocumentBlock[] }
 	| { readonly kind: "list"; readonly rows: readonly ListRow[]; readonly gap: number };
 
 type ParseOptions = Pick<RenderMarkdownOptions, "dim" | "resolveImage" | "mermaid">;
@@ -754,7 +757,7 @@ function parseDocument(
 		const nodes = parser.blocks;
 		let proseIndex = 0;
 		let cellIndex = 0;
-		const convert = (block: NativeMarkdownBlock): DocumentBlock[] => {
+		const convert = (block: NativeMarkdownBlock, quotes = 0): DocumentBlock[] => {
 			const node = nodes[block.index]?.renderable;
 			switch (block.kind) {
 				case "paragraph":
@@ -799,14 +802,20 @@ function parseDocument(
 					return [{ kind: "table", table, text: plainText }];
 				}
 				case "quote":
-					return [{ kind: "quote", children: block.children.flatMap(convert) }];
+					return [
+						{
+							kind: "quote",
+							source: quoteSource(block.raw, quotes + 1),
+							children: block.children.flatMap(child => convert(child, quotes + 1)),
+						},
+					];
 				case "list": {
 					const start = block.start ?? 1;
 					const markerWidth = block.ordered ? `${start + Math.max(0, block.children.length - 1)}`.length + 1 : 1;
 					const rows = block.children.map((item, i) => {
 						const task = item.checked === undefined ? "" : item.checked ? " [x]" : " [ ]";
 						const marker = (block.ordered ? `${start + i}.`.padStart(markerWidth) : "-") + task + " ";
-						return { marker, children: item.children.flatMap(convert) };
+						return { marker, children: item.children.flatMap(child => convert(child, quotes)) };
 					});
 					const gap = node?.getGap(Yoga.Gutter.Row).value;
 					return [{ kind: "list", rows, gap: gap || 0 }];
@@ -966,21 +975,26 @@ function MarkdownBlockView(props: BlockProps): JSX.Element {
 			return <box width="100%" height={1} border={["top"]} borderColor={COLORS.faint} flexShrink={0} />;
 		case "code": {
 			const filetype = infoStringToFiletype(block.lang);
+			const kind = !block.lang || block.lang === "text" ? "text" : "code";
+			const [selected, setSelected] = createSignal(false);
+			const edge = () => (selected() ? COLORS.blue : COLORS.faint);
 			return (
 				<box flexDirection="column" flexShrink={0} width="100%">
 					<Show when={block.lang}>
-						<text fg={COLORS.faint} wrapMode="none" flexShrink={0} selectable={false}>{`╭ ${block.lang}`}</text>
+						<text fg={edge()} wrapMode="none" flexShrink={0} selectable={false}>{`╭ ${block.lang}`}</text>
 					</Show>
 					<box
 						flexDirection="column"
 						flexShrink={0}
 						width="100%"
 						border={["left"]}
-						borderColor={COLORS.faint}
+						borderColor={edge()}
 						paddingLeft={1}
 					>
 						<code
-							ref={code => register({ codeBlocks: [code] })}
+							ref={code =>
+								register({ codeBlocks: [code], items: [new CopyableBlock(code, kind, block.text, setSelected)] })
+							}
 							content={block.text}
 							{...(filetype ? { filetype } : {})}
 							fg={dim() ? COLORS.dim : COLORS.green}
@@ -1054,15 +1068,17 @@ function MarkdownBlockView(props: BlockProps): JSX.Element {
 					ref={table => register({ tables: [table], items: [table, ...table.links] })}
 				/>
 			);
-		case "quote":
+		case "quote": {
+			const [selected, setSelected] = createSignal(false);
 			return (
 				<box
+					ref={node => register({ items: [new CopyableBlock(node, "quote", block.source, setSelected)] })}
 					flexDirection="column"
 					flexShrink={0}
 					width="100%"
 					minHeight={1}
 					border={["left"]}
-					borderColor={COLORS.faint}
+					borderColor={selected() ? COLORS.blue : COLORS.faint}
 					paddingLeft={1}
 					rowGap={1}
 				>
@@ -1079,6 +1095,7 @@ function MarkdownBlockView(props: BlockProps): JSX.Element {
 					</For>
 				</box>
 			);
+		}
 		case "imageParagraph":
 			return (
 				<box flexDirection="column" flexShrink={0} width="100%">

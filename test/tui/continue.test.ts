@@ -9,12 +9,12 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, test } from "bun:test";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 import { registerAgent, startAgent } from "@/agents/registry.ts";
-import { Conversation } from "@/conversation.ts";
+import { CONTINUE_PROMPT, Conversation } from "@/conversation.ts";
 import { readTranscript } from "@/transcript.ts";
 import type { SessionRecord } from "@/domain.ts";
 import { writeJsonAtomic } from "@/fsutil.ts";
 import { paneModels } from "@/models.ts";
-import { ChatUI, HANDOFF_CONTINUE_PROMPT, chatTitle } from "@/tui/index.tsx";
+import { ChatUI, chatTitle } from "@/tui/index.tsx";
 import { readPromptLog } from "../fixtures/prompt-log.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "../fixtures/fake-acp-agent.ts");
@@ -96,8 +96,12 @@ test("/continue during a usage wait carries on in the same session", async () =>
 	assert.equal(fs.existsSync(path.join(p.dir, "usage-wait.json")), false);
 	const prompts = readPromptLog(p.dir);
 	assert.equal(new Set(prompts.map(prompt => prompt.sessionId)).size, 1);
-	assert.match(promptText(prompts.at(-1)!), /usage limit[\s\S]*try again now/);
+	assert.equal(promptText(prompts.at(-1)!), CONTINUE_PROMPT);
 	assert.doesNotMatch(promptText(prompts.at(-1)!), /Pirex handoff/);
+	assert.equal(
+		readTranscript(path.join(p.dir, "transcript.jsonl")).some(e => e.kind === "pirex"),
+		false,
+	);
 });
 
 test("/cancel disables auto-resume before a second /cancel ends the task", async () => {
@@ -130,9 +134,12 @@ test("/model during a usage wait immediately hands the work off", async () => {
 	assert.notEqual(last.sessionId, prompts[0]!.sessionId, "sent to the new provider's session");
 	const sent = promptText(last);
 	assert.match(sent, /^\[Pirex handoff · full_thread_summary\][\s\S]*ORIGINAL write the parser/);
-	assert.ok(sent.endsWith("User message:\n" + HANDOFF_CONTINUE_PROMPT), sent);
+	assert.ok(sent.endsWith("User message:\n" + CONTINUE_PROMPT), sent);
 	const entries = readTranscript(path.join(p.dir, "transcript.jsonl"));
 	assert.equal(entries.filter(e => e.kind === "handoff").length, 1);
 	assert.ok(entries.some(e => e.kind === "notice" && e.text?.startsWith("Model changed to other")));
-	assert.ok(entries.some(e => e.kind === "pirex" && e.text === HANDOFF_CONTINUE_PROMPT));
+	assert.equal(
+		entries.some(e => e.kind === "pirex"),
+		false,
+	);
 });

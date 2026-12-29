@@ -6,7 +6,7 @@
 // /attach, path drops and Ctrl-V add previews to the tray and inline pills for images. Delete a pill or click × on a file to remove one.
 // From the composer, Alt-p selects the newest transcript item and Alt-n selects the oldest. k / j
 // and ↑↓ move through the selection; Alt-a / Alt-e jump to the conversation's start / end. z or Space folds or opens, a reattaches an attachment, Esc returns
-// to the composer and the end of the log.
+// to the composer and the end of the log. c copies a selected code block, text block or quote.
 // Pictures and captions also accept clicks. Replaying a transcript restores numbers and default folds. Child results fold to one
 // clickable status row each (tui/replies.ts); hidden items inside closed groups, calls or results are skipped until opened.
 // /continue ends a usage wait or retry delay now (handing off to a provider queued with /model). /resume lists this
@@ -42,7 +42,7 @@ import type { Limit } from "@/agents/limits.ts";
 import { AttachmentServer } from "@/attachment-server.ts";
 import { displaySafe, LIMITS, pastedPaths, shellWords } from "@/attachments.ts";
 import type { ApprovalRequest } from "@/agents/types.ts";
-import { type Conversation, HANDOFF_CONTINUE_PROMPT, resumeLabel } from "@/conversation.ts";
+import { type Conversation, resumeLabel } from "@/conversation.ts";
 import type { ApprovalOutcome, Attachment, TranscriptEntry } from "@/domain.ts";
 import { Cause, Deferred, Exit, Fiber } from "effect";
 import { attempt, Effect, fromPromise, fromSync, Result, runDetached } from "@/effect.ts";
@@ -69,6 +69,7 @@ import type { DiffLauncher } from "@/hunk/launch.ts";
 import { agentLabel, attachmentKey } from "./layout.ts";
 import { TrayItem, type TranscriptAttachmentView } from "./attachments.tsx";
 import { ScrollableTable, TABLE_PAN_STEP } from "./tables.tsx";
+import { CopyableBlock } from "./copyable.ts";
 import { TranscriptLink, openImage, openLink } from "./links.tsx";
 import { MathCache, initMathEngine } from "./latex.ts";
 import { MermaidCache } from "./mermaid.tsx";
@@ -161,8 +162,6 @@ function headerParts(summary: HeaderSummary, limits: readonly Limit[], width: nu
 }
 
 const messagePlaceholder = "type a message, /help for commands";
-
-export { HANDOFF_CONTINUE_PROMPT };
 
 type ComposerRole = "message" | "approval" | "question";
 const pickerOrder = ["model", "resume", "lineage", "usage"] as const;
@@ -961,11 +960,13 @@ export class ChatUI {
 					? "table"
 					: item instanceof TranscriptLink
 						? "link"
-						: item?.openImage
-							? "image"
-							: item
-								? "item"
-								: undefined,
+						: item instanceof CopyableBlock
+							? "block"
+							: item?.openImage
+								? "image"
+								: item
+									? "item"
+									: undefined,
 			suggestions: this.#suggestions.open,
 			question: this.#questions.pending,
 			answering: this.#answering,
@@ -1158,6 +1159,9 @@ export class ChatUI {
 		},
 		"link.open": ({ item }) => {
 			if (item instanceof TranscriptLink) this.#openHref(item.href);
+		},
+		"block.copy": ({ item }) => {
+			if (item instanceof CopyableBlock) this.#fork(this.#copy(item.content));
 		},
 		"item.toggle": ({ item }) => {
 			if (item && !(item instanceof TranscriptLink)) item.toggle();
@@ -1457,10 +1461,14 @@ export class ChatUI {
 		}
 	}
 
-	/** Copy on drag end and briefly show the result without adding a transcript entry. */
+	/** Copy on drag end. */
 	#copySelection(): Effect.Effect<void> {
+		return Effect.suspend(() => this.#copy(this.#renderer.getSelection()?.getSelectedText()));
+	}
+
+	/** Copy text and briefly show the result without adding a transcript entry. */
+	#copy(text: string | undefined): Effect.Effect<void> {
 		return Effect.gen({ self: this }, function* () {
-			const text = this.#renderer.getSelection()?.getSelectedText();
 			if (!text) return;
 			const copied = yield* Effect.result<void | "terminal" | "clipboard", unknown, never>(
 				this.#options.copy ? this.#options.copy(text) : copyText(this.#renderer, text),
@@ -1768,6 +1776,7 @@ ${remove}`;
 		const wide = this.#renderer.width >= 90;
 		const itemAction = () => {
 			if (selected instanceof TranscriptLink || (compact && selected?.openImage)) return "Enter open";
+			if (selected instanceof CopyableBlock) return "c copy";
 			if (selected?.kind === "attachment") return compact ? "z/a" : "z fold · a attach";
 			if (selected instanceof ScrollableTable) {
 				if (compact) return "←/→";
@@ -2162,20 +2171,16 @@ ${remove}`;
 	}
 
 	/**
-	 * End a usage wait or retry delay now. A retry, and a wait with no switch queued, carry on where they stopped
-	 * (`resumeNow`). A wait with a switch to another provider queued (/model while waiting) carries on there instead:
-	 * the prompt applies the switch first and goes with the handoff.
+	 * End a usage wait or retry delay now. A retry, and a wait with no switch queued, carry on where they stopped.
+	 * A wait with a switch to another provider queued (/model while waiting) applies that switch first and carries on
+	 * there with the handoff.
 	 */
 	#continue(): void {
 		const conversation = this.#options.conversation;
-		if (conversation.usageWait && !conversation.retrying && this.#options.models?.hasQueuedProvider?.()) {
-			const sent = attempt(() => conversation.send(HANDOFF_CONTINUE_PROMPT, "pirex"));
-			if (Result.isFailure(sent)) {
-				this.note(`could not continue: ${displaySafe(errorMessage(sent.failure), 300)}`, "red");
-			}
-			return;
-		}
-		if (!conversation.resumeNow())
+		const applyQueued = Boolean(
+			conversation.usageWait && !conversation.retrying && this.#options.models?.hasQueuedProvider?.(),
+		);
+		if (!conversation.resumeNow("resumed", { applyQueued }))
 			this.note("nothing is waiting: /continue carries on during a usage wait or a retry delay");
 	}
 
