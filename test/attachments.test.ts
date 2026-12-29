@@ -149,6 +149,12 @@ test("paths as people give them: quotes, file:// URLs, ~, escaped spaces; pastes
 		assert.deepEqual(shellWords(`a "b c" C:\\d 'f' O'Neil`), ["a", "b c", "C:\\d", "f", "O'Neil"]);
 		assert.equal(resolveAttachmentPath("~\\x", "/"), path.join(os.homedir(), "x"));
 		assert.equal(pastedPaths("\\\\server\\share\\x.png", tmp), undefined, "a network path is never looked up");
+		// The same file through this computer's own administrative share, where that is reachable.
+		const share = spaced
+			.replaceAll("\\", "/")
+			.replace(/^([a-z]):/i, "file:////localhost/$1$")
+			.replaceAll(" ", "%20");
+		assert.equal(pastedPaths(share, tmp), undefined, "nor one inside a file:// URL");
 	} else assert.deepEqual(shellWords(`a "b c" d\\ e 'f'`), ["a", "b c", "d e", "f"]);
 	assert.equal(shellWords(`"open`), undefined);
 

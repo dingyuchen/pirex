@@ -377,6 +377,8 @@ export function pastedPaths(text: string, cwd: string): string[] | undefined {
 		const resolved = attempt(() => resolveAttachmentPath(token, cwd));
 		if (Result.isFailure(resolved)) return undefined;
 		const file = resolved.success;
+		// `file:////server/share` names a network path too, once it is decoded.
+		if (WINDOWS && token.startsWith("file:") && /^[\\/]{2}/.test(file)) return undefined;
 		if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return undefined;
 		files.push(file);
 	}

@@ -115,6 +115,13 @@ test("usage and help are captured as plain text even in a color-forcing test wor
 	assert.equal(usage.stderr.toString(), `pirex: resume takes one <run>\n\n${help.stderr.toString()}`);
 });
 
+test("plain `pirex` without a terminal shows the usage", () => {
+	const help = runUsage(["--help"]);
+	const plain = runUsage([]);
+	assert.equal(plain.exitCode, 2);
+	assert.equal(plain.stderr.toString(), help.stderr.toString());
+});
+
 test("saved-run commands validate their own options and one target before opening a run", () => {
 	const usageError = (...args: string[]) => {
 		const result = runUsage(args);

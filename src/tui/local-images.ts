@@ -56,7 +56,7 @@ function parseLocalFileUrl(raw: string): string | undefined {
 	const host = url.hostname.toLowerCase();
 	if (host !== "" && host !== "localhost") return undefined;
 	const filePath = Result.getOrUndefined(attempt(() => Bun.fileURLToPath(url)));
-	if (!filePath || CONTROL.test(filePath)) return undefined;
+	if (!filePath || CONTROL.test(filePath) || NETWORK_PATH.test(filePath)) return undefined;
 	return filePath;
 }
 

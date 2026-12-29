@@ -271,6 +271,11 @@ const savedRunCommand = Effect.fnUntraced(function* ({
 const main = Effect.fnUntraced(function* (argv: string[]): Effect.fn.Return<number, unknown> {
 	const [command, ...rest] = argv;
 	if (command === "help" || command === "--help" || command === "-h") return (usage(), 0);
+	// Internal: how the OpenCode server starts outside its pane (see agents/opencode-server.ts).
+	if (process.platform === "win32" && command === "windows-background") {
+		const { runInBackground } = yield* fromPromise(() => import("./windows.ts"));
+		return yield* runInBackground(rest.slice(2), rest[0]!, process.env);
+	}
 	switch (command) {
 		case "run":
 			return yield* runCommand(rest, { interactive: false });
@@ -365,10 +370,6 @@ const main = Effect.fnUntraced(function* (argv: string[]): Effect.fn.Return<numb
 			if (!values["run-dir"]) return usage("mcp needs --run-dir");
 			const { serveMcp } = yield* fromPromise(() => import("./mcp.ts"));
 			return yield* serveMcp(values["run-dir"], values.child, values["fresh-parent"], values.shared);
-		}
-		case process.platform === "win32" ? "windows-background" : undefined: {
-			const { runInBackground } = yield* fromPromise(() => import("./windows.ts"));
-			return yield* runInBackground(rest.slice(2), rest[0]!, process.env);
 		}
 		default:
 			// Plain `pirex`, with run options or a task but no command.

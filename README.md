@@ -47,7 +47,6 @@ pirex doctor
 
 On macOS or Linux:
 
-
 ```sh
 git clone https://github.com/dingyuchen/pirex.git
 cd pirex

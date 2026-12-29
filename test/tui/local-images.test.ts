@@ -167,6 +167,7 @@ test("rejects remote URLs, non-file schemes, non-local file hosts, malformed URL
 		"javascript:alert(1)",
 		"mailto:user@example.com",
 		"//example.com/local.png",
+		"file:////example.com/local.png",
 		`file://example.com${realShot}`,
 		`file://127.0.0.1${realShot}`,
 		`file://user@localhost${realShot}`,
