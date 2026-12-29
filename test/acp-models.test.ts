@@ -8,11 +8,12 @@ import { afterAll, test } from "bun:test";
 import { AcpSession, acpModelCatalog } from "@/agents/acp.ts";
 import type { TurnOutcome } from "@/agents/types.ts";
 import { withinSeconds } from "./fixtures/recovery-clock.ts";
+import { removeDir } from "./fixtures/platform.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 const fake = (env: Record<string, string> = {}) => ({ command: process.execPath, args: [FAKE_ACP], env });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-acp-models-"));
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => removeDir(tmp));
 const cwd = () => fs.mkdtempSync(path.join(tmp, "session-"));
 
 function run(session: AcpSession, text: string): Promise<TurnOutcome> {

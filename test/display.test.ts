@@ -14,6 +14,7 @@ import type { RunManifest } from "@/domain.ts";
 import { childPaths, runPaths } from "@/layout.ts";
 import { paneMcpServer } from "@/mcp.ts";
 import { redOverBlue } from "./fixtures/png.ts";
+import { linkFile } from "./fixtures/platform.ts";
 
 class Session extends SessionBase {
 	readonly agent = "fake";
@@ -58,7 +59,7 @@ test("stdio display posts to the correct conversation, survives reopening and re
 	const png = redOverBlue(8, 4);
 	fs.writeFileSync(path.join(workspace, "plot.png"), png);
 	fs.writeFileSync(path.join(tmp, "outside.png"), png);
-	fs.symlinkSync(path.join(tmp, "outside.png"), path.join(workspace, "link.png"));
+	linkFile(path.join(tmp, "outside.png"), path.join(workspace, "link.png"));
 	const connect = async (id?: string) => {
 		const spec = paneMcpServer(runDir, id);
 		const client = new Client({ name: "test", version: "1" });

@@ -28,6 +28,7 @@ import { ChildSupervisor, driveParent, openParent } from "@/parent.ts";
 import { runWorker } from "@/worker.ts";
 import { recoveryClock } from "./fixtures/recovery-clock.ts";
 import { readPromptLog } from "./fixtures/prompt-log.ts";
+import { removeDir } from "./fixtures/platform.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 let tmp = "";
@@ -37,10 +38,10 @@ beforeAll(() => {
 	process.env["PIREX_TEST_HOOKS"] = JSON.stringify({ usageJitterMs: 0 });
 	registerAgent("fake", { command: process.execPath, args: [FAKE_ACP], env: {} });
 });
-afterAll(() => {
+afterAll(async () => {
 	delete process.env["PIREX_AGENTS_FILE"];
 	delete process.env["PIREX_TEST_HOOKS"];
-	fs.rmSync(tmp, { recursive: true, force: true });
+	await removeDir(tmp);
 });
 
 function fakeRun({ autoResume }: { autoResume?: boolean } = {}): { runDir: string; workspace: string } {

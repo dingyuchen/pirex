@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { attempt, Result } from "./effect.ts";
-import { leavesDir } from "./fsutil.ts";
+import { leavesDir, realPath } from "./fsutil.ts";
 
 const git = (cwd: string, args: readonly string[]): { status: number | null; stdout: string } => {
 	const command = attempt(() => {
@@ -32,8 +32,8 @@ export function excludeStateDir(workspace: string, stateDir: string): string | u
 		if (found.status !== 0) return undefined;
 		const [top, common] = found.stdout.split("\n");
 		if (!top || !common) return undefined;
-		const topLevel = fs.realpathSync(top);
-		const relative = path.relative(topLevel, fs.realpathSync(stateDir));
+		const topLevel = realPath(top);
+		const relative = path.relative(topLevel, realPath(stateDir));
 		if (!relative || leavesDir(relative)) return undefined;
 		const posix = relative.split(path.sep).join("/");
 		// 0: ignored; 1: not ignored; anything else: git could not tell, so leave the file alone.

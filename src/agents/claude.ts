@@ -26,7 +26,7 @@ import { z } from "zod";
 import { decodeBase64, inlineText, isImageMime, readAttachment, textWithNotes } from "@/attachments.ts";
 import type { Attachment } from "@/domain.ts";
 import { errorMessage } from "@/fsutil.ts";
-import { claudeBin, claudeUnavailable } from "./binaries.ts";
+import { claudeBin, claudeExecutable, claudeUnavailable } from "./binaries.ts";
 export { claudeBin, claudeUnavailable };
 import {
 	type CodeModeSpec,
@@ -176,7 +176,7 @@ export class ClaudeSession extends SessionBase {
 				env: { ...server.env },
 			};
 		}
-		const executable = claudeBin();
+		const executable = claudeExecutable();
 		const sdkOptions: Options = {
 			cwd: options.cwd,
 			...(options.effort ? { effort: options.effort as EffortLevel } : {}),
@@ -473,7 +473,7 @@ export class ClaudeSession extends SessionBase {
 export function claudeUsage(cwd: string) {
 	return Effect.gen(function* () {
 		const { prompt, input } = inputQueue();
-		const executable = claudeBin();
+		const executable = claudeExecutable();
 		const client = yield* fromSync(() =>
 			query({
 				prompt,

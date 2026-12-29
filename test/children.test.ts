@@ -26,13 +26,14 @@ import type { Conversation } from "@/conversation.ts";
 import { ChildSupervisor } from "@/parent.ts";
 import { PIREX_COMMAND } from "@/pane.ts";
 import { superviseChild } from "@/supervise.ts";
+import { removeDir } from "./fixtures/platform.ts";
 
 const [pirex, ...pirexArgs] = PIREX_COMMAND;
 let tmp = "";
 beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-children-"));
 });
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => removeDir(tmp));
 
 function makeRun(name: string): { runDir: string; run: RunManifest } {
 	const runDir = path.join(tmp, name);

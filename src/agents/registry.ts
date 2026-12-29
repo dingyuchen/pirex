@@ -95,15 +95,15 @@ export function providerLabel(name: string): string {
 	return labels.get(name) ?? `${name} (ACP)`;
 }
 
+/** Whether `command` runs the Antigravity CLI. */
+export const isAgy = ({ command }: Pick<AcpCommand, "command">): boolean =>
+	path.basename(command).replace(/\.(?:exe|cmd)$/i, "") === "agy";
+
 /** Prefer an explicit ACP registration, including an alias for Antigravity. */
 export function acpAgents(): Map<string, AcpCommand> {
 	const agents = registeredAgents();
 	agents.delete("opencode");
-	if (
-		!agents.has("agy") &&
-		![...agents.values()].some(a => path.basename(a.command) === "agy") &&
-		findExecutable("agy")
-	) {
+	if (!agents.has("agy") && ![...agents.values()].some(a => isAgy(a)) && findExecutable("agy")) {
 		agents.set("agy", { command: "agy", args: ["acp"], env: {} });
 	}
 	return agents;
@@ -194,7 +194,7 @@ export function defaultModel(): { agent: string; effort?: string | undefined } {
 	const claude = claudeBin();
 	if (claude && findExecutable(claude)) return { agent: "claude" };
 	for (const [name, command] of acpAgents()) {
-		if ((name === "agy" || path.basename(command.command) === "agy") && findExecutable(command.command)) {
+		if ((name === "agy" || isAgy(command)) && findExecutable(command.command)) {
 			return { agent: name };
 		}
 	}

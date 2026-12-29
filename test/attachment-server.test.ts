@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterAll, test } from "bun:test";
 import { AttachmentServer } from "@/attachment-server.ts";
 import { redOverBlue } from "./fixtures/png.ts";
+import { WINDOWS } from "./fixtures/platform.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-attachment-server-"));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -17,7 +18,7 @@ test("the attachment server shows opened attachments and nothing else", async ()
 		fs.writeFileSync(path.join(dir, name), content);
 		return path.join(dir, name);
 	};
-	const image = write("猫 #100% & ?*.png", png);
+	const image = write(WINDOWS ? "猫 #100% & ;+.png" : "猫 #100% & ?*.png", png);
 	write("unopened.png", png);
 	const outside = path.join(tmp, "outside.png");
 	fs.writeFileSync(outside, png);

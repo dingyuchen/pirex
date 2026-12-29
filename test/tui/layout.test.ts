@@ -10,6 +10,7 @@ import type { Attachment, ChildResult, TranscriptEntry } from "@/domain.ts";
 import { resumeCommand, resumeSequence } from "@/resume.ts";
 import { PIREX_COMMAND } from "@/pane.ts";
 import { COLORS } from "@/tui/style.ts";
+import { removeDir, WINDOWS } from "../fixtures/platform.ts";
 
 const at = "2026-11-02T04:05:00Z";
 const child = {
@@ -96,7 +97,7 @@ test("legacy child deliveries recover status, interruption, images and full answ
 test("OSC 7577 authenticates parent, child and clear reports without disclosing the token", () => {
 	const token = "a".repeat(32);
 	for (const childId of ["", "c-1"]) {
-		const target = { cwd: "/tmp/a b", runDir: "/tmp/r:1", childId };
+		const target = { cwd: "/tmp/a b", runDir: path.resolve("/tmp/r:1"), childId };
 		const argv = [...resumeCommand(), "attach", target.runDir, ...(childId ? ["--child", childId] : [])];
 		const body =
 			"pid=42:time=100:argv=" + argv.map(a => Buffer.from(a).toString("base64")).join(",") + ":cwd=L3RtcC9hIGI=";
@@ -108,32 +109,38 @@ test("OSC 7577 authenticates parent, child and clear reports without disclosing 
 	assert.match(resumeSequence(token, 42, 100), /:clear=1:mac=[0-9a-f]{64}/);
 });
 
-test.skipIf(process.platform === "win32")(
-	"OSC 7577 reports the pirex link on PATH only when it is this installation",
-	() => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-link-"));
-		const link = path.join(dir, "pirex");
-		const before = process.env["PATH"];
-		try {
-			process.env["PATH"] = dir;
-			assert.deepEqual(resumeCommand(), PIREX_COMMAND, "no pirex on PATH");
-			fs.writeFileSync(link, "#!/bin/sh\n", { mode: 0o755 });
-			assert.deepEqual(resumeCommand(), PIREX_COMMAND, "another pirex");
-			fs.rmSync(link);
+test("OSC 7577 reports the pirex link on PATH only when it is this installation", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-link-"));
+	const link = path.join(dir, WINDOWS ? "pirex.cmd" : "pirex");
+	const before = process.env["PATH"];
+	try {
+		process.env["PATH"] = dir;
+		assert.deepEqual(resumeCommand(), PIREX_COMMAND, "no pirex on PATH");
+		fs.writeFileSync(link, "#!/bin/sh\n", { mode: 0o755 });
+		assert.deepEqual(resumeCommand(), PIREX_COMMAND, "another pirex");
+		fs.rmSync(link);
+		if (WINDOWS) {
+			const linked = Bun.spawnSync([process.execPath, "scripts/link-windows.ts"], {
+				cwd: path.resolve(import.meta.dir, "../.."),
+				env: { ...process.env, PATH: before, BUN_INSTALL_BIN: dir },
+			});
+			assert.equal(linked.exitCode, 0, linked.stderr.toString());
+		} else {
 			fs.symlinkSync(PIREX_COMMAND.at(-1)!, link);
-			assert.deepEqual(resumeCommand(), [link]);
 			// The link starts Pirex as `bun <link>`, which Rex needs, without running the workspace's Bun configuration.
 			assert.match(fs.readFileSync(link, "utf8"), /^#!.* bun\n/);
-			fs.writeFileSync(path.join(dir, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
-			fs.writeFileSync(path.join(dir, "preload.ts"), 'console.log("workspace preload");\n');
-			const help = Bun.spawnSync([link, "--help"], { cwd: dir, env: { ...process.env, PATH: before } });
-			assert.equal(help.exitCode, 0, help.stderr.toString());
-			const output = help.stdout.toString() + help.stderr.toString();
-			assert.match(output, /pirex attach/);
-			assert.doesNotMatch(output, /workspace preload/);
-		} finally {
-			process.env["PATH"] = before;
-			fs.rmSync(dir, { recursive: true, force: true });
 		}
-	},
-);
+		// Rex cannot start a `.cmd` when a path has a space, so on Windows the record has the command that one runs.
+		assert.deepEqual(resumeCommand(), WINDOWS ? PIREX_COMMAND : [link]);
+		fs.writeFileSync(path.join(dir, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
+		fs.writeFileSync(path.join(dir, "preload.ts"), 'console.log("workspace preload");\n');
+		const help = Bun.spawnSync([link, "--help"], { cwd: dir, env: { ...process.env, PATH: before } });
+		assert.equal(help.exitCode, 0, help.stderr.toString());
+		const output = help.stdout.toString() + help.stderr.toString();
+		assert.match(output, /pirex attach/);
+		assert.doesNotMatch(output, /workspace preload/);
+	} finally {
+		process.env["PATH"] = before;
+		await removeDir(dir);
+	}
+});

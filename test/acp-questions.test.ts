@@ -17,6 +17,7 @@ import type { AgentEvent } from "@/agents/types.ts";
 import { Conversation } from "@/conversation.ts";
 import { readTranscript } from "@/transcript.ts";
 import { ChatUI, chatTitle } from "@/tui/index.tsx";
+import { removeDir } from "./fixtures/platform.ts";
 
 const FAKE_ACP = path.resolve(import.meta.dir, "fixtures/fake-acp-agent.ts");
 const fakeAcp = { command: process.execPath, args: [FAKE_ACP], env: {} };
@@ -25,7 +26,7 @@ let tmp = "";
 beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-acp-questions-"));
 });
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => removeDir(tmp));
 
 function waitUntil(predicate: () => boolean, label: string, timeoutMs = 8000): Promise<void> {
 	const deadline = Date.now() + timeoutMs;

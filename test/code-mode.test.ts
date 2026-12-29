@@ -13,12 +13,13 @@ import { readEvents, writeJsonAtomic } from "@/fsutil.ts";
 import { childPaths, runPaths } from "@/layout.ts";
 import { paneMcpServer } from "@/mcp.ts";
 import { redOverBlue } from "./fixtures/png.ts";
+import { linkFile, removeDir } from "./fixtures/platform.ts";
 
 let tmp = "";
 beforeAll(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-codemode-"));
 });
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => removeDir(tmp));
 
 function makeRun(name: string, access: RunManifest["access"] = "full"): { runDir: string; workspace: string } {
 	const workspace = path.join(tmp, name, "ws");
@@ -93,7 +94,8 @@ test("Code Mode runtime executes the six shared Pirex tools with structured rows
 			const png = redOverBlue(8, 4);
 			fs.writeFileSync(path.join(workspace, "chart.png"), png);
 			fs.writeFileSync(path.join(tmp, "secret.png"), png);
-			fs.symlinkSync(path.join(tmp, "secret.png"), path.join(workspace, "escape.png"));
+			// Without the right to make a file link, `escape.png` is missing, and so refused as well.
+			linkFile(path.join(tmp, "secret.png"), path.join(workspace, "escape.png"));
 
 			const parentCodeMode = createPirexCodeMode(runDir);
 			const res = yield* parentCodeMode.execute(`

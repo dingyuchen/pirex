@@ -11,6 +11,7 @@ import { SessionBase } from "@/agents/types.ts";
 import { Conversation } from "@/conversation.ts";
 import type { Attachment } from "@/domain.ts";
 import { ChatUI, chatTitle } from "@/tui/index.tsx";
+import { removeDir } from "../fixtures/platform.ts";
 
 class FakeSession extends SessionBase {
 	readonly agent = "fake";
@@ -42,7 +43,7 @@ afterEach(async () => {
 	await setup?.dispose().catch(() => {});
 	setup = undefined;
 });
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => removeDir(tmp));
 
 test("Enter after Tab-completing a command with an optional argument runs the line as typed", async () => {
 	setup = await createTestRenderer({ width: 100, height: 30 });

@@ -1,10 +1,9 @@
 // Read-only account queries. None of these start a turn, read chat history or reuse an earlier reading.
 import { Cause } from "effect";
 import { Effect, fromPromise, fromSync } from "./effect.ts";
-import { commandOutput } from "./fsutil.ts";
-import path from "node:path";
+import { commandArgv, commandOutput } from "./fsutil.ts";
 import { accountLimits, type Limit } from "./agents/limits.ts";
-import { acpAgents } from "./agents/registry.ts";
+import { acpAgents, isAgy } from "./agents/registry.ts";
 import type { ModelChoice } from "./agents/types.ts";
 
 export type UsageReport = { label: string; limits: Limit[]; note?: string };
@@ -91,9 +90,9 @@ export function queryUsage(providers: ModelChoice[], cwd: string): Effect.Effect
 						const { codexUsage } = yield* fromPromise(() => import("./agents/codex.ts"));
 						return codexPlan(yield* codexUsage(cwd));
 					}
-					if (command && path.basename(command.command) === "agy") {
+					if (command && isAgy(command)) {
 						const proc = yield* fromSync(() =>
-							Bun.spawn([command.command, "usage", "--json"], {
+							Bun.spawn(commandArgv(command.command, ["usage", "--json"]), {
 								cwd,
 								stdin: "ignore",
 								stdout: "pipe",

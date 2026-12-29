@@ -3,25 +3,33 @@ import os from "node:os";
 import path from "node:path";
 import { Cause } from "effect";
 import { attempt, Effect, fromSync, Result } from "@/effect.ts";
-import { findExecutable, readJson, writeJsonAtomic } from "@/fsutil.ts";
+import { commandArgv, findExecutable, readJson, writeJsonAtomic } from "@/fsutil.ts";
 import { withStartupLock, identity, privateDirectory } from "@/servers/manager.ts";
+import { killTree, processCreated, spawnBackground } from "@/windows.ts";
 import { codexBin } from "./binaries.ts";
 import { obj, str } from "./json.ts";
 
 export type CodexEndpoint = { socketPath: string; invalidate: Effect.Effect<void, unknown> };
-type Server = { pid: number; socketPath: string };
+/** `created` identifies the process together with its PID (Windows only). */
+type Server = { pid: number; socketPath: string; created?: string | undefined };
+
+const WINDOWS = process.platform === "win32";
+
+const socketFile = (dir: string, id: string) => path.join(dir, `${id}.sock`);
 
 function current(dir: string): Server | undefined {
 	const record = obj(readJson(`${dir}/server.json`));
 	const pid = record["pid"],
-		id = str(record["id"]);
-	if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1 || !id || !/^[a-f0-9-]{36}$/.test(id)) return;
-	return { pid, socketPath: `${dir}/${id}.sock` };
+		id = str(record["id"]),
+		created = str(record["created"]);
+	if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1 || !id || !/^[a-f0-9-]{8,36}$/.test(id)) return;
+	return { pid, socketPath: socketFile(dir, id), created };
 }
 
 // A PID alone could belong to an unrelated process after a crash. Check the
-// unique listen argument before reuse.
+// unique listen argument, or on Windows the creation time, before reuse.
 function running(server: Server) {
+	if (WINDOWS) return server.created !== undefined && processCreated(server.pid) === server.created;
 	// `ps` for one PID returns in milliseconds, and runs under the startup lock where only this pane waits.
 	// oxlint-disable-next-line pirex/no-spawn-sync
 	const ps = Bun.spawnSync(["/bin/ps", "-ww", "-p", String(server.pid), "-o", "command="]);
@@ -39,6 +47,20 @@ function installation(cwd: string) {
 	return { dir, bin, home, cwd };
 }
 
+type Started = { pid: number; stop: () => void };
+
+function start(argv: string[], cwd: string, env: NodeJS.ProcessEnv): Started {
+	const child = Bun.spawn(argv, { cwd, env, detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+	child.unref();
+	return { pid: child.pid, stop: () => child.kill() };
+}
+
+function startOnWindows(argv: string[], cwd: string, env: NodeJS.ProcessEnv): Started {
+	// Every thread names its own workspace. Windows would not let a server's working directory be deleted or renamed.
+	const pid = spawnBackground(argv, cwd, env);
+	return { pid, stop: () => killTree(pid) };
+}
+
 function ensure({ dir, bin, home, cwd }: ReturnType<typeof installation>) {
 	let server = current(dir);
 	if (server && !running(server)) {
@@ -47,26 +69,21 @@ function ensure({ dir, bin, home, cwd }: ReturnType<typeof installation>) {
 		server = undefined;
 	}
 	if (!server) {
-		const id = crypto.randomUUID();
-		const socketPath = `${dir}/${id}.sock`;
-		const child = Bun.spawn(
-			[bin, "app-server", "-c", "thread_unload_delay_secs=0", "--listen", `unix://${socketPath}`],
-			{
-				cwd,
-				env: { ...process.env, CODEX_HOME: home },
-				detached: true,
-				stdin: "ignore",
-				stdout: "ignore",
-				stderr: "ignore",
-			},
-		);
-		child.unref();
-		const published = attempt(() => writeJsonAtomic(`${dir}/server.json`, { pid: child.pid, id }));
+		// Windows limits a socket's path to 107 bytes as well, and the directory is under the user's profile there.
+		const id = WINDOWS ? crypto.randomUUID().slice(0, 8) : crypto.randomUUID();
+		const socketPath = socketFile(dir, id);
+		if (WINDOWS && Buffer.byteLength(socketPath) > 100)
+			throw new Error(`Codex's socket path is too long for Windows: ${socketPath}`);
+		const argv = ["app-server", "-c", "thread_unload_delay_secs=0", "--listen", `unix://${socketPath}`];
+		const env = { ...process.env, CODEX_HOME: home };
+		const { pid, stop } = WINDOWS ? startOnWindows(commandArgv(bin, argv), dir, env) : start([bin, ...argv], cwd, env);
+		const created = WINDOWS ? processCreated(pid) : undefined;
+		const published = attempt(() => writeJsonAtomic(`${dir}/server.json`, { pid, id, created }));
 		if (Result.isFailure(published)) {
-			child.kill();
+			stop();
 			throw published.failure;
 		}
-		server = { pid: child.pid, socketPath };
+		server = { pid, socketPath, created };
 	}
 	return server;
 }
@@ -95,7 +112,10 @@ export function codexEndpoint(cwd: string): Effect.Effect<CodexEndpoint, unknown
 			config.dir,
 			fromSync(() => {
 				if (current(config.dir)?.socketPath !== server.socketPath || fs.existsSync(server.socketPath)) return;
-				if (running(server)) process.kill(server.pid, "SIGTERM");
+				if (running(server)) {
+					if (WINDOWS) killTree(server.pid);
+					else process.kill(server.pid, "SIGTERM");
+				}
 				fs.rmSync(`${config.dir}/server.json`, { force: true });
 			}),
 		);

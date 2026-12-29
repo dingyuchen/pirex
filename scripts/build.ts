@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Build the single-file `pirex` binary with `bun build --compile`.
 //
-//   bun run build                         this machine's platform: dist/pirex
+//   bun run build                         this machine's platform: dist/pirex (dist/pirex.exe on Windows)
 //   bun run build -- --target linux-x64   one target (repeatable): dist/pirex-linux-x64
 //   bun run build:all                     every release target: dist/pirex-<os>-<arch>
 //
@@ -20,9 +20,11 @@ import { Effect, fromPromise, Result } from "@/effect.ts";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const DIST = path.join(ROOT, "dist");
-const TARGETS = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"] as const;
+const TARGETS = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "windows-x64"] as const;
 type Target = (typeof TARGETS)[number];
-const HOST = `${process.platform}-${process.arch}`;
+const HOST = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`;
+/** What npm packages call `target`: Node's name for the platform. */
+const npmPlatform = (target: Target): string => target.replace("windows-", "win32-");
 
 function usage(message: string): never {
 	console.error(`build: ${message}\nusage: bun scripts/build.ts [--all | --target ${TARGETS.join("|")} ...]`);
@@ -103,7 +105,7 @@ function opentuiPlugin(target: Target, dir: string): BunPlugin {
 		name: "pirex-opentui-platform",
 		setup(build) {
 			build.onResolve({ filter: /^@opentui\/core-(darwin|linux|win32)-/ }, args => {
-				if (args.path === `@opentui/core-${target}`) return { path: path.join(dir, "index.bun.js") };
+				if (args.path === `@opentui/core-${npmPlatform(target)}`) return { path: path.join(dir, "index.bun.js") };
 				return { path: args.path, namespace: "pirex-missing-platform" };
 			});
 			build.onLoad({ filter: /.*/, namespace: "pirex-missing-platform" }, args => ({
@@ -116,7 +118,7 @@ function opentuiPlugin(target: Target, dir: string): BunPlugin {
 
 /** fff's native package for `target`. Bun's Linux targets use glibc, so theirs do too. */
 const fffPackageName = (target: Target): string =>
-	`@ff-labs/fff-bin-${target}${target.startsWith("linux-") ? "-gnu" : ""}`;
+	`@ff-labs/fff-bin-${npmPlatform(target)}${target.startsWith("linux-") ? "-gnu" : ""}`;
 
 /** Resolve the library fff embeds for `target` to its package in `dir`, which may not be in node_modules. */
 function fffPlugin(target: Target, dir: string): BunPlugin {
@@ -150,7 +152,7 @@ const bunBuildTemps = (): string[] =>
 	fs.readdirSync(ROOT).filter(name => name.startsWith(".") && name.endsWith(".bun-build"));
 
 const compile = Effect.fn(function* (target: Target, outfile: string) {
-	const opentui = yield* nativePackage(`@opentui/core-${target}`);
+	const opentui = yield* nativePackage(`@opentui/core-${npmPlatform(target)}`);
 	const fff = yield* nativePackage(fffPackageName(target));
 	const before = new Set(bunBuildTemps());
 	const result = yield* fromPromise(() =>
@@ -190,9 +192,17 @@ const { targets, host } = parseArgs(process.argv.slice(2));
 fs.mkdirSync(DIST, { recursive: true });
 const build = await Effect.runPromise(
 	Effect.result(
-		Effect.forEach(targets, target => compile(target, path.join(DIST, host ? "pirex" : `pirex-${target}`)), {
-			discard: true,
-		}),
+		Effect.forEach(
+			targets,
+			target =>
+				compile(
+					target,
+					path.join(DIST, `${host ? "pirex" : `pirex-${target}`}${target.startsWith("windows-") ? ".exe" : ""}`),
+				),
+			{
+				discard: true,
+			},
+		),
 	),
 );
 if (Result.isFailure(build)) {

@@ -7,6 +7,7 @@ import { test } from "bun:test";
 import { hunkExtensionSource } from "@/hunk/extension.ts";
 import { hunkDiffArgv, hunkDiffLauncher, hunkPosition } from "@/hunk/launch.ts";
 import * as rex from "@/rex.ts";
+import { writeScript } from "../fixtures/platform.ts";
 
 function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pirex-hunk-launch-"));
@@ -34,9 +35,8 @@ test("Hunk floats when neither split leaves two readable panes", () => {
 test("rex.runInSession requests focus through the launch flag alone", async () => {
 	await withTempDir(async dir => {
 		const argsFile = path.join(dir, "args.jsonl");
-		const fakeRex = path.join(dir, "fake-rex");
-		fs.writeFileSync(
-			fakeRex,
+		const fakeRex = writeScript(
+			path.join(dir, "fake-rex"),
 			`#!/bin/sh
 printf '%s\\n' "$*" >> ${JSON.stringify(argsFile)}
 case "$*" in
@@ -44,7 +44,6 @@ case "$*" in
   *) echo '{"window_id":"w-1","block_ids":["b-1"]}' ;;
 esac
 `,
-			{ mode: 0o755 },
 		);
 		const saved = process.env["PIREX_REX_BIN"];
 		process.env["PIREX_REX_BIN"] = fakeRex;

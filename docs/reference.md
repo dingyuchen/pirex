@@ -17,7 +17,7 @@ Pirex automatically detects `codex`, `claude`, `agy` and `opencode`. One is enou
 
 ## Setup
 
-The release binary needs no setup: install it with Homebrew (see the [README](../README.md#install-with-homebrew)) or put it on your `PATH`. From source:
+The release binary needs no setup: install it with Homebrew (see the [README](../README.md#install-with-homebrew)) or put it on your `PATH`. From source (on Windows, use `bun run link:windows` instead of `bun link`):
 
 ```sh
 git clone https://github.com/dingyuchen/pirex.git
@@ -39,10 +39,11 @@ Pirex is written in strict TypeScript, which Bun runs directly: edits take effec
 | `bun start [options] [task]` | Runs `pirex` from source |
 | `bun run test` | Unit tests run in isolated files in parallel. Use `bun test --timeout 120000` for a serial run. Codex and Claude tests skip when their CLI is not installed. With `PIREX_LIVE=1`, also a live Claude test that uses your login |
 | `bun run acceptance [--keep]` | End-to-end scenarios in their own Rex session, killed at the end unless `--keep`. With `PIREX_ACCEPTANCE_BIN=dist/pirex`, against a compiled binary |
-| `bun run build` | Compiles `dist/pirex` for this machine with `bun build --compile` (`scripts/build.ts`) |
-| `bun run build:all` | Compiles `dist/pirex-<os>-<arch>` for darwin-arm64, darwin-x64, linux-x64 and linux-arm64. Native packages for another platform are downloaded and checked against `bun.lock` |
+| `bun run build` | Compiles `dist/pirex` (`dist\pirex.exe` on Windows) for this machine with `bun build --compile` (`scripts/build.ts`) |
+| `bun run link:windows` | Windows only: writes `pirex.cmd`, which runs this checkout, to Bun's `bin` directory (or `BUN_INSTALL_BIN`) |
+| `bun run build:all` | Compiles `dist/pirex-<os>-<arch>` for darwin-arm64, darwin-x64, linux-x64, linux-arm64 and windows-x64 (`.exe`). Native packages for another platform are downloaded and checked against `bun.lock` |
 
-CI (`.github/workflows/ci.yml`) checks linting, formatting and types, runs the unit tests on Linux and macOS, and builds the binary on every push and pull request. A `v*` tag also builds every target, publishes them as a GitHub release, and commits the updated Homebrew formula (`Formula/pirex.rb`, written by `scripts/homebrew-formula.ts`) to `main`. To release, bump `version` in `package.json` and `src/version.ts`, then push the matching tag: `git tag v0.2.0 && git push origin v0.2.0`. The release fails if the tag and `package.json` disagree. The acceptance tests need Rex, so `.github/workflows/acceptance.yml` runs them only when started by hand, on a runner with a Rex server.
+CI (`.github/workflows/ci.yml`) checks linting, formatting and types, runs the unit tests on Linux, macOS and Windows, and builds the binary on every push and pull request. A `v*` tag also builds every target, publishes them as a GitHub release, and commits the updated Homebrew formula (`Formula/pirex.rb`, written by `scripts/homebrew-formula.ts`) to `main`. To release, bump `version` in `package.json` and `src/version.ts`, then push the matching tag: `git tag v0.2.0 && git push origin v0.2.0`. The release fails if the tag and `package.json` disagree. The acceptance tests need Rex, so `.github/workflows/acceptance.yml` runs them only when started by hand, on a runner with a Rex server.
 
 ## Run options
 
@@ -359,6 +360,8 @@ Codex and OpenCode panes coordinate directly through local file locks. Closing t
 
 Each native Codex thread or OpenCode session has one Pirex writer per machine user. Opening a second copy of a run with the same provider ID reports that it is already attached, even if the first pane has unloaded an idle thread. Close the original pane before reopening that conversation. These locks only coordinate Pirex instances.
 
+The locks and shared server records are private to your user: `/tmp/pirex-*` with mode 0700 on macOS and Linux, and `%LOCALAPPDATA%\pirex\*` on Windows, where only your user is on the directory's access list. Pirex refuses a directory that others can open.
+
 ### Sharing a Codex server
 
 Pirex starts one shared `codex app-server` on demand for each Codex executable and `CODEX_HOME`. Independent Pirex processes coordinate startup with a file lock. Each pane has its own Unix WebSocket connection, thread, working directory and tool handlers. Panes share the server's sign-in and the environment it inherited at startup.
@@ -368,6 +371,8 @@ Closing a pane interrupts its own turn and releases its connection. After five m
 If the server dies, an interrupted turn fails. The next prompt starts or joins a replacement server and resumes the saved thread. Pirex does not replay the failed turn.
 
 To use an externally managed shared server, set `PIREX_CODEX_SOCKET` to its absolute Unix socket path. Pirex forwards this setting to workers and reopened panes. It never starts or stops that server, and reports an error if the socket is unavailable.
+
+Windows uses a Unix socket too, inside the private directory, so other users can't connect. Rex on Windows ends every process of a pane with the pane, so Pirex starts the shared Codex and OpenCode servers outside the pane's job. They keep running when the pane closes.
 
 ## Failures and usage limits
 

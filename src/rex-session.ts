@@ -16,6 +16,7 @@ import { errorCode, requireRecord, sleep, writeJsonAtomic } from "./fsutil.ts";
 import { runPaths } from "./layout.ts";
 import { probeStoreLock } from "./lock.ts";
 import * as rex from "./rex.ts";
+import { processesUsing } from "./windows.ts";
 
 export type RexSessionDeps = {
 	readonly resolveSession?: typeof rex.resolveSession;
@@ -99,7 +100,7 @@ export function isLocalInteractiveOwner(
 		owner &&
 		owner.role === role &&
 		owner.interactive === true &&
-		(process.platform === "linux" || process.platform === "darwin") &&
+		(process.platform === "linux" || process.platform === "darwin" || process.platform === "win32") &&
 		owner.host === os.hostname() &&
 		Number.isInteger(owner.pid) &&
 		owner.pid > 1 &&
@@ -155,6 +156,7 @@ function holdsFile(pid: number, lockBase: string): boolean {
 				});
 				return result.exitCode === 0 && result.stdout.toString().startsWith(`p${pid}\nf`);
 			}
+			if (process.platform === "win32") return processesUsing(file).includes(pid);
 			return false;
 		}),
 		() => false,
@@ -162,7 +164,7 @@ function holdsFile(pid: number, lockBase: string): boolean {
 }
 
 // No block ID is not evidence of a dead pane. On Linux a hung-up pseudo-terminal
-// leaves a deleted slave on fd 0. On macOS lsof can report a revoked terminal.
+// leaves a deleted slave on fd 0. On macOS lsof can report a revoked terminal. Windows has no such evidence.
 function terminalGone(pid: number): boolean {
 	return Result.getOrElse(
 		attempt(() => {

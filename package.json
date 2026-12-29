@@ -16,6 +16,7 @@
     "acceptance": "bun scripts/acceptance.ts",
     "build": "bun scripts/build.ts",
     "build:all": "bun scripts/build.ts --all",
+    "link:windows": "bun scripts/link-windows.ts",
     "clean": "rm -rf dist"
   },
   "keywords": [],

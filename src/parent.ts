@@ -68,6 +68,7 @@ import { handoffAfterReopen, paneModels, readSavedSession, sessionModel, type Mo
 import { parentTerminalTitle, savedTerminalTitle } from "./title.ts";
 import type { ChatUI } from "./tui/index.tsx";
 import { loadUI } from "./tui/load.ts";
+import { quoteArgument } from "./windows.ts";
 
 export function paneTools(agent: string) {
 	const codex = parseAgentRef(agent).name === "codex";
@@ -899,14 +900,14 @@ export function interactiveParent(
 			);
 
 			if (!outcome.next) {
+				const { runDir } = parent;
+				const reopen = `Reopen: pirex attach ${process.platform === "win32" ? quoteArgument(runDir) : runDir}`;
 				if (outcome.explicitExit) {
 					const count = stopped?.stopped.length ?? 0;
 					const detail = count ? `; stopped ${count} subagent${count === 1 ? "" : "s"}` : "";
-					console.log(`Left the parent conversation${detail}. Reopen: pirex attach ${parent.runDir}`);
+					console.log(`Left the parent conversation${detail}. ${reopen}`);
 				} else {
-					console.log(
-						`Left the parent conversation; children keep working in their panes. Reopen: pirex attach ${parent.runDir}`,
-					);
+					console.log(`Left the parent conversation; children keep working in their panes. ${reopen}`);
 				}
 				return 0;
 			}
